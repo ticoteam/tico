@@ -91,13 +91,24 @@ export function forYouRows(flow: ForYouRead, keys: readonly string[] = forYouKey
 /** How many rows For you draws, on one pipeline when `pipeline` is named. */
 export const forYouCount = (flow: ForYouRead, pipeline?: string): number => forYouRows(flow, undefined, pipeline).length;
 
-/** What waits on the person, counted as For you draws it (one row per item): from the list when it is read (where it
-    is drawn, so the two never differ), else the server's count of its items (`count=true`, read again at a snooze's
-    end). The menu's Tasks row, the company mark's Dot and the desktop's badge read it. */
+/** Each change to Needs you's list in the cache (an invalidation too, which no observer's result says). */
+const hearFlowList = (on: () => void) =>
+  queryClient.getQueryCache().subscribe((e) => {
+    if (e.query.queryKey.length === 1 && e.query.queryKey[0] === flowQuery.queryKey[0]) on();
+  });
+const flowListInvalidated = () => !!queryClient.getQueryState(flowQuery.queryKey)?.isInvalidated;
+
+/** What waits on the person, counted as For you draws it (one row per item): from the list while it is current (read
+    no earlier than the count and not marked for a read again, as where it is drawn), so the two never differ; else the
+    server's count of its items (`count=true`, read again at a snooze's end). A list kept from a page left behind goes
+    stale without being read again, and never stands over a newer count. The menu's Tasks row, the company mark's Dot
+    and the desktop's badge read it. */
 export function useForYouCount(enabled = true): number | undefined {
-  const server = useQuery({ ...flowCountQuery, enabled }).data;
-  const listed = useQuery({ ...flowQuery, enabled: false, select: (flow) => forYouCount(flow) }).data;
-  return listed ?? server;
+  const server = useQuery({ ...flowCountQuery, enabled });
+  const listed = useQuery({ ...flowQuery, enabled: false, select: (flow) => forYouCount(flow) });
+  const invalidated = useSyncExternalStore(hearFlowList, flowListInvalidated);
+  const current = listed.data !== undefined && !invalidated && listed.dataUpdatedAt >= server.dataUpdatedAt;
+  return current ? listed.data : server.data;
 }
 
 /** For you's keys in the order drawn: the server's, item by item (forYouKeys), with the rows down to the one the

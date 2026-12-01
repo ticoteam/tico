@@ -1,12 +1,13 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRouteWithContext, createRouter, RouterProvider } from '@tanstack/react-router';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, renderHook, screen, waitFor, within } from '@testing-library/react';
+import type { ReactNode } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ActionsRoot } from '@/actions';
 import { StatusDots } from '@/conversation';
 import { queryClient } from '@/data';
 import { TasksPage } from '@/features/tasks/exports';
-import { pipelineTasksQuery, useForYouCount, type TaskItem } from '@/features/tasks/routing';
+import { flowCountQuery, flowQuery, pipelineTasksQuery, useForYouCount, type TaskItem } from '@/features/tasks/routing';
 import { Menu } from '@/shell';
 
 vi.mock('@/live/follow', () => ({ useFollow: vi.fn(), follow: vi.fn(() => () => {}) }));
@@ -131,3 +132,21 @@ it('the menu’s count, the board’s Dots and Tico’s status dots agree on wha
   const amber = [...document.querySelectorAll<HTMLElement>('.sd-g .sd-dot.is-ask')].map((d) => d.dataset.id);
   expect(amber).toEqual(['a1', 'a3']);
 }, 20_000);
+
+it('the menu count takes For you\'s own rows only while that list is current: a list left behind never stands over a newer count', async () => {
+  const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
+  const at = Date.now();
+  // the list read on Tasks, then left: it held nothing
+  queryClient.setQueryData(flowQuery.queryKey, { count: 0, items: [], requests: [] }, { updatedAt: at });
+  // a newer count, read after it: two asks came
+  queryClient.setQueryData(flowCountQuery.queryKey, { count: 2, wakeAt: null }, { updatedAt: at + 1_000 });
+  const { result } = renderHook(() => useForYouCount(false), { wrapper });
+  expect(result.current).toBe(2);
+  // the list read again, newer than the count: its own rows
+  const one = { id: 't1', number: 1, title: 'Ship it', pipeline_id: 'eng', stage_id: 'review', owner_id: null, late: false, stuck: false, since: '2026-11-20T09:00:00Z', entries: [{ id: 'v1:r1', wait: 'r1', line: 'Ship it?' }] };
+  act(() => void queryClient.setQueryData(flowQuery.queryKey, { count: 1, items: [one], requests: [] }, { updatedAt: at + 2_000 }));
+  await waitFor(() => expect(result.current).toBe(1));
+  // marked for a read again that no page makes (nothing draws it): the count stands
+  await act(() => queryClient.invalidateQueries({ queryKey: flowQuery.queryKey, exact: true, refetchType: 'none' }));
+  await waitFor(() => expect(result.current).toBe(2));
+});
