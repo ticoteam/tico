@@ -240,10 +240,20 @@ tico task move <id> reopen -m "The export is wrong again" --version N
 
 A reopen is a new visit to the stage: what the stage needs starts over and its owner is told. The **Undo** on an
 approval card's Close is not: it gives back the visit the close ended, with the page attached and the OK still waiting
-on the same person, and nobody is woken (`POST /api/v2/tasks/{id}/move` with `{"to": "reopen", "why": "...",
-"undo": true}`). The sub-tasks and hand-offs the close closed with it come back the same way, except one reopened
+on the same person, and nobody is woken (`POST /api/v2/tasks/{id}/move` with `{"to": "reopen", "undo": true}`, no
+why needed). The sub-tasks and hand-offs the close closed with it come back the same way, except one reopened
 since. It works for whoever closed the task, within two minutes, while the close is still its newest move; otherwise
 it is a plain reopen. A stage that queues PRs is entered again instead: the close took its PRs out of the queue.
+
+The Undo of a Done works the same way, with the `version` the Done's move answered (`moved` and `version`: a move a
+company rule held answers `held`, and one that changed nothing `moved: false`; neither has anything to undo). The task
+gets back the visit, who held it and a snooze whose time has not come; what the Done pushed past is asked again, the
+"Done:" line its requesters were told stays, and no trigger rule, webhook or automation hears the Undo. Anything else is
+refused, never a plain reopen: someone else's Done, any other version (an edit since included), past two minutes, a
+Done that also gave your OK, or one that reached past the task, then or since (the task that filed it moved on or was
+woken, a dependent went on, a trigger rule acted on it, a webhook or automation heard it, a Jira close-out or a Help
+reply queued, a stage that queues PRs). A close's Undo needs no why either: a task it closed with it that can't get its
+visit back is reopened with "Undid the close".
 
 Done and Closed tasks are a pipeline's Done and Closed pills (and its Archived view). Nothing closes by itself.
 

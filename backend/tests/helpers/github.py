@@ -68,7 +68,11 @@ def post(api, path, body, expected=200):
     r = api.post("/api/v2/" + path, json=body, headers=headers())
     assert r.status_code == expected, r.text
     data = r.json()
-    return data["task"] if isinstance(data, dict) and "task" in data and set(data) <= {"task", "readback"} else data
+    return (
+        data["task"]
+        if isinstance(data, dict) and "task" in data and set(data) <= {"task", "readback", "moved", "version"}
+        else data
+    )
 
 
 def get(api, path):

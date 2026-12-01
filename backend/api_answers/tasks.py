@@ -6,10 +6,11 @@ from __future__ import annotations
 from typing import Annotated, Any, Literal, NotRequired, TypedDict
 
 from pydantic import Field
+from typing_extensions import TypeAliasType
 
 from ..hubdb import LinkKind
 from ..task_documents import NAMES as DOCUMENT_NAMES
-from ._base import DateTime, answer, hand_written
+from ._base import ONE_OF, DateTime, answer, hand_written
 from .conversations import Message, MessageSource, PostWarning, ReviewAnswer, SentAs, TaskReviewAskView
 from .pages import PageLinkView, PageWriter
 from .risk import Matter
@@ -509,6 +510,37 @@ class TaskRuleWarning(TypedDict):
     rules: list[TaskRuleRef]
     text: str
     too_large: NotRequired[bool]
+
+
+@answer
+class TaskMoveSaved(TypedDict):
+    """The move was saved: the task as it is after, and its new `version`, the one an Undo of a Done names."""
+
+    task: Task
+    moved: Literal[True]
+    version: int
+    rule_warning: NotRequired[TaskRuleWarning]
+
+
+@answer
+class TaskMoveUnchanged(TypedDict):
+    """Nothing moved: the task was there already."""
+
+    task: Task
+    moved: Literal[False]
+    rule_warning: NotRequired[TaskRuleWarning]
+
+
+@answer
+class TaskMoveHeld(TypedDict):
+    """A company rule held the move: nothing changed, and there is nothing to undo."""
+
+    task: Task
+    held: TaskRuleHold
+
+
+# A single move (POST /api/v2/tasks/{tid}/move): saved, unchanged or held, exactly one of them.
+TaskMoved = TypeAliasType("TaskMoved", Annotated[TaskMoveSaved | TaskMoveUnchanged | TaskMoveHeld, ONE_OF])
 
 
 @answer
