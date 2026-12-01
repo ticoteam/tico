@@ -7,9 +7,11 @@ import { createInterface } from 'node:readline';
 const ROOT = new URL('../../../', import.meta.url).pathname;
 const SEEDED = new URL('./seeded.py', import.meta.url).pathname;
 
+type MailCase = { send: string; approval: string; subject: string; number: number };
+
 export interface Facts {
   /** The lead's held email, and the release manager's (`next`): two cases in Dana's Needs you. */
-  mail: { send: string; approval: string; subject: string; mailbox: string; next: { send: string; approval: string; subject: string } };
+  mail: MailCase & { mailbox: string; next: MailCase };
   board: { pipeline: string; tasks: { id: string; number: number; title: string }[] };
   thread: string;
 }
