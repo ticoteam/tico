@@ -635,12 +635,13 @@ class LinearSync:
     def resolve(self, conn: Any, ref: str) -> Row | None:
         """The issue a UUID, identifier or link names, read now: its immutable `external_id` (the UUID), its display
         `key` (the identifier, `ENG-12`), `url`, `title`, `status_id`, `status_name`, `category` (the state type),
-        `scope` (the team key), `team_id` and `revision` (`updatedAt`). None when Linear has no such issue."""
+        `scope` (the team key), `team_id` and `scope_key` (both the team's UUID) and `revision` (`updatedAt`). None when Linear has no such issue."""
         found = self.issue(conn, ref)
         if found is None:
             return None
         row = found._asdict()
         row["key"] = row.pop("identifier")
+        row["scope_key"] = row["team_id"]  # the scope's other name (issue_sync.Sync): the team's UUID
         return row
 
     def normalize_title(self, text: str) -> str:
@@ -674,7 +675,15 @@ class LinearSync:
             for issue in found:
                 key = asked.get(issue.identifier) or asked.get(issue.external_id)
                 if key is not None:
-                    out[key] = S.Remote(issue.title, issue.status_id, issue.status_name, issue.scope, issue.revision)
+                    out[key] = S.Remote(
+                        issue.title,
+                        issue.status_id,
+                        issue.status_name,
+                        issue.scope,
+                        issue.revision,
+                        scope_key=issue.team_id,  # a status map saved under the team's UUID names the same team
+                        aliases=(issue.external_id, issue.identifier),  # every id the issue answers to now
+                    )
             if not done:
                 break
         return out

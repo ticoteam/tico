@@ -96,10 +96,20 @@ def prepare(
 # ----------------------------------------------------------------------------- the writes (Linear's SYNC calls these)
 
 
-def _update(conn: Any, id: str, field: str, value: str, given: Row) -> Row:
+def _last_check(conn: Any, ids: list[str]) -> None:
+    """The engine's last permit, just before the write goes (issue_sync `Connection.check`): raises issue_sync.Stale,
+    with nothing sent, when the write may no longer go."""
+    check = getattr(conn, "check", None)
+    if check is not None:
+        check(ids)
+
+
+def _update(conn: Any, id: str, field: str, value: str, given: Row, ids: list[str]) -> Row:
     """One `issueUpdate`: a receipt once Linear's answer shows the value. Refusal, Retry and Busy mean nothing was
-    done; anything else raised (no answer, errors Tico cannot classify, an answer that does not show it) is unknown."""
+    done; anything else raised (no answer, errors Tico cannot classify, an answer that does not show it) is unknown.
+    The engine's last check runs first, with `ids`."""
     on = LS.open_on(conn.store, conn.connection_id)  # Refusal: no longer bound
+    _last_check(conn, ids)
     try:
         data = LS.graphql(on.headers, "LinearIssueUpdate", UPDATE, {"id": id, "input": given}, write=True)
     except (LS.Refusal, LS.Retry, LS.Busy, LS.Unknown):
@@ -127,12 +137,16 @@ def set_title(conn: Any, id: str, title: str) -> Row:
         raise LS.Refusal(
             f"{LS.NAME} takes a title of one line, 1 to {LS.MAX_TITLE} characters, with no spaces at its ends"
         )
-    return _update(conn, id, "title", title, {"title": title})
+    return _update(conn, id, "title", title, {"title": title}, [id])
 
 
 def set_status(conn: Any, id: str, status_id: str) -> Row:
-    """`issueUpdate(id, input: {stateId})`."""
-    return _update(conn, id, "status", status_id, {"stateId": status_id})
+    """`issueUpdate(id, input: {stateId})`, after reading every id the issue answers to now (its UUID and its current
+    identifier, which a team move changes) for the engine's last check: release close-out may claim it under any."""
+    issue = LS.SYNC.issue(conn, id)
+    if issue is None:
+        raise LS.Refusal(f"{LS.NAME} has no such issue for this key")
+    return _update(conn, id, "status", status_id, {"stateId": status_id}, [issue.external_id, issue.identifier])
 
 
 def reconcile_field(conn: Any, id: str, field: str) -> str | None:
@@ -164,6 +178,10 @@ def dispatch(store: Any, row: Any) -> Any:
         return OA.SafeRejection(exc.after, str(exc))
     except LS.Busy:
         return OA.SafeRejection(BUSY_S, f"{LS.NAME} calls are busy")
+    except issue_sync.Stale as exc:  # stopped at its last permit: nothing was sent
+        with store.transaction() as c:
+            saved = OA.settle(c, row, "canceled", error=exc.reason[:300], token=row["claim_token"])
+        return OA.DispatchStopped("canceled" if saved else "lost")
 
 
 def reconcile(store: Any, row: Any) -> "Settled | None":

@@ -293,6 +293,7 @@ def test_resolve_answers_the_uuid_and_everything_a_pair_shows_by_identifier_uuid
         "category": "started",
         "scope": "ENG",
         "team_id": LF.TEAM_ID,
+        "scope_key": LF.TEAM_ID,
         "revision": "2026-12-01T00:00:00.000Z",
     }
     assert LS.SYNC.resolve(conn, LF.uuid_of("ENG-12")) == got
@@ -306,6 +307,8 @@ def test_read_many_pages_fifty_ids_a_query_and_follows_linear_s_own_pages(api, f
     ids = [f"ENG-{n}" for n in range(1, 121)]
     found = LS.SYNC.read_many(on(api, bound), ids)
     assert set(found) == set(ids) and found["ENG-7"].title == "Issue 7" and found["ENG-7"].scope == "ENG"
+    # every id the issue answers to now, and the team's other name: what the engine finds one issue by
+    assert found["ENG-7"].aliases == (LF.uuid_of("ENG-7"), "ENG-7") and found["ENG-7"].scope_key == LF.TEAM_ID
     reads = [body for body in fake.seen if body["operationName"] == "LinearIssues"]
     asked = [tuple(b["variables"]["ids"]) for b in reads]
     assert sorted({len(a) for a in asked}) == [20, 50] and all(len(a) <= LS.PAGE for a in asked)
@@ -470,6 +473,13 @@ def test_a_title_linear_would_change_is_never_sent(api, fake, bound, title):
     assert fake.writes() == []
 
 
+@pytest.fixture
+def permitted(monkeypatch):
+    """The engine's last permit lets a bare row's write go: these tests are about Linear's answers, and the
+    conformance suite runs the real permit against real pairs."""
+    monkeypatch.setattr(S, "_last_permit", lambda store, row, ids: "")
+
+
 def _row(tool, operation="set_title", value="Two", destination="ENG-1"):
     payload = {"title": value} if operation == "set_title" else {"status_id": value, "status_name": value}
     return {
@@ -512,7 +522,7 @@ def _row(tool, operation="set_title", value="Two", destination="ENG-1"):
         (httpx.ReadTimeout("slow"), "unknown"),
     ],
 )
-def test_dispatch_answers_the_gate_from_what_linear_said_at_the_write(api, fake, bound, answer, outcome):
+def test_dispatch_answers_the_gate_from_what_linear_said_at_the_write(api, fake, bound, permitted, answer, outcome):
     fake.issues["ENG-1"] = LF.Issue("One", "s-todo")
     fake.write_answers.append(answer)
     if outcome == "refused":
@@ -527,7 +537,34 @@ def test_dispatch_answers_the_gate_from_what_linear_said_at_the_write(api, fake,
     assert [c[0] for c in fake.calls] == ["look", "set_title"]  # read back first, then the one write
 
 
-def test_dispatch_writes_nothing_when_the_issue_already_shows_the_value_and_a_failed_read_is_safe(api, fake, bound):
+@pytest.mark.parametrize("operation, value", [("set_title", "Two"), ("set_status", "s-doing")])
+def test_a_write_whose_last_permit_goes_stale_is_canceled_and_nothing_is_sent(
+    api, fake, bound, monkeypatch, operation, value
+):
+    fake.issues["ENG-1"] = LF.Issue("One", "s-todo")
+    asked: list[list[str]] = []
+
+    def stale(store, row, ids):  # e.g. a task was filed for the issue while its read-back ran
+        asked.append(ids)
+        return S.STALE + "release close-out owns this issue's status"
+
+    settled: list[tuple[str, str]] = []
+    monkeypatch.setattr(S, "_last_permit", stale)
+    monkeypatch.setattr(
+        OA, "settle", lambda c, row, state, error="", token=None, **k: settled.append((state, error)) or True
+    )
+    assert OL.dispatch(store(api), {**_row(bound, operation, value), "claim_token": "t"}) == OA.DispatchStopped(
+        "canceled"
+    )
+    assert settled == [("canceled", S.STALE + "release close-out owns this issue's status")]
+    assert fake.writes() == [] and len(asked) == 1
+    # A status write names every id the issue answers to now (release close-out may claim it under any of them).
+    assert set(asked[0]) == ({LF.uuid_of("ENG-1"), "ENG-1"} if operation == "set_status" else {"ENG-1"})
+
+
+def test_dispatch_writes_nothing_when_the_issue_already_shows_the_value_and_a_failed_read_is_safe(
+    api, fake, bound, permitted
+):
     fake.issues["ENG-1"] = LF.Issue("Two", "s-todo")
     assert OL.dispatch(store(api), _row(bound)) == {"already": True, "title": "Two"}
     assert fake.writes() == []
