@@ -982,6 +982,14 @@ describe('the decision', () => {
     expect(await at('/tasks/p9/12')).toMatchObject({ to: '/tasks/p9', search: { task: 12, list: 'p9' } });
   });
 
+  it('a cold link to one of a task’s messages (`#msg-<id>`) keeps it as the task opens over its page', async () => {
+    queryClient.setQueryData(pipelinesQuery.queryKey, [{ id: 'p1', name: 'Legal', stages: [] }] as never);
+    const at = (hash: string) =>
+      openCold({ location: { pathname: '/tasks/p1/12', search: {}, hash }, context: { queryClient } }).catch((r: { options: { to: string; hash?: string } }) => r.options);
+    expect(await at('msg-m42')).toMatchObject({ to: '/tasks/p1', hash: 'msg-m42' });
+    expect(await at('notes')).not.toHaveProperty('hash');
+  });
+
   it('Back closes the task: to the list it was opened from, else its board @approvals', async () => {
     const router = show(<OnTask />, '/needs-you?view=all');
     await act(() => router.navigate({ href: '/tasks/p1/12' }));

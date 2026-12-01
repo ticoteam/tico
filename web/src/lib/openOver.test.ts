@@ -56,6 +56,28 @@ describe('a task opened from a page', () => {
     expect((r.state.location.state as unknown as Record<string, unknown>).__hashScrollIntoViewOptions).toBe(false);
   });
 
+  it('keeps a link’s message (`#msg-<id>`) as the task opens over the page, and drops it when another task takes its place', async () => {
+    const r = await at('/team/qa#notes');
+    await r.navigate({ href: '/tasks/eng/7#msg-m42' });
+    expect(r.state.location.pathname).toBe('/team/qa');
+    expect(r.state.location.hash).toBe('msg-m42');
+    // a link to a task with no message leaves the earlier task's message link behind
+    await r.navigate({ href: '/tasks/eng/8' });
+    expect(r.state.location.search).toMatchObject({ task: 8 });
+    expect(r.state.location.hash).toBe('');
+    // the page's own anchor is kept as ever
+    const p = await at('/team/qa#notes');
+    await p.navigate({ href: '/tasks/eng/7' });
+    expect(p.state.location.hash).toBe('notes');
+  });
+
+  it('drops an open task’s message link when the next task opens by its words on the page', async () => {
+    const r = await at('/team/qa?task=7#msg-m42');
+    await r.navigate({ to: '.', search: ((s: Record<string, unknown>) => withOpen(s, { task: '8' })) as never } as never);
+    expect(r.state.location.search).toMatchObject({ task: 8 });
+    expect(r.state.location.hash).toBe('');
+  });
+
   it('takes its list from the list the press was in, and keeps it moving between tasks', async () => {
     hearListClicks(document);
     const r = await at('/tasks/eng');

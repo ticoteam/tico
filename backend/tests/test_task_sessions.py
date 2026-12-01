@@ -513,6 +513,53 @@ def test_a_session_message_needs_write_on_the_agent_as_any_message_to_it_does(ap
     assert comment(api, row["id"], "Check the totals.", to="finance")["woke"], "Ana has Write on Finance"
 
 
+def test_comments_read_every_session_and_each_message_still_passes_its_own_check(api):
+    """A task's Comments read its whole thread (no view): the comments and every agent's session, one stream. Each
+    message passes the per-message check there as in any read: one tied to a private task the reader may not open is
+    the quiet hidden row, words and all left out, and that task's own thread is not found."""
+    row = ticket(api)
+    to_ops = comment(api, row["id"], "Ship the fix once the checks pass.", to="ops")["comment"]
+    to_finance = comment(api, row["id"], "Check the refund totals.", to="bot:finance")["comment"]
+    plain = comment(api, row["id"], "For the record: May closes Friday.")["comment"]
+    secret = post(api, "tasks", {"owner": "human:ana", "title": "Payroll", "body": "Ana only.", "private": True})
+    tied = comment(api, row["id"], "Payroll totals are in.", to="ops")["comment"]
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE messages SET refs=json_set(refs, '$.task', ?) WHERE id=?", (secret["id"], tied["id"]))
+
+    def page(token):
+        r = api.get(f"/api/v2/threads/{row['conversation_id']}/timeline", params={"flat": 1}, headers=headers(token))
+        assert r.status_code == 200, r.text
+        return {m["id"]: m for m in r.json()["messages"]}
+
+    ana = page("ana-test")
+    assert {to_ops["id"], to_finance["id"], plain["id"], tied["id"]} <= set(ana), "every session and the comments"
+    assert not ana[tied["id"]].get("hidden") and "Payroll totals" in ana[tied["id"]]["body"]
+    ben = page("ben-test")
+    assert {to_ops["id"], to_finance["id"], plain["id"]} <= {i for i, m in ben.items() if not m.get("hidden")}
+    assert ben[tied["id"]].get("hidden") and "Payroll" not in json.dumps(ben[tied["id"]])
+    hidden = api.get(
+        f"/api/v2/threads/{secret['conversation_id']}/timeline", params={"flat": 1}, headers=headers("ben-test")
+    )
+    assert hidden.status_code == 404
+
+
+def test_a_tasks_moves_say_their_kind_owners_and_stage_kinds(api):
+    """The task read's move rows say what Comments draws of them (R3): how it moved, the owner before and after, and
+    the kind of the stage left and entered, so Done, Closed, Reopened and a handoff are told from a plain stage move."""
+    row = ticket(api)
+    post(api, f"tasks/{row['id']}/move", {"to": "done", "why": "Shipped."})
+    post(api, f"tasks/{row['id']}/move", {"to": "reopen", "why": "One more check."})
+    moves = [e for e in get(api, "tasks/" + row["id"])["events"] if e["field"] == "move"]
+    done = next(e for e in moves if e.get("to_kind") == "done")
+    assert done["from_kind"] == "work" and done.get("move")
+    again = moves[-1]
+    assert (again["from_kind"], again["to_kind"]) == ("done", "work")
+    assert "data" not in again
+    # every row carries the fields the contract types (TaskDetailEvent), null where the history has none
+    events = get(api, "tasks/" + row["id"])["events"]
+    assert all({"id", "field", "created_at", "actor", "old", "new", "note", "via", "source"} <= set(e) for e in events)
+
+
 def test_a_view_of_a_tasks_thread_filters_its_branches_too(api):
     """An older ticket kept sub-threads under its messages: the session and the comments views filter what is under a
     message as they filter the thread, its rows and its counts."""

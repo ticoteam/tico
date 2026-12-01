@@ -1129,3 +1129,234 @@ describe('an agent answering', () => {
     expect(live()).toContain('New words');
   });
 });
+
+describe("a task's Comments (R1 to R4)", () => {
+  const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
+  const comments = (more: Partial<Parameters<typeof Conversation>[0]> = {}) =>
+    render(<Conversation id={T} variant="task" title="Builder" task={{ id: 'task1' }} pageReads {...more} />, { wrapper });
+  // read at `readAt` (a minute of today's noon hour, as `at` gives): the newest page's window reaches that time
+  const seedMore = (messages: ChatMessage[], more: boolean, readAt = at(59)) =>
+    queryClient.setQueryData(key, { pages: [{ messages, next_cursor: more ? 1 : null, read_marks: { [T]: 9 } }], pageParams: [null] }, { updatedAt: Date.parse(readAt) });
+  const texts = () => [...document.querySelectorAll('.vl-item')].map((el) => el.textContent ?? '');
+
+  it('draws event lines among the messages by time, only inside the time the loaded messages cover', () => {
+    serve(() => ({ status: 200, body: {} }));
+    // the oldest loaded message to the newest, or to when the newest page was read
+    seedMore([msg(10, 'bot:qa', 'Staging passed'), msg(12, 'bot:qa', 'Ready')], true, at(15));
+    const lines = [
+      { key: 'old', at: at(5), icon: '✕', text: 'Closed' },
+      { key: 'mid', at: at(11), icon: '⇄', who: 'Builder → QA Owner', text: '' },
+      { key: 'end', at: at(14), icon: '✓', text: 'Done' },
+      { key: 'later', at: at(20), icon: '↺', text: 'Reopened by Ana' },
+    ];
+    comments({ lines });
+    const rows = texts();
+    expect(rows.some((r) => r.includes('Closed') || r.includes('Reopened'))).toBe(false);
+    const order = ['Staging passed', 'Builder → QA Owner', 'Ready', 'Done'].map((w) => rows.findIndex((r) => r.includes(w)));
+    expect(order.every((i, n) => i >= 0 && (n === 0 || i > order[n - 1]!))).toBe(true);
+    cleanup();
+    // all loaded: still nothing from before the oldest message
+    seedMore([msg(10, 'bot:qa', 'Staging passed')], false, at(15));
+    comments({ lines });
+    expect(texts().some((r) => r.includes('Closed'))).toBe(false);
+    expect(texts().some((r) => r.includes('Done'))).toBe(true);
+    cleanup();
+    // no message loaded, or only one being sent: no window, no history
+    seedMore([msg(10, ME, 'Sending', { pending: 'sending', id: 'tmp:1', seq: undefined })], false, at(59));
+    comments({ lines });
+    expect(texts().some((r) => r.includes('Done') || r.includes('Builder → QA Owner'))).toBe(false);
+  });
+
+  it('opens a bundle in place', () => {
+    serve(() => ({ status: 200, body: {} }));
+    seedMore([msg(1, 'bot:qa', 'Morning'), msg(2, ME, 'Hi')], false, at(5));
+    comments({ lines: [{ key: 'b', at: at(3), icon: '▸', who: 'Builder', text: '2 files', items: [{ key: 'f1', text: 'release-report' }, { key: 'f2', text: 'CI run', href: 'https://ci.acme.example/7' }] }] });
+    expect(screen.queryByText('release-report')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /Builder · 2 files/ }));
+    expect(screen.getByText('release-report')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'CI run' }).getAttribute('href')).toBe('https://ci.acme.example/7');
+  });
+
+  it('draws an ask under the message that asks it with the amber dot, and folds an older same question to "Asked again below"', () => {
+    serve(() => ({ status: 200, body: {} }));
+    seedMore([msg(1, 'bot:qa', 'Which DSN, old?'), msg(2, 'bot:qa', 'Which DSN?')], false);
+    comments({
+      asks: [
+        { key: 'qmark:a', message: 'm1', who: 'bot:qa', node: <button type="button">Old answer</button>, again: true },
+        { key: 'qmark:b', message: 'm2', who: 'bot:qa', node: <button type="button">Existing</button> },
+      ],
+    });
+    expect(screen.getAllByRole('img', { name: 'Your turn' })).toHaveLength(1);
+    expect(screen.getByRole('button', { name: 'Existing' })).toBeTruthy();
+    expect(screen.queryByText('Which DSN, old?')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /Asked again below/ }));
+    expect(screen.getByText('Which DSN, old?')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Old answer' })).toBeTruthy();
+  });
+
+  it('draws an ask no loaded message backs as a row of its own, at the top of the loaded messages when it is older', () => {
+    serve(() => ({ status: 200, body: {} }));
+    seedMore([msg(10, 'bot:qa', 'Staging passed')], true);
+    comments({ asks: [{ key: 'qmark:c', who: 'bot:qa', at: at(1), text: 'Which DSN should production use?' }] });
+    const rows = texts();
+    const ask = rows.findIndex((r) => r.includes('Which DSN should production use?'));
+    expect(ask).toBeGreaterThanOrEqual(0);
+    expect(ask).toBeLessThan(rows.findIndex((r) => r.includes('Staging passed')));
+  });
+
+  it('lands a deep link to an ask on the message that asks it, lit for a moment', async () => {
+    serve(() => ({ status: 200, body: {} }));
+    seedMore([msg(1, 'bot:qa', 'Staging passed'), msg(2, 'bot:qa', 'Which DSN?'), msg(3, 'bot:qa', 'Later')], false);
+    comments({ asks: [{ key: 'qmark:b', message: 'm2', who: 'bot:qa' }], focus: 'qmark:b' });
+    await waitFor(() => expect(document.querySelector('.is-lit')?.textContent).toContain('Which DSN?'));
+  });
+
+  it('lights the row a link lands on in its own frame: the message is never drawn afresh', async () => {
+    serve(() => ({ status: 200, body: {} }));
+    seedMore([msg(1, 'bot:qa', 'Staging passed'), msg(2, 'bot:qa', 'Which DSN?')], false);
+    comments({ asks: [{ key: 'qmark:b', message: 'm2', who: 'bot:qa' }], focus: 'qmark:b' });
+    const words = screen.getByText('Which DSN?');
+    await waitFor(() => expect(words.closest('.vl-item')?.classList.contains('is-lit')).toBe(true));
+    expect(document.contains(words)).toBe(true);
+  });
+
+  it('draws an ask’s answers as a row of their own right under its message, where a link to it lands', async () => {
+    serve(() => ({ status: 200, body: {} }));
+    seedMore([msg(1, 'bot:qa', 'Which DSN?'), msg(2, 'bot:qa', 'Later')], false);
+    comments({ asks: [{ key: 'qmark:a', message: 'm1', who: 'bot:qa', node: <button type="button">New one</button> }], focus: 'qmark:a' });
+    const answers = screen.getByRole('button', { name: 'New one' }).closest('.vl-item')!;
+    expect(answers.querySelector('.ask-under')).toBeTruthy();
+    expect(answers.previousElementSibling?.textContent).toContain('Which DSN?');
+    expect(screen.getByText('Which DSN?').closest('.vl-item')?.querySelector('button')?.textContent).not.toContain('New one');
+    // the link lights its answers and the message that asks
+    await waitFor(() => expect(answers.classList.contains('is-lit')).toBe(true));
+    expect(answers.previousElementSibling?.classList.contains('is-lit')).toBe(true);
+  });
+
+  it('reads the next older page at once while the loaded ones draw nothing the reader may see', async () => {
+    serve((url) => (url.includes('cursor=5') ? { status: 200, body: { messages: [msg(1, 'bot:qa', 'Older words')], next_cursor: null } } : { status: 200, body: {} }));
+    queryClient.setQueryData(key, { pages: [{ messages: [{ id: 'h1', seq: 6, hidden: true }, { id: 'h2', seq: 7, hidden: true }], next_cursor: 5, read_marks: { [T]: 9 } }], pageParams: [null] });
+    comments();
+    expect(await screen.findByText('Older words')).toBeTruthy();
+  });
+
+  it('says so when the older page a blank one needs does not load, and stops there', async () => {
+    let reads = 0;
+    serve((url) => (url.includes('cursor=5') ? (reads++, { status: 500, body: { error: { code: 'internal', detail: 'Broken' } } }) : { status: 200, body: {} }));
+    queryClient.setQueryData(key, { pages: [{ messages: [{ id: 'h1', seq: 6, hidden: true }], next_cursor: 5, read_marks: { [T]: 9 } }], pageParams: [null] });
+    render(
+      <>
+        <Toasts />
+        <Conversation id={T} variant="task" title="Builder" task={{ id: 'task1' }} pageReads />
+      </>,
+      { wrapper },
+    );
+    expect(await screen.findByText("Older messages didn't load")).toBeTruthy();
+    // its read's own retries done, the page is not asked for again by itself
+    const asked = reads;
+    await act(async () => {
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    });
+    expect(reads).toBe(asked);
+  });
+
+  it('stops paging back to a linked message once the link’s target goes, saying nothing', async () => {
+    let answer: (v: { status: number; body: unknown }) => void = () => {};
+    serve((url) => (url.includes('cursor=7') ? new Promise((r) => (answer = r)) : { status: 200, body: {} }));
+    queryClient.setQueryData(key, { pages: [{ messages: [msg(10, 'bot:qa', 'Newest')], next_cursor: 7, read_marks: { [T]: 9 } }], pageParams: [null] });
+    const view = render(
+      <>
+        <Toasts />
+        <Conversation id={T} variant="task" title="Builder" task={{ id: 'task1' }} pageReads focus="m99" />
+      </>,
+      { wrapper },
+    );
+    await waitFor(() => expect(answer).not.toBe(undefined));
+    view.rerender(
+      <>
+        <Toasts />
+        <Conversation id={T} variant="task" title="Builder" task={{ id: 'task1' }} pageReads focus={null} />
+      </>,
+    );
+    await act(async () => {
+      answer({ status: 200, body: { messages: [msg(1, 'bot:qa', 'Oldest')], next_cursor: null } });
+      await screen.findByText('Oldest');
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    });
+    expect(screen.queryByText('That message is not in this chat')).toBeNull();
+  });
+
+  it('replies to a sub-thread’s message in that thread, and only where the person may post there', async () => {
+    const sub = { thread_id: 'sub1', conversation_id: 'sub1' };
+    const shut = { thread_id: 'sub2', conversation_id: 'sub2' };
+    serve((url) =>
+      url.endsWith('/api/v2/threads/sub1')
+        ? { status: 200, body: { id: 'sub1', me: { can_post: true } } }
+        : url.endsWith('/api/v2/threads/sub2')
+          ? { status: 200, body: { id: 'sub2', me: { can_post: false } } }
+          : url.endsWith('/messages')
+            ? { status: 200, body: { id: 'r1', seq: 9, thread_id: 'sub1', sender_id: ME, body: 'Yes', created_at: at(9) } }
+            : { status: 200, body: {} },
+    );
+    seedMore([msg(1, 'bot:qa', 'In the root'), msg(2, 'bot:qa', 'Under it', sub), msg(3, 'bot:qa', 'Closed to me', shut)], false);
+    comments();
+    const replyOn = (words: string) => screen.getByText(words).closest('.msg')?.querySelector<HTMLButtonElement>('button[aria-label="Reply"]') ?? null;
+    await waitFor(() => expect(replyOn('Under it')).toBeTruthy());
+    expect(replyOn('Closed to me')).toBeNull();
+    fireEvent.click(replyOn('Under it')!);
+    const box = screen.getByRole('textbox', { name: /Message|comment/i });
+    fireEvent.change(box, { target: { value: 'Yes' } });
+    fireEvent.keyDown(box, { key: 'Enter' });
+    await waitFor(() => expect(posts.map((p) => [p.url, (p.body as { in_reply_to?: string }).in_reply_to])).toEqual([['/api/v2/threads/sub1/messages', 'm2']]));
+  });
+
+  it('puts ↩ beside the time of every message, which quotes it over the box', () => {
+    serve(() => ({ status: 200, body: {} }));
+    comments();
+    const replies = screen.getAllByRole('button', { name: 'Reply' });
+    expect(replies).toHaveLength(2);
+    expect(replies.every((b) => b.closest('.msg-meta'))).toBe(true);
+    fireEvent.click(replies[0]!);
+    expect(screen.getByRole('group', { name: 'Replying to' }).textContent).toContain('Morning');
+  });
+
+  it('folds a message drawn past twenty lines, measured as drawn; Read all opens it whole', async () => {
+    serve(() => ({ status: 200, body: {} }));
+    // as drawn: the long one is 31 lines of 20px, the short one 3, a long single line of words wraps to 2
+    const drawn = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollHeight')!;
+    const real = window.getComputedStyle.bind(window);
+    const style = vi
+      .spyOn(window, 'getComputedStyle')
+      .mockImplementation((el, pseudo) => (el.classList.contains('msg-body') ? ({ lineHeight: '20px', fontSize: '14px' } as CSSStyleDeclaration) : real(el, pseudo)));
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
+      configurable: true,
+      get(this: HTMLElement) {
+        if (!this.classList.contains('msg-body')) return drawn.get!.call(this);
+        return this.textContent?.includes('Step 30') ? 620 : this.textContent?.includes('Short') ? 60 : 40;
+      },
+    });
+    try {
+      const long = Array.from({ length: 30 }, (_, i) => `Step ${i + 1}`).join('\n\n');
+      seedMore([msg(1, 'bot:qa', long), msg(2, 'bot:qa', 'Short\n\nstill\n\nshort'), msg(3, 'bot:qa', 'Wide '.repeat(400))], false);
+      comments();
+      expect(screen.getAllByRole('button', { name: 'Read all ›' })).toHaveLength(1);
+      fireEvent.click(screen.getByRole('button', { name: 'Read all ›' }));
+      expect((await screen.findByRole('dialog', { name: 'Qa' })).textContent).toContain('Step 30');
+    } finally {
+      Object.defineProperty(HTMLElement.prototype, 'scrollHeight', drawn);
+      style.mockRestore();
+    }
+  });
+
+  it('marks nothing read itself: its page keeps one read mark per task', async () => {
+    serve(() => ({ status: 200, body: {} }));
+    const own = { thread_id: 'task-own', conversation_id: 'task-own' };
+    queryClient.setQueryData(['thread', 'task-own', 'timeline'], { pages: [{ messages: [msg(1, 'bot:qa', 'Unread', own)], next_cursor: null, read_marks: { 'task-own': 0 } }], pageParams: [null] });
+    render(<Conversation id="task-own" variant="task" title="Builder" task={{ id: 'task1' }} pageReads />, { wrapper });
+    // another chat, not a task's own thread, drawn after it, marks what it shows read as it always did: once its read
+    // is sent, Comments' would have been too
+    queryClient.setQueryData(['thread', 'side-read', 'timeline'], { pages: [{ messages: [msg(1, 'bot:qa', 'Hello', { thread_id: 'side-read', conversation_id: 'side-read' })], next_cursor: null, read_marks: { 'side-read': 0 } }], pageParams: [null] });
+    render(<Conversation id="side-read" variant="side" title="Ana" actor="bot:qa" />, { wrapper });
+    await waitFor(() => expect(posts.filter((p) => p.url.endsWith('/read')).map((p) => p.url)).toEqual(['/api/v2/threads/side-read/read']));
+  });
+});

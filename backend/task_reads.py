@@ -765,3 +765,31 @@ def covers(c, task_ids):
             "height": row["height"],
         }
     return out
+
+
+def move_facts(c, history):
+    """Each move row of a task's history with what its Comments line says (R3: done, closed, reopened, a handoff),
+    read from its `data` before the answer drops it: `move` (forward, back, done, closed, reopen…), `owner` and
+    `was_owner` (the stage's owner after and before it), and the kind of the stage it left and entered (`from_kind`,
+    `to_kind`: work, done or closed). Stage moves alone stay silent in Comments; these let the reader tell them apart."""
+    moves = [e for e in history if e.get("field") == "move"]
+    stages = sorted({str(e[k]) for e in moves for k in ("old", "new") if e.get(k)})
+    kinds = (
+        dict(
+            c.execute("SELECT id, kind FROM stages WHERE id IN (SELECT value FROM json_each(?))", (json.dumps(stages),))
+        )
+        if stages
+        else {}
+    )
+    for event in moves:
+        try:
+            data = json.loads(event.get("data") or "{}")
+        except (TypeError, ValueError):
+            data = {}
+        data = data if isinstance(data, dict) else {}
+        for key in ("move", "owner", "was_owner"):
+            if isinstance(data.get(key), str) and data[key]:
+                event[key] = data[key]
+        event["from_kind"] = kinds.get(event.get("old"))
+        event["to_kind"] = kinds.get(event.get("new"))
+    return history

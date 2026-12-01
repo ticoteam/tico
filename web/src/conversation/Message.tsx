@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { lazy, Suspense, useState, type MouseEvent, type ReactElement, type ReactNode } from 'react';
+import { lazy, Suspense, useLayoutEffect, useState, type MouseEvent, type ReactElement, type ReactNode } from 'react';
 import { useAction } from '@/actions';
 import { meQuery, useActor } from '@/data';
 import { Avatar, type AvatarKind, type AvatarSize } from '@/kit/Avatar';
@@ -14,6 +14,7 @@ import { useCards } from '@/kit/Popover';
 import { SkeletonRows } from '@/kit/Skeleton';
 import { toast } from '@/kit/Toast';
 import { DidLine } from '@/kit/DidLine';
+import { FlowMark } from '@/kit/FlowMark';
 import { Link } from '@/kit/Link';
 import { fmtWhen } from '@/lib/format';
 import { newAddressFor } from '@/oldAddress/map';
@@ -105,8 +106,40 @@ function usePictures(m: ChatMessage) {
   return { openAt, onClick, viewer };
 }
 
-/** Past this many characters a message is a report: Read shows it full screen as a page (never cut in the chat). */
+/** Past this many characters a message is a report: Read shows it full screen as a page. */
 const LONG = 1500;
+/** Past this many lines, as drawn, a message folds at that height, with "Read all ›" opening it full screen (R1). */
+export const FOLD_LINES = 20;
+
+/** How tall FOLD_LINES lines of the element's own text are, in px (its line height; 1.5 × its size when it says
+    "normal"). */
+function foldHeight(el: HTMLElement): number {
+  const style = getComputedStyle(el);
+  const line = parseFloat(style.lineHeight);
+  return FOLD_LINES * (Number.isFinite(line) ? line : (parseFloat(style.fontSize) || 16) * 1.5);
+}
+
+/** Whether the words as drawn are past FOLD_LINES lines: measured once drawn, and again as the column's width or the
+    words change (a phone turned, a message edited, a picture loaded). */
+function useOverflow(words: string): [(el: HTMLDivElement | null) => void, boolean] {
+  const [el, setEl] = useState<HTMLDivElement | null>(null);
+  const [over, setOver] = useState(false);
+  useLayoutEffect(() => {
+    if (!el) return;
+    const measure = () => setOver(el.scrollHeight > foldHeight(el) + 1);
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    // the words' own box grows with them while the fold holds the frame's height still: both are watched
+    const watch = new ResizeObserver(measure);
+    watch.observe(el);
+    if (el.firstElementChild) watch.observe(el.firstElementChild);
+    return () => watch.disconnect();
+  }, [el, words]);
+  return [setEl, over];
+}
+
+/** The first web address the words name, for Open link on a long press. */
+const firstLink = (text: string): string | null => /https?:\/\/[^\s)>\]]+/.exec(text)?.[0] ?? null;
 
 /** A long message as a page of its own, in the full-screen layer: its words at a reading measure. */
 function Reading({ text, title, onClose }: { text: string; title: string; onClose: () => void }) {
@@ -308,6 +341,10 @@ export interface MessageProps {
   quote?: ReplyQuote | null;
   /** Go to the message a quote names. */
   onQuote?: (id: string) => void;
+  /** It asks the person something still open (R2): the amber dot before the name. */
+  turn?: boolean;
+  /** Under its words, whoever wrote it: what answering its ask takes (R2). */
+  ask?: ReactNode;
 }
 
 const copy = (text: string) =>
@@ -323,12 +360,14 @@ const copy = (text: string) =>
 function Held({ text, reply, read, children }: { text: string; reply: (() => void) | null; read: (() => void) | null; children: ReactElement }) {
   const cards = useCards();
   if (!cards || (!text && !reply)) return children;
+  const link = firstLink(text);
   return (
     <ContextMenu
       items={
         <>
           {text && <MenuItem icon="copy" label="Copy" onSelect={() => copy(text)} />}
           {reply && <MenuItem icon="reply" label="Reply" onSelect={reply} />}
+          {link && <MenuItem icon="popout" label="Open link" onSelect={() => void window.open(link, '_blank', 'noopener,noreferrer')} />}
           {read && <MenuItem icon="expand" label="Read" onSelect={read} />}
         </>
       }
@@ -349,9 +388,29 @@ function Acts({ reply, read }: { reply: (() => void) | null; read: (() => void) 
   );
 }
 
+/** ↩ beside a message's time: Reply, always in view, on a phone too (R1). */
+const ReplyAt = ({ reply }: { reply: (() => void) | null }) => (reply ? <IconButton className="msg-rpl" icon="reply" label="Reply" size="sm" quiet onClick={reply} /> : null);
+
+/** Its words in a frame measured as drawn: past FOLD_LINES lines it folds at that height, with "Read all ›", which
+    opens them full screen. */
+function Folded({ frame, fold, onRead, children }: { frame: (el: HTMLDivElement | null) => void; fold: boolean; onRead: () => void; children: ReactNode }) {
+  return (
+    <>
+      <div className={fold ? 'msg-body is-folded' : 'msg-body'} ref={frame}>
+        {children}
+      </div>
+      {fold && (
+        <button type="button" className="msg-readall" onClick={onRead}>
+          Read all ›
+        </button>
+      )}
+    </>
+  );
+}
+
 /** What someone said. Yours sits in a bubble at the right under "You" (and who wrote it for you, if not you); a failed
-    send says so and offers Retry. */
-export function Message({ m, variant, me, cont, onRetry, card, below, onReply, quote, onQuote }: MessageProps) {
+    send says so and offers Retry. In a task's chat ↩ sits beside the time of each. */
+export function Message({ m, variant, me, cont, onRetry, card, below, onReply, quote, onQuote, turn = false, ask }: MessageProps) {
   const [reading, setReading] = useState(false);
   const [full, setFull] = useState(false);
   const known = useActor(m.sender_name ? undefined : m.sender_id)?.name;
@@ -368,7 +427,12 @@ export function Message({ m, variant, me, cont, onRetry, card, below, onReply, q
   const real = !m.pending && !m.deleted && !m.id.startsWith('tmp:');
   const reply = real && onReply ? () => onReply(m) : null;
   const quoted = quote && !m.deleted ? <Quote q={quote} me={me} onOpen={onQuote} /> : null;
-  const read = words.length > LONG ? () => setFull(true) : null;
+  const [frame, long] = useOverflow(words);
+  const fold = !!words && long;
+  const read = fold || words.length > LONG ? () => setFull(true) : null;
+  // In a task's chat ↩ is beside the time, never only on hover: the corner keeps Read alone.
+  const inline = variant === 'task';
+  const acts = inline ? null : reply;
   const md = <Markdown text={richText(text)} compact link={m.pending ? undefined : linkRender} />;
   // What opens over the page stays outside the long-pressed row: a press inside it is not a press on the message.
   const over = (
@@ -385,20 +449,26 @@ export function Message({ m, variant, me, cont, onRetry, card, below, onReply, q
       <>
         <Held text={words} reply={reply} read={read}>
           <div className={['msg', 'is-mine', cont && 'is-cont', failed && 'is-failed'].filter(Boolean).join(' ')} data-target={`message:${m.id}`}>
-            <Acts reply={reply} read={read} />
+            <Acts reply={acts} read={read} />
             <div className="mine-col" onClick={pics.onClick}>
               {!cont && (
                 <div className="msg-meta">
                   <b>You</b>
                   {via && <span className="msg-via">via {via}</span>}
                   {m.created_at && <time dateTime={m.created_at}>{clock(m.created_at)}</time>}
+                  {inline && <ReplyAt reply={reply} />}
                 </div>
               )}
               {quoted}
               {shown ??
                 (text && (
-                  <div className="bubble">{md}</div>
+                  <div className="bubble">
+                    <Folded frame={frame} fold={fold} onRead={() => setFull(true)}>
+                      {md}
+                    </Folded>
+                  </div>
                 ))}
+              {ask}
               <Shelf m={m} onPicture={pics.openAt} />
               {failed && (
                 <div className="msg-fail">
@@ -423,14 +493,16 @@ export function Message({ m, variant, me, cont, onRetry, card, below, onReply, q
   return (
     <>
       <Held text={words} reply={reply} read={read}>
-        <div className={['msg', cont && 'is-cont'].filter(Boolean).join(' ')} data-target={`message:${m.id}`}>
-          <Acts reply={reply} read={read} />
+        <div className={['msg', cont && 'is-cont', turn && 'is-turn'].filter(Boolean).join(' ')} data-target={`message:${m.id}`}>
+          <Acts reply={acts} read={read} />
           {cont ? <span className="av-gap av-22" /> : <Face who={who} size={22} />}
           <div className="msg-main" onClick={pics.onClick}>
             {!cont && (
               <div className="msg-meta">
+                {turn && <FlowMark size={8} className="msg-turn" label="Your turn" />}
                 <b>{who.name}</b>
                 <time dateTime={m.created_at}>{clock(m.created_at)}</time>
+                {inline && <ReplyAt reply={reply} />}
               </div>
             )}
             {quoted}
@@ -438,8 +510,14 @@ export function Message({ m, variant, me, cont, onRetry, card, below, onReply, q
             {/* a "Yes, block" folds all the message holds, its files and asks too, until Show message */}
             {!ruled.folded && (
               <>
-                {shown ?? (text && md)}
+                {shown ??
+                  (text && (
+                    <Folded frame={frame} fold={fold} onRead={() => setFull(true)}>
+                      {md}
+                    </Folded>
+                  ))}
                 {!m.deleted && below?.(m)}
+                {!m.deleted && ask}
                 <Steps run={m.run} />
                 <Shelf m={m} onPicture={pics.openAt} />
                 {aid && <Proposal aid={aid} />}

@@ -4,7 +4,7 @@ import { useMemo } from 'react';
 import { timelineQuery } from '@/conversation';
 import { pipelinesQuery } from '@/features/tasks/routing';
 import { threadQuery } from '@/features/threads/routing';
-import { coldOf, coldPage, openOf, type TaskWords } from '@/lib';
+import { coldOf, coldPage, messageOfHash, openOf, type TaskWords } from '@/lib';
 import { decisionOf, isPage, tabsOf, targetOf } from './model';
 import { pageShownQuery, taskDetailQuery, taskFilesQuery, taskRefQuery } from './queries';
 import { waitsOnYou } from './waits';
@@ -14,18 +14,18 @@ import { waitsOnYou } from './waits';
 export { taskRefQuery, taskDetailQuery };
 export { tabAddress as taskAddress, CHAT as CHAT_TAB } from './model';
 
-/** Warm what an opening task reads first (TaskModal): the task, its chat's view (the comments, or the agent's session
-    the address names, `?session=`), its files, and the page its tab shows. Nothing waits on it: the task's page picks
+/** Warm what an opening task reads first (TaskModal): the task, its chat (Comments, its whole thread, or the agent's
+    session the address names, `?session=`), its files, and the page its tab shows. Nothing waits on it: the task's page picks
     its own tab from what it reads. A refused read leaves the page to show the error. */
 export async function loadTask(client: QueryClient, param: string, tab?: string, session?: unknown): Promise<void> {
   try {
     const id = await client.ensureQueryData(taskRefQuery(param));
     const t = await client.ensureQueryData(taskDetailQuery(id));
     if (t.conversation_id) {
-      // the task's own thread shows its comments, or the agent's session the address names; a task in its owner's main
-      // chat, that chat
+      // the task's own thread shows all of it (Comments), or the agent's session the address names; a task in its
+      // owner's main chat, that chat
       const cid = t.conversation_id;
-      const view = typeof session === 'string' && session.startsWith('bot:') ? { session } : { comments: true as const };
+      const view = typeof session === 'string' && session.startsWith('bot:') ? { session } : null;
       void client
         .fetchQuery(threadQuery(cid))
         .then((room) => client.prefetchInfiniteQuery(timelineQuery(cid, room.task_id === t.id ? view : null)))
@@ -59,13 +59,15 @@ export function useTaskWords(): TaskWords & { list?: string } {
 /** A task's own address loaded with nothing on screen (a link, a bookmark, a reload, a new tab): the task over the page
     it belongs on, its board or Tasks (lib coldPage); a pipeline that is gone (retired) has no board, so Tasks, with
     Needs you beside it. In the app its links open over the page they are on (router.tsx). */
-export async function openCold({ location, context }: { location: { pathname: string; search: unknown }; context: { queryClient: QueryClient } }): Promise<never> {
+export async function openCold({ location, context }: { location: { pathname: string; search: unknown; hash?: string }; context: { queryClient: QueryClient } }): Promise<never> {
   const search = location.search as Record<string, unknown>;
   const cold = coldOf(location.pathname.replace(/^\/next(?=\/|$)/, ''), search);
   const p = cold?.pipeline;
   // a read that fails keeps the board the link names
   const known = !p || p === 'all' || (await context.queryClient.ensureQueryData(pipelinesQuery).then((ps) => ps.some((x) => x.id === p), () => true));
-  throw redirect({ ...(cold ? coldPage(known ? cold : { ...cold, pipeline: undefined }, search) : { to: '/tasks' }), replace: true } as never);
+  // a link to one of its messages (`#msg-<id>`) keeps it: its Comments open on that message
+  const hash = messageOfHash(location.hash) ? location.hash : undefined;
+  throw redirect({ ...(cold ? coldPage(known ? cold : { ...cold, pipeline: undefined }, search) : { to: '/tasks' }), ...(hash && { hash }), replace: true } as never);
 }
 
 export { frameDoc, markChanges, parsePage } from './changes';

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Dock } from '@/kit/Dock';
 import { FlowMark } from '@/kit/FlowMark';
 import { Link } from '@/kit/Link';
@@ -81,9 +81,16 @@ export function AskCard({ name, note, who, pill, end, asked, asking, actions, er
 /** On a phone the card holds the bottom, above the bar (kit Dock); elsewhere it stands where it is drawn. */
 export const Docked = ({ dock, children }: { dock: boolean; children: ReactNode }) => (dock ? <Dock>{children}</Dock> : children);
 
+/** Cards drawn as rows of a list that draws only what is in view (a task's Comments): a row can go while its answer is
+    on its way (scrolled away, or its ask settled first). There the open task's page hears every answer that lands, as
+    it decides for itself whether the task is still open to go on from (TaskPage `stillOpen`). */
+export const PageAnswers = createContext(false);
+
 /** Around a card's answer: a refusal is said in the card, or in a toast once the card has gone (never silent). After
-    the answer the open task's page decides whether to stay or close, not once the person has moved on. */
+    the answer the open task's page decides whether to stay or close, not once the person has moved on (a card that
+    went, unless it is a row of the page's own list: PageAnswers). */
 export function useAnswering() {
+  const owned = useContext(PageAnswers);
   const [error, setError] = useState('');
   const here = useRef(true);
   useEffect(() => {
@@ -96,7 +103,7 @@ export function useAnswering() {
     if (!here.current) toast(failedToast(res));
     setError(reasonOf(res.error));
   };
-  const moveOn = () => void (here.current && answered());
+  const moveOn = () => void ((owned || here.current) && answered());
   // an answer to `wait` on `task` starts (null: all that waits there): what it said last goes, and what else Needs you
   // has the person do there is read now (answered.ts)
   const start = (task: string, wait: string | null) => {

@@ -1,6 +1,6 @@
 import type { AnyRouter } from '@tanstack/react-router';
 import { FROM_NEEDS_YOU, OVER_PAGE } from './places';
-import { coldOf, openOf, withOpen, type TaskWords } from './taskAddress';
+import { coldOf, messageOfHash, openOf, withOpen, type TaskWords } from './taskAddress';
 
 /* A task opens over the page you are on (plan: the task modal). Every way in goes through `router.navigate` (a link, a
    card, an action, Tico's open): one to a task's own address (`/task/<n>`, `/tasks/<p>/<n>/<tab>`) opens it over this
@@ -71,9 +71,12 @@ export function openTasksOver(r: AnyRouter): void {
       // the one history path an opened task takes, its step's mark and the page's hash kept, another task in its place
       const next = to.pathname === here.pathname ? openOf(to.search as Record<string, unknown>) : null;
       if (!next) return go(opts);
+      // a link to one message of the open task (`#msg-<id>`) is that task's alone: another task opened in its place
+      // leaves it
+      const stale = !!messageOfHash(here.hash) && next.task !== open?.task;
       return go({
         ...opts,
-        hash: opts.hash ?? true,
+        hash: opts.hash ?? (stale ? undefined : true),
         // the page stays where it was scrolled, its anchor too
         hashScrollIntoView: false,
         replace: !!open || !!opts.replace,
@@ -90,7 +93,9 @@ export function openTasksOver(r: AnyRouter): void {
     return go({
       to: here.pathname,
       search: withOpen(here.search as Record<string, unknown>, { task: cold.task, list, words: cold.words }),
-      hash: here.hash || undefined,
+      // the page's hash stays, unless the link names one of the task's messages (`#msg-<id>`), which its Comments open
+      // on; one an earlier task's link left goes
+      hash: messageOfHash(to.hash) ? to.hash : messageOfHash(here.hash) ? undefined : here.hash || undefined,
       hashScrollIntoView: false,
       replace: !!open || !!opts.replace,
       // the step that opened it over the page: closing steps back to it (lib closeTask); kept as tasks replace it

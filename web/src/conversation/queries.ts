@@ -80,6 +80,18 @@ export function rowsOf(data: Timeline | undefined): ChatMessage[] {
   return out;
 }
 
+/** Whether the signed-in person may post in a thread (GET /api/v2/threads/{id} `me.can_post`): a sub-thread a task's
+    Comments shows, which takes a reply only where they may write. */
+export const postableQuery = (thread: string) =>
+  queryOptions({
+    queryKey: ['thread', thread, 'postable'] as const,
+    queryFn: async ({ signal }) => {
+      const t = await operation('GET /api/v2/threads/{thread_id}', { path: { thread_id: thread } }, { signal });
+      return (t.me as { can_post?: boolean } | undefined)?.can_post === true;
+    },
+    staleTime: 5 * 60_000,
+  });
+
 /** The live replies of a conversation, kept in the cache so every view of it shows the same rows. */
 export const liveQuery = (id: string) =>
   queryOptions({
@@ -181,6 +193,9 @@ export interface Send {
   task?: TaskSend;
   /** The view of the task's thread the chat shows: the pending row goes there. */
   view?: TimelineView | null;
+  /** A reply to a message of a sub-thread under the chat's thread (an older task's): posted in that thread, by the
+      thread route, never as a task comment; its pending row still shows in the chat. */
+  under?: string;
 }
 
 /** Where a task's chat sends: the task, and the agent whose session it is (`to`). */
@@ -220,9 +235,9 @@ function post(s: Send, idempotencyKey: string): Promise<Sent> {
   const reply = s.replyTo ? { in_reply_to: s.replyTo } : {};
   // a session message goes to its agent; a reply goes to whom it answers, never both (the server refuses both)
   const to = s.task?.to && !s.replyTo ? s.task.to : undefined;
-  if (s.task && !files.length)
+  if (s.task && !s.under && !files.length)
     return api.post<Sent>(`/api/v2/tasks/${enc(s.task.id)}/comments`, { text: s.text, ...(to && { to }), ...reply }, opts);
-  const where = s.toDm ? DM_ADDRESS : enc(s.id);
+  const where = s.toDm ? DM_ADDRESS : enc(s.under ?? s.id);
   if (!files.length) return api.post<Sent>(`/api/v2/threads/${where}/messages`, { ...messageBody(s.text, s.from, s.toDm), ...reply }, opts);
   const f = new FormData();
   f.set('text', s.text);
@@ -323,8 +338,8 @@ export async function sendMessage(given: Send): Promise<ChatMessage | null> {
   const tmp = s.retry ?? `tmp:${newId()}`;
   const row: ChatMessage = {
     id: tmp,
-    thread_id: s.id,
-    conversation_id: s.id,
+    thread_id: s.under ?? s.id,
+    conversation_id: s.under ?? s.id,
     sender_id: s.me,
     body: s.text,
     created_at: new Date().toISOString(),

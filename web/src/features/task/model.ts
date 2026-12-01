@@ -38,7 +38,7 @@ export interface TaskTab {
   other?: string;
 }
 
-const answerable = (r: TaskRequirement) => !r.met && (r.may.includes('ok') || r.may.includes('no'));
+export const answerable = (r: TaskRequirement) => !r.met && (r.may.includes('ok') || r.may.includes('no'));
 
 /** Whether a requirement belongs where `email` is open: that email's own (a string), or none's (null: a page off the
     email tabs never shows an email's OK); undefined: any. */

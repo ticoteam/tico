@@ -241,3 +241,34 @@ a.head-name:hover{text-decoration-color:var(--line-strong)}
 .rule-check.is-block .rule-check-line,.rule-check.is-pass .rule-check-line{font-size:var(--t-xs);color:var(--muted)}
 .rule-check-acts{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-2)}
 .rule-check-error{margin:0;font-size:var(--t-xs);color:var(--ink-2)}
+
+/* ---------- a task's Comments (R1 to R4) ---------- */
+/* R1: ↩ beside the time, in view on a phone and a computer alike */
+.msg-meta .msg-rpl{align-self:center;margin:calc(-1 * var(--s-1)) 0;color:var(--muted)}
+.msg-meta .msg-turn{align-self:center}
+/* a long message folds at about twenty lines; Read all opens it full screen */
+.msg-body.is-folded{max-height:20lh;overflow:hidden}
+.msg-readall{margin-top:var(--s-1);color:var(--muted);font-size:var(--t-sm)}
+.msg-readall:hover{color:var(--ink)}
+/* R3, R4: one muted line at the avatar edge, its own mark, no name column */
+.ev{display:flex;align-items:center;gap:var(--s-2h);width:100%;min-height:24px;margin-top:var(--s-2);color:var(--muted);font-size:var(--t-sm);text-align:left}
+.ev-ico{flex:none;width:22px;text-align:center;color:var(--faint)}
+.ev-text{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.ev-text b{font-weight:var(--w-strong);color:var(--ink-2)}
+.ev-text a{color:inherit;text-decoration:underline;text-underline-offset:2px}
+button.ev:hover .ev-text{color:var(--ink)}
+.ev-items{display:grid;gap:var(--s-1);margin:var(--s-1) 0 0;padding-left:calc(22px + var(--s-2h));color:var(--muted);font-size:var(--t-sm);list-style:none}
+.ev-items li{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.ev-items a{color:inherit;text-decoration:underline;text-underline-offset:2px}
+/* R2: its answers under the asking message, a row of its own, and the foot's way to one out of view */
+.ask-choices{display:flex;flex-wrap:wrap;gap:var(--s-1h);margin-top:var(--s-2)}
+.ask-held{margin-top:var(--s-1h);color:var(--muted);font-size:var(--t-sm)}
+.ask-row{padding-top:var(--s-3)}
+.ask-under{padding-left:calc(22px + 10px)}
+.ask-under .ask-choices{margin-top:var(--s-1h)}
+.ask-choices .askcard-reply{flex:1 1 160px;min-width:0}
+.your-turn{align-self:center;padding:var(--s-1) var(--s-3);border-radius:var(--r-ctl);background:var(--well);color:var(--ink);font-size:var(--t-sm);font-weight:var(--w-strong)}
+/* the row a jump or a deep link landed on, lit for a moment */
+.vl-item.is-lit{border-radius:var(--r-ctl);animation:lit 2.4s var(--ease)}
+@keyframes lit{from{background:var(--well-2)}to{background:transparent}}
+@media (prefers-reduced-motion:reduce){.vl-item.is-lit{animation:none;background:var(--well)}}

@@ -458,9 +458,9 @@ agent holding the task (it does answer your open ❓s there, below). It reaches 
 - **@someone**: a person is notified; an agent is woken in its own session, and its answer shows as a reply under the
   comment.
 - **Reply** (`in_reply_to` in `POST /api/v2/tasks/{id}/comments`, `tico task comment <id> "..." --reply-to <comment>`):
-  a person's Reply reaches the comment's author as an @mention would, with nothing added to the text. Replies show
-  one level deep, under the comment they answer. A bot's reply to a bot waits for that bot's next turn unless what it
-  answers asked for an answer (needs-action, or a wait).
+  a person's Reply reaches the comment's author as an @mention would, with nothing added to the text. In the app every
+  message has ↩ beside its time, and a reply shows in time order with a one-line quote of what it answers. A bot's
+  reply to a bot waits for that bot's next turn unless what it answers asked for an answer (needs-action, or a wait).
 - **A session message** (`to: <agent>`, `--to <agent>`): a message in that agent's session, which wakes it. Only
   someone who may direct the task sends one (`can_direct` on the task read); `to` must be an active agent you may see
   that can read the task, and goes without `public`, `ask`, `goal` or `in_reply_to`.
@@ -471,6 +471,16 @@ in `sessions` (`[{agent, last_seq}]`, the holder first); `GET /api/v2/threads/{t
 `GET /api/v2/tasks/{id}/comments?session=<agent>` read one, `comments=true` reads the comments (unstamped messages, with
 each agent's answer to one), and `GET /api/v2/tasks/{id}/execution?agent=<agent>` is that agent's run. An agent's turn
 reads the comments and its own session, never another agent's. Old messages are comments.
+
+The app's **Comments** tab reads the whole thread (no view): the comments and every agent's session as one
+conversation, each message through the same per-message check as any read, so one the reader may not read is a quiet
+hidden row. What waits on you shows where it was asked: a ❓ under the message that asks it (a reply box that answers
+that question alone, and its offered answers as buttons), each approval, email to send or rule's hold as a row of its
+own; an older ❓ asking word for word what a newer one asks, with the same answers, folds to "Asked again below". The
+task's history shows as quiet lines among the messages (done, closed, reopened, a handoff, an approval given) and an
+agent's files, links and sub-tasks between two messages as one bundle that opens in place, only for the time the loaded
+messages cover. Stage moves, snoozes and edits stay silent. A link with `?ask=<id>` lands on that ask while it waits,
+and `#msg-<id>` on that message.
 
 How a comment reaches the agents it addresses says how it arrives
 ([Steer, queue or defer](using-tico.md#steer-queue-or-defer)):

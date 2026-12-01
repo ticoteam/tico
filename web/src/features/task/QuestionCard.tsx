@@ -29,6 +29,9 @@ export interface QuestionCardProps {
   choices?: readonly string[];
   /** The agent that asks. */
   who?: string | null;
+  /** In a task's Comments, under the message that asks it (R2): no frame, its reply box and its answers alone, labels
+      only. A held reply says so in one line. */
+  bare?: boolean;
 }
 
 type State = { at: 'open' | 'sending' | 'sent' } | { at: 'held'; hold: string; why: string };
@@ -40,7 +43,7 @@ const heldReplies = new Map<string, { hold: string; why: string }>();
     this is the five-minute backstop the app polls at, never faster. */
 export const HELD_EVERY_MS = 5 * 60_000;
 
-export function QuestionCard({ id, task = '', thread, line, detail, choices = [], who }: QuestionCardProps) {
+export function QuestionCard({ id, task = '', thread, line, detail, choices = [], who, bare = false }: QuestionCardProps) {
   const [text, setText] = useState('');
   const [error, setError] = useState('');
   const [state, setNow] = useState<State>(() => {
@@ -81,6 +84,7 @@ export function QuestionCard({ id, task = '', thread, line, detail, choices = []
   }
   if (state.at === 'sent') return null;
   const name = questionLine(line);
+  if (bare) return <Choices id={id} choices={choices} busy={busy} held={held?.why} error={error} send={send} />;
   if (held) {
     return (
       <AskCard name={name} note="Held" label="Question" who={who} target={`question:${id}`} whole>
@@ -127,5 +131,51 @@ export function QuestionCard({ id, task = '', thread, line, detail, choices = []
     >
       {detail && <p className="askcard-what askcard-text">{detail}</p>}
     </AskCard>
+  );
+}
+
+/** A question's answers under the message that asks it: a reply box, which sends what is typed as the answer to this
+    question alone, and at most three offered answers, labels only, the agent's pick filled and last, while nothing is
+    typed; a held reply in their place, "Held · <why>". */
+function Choices({ id, choices, busy, held, error, send }: { id: string; choices: readonly string[]; busy: boolean; held?: string; error: string; send: (reply: string) => Promise<void> }) {
+  const [text, setText] = useState('');
+  if (held)
+    return (
+      <p className="ask-held" data-target={`question:${id}`}>
+        Held · {held}
+      </p>
+    );
+  // labels only when they tell every answer apart, as the card's (QuestionCard)
+  const few = choices.slice(0, 3);
+  const labels = few.map(choiceLabel);
+  const [pick, ...rest] = new Set(labels).size === few.length ? labels : [...new Set(few)];
+  const typed = text.trim();
+  return (
+    <div className="ask-choices" data-target={`question:${id}`}>
+      <input className="askcard-reply" aria-label="Reply" placeholder="Reply…" maxLength={4000} value={text} disabled={busy} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && typed && void send(typed)} />
+      {typed ? (
+        <Button variant="primary" disabled={busy} onClick={() => send(typed)}>
+          Send
+        </Button>
+      ) : (
+        <>
+          {rest.map((c) => (
+            <Button key={c} className="askcard-choice" disabled={busy} onClick={() => send(c)}>
+              {c}
+            </Button>
+          ))}
+          {pick && (
+            <Button variant="primary" className="askcard-choice" disabled={busy} onClick={() => send(pick)}>
+              {pick}
+            </Button>
+          )}
+        </>
+      )}
+      {error && (
+        <p className="an-err" role="alert">
+          {error}
+        </p>
+      )}
+    </div>
   );
 }

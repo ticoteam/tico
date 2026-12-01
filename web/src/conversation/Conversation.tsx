@@ -1,4 +1,4 @@
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQueries, useQuery } from '@tanstack/react-query';
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { refusalFor } from '@/actions';
 import { toast } from '@/kit/Toast';
@@ -19,14 +19,16 @@ import { MessageBones } from './Bones';
 import { Composer, readDraft, writeDraft } from './Composer';
 import { dayKey, dayLabel } from './dates';
 import { Face, LiveRow, Message, ReplyLine, whoOf } from './Message';
-import { onJump } from './Outline';
+import { jumpTo, onJump } from './Outline';
 import { ChatPlace } from './Rich';
 import { quoteFrom, quoteOf, Replying } from './Quote';
 import { SessionLine, type Session } from './Session';
-import { installConversationLive, isDmChanged, markRead, rowsOf, sendMessage, timelineQuery, type TaskSend } from './queries';
+import { installConversationLive, isDmChanged, markRead, postableQuery, rowsOf, sendMessage, timelineQuery, type TaskSend } from './queries';
 import { useReplying, type Answering, type ShownIn } from './replying';
 import { ReplyBox } from './ReplyBox';
-import type { ChatMessage, Variant } from './types';
+import { AskedAgain, StreamLineRow, YourTurn } from './Stream';
+import type { ChatMessage, StreamAsk, StreamLine, Variant } from './types';
+import { windowOf, type StreamWindow } from './window';
 
 /** Within this many pixels of the end counts as "at the bottom": what comes in is read, and the asks over the box come back. */
 const READ_PX = 24;
@@ -37,6 +39,8 @@ const UP_PX = 120;
 const ROW_PX = 60;
 /** Pages a jump from the Outline loads before it gives up (the old app's 40). */
 const JUMP_PAGES = 40;
+/** How long the row a jump or a deep link lands on stays lit. */
+const LIT_MS = 2400;
 const frame = () => new Promise((r) => requestAnimationFrame(() => r(null)));
 
 export interface ConversationProps {
@@ -89,14 +93,47 @@ export interface ConversationProps {
   head?: ReactNode;
   /** A second chat's head, right after the name: the agent's status dots. */
   status?: ReactNode;
+  /** A task's Comments: its stored activity as event lines and bundles (R3, R4), drawn among the messages by time and
+      only inside the time the loaded messages cover, never from before the oldest one while older pages are left. */
+  lines?: StreamLine[];
+  /** A task's Comments: what waits on the person (R2), under the message that asks it, else a row of its own by its
+      time (one older than the loaded messages stands at their top, so it is always in reach). The foot says "Your turn
+      · N ↑" while any is out of view. */
+  asks?: StreamAsk[];
+  /** A row to bring into view and light up once it is drawn: a message's id, or an ask's key (a deep link). */
+  focus?: string | null;
+  /** Its page marks it read, not the chat: a task's own thread, one read mark per task (as a view of it). */
+  pageReads?: boolean;
 }
 
 type Item =
   | { k: 'day'; key: string; label: string; isNew: boolean }
   | { k: 'did'; key: string; text: string; fault: boolean; done: boolean }
-  | { k: 'msg'; key: string; m: ChatMessage; cont: boolean; under?: string }
+  | { k: 'msg'; key: string; m: ChatMessage; cont: boolean; under?: string; ask?: StreamAsk; folded?: boolean }
   | Answering
-  | { k: 'reply'; key: string; m: ChatMessage };
+  | { k: 'reply'; key: string; m: ChatMessage }
+  | { k: 'line'; key: string; line: StreamLine }
+  // an ask's own row: under the message that asks it (`of`, its answers alone), else by itself
+  | { k: 'ask'; key: string; a: StreamAsk; of?: string };
+
+/** What is drawn among the messages by its time: an event line or bundle, or an ask no loaded message backs. */
+type Placed = { at: number; item: Item };
+
+const timeOf = (iso: string | null | undefined): number => {
+  const t = Date.parse(iso ?? '');
+  return Number.isNaN(t) ? Infinity : t;
+};
+
+/** The lines and the standalone asks to draw among the messages, by time: only the lines inside the loaded messages'
+    window (`windowOf`), none with no window; an ask from before it at its top, so it is always in reach. */
+export function placedOf(lines: StreamLine[], asks: StreamAsk[], win: StreamWindow | null): Placed[] {
+  const from = win?.from ?? -Infinity;
+  const kept = win ? lines.filter((l) => timeOf(l.at) >= win.from && timeOf(l.at) <= win.to) : [];
+  return [
+    ...kept.map((line) => ({ at: timeOf(line.at), item: { k: 'line' as const, key: `line:${line.key}`, line } })),
+    ...asks.map((a) => ({ at: Math.max(timeOf(a.at), from), item: { k: 'ask' as const, key: `ask:${a.key}`, a } })),
+  ].sort((a, b) => a.at - b.at);
+}
 
 /** A message that is someone's (a person's or an agent's), not a Tico line: what Reply answers in a task's comments. */
 const someones = (m: ChatMessage) => /^(human|bot):./.test(m.sender_id ?? '');
@@ -130,11 +167,34 @@ const didsOf = (m: ChatMessage): string[] => {
   return (Array.isArray(d) ? d : d ? [d] : []).filter((x): x is string => typeof x === 'string' && !!x.trim());
 };
 
+/** A message drawn as one: its words, its files or a card, or a tombstone. */
+const saysSomething = (m: ChatMessage) => !!m.deleted || !!(m.body ?? '').trim() || !!m.refs?.attachments?.length || !!m.refs?.action;
+
+/** Whether a row draws anything in the list: a message that says something, or what Tico did. */
+const displayable = (m: ChatMessage) => !m.hidden && (saysSomething(m) || didsOf(m).length > 0 || typeof m.refs?.fault === 'string');
+
 /** The list as it reads, oldest first: day breaks, the "New" line, what Tico did, messages, and the agents answering
     (replying.ts). `nested`: a task's comments, each reply under its comment (`nest`), and the Reply being written there
-    (`replying`). */
-function itemsOf(rows: ChatMessage[], answering: Answering[], me: string | undefined, id: string, marks: Map<string, number> | null, nested = false, replying: ChatMessage | null = null): Item[] {
+    (`replying`). `stream`, a task's Comments: `placed`, lines and asks of their own, each ahead of the first message
+    after it; `attached`, the ask each message carries by its id, its answers a row of their own right under it (so
+    they are measured and reached as themselves), or the message folded to "Asked again below" until `unfolded` has
+    it; `log`, every message has its own author row, where ↩ sits. */
+interface Stream {
+  placed: Placed[];
+  attached: Map<string, StreamAsk>;
+  unfolded: ReadonlySet<string>;
+  log: boolean;
+}
+const NO_STREAM: Stream = { placed: [], attached: new Map(), unfolded: new Set(), log: false };
+
+function itemsOf(rows: ChatMessage[], answering: Answering[], me: string | undefined, id: string, marks: Map<string, number> | null, nested = false, replying: ChatMessage | null = null, stream: Stream = NO_STREAM): Item[] {
+  const { placed, attached, unfolded, log } = stream;
   const out: Item[] = [];
+  const left = [...placed];
+  // the lines and asks from before a message go in ahead of it
+  const flush = (before: number) => {
+    while (left.length && left[0]!.at <= before) out.push(left.shift()!.item);
+  };
   let day = '';
   let newShown = false;
   let last: ChatMessage | null = null;
@@ -158,6 +218,11 @@ function itemsOf(rows: ChatMessage[], answering: Answering[], me: string | undef
       last = null;
       continue;
     }
+    if (left.length) {
+      const before = out.length;
+      flush(timeOf(m.created_at));
+      if (out.length > before) last = null;
+    }
     const d = dayKey(m.created_at);
     if (d && d !== day) {
       day = d;
@@ -173,13 +238,17 @@ function itemsOf(rows: ChatMessage[], answering: Answering[], me: string | undef
     for (const [i, text] of dids.entries()) out.push({ k: 'did', key: `did:${m.id}:${i}`, text, fault: false, done: m.refs?.done === true });
     if (typeof m.refs?.fault === 'string') out.push({ k: 'did', key: `fault:${m.id}`, text: m.refs.fault, fault: true, done: false });
     if (dids.length || m.refs?.fault) last = null;
-    if (!m.deleted && !(m.body ?? '').trim() && !m.refs?.attachments?.length && !m.refs?.action) continue;
+    if (!saysSomething(m)) continue;
     // a task's comments are a log: each has its author row (where a phone's Reply sits), never run on from the one above;
     // one written for the person by someone else (refs.via) starts its own run, so its line says who wrote it
-    const cont = !nested && !!last && last.sender_id === m.sender_id && last.refs?.via === m.refs?.via;
-    out.push({ k: 'msg', key: m.id, m, cont });
+    const cont = !nested && !log && !!last && last.sender_id === m.sender_id && last.refs?.via === m.refs?.via;
+    const ask = attached.get(m.id);
+    const folded = !!ask?.again && !unfolded.has(m.id);
+    out.push({ k: 'msg', key: m.id, m, cont, ...(ask && { ask }), ...(folded && { folded }) });
+    if (ask?.node && !folded) out.push({ k: 'ask', key: `ask:${ask.key}`, a: ask, of: m.id });
     last = m;
   }
+  flush(Infinity);
   out.push(...answering);
   if (replying) {
     // under the comment and its replies, or under the reply itself when its comment is not loaded
@@ -274,7 +343,7 @@ function withExtra(rows: ChatMessage[], extra: ChatMessage[] | undefined, more: 
   return [...out, ...left];
 }
 
-export function Conversation({ id, variant, title, actor, session, from, starters, toDm, onMoved, foot, card, below, canPost = true, compose, extra, chat, mentionFirst, mentionOnly, task, view, canSend = true, head, status }: ConversationProps) {
+export function Conversation({ id, variant, title, actor, session, from, starters, toDm, onMoved, foot, card, below, canPost = true, compose, extra, chat, mentionFirst, mentionOnly, task, view, canSend = true, head, status, lines, asks, focus, pageReads = false }: ConversationProps) {
   useFollow(variant === 'tico' ? { conversation: id } : { thread: id });
 
   const { data: me } = useQuery(meQuery);
@@ -309,7 +378,22 @@ export function Conversation({ id, variant, title, actor, session, from, starter
   const replyTo = shownReply && !shownReply.inline ? shownReply.m : null;
   const inline = shownReply?.inline ? shownReply.m : null;
 
-  const items = itemsOf(rows, answering, myId, id, marks, comments, inline);
+  // R2: each ask under the loaded message that asks it, else a row of its own; R3 and R4 by time, inside the window
+  const loaded = new Set(own.filter((m) => !m.hidden && !m.deleted).map((m) => m.id));
+  const attached = new Map<string, StreamAsk>();
+  const alone: StreamAsk[] = [];
+  for (const a of asks ?? []) {
+    if (a.message && loaded.has(a.message)) attached.set(a.message, a);
+    else alone.push(a);
+  }
+  const placed = lines?.length || alone.length ? placedOf(lines ?? [], alone, windowOf(own, timeline.dataUpdatedAt)) : [];
+  // an older ask folded to "Asked again below" that the person opened (by its message's id, or its own row's key)
+  const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(() => new Set());
+  const unfold = (key: string) => setUnfolded((was) => new Set(was).add(key));
+  const items = itemsOf(rows, answering, myId, id, marks, comments, inline, { placed, attached, unfolded, log: variant === 'task' });
+  // the row each ask's answers are drawn in (what "Your turn" measures and a link lands on): their own row, under its
+  // message or by itself; an ask with nothing to answer from, its message's
+  const askItem = (a: StreamAsk) => (a.message && attached.get(a.message) === a && !a.node ? a.message : `ask:${a.key}`);
   const mate = useActor(actor);
   // never a stand-in word for someone: their name, else what they are
   const name = variant === 'tico' ? 'Tico' : (title ?? mate?.name ?? (actor?.startsWith('bot:') ? 'Agent' : 'Person'));
@@ -344,14 +428,48 @@ export function Conversation({ id, variant, title, actor, session, from, starter
   const footRef = useRef<HTMLElement>(null);
   // An agent's session takes no Reply: a reply reaches its author as a comment does, so it lives in the comments.
   const canReply = canPost && variant !== 'tico' && (!view || comments);
+  // A task's chat shows the open sub-threads under its thread too (an older task's): a reply to one of their messages
+  // goes in that thread, by its own route, and only where the person may post there.
+  const subOf = (m: ChatMessage) => (task && m.thread_id && m.thread_id !== id ? m.thread_id : null);
+  const subs = [...new Set(own.flatMap((m) => (subOf(m) && !m.hidden ? [subOf(m)!] : [])))];
+  const postable = useQueries({ queries: subs.map((t) => ({ ...postableQuery(t), enabled: canReply })) });
+  const mayReply = (m: ChatMessage) => {
+    const sub = subOf(m);
+    return !sub || postable[subs.indexOf(sub)]?.data === true;
+  };
   const startReply = (m: ChatMessage) => {
     setReplying({ id, m, inline: comments });
     if (!comments) footRef.current?.querySelector('textarea')?.focus();
   };
+  /* ---- going to a row (a jump, a deep link, a quote, "Your turn"): one at a time. Each new one, and a link's target
+     changing or going, stops the one before: its paging back and its frame. */
+  const nav = useRef(0);
+  const frameId = useRef(0);
+  const go = () => {
+    cancelAnimationFrame(frameId.current);
+    return ++nav.current;
+  };
+  useEffect(
+    () => () => {
+      cancelAnimationFrame(frameId.current);
+      nav.current += 1;
+    },
+    [],
+  );
+
   // A quote goes to the message it names when that is loaded.
   const toQuoted = (message: string) => {
+    go();
     if (!scroller.current?.scrollToKey(message)) toast({ text: 'That message is not loaded', kind: 'failed' });
   };
+
+  /* ---- the row a jump or a deep link lands on is lit for a moment */
+  const [lit, setLit] = useState<string | null>(null);
+  useEffect(() => {
+    if (!lit) return;
+    const t = setTimeout(() => setLit(null), LIT_MS);
+    return () => clearTimeout(t);
+  }, [lit]);
 
   /* ---- a jump from the Outline: page back until the message is loaded, then bring it to the middle */
   const { fetchNextPage } = timeline;
@@ -361,14 +479,13 @@ export function Conversation({ id, variant, title, actor, session, from, starter
   useEffect(() => {
     if (!drawn) return;
     let live = true;
-    let jumpGen = 0;
     const off = onJump(id, (message) => {
-      const g = ++jumpGen;
-      const active = () => live && g === jumpGen;
+      const g = go();
+      const active = () => live && g === nav.current;
       void (async () => {
         for (let n = 0; n <= JUMP_PAGES; n++) {
           if (!active()) return;
-          if (scroller.current?.scrollToKey(message)) return;
+          if (scroller.current?.scrollToKey(message)) return setLit(message);
           if (n === JUMP_PAGES) break;
           const r = await fetchNextPage();
           if (!active()) return;
@@ -376,15 +493,29 @@ export function Conversation({ id, variant, title, actor, session, from, starter
           if (!active()) return;
           if (!r.hasNextPage && !scroller.current?.scrollToKey(message)) break;
         }
-        if (active() && !scroller.current?.scrollToKey(message)) toast({ text: 'That message is not in this chat', kind: 'failed' });
+        if (!active()) return;
+        if (scroller.current?.scrollToKey(message)) setLit(message);
+        else toast({ text: 'That message is not in this chat', kind: 'failed' });
       })();
     });
     return () => {
       live = false;
-      jumpGen += 1;
+      go();
       off();
     };
   }, [id, fetchNextPage, drawn]);
+
+  /* ---- a page of rows the reader may not see (all hidden) draws nothing, so the list never reaches its top to ask for
+     more: the next older page is read at once, until one draws something, none is left, or a read fails (said). */
+  const pages = timeline.data?.pages;
+  const blank = !!pages?.length && !(pages.at(-1)?.messages ?? []).some(displayable);
+  const { hasNextPage, isFetchingNextPage, isFetchNextPageError } = timeline;
+  useEffect(() => {
+    if (blank && hasNextPage && !isFetchingNextPage && !isFetchNextPageError) void fetchNextPage();
+  }, [blank, pages?.length, hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage]);
+  useEffect(() => {
+    if (isFetchNextPageError) toast({ text: "Older messages didn't load", kind: 'failed' });
+  }, [isFetchNextPageError]);
 
   /* ---- where the person is: scrolled up past UP_PX, the asks over the box fade; up more than a window, Jump to latest
      shows, counting what came in since. Set only when that changes, so scrolling draws nothing. */
@@ -403,9 +534,10 @@ export function Conversation({ id, variant, title, actor, session, from, starter
   const fresh = where.far ? newSince(items, where.seen, myId) : 0;
   const toLatest = () => scroller.current?.scrollToEnd(motionLevel() !== 'off');
 
-  /* ---- read up to the last message shown, while it is in view; a view of a task's thread never does (its page does) */
+  /* ---- read up to the last message shown, while it is in view; a view of a task's thread, or its Comments, never does
+     (its page does) */
   const readAtEnd = () => {
-    if (view || (scroller.current?.fromEnd() ?? 0) > READ_PX || document.visibilityState !== 'visible') return;
+    if (view || pageReads || (scroller.current?.fromEnd() ?? 0) > READ_PX || document.visibilityState !== 'visible') return;
     const newest = new Map<string, number>();
     for (const m of rows) {
       if (m.hidden || typeof m.seq !== 'number') continue;
@@ -416,6 +548,49 @@ export function Conversation({ id, variant, title, actor, session, from, starter
   };
   const readOnMessage = useEffectEvent(readAtEnd);
   useEffect(() => readOnMessage(), [id, timeline.data]);
+
+  /* ---- a deep link: the ask it names (its message's row, or its own), or a message, once it can be drawn. An ask's row
+     waits for the ask; a message not loaded is paged back to, as a jump is. */
+  const named = focus ? (asks ?? []).find((a) => a.key === focus) : undefined;
+  const focusKey = !focus ? null : named ? askItem(named) : focus;
+  const aimed = useRef<string | null>(null);
+  const landed = useRef(false);
+  const land = useEffectEvent(() => {
+    if (aimed.current !== focusKey) {
+      aimed.current = focusKey;
+      landed.current = false;
+      go();
+    }
+    if (!drawn || !focusKey || landed.current) return;
+    if (!items.some((it) => it.key === focusKey)) {
+      if (named || focusKey.startsWith('ask:')) return;
+      landed.current = true;
+      jumpTo(id, focusKey);
+      return;
+    }
+    landed.current = true;
+    const g = go();
+    frameId.current = requestAnimationFrame(() => {
+      if (g === nav.current && scroller.current?.scrollToKey(focusKey)) setLit(focusKey);
+    });
+  });
+  useEffect(() => land(), [drawn, focusKey, items.length]);
+
+  /* ---- "Your turn · N ↑" over the box while an open ask is out of view (N: every open ask on it) */
+  const askKeys = (asks ?? []).map(askItem);
+  const askSig = askKeys.join(' ');
+  const [away, setAway] = useState(false);
+  const lookForAsks = () => {
+    const out = askKeys.some((k) => !scroller.current?.inView(k));
+    if (out !== away) setAway(out);
+  };
+  const lookNow = useEffectEvent(lookForAsks);
+  useEffect(() => lookNow(), [askSig, items.length]);
+  const toAsk = () => {
+    go();
+    const key = askKeys.findLast((k) => !scroller.current?.inView(k)) ?? askKeys.at(-1);
+    if (key && scroller.current?.scrollToKey(key)) setLit(key);
+  };
 
   /* ---- the Dot, for Tico's own chat only */
   const doing = variant === 'tico' ? dotFor(rows, answering) : null;
@@ -431,6 +606,7 @@ export function Conversation({ id, variant, title, actor, session, from, starter
     const to = answering ?? replyTo;
     const answers = retry ? retry.in_reply_to : to?.id;
     const quote = retry ? retry.reply_to : to && quoteFrom(to);
+    const under = (retry ? subOf(retry) : to && subOf(to)) ?? undefined;
     const replied = replyTo;
     if (!retry) setReplying(null);
     // The Agent bar's send that fails (any refusal or fault) keeps no row: its words go back into the box, its draft
@@ -461,6 +637,7 @@ export function Conversation({ id, variant, title, actor, session, from, starter
       me: myId,
       ...(toDm && { toDm, onMoved, onFailed }),
       ...(task && { task }),
+      ...(under && { under }),
       ...(view && { view }),
       ...(retry && { retry: retry.id }),
       ...(answers && { replyTo: answers, quote }),
@@ -470,6 +647,9 @@ export function Conversation({ id, variant, title, actor, session, from, starter
     });
   };
 
+  // the row a jump or a deep link landed on, lit for a moment (an ask's answers light their message too)
+  const litClass = (it: Item) => (lit && (it.key === lit || (it.k === 'msg' && it.ask && `ask:${it.ask.key}` === lit)) ? 'is-lit' : undefined);
+
   const list = (
     <ChatPlace value={variant === 'tico' ? undefined : (chat ?? `thread:${id}`)}>
       <VirtualList
@@ -477,6 +657,7 @@ export function Conversation({ id, variant, title, actor, session, from, starter
         ref={scroller}
         items={items}
         getKey={(it) => it.key}
+        itemClassName={litClass}
         estimateSize={ROW_PX}
         measure
         anchor="end"
@@ -486,6 +667,7 @@ export function Conversation({ id, variant, title, actor, session, from, starter
         onScroll={() => {
           readAtEnd();
           followPlace();
+          if (askKeys.length) lookForAsks();
         }}
         onReachStart={() => {
           if (timeline.hasNextPage && !timeline.isFetchingNextPage) void timeline.fetchNextPage();
@@ -501,21 +683,34 @@ export function Conversation({ id, variant, title, actor, session, from, starter
           if (it.k === 'live') return <LiveRow r={it.r} variant={variant} text={it.text} />;
           if (it.k === 'stuck') return <ReplyLine key={`${it.key}:${it.code ?? ''}:${it.detail}`} bot={it.bot} name={it.name} variant={variant} why="stuck" detail={it.detail} fix={it.fix} code={it.code} until={it.until} />;
           if (it.k === 'quiet') return <ReplyLine bot={it.bot} variant={variant} why={it.why} />;
+          if (it.k === 'line') return <StreamLineRow line={it.line} />;
+          if (it.k === 'ask') {
+            const a = it.a;
+            // its answers, right under the message that asks it, level with its words
+            if (it.of) return <div className="ask-under">{a.node}</div>;
+            if (a.again && !unfolded.has(it.key)) return <AskedAgain who={a.who} onOpen={() => unfold(it.key)} />;
+            if (a.bare) return <div className="ask-row">{a.node}</div>;
+            // an ask no loaded message backs: a row of its own by whoever asked, as their message would be
+            const m: ChatMessage = { id: it.key, sender_id: a.who ?? '', created_at: a.at ?? undefined, body: a.text ?? '' };
+            return <Message m={m} variant={variant} me={myId} turn ask={a.node} />;
+          }
           if (it.k === 'reply')
             return myId ? (
               <ReplyBox thread={it.m.thread_id || id} m={it.m} me={myId} draft={`${id}:reply:${it.m.id}`} canSend={canSend} mentionFirst={mentionFirst}
                 onSend={(text, files) => send(text, files, undefined, it.m)} onDrop={() => setReplying(null)} />
             ) : null;
+          if (it.folded) return <AskedAgain who={it.m.sender_id} onOpen={() => unfold(it.key)} />;
           const message = (
             <Message
               m={it.m}
+              turn={!!it.ask}
               variant={variant}
               me={myId}
               cont={it.cont}
               onRetry={(m) => send(m.body ?? '', m.files ?? [], m)}
               card={card}
               below={below}
-              onReply={canReply && !extraIds.has(it.m.id) && (!comments || someones(it.m)) ? startReply : undefined}
+              onReply={canReply && !extraIds.has(it.m.id) && (!comments || someones(it.m)) && mayReply(it.m) ? startReply : undefined}
               // a reply under the comment it answers needs no quote of it
               quote={it.under && it.m.in_reply_to === it.under ? null : quoteOf(it.m, byId)}
               onQuote={toQuoted}
@@ -547,6 +742,7 @@ export function Conversation({ id, variant, title, actor, session, from, starter
           </i>
         )}
       </div>
+      {away && askKeys.length > 0 && <YourTurn n={askKeys.length} onGo={toAsk} />}
       {foot}
       {canReply && replyTo && myId && <Replying q={quoteFrom(replyTo)} me={myId} onDrop={() => setReplying(null)} />}
       {myId && canPost && empty && (
