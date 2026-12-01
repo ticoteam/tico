@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import type { FromPage } from '@/shell/pageOwner';
 
 /** Where the conversation sits: Tico's sheet, the 320 second chat, an agent's page (stretching), a task's chat. */
@@ -155,4 +156,40 @@ export interface BotWait {
   code?: string | null;
   /** When a plan's usage limit resets (a usage limit's 'cant_reply' only, ISO): the line says it in the reader's time. */
   until?: string | null;
+}
+
+/** A row of a task's Comments that is not a message, drawn among the messages by its time: one muted event line at the
+    avatar edge (R3: "⇄ Builder → QA Owner", "✓ Done"), or a bundle of an agent's stored activity between two messages
+    that opens in place (R4: "Builder · 6 files & links"). Only lines inside the loaded messages' time are drawn. */
+export interface StreamLine {
+  key: string;
+  /** When it happened (ISO). */
+  at: string;
+  /** Its mark, a glyph ("⇄", "✓", "↺", "▸"). */
+  icon: string;
+  /** Who it names in bold, then the rest; `said`: what they said follows straight on ("You: Approved"). */
+  who?: string;
+  said?: boolean;
+  text: string;
+  /** Where one line goes when tapped (a link, a merge-queue failure). */
+  href?: string;
+  /** R4: what it holds, each a line that may open what it names. */
+  items?: { key: string; text: string; href?: string }[];
+}
+
+/** Something that waits on the person, drawn where it was asked (R2): under the message that asks it (`message`), with
+    the amber dot before the asker's name; else a row of its own, by `who` at `at`. `again`: an older ask with the same
+    question as a newer one still open, folded to "Asked again below". */
+export interface StreamAsk {
+  key: string;
+  message?: string;
+  who?: string | null;
+  at?: string | null;
+  /** What answering takes: its buttons, or its Review ›. Nothing for a free-text question (the box answers it). */
+  node?: ReactNode;
+  /** A row of its own: the question's words, under who asked. */
+  text?: string;
+  /** A row of its own that is its card alone (an approval, a rule's hold, a stopped agent): its card names who asks. */
+  bare?: boolean;
+  again?: boolean;
 }

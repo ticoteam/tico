@@ -18,6 +18,6 @@ export { LivePage, liveSrc, LIVE_SANDBOX } from './LivePage';
 export { AppActSheet } from './AppActSheet';
 export { RuleCheck, answerLine } from './RuleBreaks';
 export { agentWords } from './Quote';
-export type { Variant, ChatMessage, LiveRun, BotWait, RuleBreak } from './types';
+export type { Variant, ChatMessage, LiveRun, BotWait, RuleBreak, StreamAsk, StreamLine } from './types';
 export type { TimelineView } from '@/live';
 export type { FromPage } from '@/shell/pageOwner';

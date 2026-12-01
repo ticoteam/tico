@@ -14,18 +14,18 @@ import { waitsOnYou } from './waits';
 export { taskRefQuery, taskDetailQuery };
 export { tabAddress as taskAddress, CHAT as CHAT_TAB } from './model';
 
-/** Warm what an opening task reads first (TaskModal): the task, its chat's view (the comments, or the agent's session
-    the address names, `?session=`), its files, and the page its tab shows. Nothing waits on it: the task's page picks
+/** Warm what an opening task reads first (TaskModal): the task, its chat (Comments, its whole thread, or the agent's
+    session the address names, `?session=`), its files, and the page its tab shows. Nothing waits on it: the task's page picks
     its own tab from what it reads. A refused read leaves the page to show the error. */
 export async function loadTask(client: QueryClient, param: string, tab?: string, session?: unknown): Promise<void> {
   try {
     const id = await client.ensureQueryData(taskRefQuery(param));
     const t = await client.ensureQueryData(taskDetailQuery(id));
     if (t.conversation_id) {
-      // the task's own thread shows its comments, or the agent's session the address names; a task in its owner's main
-      // chat, that chat
+      // the task's own thread shows all of it (Comments), or the agent's session the address names; a task in its
+      // owner's main chat, that chat
       const cid = t.conversation_id;
-      const view = typeof session === 'string' && session.startsWith('bot:') ? { session } : { comments: true as const };
+      const view = typeof session === 'string' && session.startsWith('bot:') ? { session } : null;
       void client
         .fetchQuery(threadQuery(cid))
         .then((room) => client.prefetchInfiniteQuery(timelineQuery(cid, room.task_id === t.id ? view : null)))

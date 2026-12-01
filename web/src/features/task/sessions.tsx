@@ -1,6 +1,6 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useSyncExternalStore } from 'react';
-import { activityQuery, agentWords, dropRun, liveQuery, markRead, rowsOf, seedRun, timelineQuery, useReplying, type LiveRun, type TimelineView } from '@/conversation';
+import { activityQuery, agentWords, dropRun, liveQuery, markRead, rowsOf, seedRun, timelineQuery, useReplying, type LiveRun } from '@/conversation';
 import { keys, useActor } from '@/data';
 import { useCards } from '@/kit/Popover';
 import { Row } from '@/kit/Row';
@@ -12,12 +12,9 @@ import { useTaskWords } from './routing';
 import { sessionRunQuery, type SessionRun as RunSnapshot, type TaskData, type TaskSession } from './queries';
 
 /* Each agent on a task has its own session view on the task's one thread (its stamped messages and those that
-   @mention it); the comments are the rest, a log that reaches only whom they name. One read mark per task: the page
-   keeps the mark it had when it opened, then marks the task read, and the Sessions list marks each session with newer
-   messages than the kept mark. */
-
-/** The comments of a task's thread: what the task's chat shows when no agent's session is open. */
-export const COMMENTS: TimelineView = { comments: true };
+   @mention it). Comments is the whole thread: the comments and every agent's session, one conversation, each message
+   through the server's own check for its reader. One read mark per task: the page keeps the mark it had when it
+   opened, then marks the task read, and the Sessions list marks each session with newer messages than the kept mark. */
 
 /** Whether the task's conversation is its own thread (`task_id` is the task), or undefined until that is read. A task
     filed in its owner's main chat has no comments or sessions of its own: its chat is that chat. */
@@ -52,12 +49,12 @@ export function useOpenedMark(thread: string | null | undefined): number | null 
   return useSyncExternalStore(watch, () => (thread ? (opened.get(thread) ?? null) : null));
 }
 
-/** The task's page, once, on entry: keeps the read mark the comments' first read brings (before anything marks it), then
+/** The task's page, once, on entry: keeps the read mark Comments' first read brings (before anything marks it), then
     marks the task read up to its newest message (a comment's, or any session's `last_seq`). A view of the thread never
     marks it by itself. */
 export function useTaskReadMark(t: Pick<TaskData, 'conversation_id' | 'sessions'>, own: boolean | undefined) {
   const thread = own ? t.conversation_id : null;
-  const { data } = useInfiniteQuery({ ...timelineQuery(thread ?? '', COMMENTS), enabled: !!thread });
+  const { data } = useInfiniteQuery({ ...timelineQuery(thread ?? ''), enabled: !!thread });
   const marks = data?.pages[0]?.read_marks;
   useEffect(() => {
     if (!thread || !marks || opened.has(thread)) return;

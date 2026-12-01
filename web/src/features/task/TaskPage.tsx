@@ -4,14 +4,13 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { run } from '@/actions';
 import { ApiError } from '@/api/client';
 import type { TaskRequirement } from '@/api/schema';
-import { agentWords, Conversation, MessageBones, SessionLine, type ChatMessage, type Session } from '@/conversation';
+import { agentWords, Conversation, MessageBones, SessionLine, type ChatMessage, type ConversationProps, type Session } from '@/conversation';
 import { meQuery, useActor } from '@/data';
 import { IconButton } from '@/kit/IconButton';
 import { Link } from '@/kit/Link';
 import { Viewer } from '@/kit/Viewer';
 import { toast } from '@/kit/Toast';
 import { useFollow } from '@/live/follow';
-import { Button } from '@/kit/Button';
 import { Document, faultHides, type PageState, ReadFault } from '@/pagekinds';
 import { FilePreview } from '@/features/library/exports';
 import { flowQuery, flowSnoozedAsksQuery } from '@/features/tasks/routing';
@@ -24,9 +23,8 @@ import { EmailSource, Email as EmailView } from './Email';
 import { BlockedOn } from './Facts';
 import { ArchiveMenu } from './Files';
 import { FileTab, FileView, PageBones } from './FileView';
-import { AskCard } from './AskCard';
 import { MoreMenu } from './Head';
-import { askOf, changesAskedOf, decisionOf, DETAILS, emailOf, failedToast, personOf, requirementOf, sendTitle, tabAddress, tabsOf, targetOf, thingsOf } from './model';
+import { askOf, changesAskedOf, decisionOf, DETAILS, emailOf, failedToast, requirementOf, tabAddress, tabsOf, targetOf, thingsOf } from './model';
 import { Face } from './parts';
 import { taskDetailQuery, taskRefQuery, type TaskData } from './queries';
 import { useTaskWords } from './routing';
@@ -39,7 +37,8 @@ import { Brief, MatterBrief, MatterDates, MatterDatesOf } from './Waiting';
 import { answersHere, questionsFor, waitsNow } from './waits';
 import { viewOf } from './shell';
 import { StageCrumb } from './StageSheet';
-import { ChatNotRead, COMMENTS, SessionRun, useTaskLive, useTaskReadMark, useThreadRead } from './sessions';
+import { ChatNotRead, SessionRun, useTaskLive, useTaskReadMark, useThreadRead } from './sessions';
+import { ChatDecision, useCommentRows } from './Comments';
 import './task.css';
 
 /** How often an open task reads itself again, as a backstop for the stream. */
@@ -134,12 +133,14 @@ interface TaskConversationProps {
   canPost?: boolean;
   extra?: ChatMessage[];
   card?: (m: ChatMessage) => ReactNode;
+  /** Comments' rows besides its messages (useCommentRows): history lines, what waits on the person, a deep link. */
+  rows?: Pick<ConversationProps, 'lines' | 'asks' | 'focus'>;
 }
 
 /** The task's chat: its comments, each a log entry that reaches only whom it names, with Reply in place on each; or one
     agent's session (`?session=`), the normal chat bar to that agent, its reply being written, its run while it waits.
     A task filed in its owner's main chat: that chat, as it is. */
-function TaskConversation({ t, own, session, foot, decision, canPost, extra, card }: TaskConversationProps) {
+function TaskConversation({ t, own, session, foot, decision, canPost, extra, card, rows }: TaskConversationProps) {
   const me = useQuery(meQuery).data?.id;
   const owner = useActor(t.owner_id);
   const agent = useActor(session);
@@ -174,13 +175,13 @@ function TaskConversation({ t, own, session, foot, decision, canPost, extra, car
       title={owner?.name}
       actor={t.owner_id ?? undefined}
       compose={own ? 'Add a comment' : ownTask(t, me)}
-      {...(own && { view: COMMENTS })}
       mentionFirst={onTask(t)}
       task={{ id: t.id }}
       foot={foot}
       canPost={canPost}
       extra={extra}
       card={card}
+      {...(own && { ...rows, pageReads: true })}
     />
   );
 }
@@ -501,6 +502,8 @@ export function TaskChat({ task }: TaskChatProps) {
         <ChatNotRead read={room.room} />
       ) : t.conversation_id && own === undefined ? (
         <MessageBones />
+      ) : t.conversation_id && own && !session ? (
+        <TaskComments t={t} onAsking={setAsking} canPost={!asking} extra={approvals} />
       ) : t.conversation_id ? (
         <TaskConversation
           t={t}
@@ -534,7 +537,16 @@ export function TaskChat({ task }: TaskChatProps) {
   );
 }
 
-/** Each ❓ on the task waiting on the person, pinned over the message box: a Question card (the question, the answers
+/** The task's own thread as its Comments: one conversation of every agent's session and the comments, what waits on
+    the person drawn where it was asked (R2), and its history as event lines and bundles (R3, R4). The status line stays
+    over the box while nothing asks the person. */
+function TaskComments({ t, onAsking, canPost, extra }: { t: TaskData; onAsking: (asking: boolean) => void; canPost: boolean; extra?: ChatMessage[] }) {
+  const rows = useCommentRows(t, t.conversation_id, onAsking);
+  return <TaskConversation t={t} own foot={!rows.asks.length && <TaskStatus t={t} />} canPost={canPost} extra={extra} card={approvalCard} rows={rows} />;
+}
+
+/** Each ❓ on the task waiting on the person, pinned over the message box (an agent's session, or a task filed in its
+    owner's main chat; Comments draws each where it was asked): a Question card (the question, the answers
     the agent offers, a reply box) and who asked, as their Needs you has it (the agent the server holds for the ❓; a
     snoozed one's from the snoozed list), else the task's owner. Their reply clears it on the server, whose `question`
     change reads the task again (live/patch.ts), and the pin goes. Several scroll in a bounded stack, so the message box
@@ -554,44 +566,5 @@ function Questions({ t, ids }: { t: TaskData; ids: string[] }) {
         <QuestionCard key={w.requirement_id} id={w.requirement_id ?? ''} task={t.id} line={w.line} choices={w.choices} who={by(w.requirement_id ?? '')} />
       ))}
     </div>
-  );
-}
-
-/** A Review › card's name: an email filed apart by whom it goes to, as its "Send:" task's title says (its preview is
-    not read before it is opened); anything else by its name. */
-function reviewName(x: Tab): string {
-  const to = x.wait ? sendTitle(x.wait.title)?.to : undefined;
-  return to ? `Email to ${personOf(to)}` : x.label;
-}
-
-/** In Comments, what waits on the person: a page, a file or an email is read before it is answered, so each shows
-    as "Review ›", opening it in the preview sheet with Approve · Request changes at its foot; an ask with nothing to
-    read (an OK on the stage, a rule's hold, a stopped agent) is answered here. Which thing an ask is about needs the
-    files and the emails filed apart read: no card until then, never the wrong one. */
-function ChatDecision({ t, onAsking }: { t: TaskData; onAsking: (asking: boolean) => void }) {
-  const { ask, session } = useTaskWords();
-  const { tabs, settled } = useTabs(t, (ask && requirementOf(t, ask)) || undefined);
-  const navigate = useNavigate();
-  if (!settled) return null;
-  // The ask the address names, else the first that is not an email's: one about a page or a file is answered only in
-  // its preview, never here unseen.
-  const named = ask ? requirementOf(t, ask) : null;
-  const first = named ?? decisionOf(t, null);
-  const previewed = !!first && (!!targetOf(first) || thingsOf(first).size > 0);
-  // One Review › an ask: what it is about, not the review page it also shows; each email's OK its own.
-  const target = first ? targetOf(first)?.id : undefined;
-  const review = tabs.filter((x) => x.mark === 'ask' && !x.chat && x.slug !== DETAILS && (x.email || !target || (x.doc?.file_id ?? x.file?.id ?? x.other) === target));
-  const open = (slug: string) => void navigate({ to: tabAddress(t, slug) as never, search: { ...(ask && { ask }), ...(session && { session }) } as never });
-  return (
-    <>
-      {review.length > 0 && (
-        <div className="tv-waits">
-          {review.map((x) => (
-            <AskCard key={x.slug} name={reviewName(x)} label="Waits on you" target={`task-review:${x.slug}`} end={<Button onClick={() => open(x.slug)}>Review ›</Button>} />
-          ))}
-        </div>
-      )}
-      {!previewed && <Decision t={t} onAsking={onAsking} email={null} requirement={named ? ask : undefined} />}
-    </>
   );
 }

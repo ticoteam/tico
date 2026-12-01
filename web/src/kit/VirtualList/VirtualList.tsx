@@ -15,6 +15,8 @@ export type VirtualListHandle = {
   fromEnd: () => number;
   /** The window's height in px (0 before it is drawn). */
   height: () => number;
+  /** Whether the row with that key is in the window now (not only drawn ahead of it). */
+  inView: (key: string) => boolean;
 };
 
 export type VirtualListProps<T> = {
@@ -123,6 +125,11 @@ export function VirtualList<T>({
       return el ? (scrollParent ? v.getTotalSize() + scrollMargin : el.scrollHeight) - el.scrollTop - el.clientHeight : 0;
     },
     height: () => scroller()?.clientHeight ?? 0,
+    inView: (key) => {
+      const i = items.findIndex((it) => getKey(it) === key);
+      const range = v.range;
+      return i >= 0 && !!range && i >= range.startIndex && i <= range.endIndex;
+    },
   }));
   const rows = v.getVirtualItems();
   const first = rows[0]?.index;

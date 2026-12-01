@@ -675,6 +675,16 @@ class TaskDetailEvent(TypedDict):
     source: MessageSource
     delegation: NotRequired[AssistantOkDelegation]
     """On an OK the person's Assistant gave on their word: their words and the message they came from"""
+    move: NotRequired[str]
+    """On a move: how it moved (forward, back, done, closed, reopen…)"""
+    owner: NotRequired[str]
+    """On a move: the owner of the stage it entered"""
+    was_owner: NotRequired[str]
+    """On a move: the owner before it"""
+    from_kind: NotRequired[Literal["work", "done", "closed"] | None]
+    """On a move: the kind of the stage it left"""
+    to_kind: NotRequired[Literal["work", "done", "closed"] | None]
+    """On a move: the kind of the stage it entered"""
 
 
 @answer

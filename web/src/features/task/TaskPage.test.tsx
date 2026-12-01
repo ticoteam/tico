@@ -189,7 +189,7 @@ describe('warming an opening task', () => {
     }
   });
 
-  it('warms only the comments of a task’s own thread, the view its chat opens on', async () => {
+  it('warms a task’s own thread whole, as Comments opens on it (every session and the comments)', async () => {
     serve((url) => {
       if (url.endsWith('/tasks/%2312')) return { status: 200, body: detail(task({ conversation_id: 'room', documents: [] })) };
       if (url.endsWith('/api/v2/threads/room')) return { status: 200, body: { id: 'room', task_id: 't1' } };
@@ -198,7 +198,9 @@ describe('warming an opening task', () => {
     await loadTask(queryClient, '12', 'details');
     // the warm read is not waited for: it goes once the thread is read
     await waitFor(() => expect(calls.filter((c) => c.startsWith('GET /api/v2/threads/room/timeline'))).toHaveLength(1));
-    expect(calls.find((c) => c.startsWith('GET /api/v2/threads/room/timeline'))).toContain('comments=true');
+    const read = calls.find((c) => c.startsWith('GET /api/v2/threads/room/timeline'));
+    expect(read).not.toContain('comments=');
+    expect(read).not.toContain('session=');
   });
 
   it.each([['spec', 'f1'], [undefined, 'f2'], ['attachment-pdf', null], ['details', null]] as const)(

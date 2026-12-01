@@ -1129,3 +1129,106 @@ describe('an agent answering', () => {
     expect(live()).toContain('New words');
   });
 });
+
+describe("a task's Comments (R1 to R4)", () => {
+  const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
+  const comments = (more: Partial<Parameters<typeof Conversation>[0]> = {}) =>
+    render(<Conversation id={T} variant="task" title="Builder" task={{ id: 'task1' }} pageReads {...more} />, { wrapper });
+  const seedMore = (messages: ChatMessage[], more: boolean) =>
+    queryClient.setQueryData(key, { pages: [{ messages, next_cursor: more ? 1 : null, read_marks: { [T]: 9 } }], pageParams: [null] });
+  const texts = () => [...document.querySelectorAll('.vl-item')].map((el) => el.textContent ?? '');
+
+  it('draws event lines among the messages by time, and none from before the oldest loaded one while older are left', () => {
+    serve(() => ({ status: 200, body: {} }));
+    seedMore([msg(10, 'bot:qa', 'Staging passed'), msg(12, 'bot:qa', 'Ready')], true);
+    const lines = [
+      { key: 'old', at: at(5), icon: '✕', text: 'Closed' },
+      { key: 'mid', at: at(11), icon: '⇄', who: 'Builder → QA Owner', text: '' },
+      { key: 'end', at: at(20), icon: '✓', text: 'Done' },
+    ];
+    comments({ lines });
+    const rows = texts();
+    expect(rows.some((r) => r.includes('Closed'))).toBe(false);
+    const order = ['Staging passed', 'Builder → QA Owner', 'Ready', 'Done'].map((w) => rows.findIndex((r) => r.includes(w)));
+    expect(order.every((i, n) => i >= 0 && (n === 0 || i > order[n - 1]!))).toBe(true);
+    cleanup();
+    seedMore([msg(10, 'bot:qa', 'Staging passed')], false);
+    comments({ lines });
+    expect(texts().some((r) => r.includes('Closed'))).toBe(true);
+  });
+
+  it('opens a bundle in place', () => {
+    serve(() => ({ status: 200, body: {} }));
+    comments({ lines: [{ key: 'b', at: at(3), icon: '▸', who: 'Builder', text: '2 files', items: [{ key: 'f1', text: 'release-report' }, { key: 'f2', text: 'CI run', href: 'https://ci.acme.example/7' }] }] });
+    expect(screen.queryByText('release-report')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /Builder · 2 files/ }));
+    expect(screen.getByText('release-report')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'CI run' }).getAttribute('href')).toBe('https://ci.acme.example/7');
+  });
+
+  it('draws an ask under the message that asks it with the amber dot, and folds an older same question to "Asked again below"', () => {
+    serve(() => ({ status: 200, body: {} }));
+    seedMore([msg(1, 'bot:qa', 'Which DSN, old?'), msg(2, 'bot:qa', 'Which DSN?')], false);
+    comments({
+      asks: [
+        { key: 'qmark:a', message: 'm1', who: 'bot:qa', node: <button type="button">Old answer</button>, again: true },
+        { key: 'qmark:b', message: 'm2', who: 'bot:qa', node: <button type="button">Existing</button> },
+      ],
+    });
+    expect(screen.getAllByRole('img', { name: 'Your turn' })).toHaveLength(1);
+    expect(screen.getByRole('button', { name: 'Existing' })).toBeTruthy();
+    expect(screen.queryByText('Which DSN, old?')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /Asked again below/ }));
+    expect(screen.getByText('Which DSN, old?')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Old answer' })).toBeTruthy();
+  });
+
+  it('draws an ask no loaded message backs as a row of its own, at the top of the loaded messages when it is older', () => {
+    serve(() => ({ status: 200, body: {} }));
+    seedMore([msg(10, 'bot:qa', 'Staging passed')], true);
+    comments({ asks: [{ key: 'qmark:c', who: 'bot:qa', at: at(1), text: 'Which DSN should production use?' }] });
+    const rows = texts();
+    const ask = rows.findIndex((r) => r.includes('Which DSN should production use?'));
+    expect(ask).toBeGreaterThanOrEqual(0);
+    expect(ask).toBeLessThan(rows.findIndex((r) => r.includes('Staging passed')));
+  });
+
+  it('lands a deep link to an ask on the message that asks it, lit for a moment', async () => {
+    serve(() => ({ status: 200, body: {} }));
+    seedMore([msg(1, 'bot:qa', 'Staging passed'), msg(2, 'bot:qa', 'Which DSN?'), msg(3, 'bot:qa', 'Later')], false);
+    comments({ asks: [{ key: 'qmark:b', message: 'm2', who: 'bot:qa' }], focus: 'qmark:b' });
+    await waitFor(() => expect(document.querySelector('.is-lit')?.textContent).toContain('Which DSN?'));
+  });
+
+  it('puts ↩ beside the time of every message, which quotes it over the box', () => {
+    serve(() => ({ status: 200, body: {} }));
+    comments();
+    const replies = screen.getAllByRole('button', { name: 'Reply' });
+    expect(replies).toHaveLength(2);
+    expect(replies.every((b) => b.closest('.msg-meta'))).toBe(true);
+    fireEvent.click(replies[0]!);
+    expect(screen.getByRole('group', { name: 'Replying to' }).textContent).toContain('Morning');
+  });
+
+  it('folds a message past about twenty lines; Read all opens it whole', async () => {
+    serve(() => ({ status: 200, body: {} }));
+    const long = Array.from({ length: 30 }, (_, i) => `Step ${i + 1}`).join('\n\n');
+    seedMore([msg(1, 'bot:qa', long), msg(2, 'bot:qa', 'Short')], false);
+    comments();
+    expect(screen.getAllByRole('button', { name: 'Read all ›' })).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Read all ›' }));
+    expect((await screen.findByRole('dialog', { name: 'Qa' })).textContent).toContain('Step 30');
+  });
+
+  it('marks nothing read itself: its page keeps one read mark per task', async () => {
+    serve(() => ({ status: 200, body: {} }));
+    const own = { thread_id: 'task-own', conversation_id: 'task-own' };
+    queryClient.setQueryData(['thread', 'task-own', 'timeline'], { pages: [{ messages: [msg(1, 'bot:qa', 'Unread', own)], next_cursor: null, read_marks: { 'task-own': 0 } }], pageParams: [null] });
+    render(<Conversation id="task-own" variant="task" title="Builder" task={{ id: 'task1' }} pageReads />, { wrapper });
+    // another chat, not a task's own thread, drawn after it, marks what it shows read as it always did: once its read
+    // is sent, Comments' would have been too
+    queryClient.setQueryData(['thread', 'side-read', 'timeline'], { pages: [{ messages: [msg(1, 'bot:qa', 'Hello', { thread_id: 'side-read', conversation_id: 'side-read' })], next_cursor: null, read_marks: { 'side-read': 0 } }], pageParams: [null] });
+    render(<Conversation id="side-read" variant="side" title="Ana" actor="bot:qa" />, { wrapper });
+    await waitFor(() => expect(posts.filter((p) => p.url.endsWith('/read')).map((p) => p.url)).toEqual(['/api/v2/threads/side-read/read']));
+  });
+});

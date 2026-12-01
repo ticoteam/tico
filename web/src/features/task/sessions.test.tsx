@@ -29,7 +29,8 @@ const t = {
 
 /* A thread's read mark is sent once per page load (conversation markRead): a test that marks one reads its own thread. */
 const on = (thread: string) => ({ ...t, conversation_id: thread }) as TaskData;
-const commentsOf = (thread: string) => ['thread', thread, 'timeline', { comments: true }];
+// Comments reads the task's whole thread: its plain timeline
+const commentsOf = (thread: string) => ['thread', thread, 'timeline'];
 const comments = commentsOf('c7');
 const page = (mark: number, seqs: number[] = [], thread = 'c7') => ({
   pages: [{ messages: seqs.map((seq) => ({ id: `m${seq}`, seq, thread_id: thread, sender_id: 'human:ana', body: 'x' })), next_cursor: null, read_marks: { [thread]: mark } }],

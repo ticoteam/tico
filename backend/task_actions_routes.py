@@ -1223,6 +1223,7 @@ def task(request: Request, tid: str, deps: Injected):
         from . import task_reads
 
         history = task_reads.readable_history(c, auth, who, H.task_history(c, tid, provenance=True), related_sql)
+        history = task_reads.move_facts(c, history)
         lines = SRC.lookup(c, SRC.actors_of(history))
         from . import assistant_oks
 
