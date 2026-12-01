@@ -922,9 +922,13 @@ export const limit = defineAction({
   // `monthly` is the amount: a month's, or the limit `period` names (a hold's Fix opens the one that holds it)
   input: z.strictObject({ agent: id('an agent slug'), monthly: money, period: z.optional(z.enum(LIMIT_PERIODS)) }),
   // Raising or removing a spending limit is budget, the person's own press; Tico may only lower one.
+  // An hour's limit is stored as the half hour that replaces it (backend/usage.py amounts: half, up to the next $0.10)
+  // and the hour is cleared, so it lowers only when that half hour lowers the 30-minute cap in force and the amount
+  // lowers the hour's it clears.
   can: (ctx, { agent, monthly, period = 'monthly' }) => {
     if (ctx.via !== 'tico') return true;
     const now = ctx.queryClient.getQueryData(limitsQuery.queryKey)?.bots[agent];
+    if (period === 'hourly') return lowers(now ? now.per_30m_usd : undefined, monthly == null ? monthly : halfHour(monthly)) && lowers(now ? now.hourly_usd : undefined, monthly);
     return lowers(now ? now[`${period}_usd`] : undefined, monthly);
   },
   run: (_ctx, { agent, monthly, period }) => setLimit(agent, monthly ?? null, period),
@@ -1024,6 +1028,10 @@ export const openAtLogin = defineAction({
 });
 
 // ---- gap wave (the Usage builder): pools, task caps, Gateway checks ----
+
+/** An hour's limit as the half hour the server stores in its place: half of it, rounded up to the next $0.10
+    (backend/usage_limits.py half). */
+export const halfHour = (hourly: number): number => Math.ceil(Number(((hourly / 2) * 10).toFixed(6))) / 10;
 
 /** True when `next` lowers (or keeps) the limit in force now (null: none). Unread (undefined) or removed: false. */
 function lowers(now: number | null | undefined, next: number | null | undefined): boolean {

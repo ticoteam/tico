@@ -9,6 +9,7 @@ import { queryClient } from '@/data';
 import { agentsQuery } from '@/features/team/exports';
 import { Toasts } from '@/kit/Toast';
 import type { UsageLimitView } from '@/api/schema';
+import { halfHour } from './actions';
 import { agentUsageQuery, limitsQuery, taskCapsQuery, usageQuery, type UsagePool } from './queries';
 import { loadUsage } from './routing';
 import { UsagePage } from './Usage';
@@ -193,6 +194,34 @@ describe('Usage › a hold’s Fix', () => {
     await waitFor(() => expect((router.state.location.search as Record<string, unknown>).limit).toBeUndefined());
     // Tico may lower that limit, never raise it
     expect(await run('usage.setLimit', { agent: 'builder', monthly: 500, period: 'daily' }, { via: 'tico' })).toMatchObject({ ok: false, error: 'not_allowed' });
+  });
+});
+
+describe('Usage › Tico and an hour’s limit', () => {
+  it('Tico may set an hour’s limit only when the half hour stored in its place lowers the 30-minute cap and the hour', async () => {
+    serve();
+    // a 30-minute cap of $1 in force, no hour of its own
+    queryClient.setQueryData(limitsQuery.queryKey, { bots: { builder: { ...LIM, per_30m_usd: 1, own_per_30m_usd: 1, hourly_usd: null, own_hourly_usd: null } }, default: { ...NONE, monthly_usd: 50, count_subscription: false }, leads: [], may_edit_default: true, pools: null });
+    show(<UsagePage search={{ view: 'limits' }} />, '/company/usage?view=limits');
+    // $10 an hour is stored as $5 a half hour: a raise of the $1 cap, however the hour reads
+    expect(await run('usage.setLimit', { agent: 'builder', monthly: 10, period: 'hourly' }, { via: 'tico' })).toMatchObject({ ok: false, error: 'not_allowed' });
+    expect(sent).toEqual([]);
+    // $1.50 an hour is $0.80 a half hour: it lowers, and goes as the hour (the server halves it)
+    expect(await run('usage.setLimit', { agent: 'builder', monthly: 1.5, period: 'hourly' }, { via: 'tico' })).toMatchObject({ ok: true });
+    await waitFor(() => expect(sent[0]).toMatchObject({ url: '/api/v2/usage/limits/builder', method: 'PUT', body: { hourly_usd: 1.5 } }));
+  });
+
+  it('Tico may not trade a stricter hour for a looser half hour', async () => {
+    serve();
+    // an hour of $2 and no 30-minute cap: $6 an hour would clear the hour for $3 a half hour
+    queryClient.setQueryData(limitsQuery.queryKey, { bots: { builder: { ...LIM, per_30m_usd: null, own_per_30m_usd: null, hourly_usd: 2, own_hourly_usd: 2 } }, default: { ...NONE, monthly_usd: 50, count_subscription: false }, leads: [], may_edit_default: true, pools: null });
+    show(<UsagePage search={{ view: 'limits' }} />, '/company/usage?view=limits');
+    expect(await run('usage.setLimit', { agent: 'builder', monthly: 6, period: 'hourly' }, { via: 'tico' })).toMatchObject({ ok: false, error: 'not_allowed' });
+    expect(sent).toEqual([]);
+  });
+
+  it('halves an hour as the server does, up to the next ten cents', () => {
+    expect([halfHour(1.5), halfHour(3), halfHour(0.3), halfHour(10)]).toEqual([0.8, 1.5, 0.2, 5]);
   });
 });
 
