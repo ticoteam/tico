@@ -85,7 +85,7 @@ def main():
             if rr:
                 extra_ctx["runtime_record"] = rr
             if sr.get("facts"):
-                extra_ctx["facts"] = sr["facts"]
+                extra_ctx["case_facts"] = sr["facts"]
         ctx = K._with_structured_facts("mail", None, extra_ctx)
         rule_text = sr["rule"]
         state = {
