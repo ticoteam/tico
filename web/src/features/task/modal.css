@@ -1,6 +1,7 @@
 /* A task open over a page (plan: the task modal): the list it came from, the agent's chat on it and the task, side by
    side on the Viewer's sheet. Each column scrolls itself. Under 1100px the list folds to a tab at the left edge and
-   pulls out over the chat; on a phone the task and its chat are tabs and the list pulls up from the bottom. */
+   pulls out over the chat; on a phone Comments (the chat) and Details (the task's column) are tabs under the task's head
+   (TaskHead) and the list pulls up from the bottom. */
 .vw-body>.tmd{position:relative;display:grid;grid-template-columns:288px minmax(320px,1fr) minmax(0,1.7fr);grid-template-rows:minmax(0,1fr);min-height:0;min-width:0;overflow:hidden}
 .tmd>.pane{border-radius:0;box-shadow:none;min-height:0;height:auto}
 .tmd>.tmd-list{grid-column:1;border-right:1px solid var(--line)}
@@ -10,8 +11,8 @@
 .tmd-task>.pane{flex:1;min-height:0;height:auto;border-radius:0;box-shadow:none}
 .tmd .tmd-fold,.tmd>.tmd-tab,.tmd>.tmd-more,.tmd>.tmd-panes,.tmd>.tmd-dim{display:none}
 /* the task's head carries its title, so the layer's bar does not say it again; the dialog keeps it as its name. On a
-   phone with the chat chosen the task's page is hidden (below), so the bar keeps the title there. */
-.vw:has(>.vw-body>.tmd:not(html[data-layout="cards"] [data-pane="chat"]))>.vw-bar>.vw-title{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+   phone the task's head (TaskHead) says it, with its own ✕. */
+.vw:has(>.vw-body>.tmd)>.vw-bar>.vw-title{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 /* the task's own way back is the layer's Close */
 .tmd .pk-back,html[data-layout="cards"] .tmd .pk .pk-back{display:none}
 /* a file opened from Details, one layer up */
@@ -35,14 +36,19 @@
   .vw-body>.tmd{display:flex;flex-direction:column;padding-bottom:calc(var(--kb,0px))}
   /* fields are 16px on touch so iOS does not zoom on focus (platforms.md 2.4), as on the phone's cards */
   .tmd :is(input,textarea,select,[contenteditable]){font-size:var(--t-field)}
-  .tmd>.tmd-panes{display:flex;justify-content:center;flex:none;padding:0 var(--s-4) var(--s-2)}
+  .tmd>.tmd-panes{display:block;flex:none;padding:0 var(--s-4) var(--s-1)}
+  /* the layer's bar keeps only its grip (a pull down closes the task): the head under it has the ✕ */
+  .vw:has(>.vw-body>.tmd)>.vw-bar{min-height:var(--s-4);padding:0}
+  .vw:has(>.vw-body>.tmd)>.vw-bar>.ib{display:none}
+  /* Details is the task's column: its own head is the task's head above both tabs */
+  .tmd>.tmd-task .tv>.pk-head{display:none}
   /* a phone hides every list and chat sheet (styles/parts.css); here they are the modal's own */
   .tmd>.tmd-chat,.tmd>.tmd-list{display:flex}
   .tmd>.tmd-chat,.tmd>.tmd-task{flex:1;border:0}
   /* the task's page while it is read (its loading state), until the task or its chat is chosen */
-  .tmd:not([data-pane="chat"])>.tmd-chat,.tmd[data-pane="chat"]>.tmd-task{display:none}
-  /* the dock's Approve shows with what it approves: on the task's page, never over its chat */
-  .tmd[data-pane="chat"]>.tmd-dock{display:none}
+  .tmd:not([data-pane="comments"])>.tmd-chat,.tmd[data-pane="comments"]>.tmd-task{display:none}
+  /* the keys up: the chat's own head goes too, so the message answered stays in sight */
+  .tmd.is-typing>.tmd-chat .side-head{display:none}
   /* the toasts' Undo above the keyboard too (--kb, on the modal's layer) */
   .vw .toasts{bottom:calc(84px + var(--kb,0px))}
   .tmd>.tmd-tab{display:none}
@@ -53,3 +59,17 @@
   .tmd.is-list-up>.tmd-list{transform:none;visibility:visible}
   .tmd .tv{height:auto}
 }
+
+/* The task's head on a phone (TaskHead): "Dev › Human QA ▾" with ⋯ and ✕, the title, Comments | Details. With the keys
+   up, the title and the tabs share one line. */
+.th{display:flex;flex-direction:column;gap:var(--s-1);min-width:0}
+.th-top{display:flex;align-items:center;gap:var(--s-1);min-width:0;min-height:44px}
+.th-top .ib{width:44px;height:44px}
+.th-title{margin:0;font-size:var(--t-lg);font-weight:var(--w-title);line-height:1.25;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.th-tabs{display:flex;gap:var(--s-4);border-bottom:1px solid var(--line)}
+.th-tab{flex:none;min-height:44px;padding:0;border:0;border-bottom:2px solid transparent;background:none;color:var(--muted);font:inherit;font-weight:var(--w-title);cursor:pointer}
+.th-tab[aria-selected="true"]{color:var(--ink);border-bottom-color:var(--ink)}
+.th.is-compact .th-top{gap:var(--s-3)}
+.th.is-compact .th-title{flex:1;min-width:0;font-size:var(--t-md);white-space:nowrap;text-overflow:ellipsis;display:block}
+.th.is-compact .th-tabs{border:0}
+.th.is-compact .th-tab{min-height:36px}

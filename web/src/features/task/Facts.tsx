@@ -34,7 +34,7 @@ const act = async (id: string, input: object) => {
 };
 
 /** Names for labels that must be words (a face's button). */
-function useNames() {
+export function useNames() {
   const actors = useActors();
   return (id: string) => actors.find((a) => a.id === id)?.name ?? 'Someone';
 }

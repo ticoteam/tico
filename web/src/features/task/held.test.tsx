@@ -18,7 +18,13 @@ import { TaskChat, TaskPage } from './TaskPage';
 function OnTask() {
   // the task over the page while the address names it, as the task modal draws it
   const open = useLocation({ select: (l) => openOf(l.search as Record<string, unknown>)?.task });
-  return open === '12' ? <TaskPage task="12" /> : null;
+  // Comments beside the page, as the task modal draws them: what waits on the person is answered there
+  return open === '12' ? (
+    <>
+      <TaskPage task="12" />
+      <TaskChat task="12" />
+    </>
+  ) : null;
 }
 
 /* A rule's review task ("Held by: <rule>"): the decision box shows what the rule held and is answered with Send anyway
@@ -92,7 +98,8 @@ function base(url: string): Reply {
     const d = detail[one];
     return d && 'body' in d ? (d as Reply) : { status: d ? 200 : 404, body: d ?? { error: { code: 'not_found', detail: `There is no hold ${one}` } } };
   }
-  if (url.includes('/needs-you')) return { body: { items: [{ task: { id: 't1', number: 12, pipeline_id: 'p1' } }, { task: { id: 't9', number: 13, pipeline_id: 'p1' } }] } };
+  // once no hold waits on the person, Needs you no longer lists the review
+  if (url.includes('/needs-you')) return { body: { items: holds.some((h) => h.state === 'held') ? [{ task: { id: 't1', number: 12, pipeline_id: 'p1' } }, { task: { id: 't9', number: 13, pipeline_id: 'p1' } }] : [] } };
   if (url.includes('/api/v2/pipelines')) return { body: { pipelines: [] } };
   return { body: {} };
 }

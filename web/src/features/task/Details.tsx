@@ -8,21 +8,28 @@ import { DatePick } from '@/kit/DatePick';
 import { DateText } from '@/kit/DateText';
 import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
+import { FlowMark } from '@/kit/FlowMark';
+import { Link } from '@/kit/Link';
 import { ContextMenu, Menu, MenuItem, MenuRule } from '@/kit/Menu';
 import { LatePill, Pill } from '@/kit/Pill';
 import { Row } from '@/kit/Row';
 import { Section as Group } from '@/kit/SectionHead';
 import { toast } from '@/kit/Toast';
 import { PageBody, Section } from '@/pagekinds';
+import { meQuery, useActor } from '@/data';
+import { whoHref } from '@/features/team/routing';
 import { ActorItems, OwnerMenu, tagsOf } from './Head';
 import { EditKv, Inline, Kv, saved } from './Fact';
-import { Meetings, MoreFacts, PublicFacts, repeatsOwner, SizeFact, WaitFact, WaitOn } from './Facts';
+import { Meetings, MoreFacts, PublicFacts, repeatsOwner, SizeFact, useNames, WaitFact, WaitOn } from './Facts';
 import { DelegatedOks } from './Delegated';
 import { DETAILS, failedToast, mediaOf, tabAddress } from './model';
+import { TaskMedia } from './Media';
 import { NewPage } from './NewPage';
 import { Face, Mark, NameOf, Go, isActor } from './parts';
 import { taskFilesQuery, type TaskData } from './queries';
 import { Sessions } from './sessions';
+import { titleTags } from './shell';
+import type { Tab } from './tabs';
 
 /* Details (more.js detailsBody): named sections in a fixed order, from what it is judged by, to the work, to the
    record. A section with nothing in it is not drawn; what is finished folds into one line; the record starts folded.
@@ -145,16 +152,69 @@ function Reconcile({ task, keys }: { task: string; keys: string[] }) {
   );
 }
 
+/** Someone on the task: their face and full name, the name opening their page. */
+function Person({ id }: { id: string | null | undefined }) {
+  const actor = useActor(id);
+  if (!id) return <small>None</small>;
+  return (
+    <span className="dt-person">
+      <Face id={id} decorative />
+      {actor ? (
+        <Link className="dt-name" href={whoHref(actor)}>
+          {actor.name}
+        </Link>
+      ) : (
+        <NameOf id={id} />
+      )}
+    </span>
+  );
+}
+
+/** Each extra role on the task, "QA Agent (QA) · You (approver)": the role's people, each with its name. */
+function Roles({ t }: { t: TaskData }) {
+  const nameOf = useNames();
+  const me = useQuery(meQuery).data?.id;
+  const people = Object.entries(t.roles ?? {}).flatMap(([role, ids]) => ids.map((id) => ({ role, id })));
+  if (!people.length) return null;
+  return (
+    <Kv k="Roles">
+      <span className="dt-roles">
+        {people.map(({ role, id }, i) => (
+          <span key={`${role}:${id}`}>
+            {i > 0 && ' · '}
+            {id === me ? 'You' : nameOf(id)} ({role.replace(/-/g, ' ')})
+          </span>
+        ))}
+      </span>
+    </Kv>
+  );
+}
+
+/** A page, a file or an email of the task in Details' gallery: it opens in the preview sheet over Comments. */
+function ThingRow({ t, x }: { t: TaskData; x: Tab }) {
+  return (
+    <Go to={tabAddress(t, x.slug)} className="row dt-file" title={x.label}>
+      <span className="row-mark">{x.mark === 'ask' ? <FlowMark size={10} /> : x.mark === 'ok' ? <Icon name="check" label="Approved" /> : <Icon name={x.email ? 'mail' : x.doc ? 'rules' : 'file'} />}</span>
+      <span className="row-title">{x.label}</span>
+      <span className="row-stage">{x.doc && x.doc.version > 1 ? `v${x.doc.version}` : x.file && x.file.current_version > 1 ? `v${x.file.current_version}` : ''}</span>
+      <span className="av-gap" />
+      <span className="row-age" />
+    </Go>
+  );
+}
+
 const paragraphs = (text: string) => text.split(/\n\s*\n/).filter((p) => p.trim());
 
 export interface DetailsProps {
   t: TaskData;
   /** The new line open now, from Add or a section's +. */
   adding?: Adding | null;
+  /** The task's pages, files and emails (useTabs): Pages and files counts them, and each opens in the preview sheet. */
+  things?: Tab[];
   onAdding?: (what: Adding | null) => void;
 }
 
-export function Details({ t, adding = null, onAdding = () => undefined }: DetailsProps) {
+export function Details({ t, adding = null, onAdding = () => undefined, things = [] }: DetailsProps) {
   const files = useQuery(taskFilesQuery(t.id));
   const criteria = t.acceptance_criteria ?? [];
   const leave = t.to_leave ?? [];
@@ -168,9 +228,12 @@ export function Details({ t, adding = null, onAdding = () => undefined }: Detail
   const relations = new Map(Object.values(t.relations ?? {}).flat().map((link) => [link.id, link]));
   const related = [...relations.values()].map((x) => ({ id: x.id, title: x.title, number: x.number, owner: x.owner_id, stage: x.stage, done: x.status !== 'open' }));
   const code = (t.inputs ?? []).filter((x) => x.kind === 'pr');
-  // its pictures and videos are at the top of the task (TaskMedia); Files keeps the rest
-  const media = new Set(mediaOf(files.data).map((m) => m.file.id));
-  const shown = (files.data ?? []).filter((f) => !f.archived && !media.has(f.id));
+  // Pages and files: its pictures and videos as a strip, then every page, file and email it has
+  const media = mediaOf(files.data);
+  const gallery = things.length + media.length;
+  // the tags written before the title, as labels; its own tags are edited under Facts
+  const labels = titleTags(t.title);
+  const me = useQuery(meQuery).data?.id;
   const web = (t.links ?? []).filter((l) => l.kind !== 'pr' && l.kind !== 'session');
   const details = tabAddress(t, DETAILS);
   const request = t.request?.text || t.body || '';
@@ -202,23 +265,16 @@ export function Details({ t, adding = null, onAdding = () => undefined }: Detail
 
       <Section name="Now">
         <div className="dt-kv" data-target={`task-owner-line:${t.id}`}>
-          <span className="dt-k">Has it</span>
-          <OwnerMenu
-            t={t}
-            trigger={
-              <button type="button" className="dt-v dt-val">
-                <Face id={t.owner_id} />
-                <span>
-                  <NameOf id={t.owner_id} />
-                </span>
-                {t.stage_since && t.stage && (
-                  <small>
-                    <Ago at={t.stage_since} /> in {t.stage.name}
-                  </small>
-                )}
-              </button>
-            }
-          />
+          <span className="dt-k">Owner</span>
+          <span className="dt-v">
+            <Person id={t.owner_id} />
+            {t.stage_since && t.stage && (
+              <small>
+                <Ago at={t.stage_since} /> in {t.stage.name}
+              </small>
+            )}
+            <OwnerMenu t={t} trigger={<IconButton icon="people" label="Give it to someone else" size="sm" quiet />} />
+          </span>
         </div>
         {t.turn && !isShots(t.turn) && !repeatsOwner(t, t.turn) && (
           <Kv k="Waiting on">
@@ -271,6 +327,15 @@ export function Details({ t, adding = null, onAdding = () => undefined }: Detail
               </span>
             )}
           />
+        <Kv k="Requester">{t.requester_id === me ? <span className="dt-person">You</span> : <Person id={t.requester_id} />}</Kv>
+        <Roles t={t} />
+        {labels.length > 0 && (
+          <Kv k="Labels">
+            {labels.map((l) => (
+              <Pill key={l}>{l}</Pill>
+            ))}
+          </Kv>
+        )}
       </Section>
 
       {(leave.length > 0 || adding === 'ask') && (
@@ -356,22 +421,12 @@ export function Details({ t, adding = null, onAdding = () => undefined }: Detail
         </Section>
       )}
 
-      {shown.length > 0 && (
-        <Section name="Files" count={shown.length} actions={plus('Add a file', () => onAdding('page'))}>
-          {shown.map((f) => {
-            const last = f.versions.at(-1);
-            return (
-              <Go key={f.id} to={details} search={{ file: f.id }} className="row dt-file" title={f.title || f.name}>
-                <span className="row-mark">
-                  <Icon name={f.mime.includes('html') || f.mime.includes('markdown') ? 'rules' : 'file'} />
-                </span>
-                <span className="row-title">{f.title || f.name}</span>
-                <span className="row-stage">{f.current_version > 1 ? `v${f.current_version}` : ''}</span>
-                {last ? <Face id={last.by} decorative /> : <span className="av-gap" />}
-                {last ? <Ago at={last.created_at} className="row-age" /> : <span className="row-age" />}
-              </Go>
-            );
-          })}
+      {gallery > 0 && (
+        <Section name="Pages and files" count={gallery} defaultOpen={false} actions={plus('Add a file', () => onAdding('page'))} target={`task-files:${t.id}`}>
+          <TaskMedia files={files.data} />
+          {things.map((x) => (
+            <ThingRow key={x.slug} t={t} x={x} />
+          ))}
         </Section>
       )}
 
