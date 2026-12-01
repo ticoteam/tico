@@ -543,12 +543,13 @@ export function MoreMenu({
               busy={busy}
               disabled={!to || busy}
               onClick={() =>
-                to &&
-                void press("task.moveTo", {
-                  pipeline: to.pipeline,
-                  ...(to.stage && { stage: to.stage }),
-                  ...(why.trim() && { why: why.trim() }),
-                })
+                to
+                  ? press("task.moveTo", {
+                      pipeline: to.pipeline,
+                      ...(to.stage && { stage: to.stage }),
+                      ...(why.trim() && { why: why.trim() }),
+                    })
+                  : undefined
               }
             >
               Move

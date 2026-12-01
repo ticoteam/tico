@@ -8,6 +8,7 @@ import type * as conversations from '@/conversation';
 import { queryClient } from '@/data';
 import { Toasts } from '@/kit/Toast';
 import { forgetPlaces, notePlace, openOf, openTasksOver } from '@/lib';
+import { pressRow } from '@/test/pressRow';
 import type { TaskData } from './queries';
 import { TaskChat, TaskPage } from './TaskPage';
 
@@ -145,7 +146,7 @@ describe("a stopped agent's notice", () => {
     const row = { id: 't1', number: 12, pipeline_id: 'p1', title: 'Sales Owner stopped after 5 failed runs in a row' };
     queryClient.setQueryData(['flow'], { count: 1, items: [row], requests: [], task_ids: ['t1'], order: ['t1'], waits: { t1: ['n1'] } } as never);
     const router = show(<OnTask />, '/needs-you?view=all');
-    await act(() => router.navigate({ href: '/tasks/p1/12' }));
+    await act(() => pressRow(() => router.navigate({ href: '/tasks/p1/12' })));
     fireEvent.click(within(await decision()).getByRole('button', { name: 'Release' }));
     await waitFor(() => expect(router.state.location.href).toBe('/needs-you?view=all'));
     expect((queryClient.getQueryData(['flow']) as { task_ids: string[] } | undefined)?.task_ids ?? []).toEqual([]);

@@ -13,6 +13,13 @@ export interface Steps {
 /** The mark on the history step that opened a task over a page (router.tsx): Back from it is that page. */
 export const OVER_PAGE = 'overPage';
 
+/** The mark on the history step of a task opened from Needs you (a press on one of its rows, or a step on from one):
+    only such a task goes on to the next once answered. A board, a search or a link leaves it off. */
+export const FROM_NEEDS_YOU = 'fromNeedsYou';
+
+/** Whether the open task was opened from Needs you (its history step carries FROM_NEEDS_YOU). */
+export const openedFromNeedsYou = (r: Pick<Steps, 'history'>): boolean => !!(r.history.location.state as Record<string, unknown> | null | undefined)?.[FROM_NEEDS_YOU];
+
 const BOARD = /^\/tasks\/([^/]+)\/?$/;
 const boards = new Map<string, Record<string, unknown>>();
 // what the list beside an open task was given since it opened (its search, filters, sort), over its board's own: the

@@ -390,8 +390,17 @@ export interface Created {
   notMoved?: unknown;
 }
 
-/** File a task: a pending row shows in its stage at once, and becomes the real one when it lands. */
-export async function createTask(input: NewTask, lists: QueryKey[]): Promise<Created> {
+/** A create's answer with its task, else a company rule held it (`held`, no task) and nothing was filed: thrown, so the
+    pending row goes and the hold's reason is said as the refusal (`held: <reason>`). */
+function filed<T extends { task?: unknown }>(made: T): T {
+  if (made.task) return made;
+  const reason = (made as { held?: { reason?: string } }).held?.reason || 'Held for review';
+  throw Object.assign(new Error(reason), { code: `held: ${reason}` });
+}
+
+/** File a task: a pending row shows in its stage at once, and becomes the real one when it lands. `key`: the
+    Idempotency-Key, the same for a resend of the same task. */
+export async function createTask(input: NewTask, lists: QueryKey[], key?: string): Promise<Created> {
   const tmp = `tmp:${newId()}`;
   const first = queryClient.getQueryData<Pipeline[]>(pipelinesQuery.queryKey)?.find((p) => p.id === input.pipeline)?.stages[0];
   const into = input.stage ?? first?.id ?? null;
@@ -414,12 +423,15 @@ export async function createTask(input: NewTask, lists: QueryKey[]): Promise<Cre
   };
   const { task } = await write<{ task: TaskItem }>({
     key: lists.length ? lists : keys.tasks.list(listParams(input.pipeline, {})),
+    idempotencyKey: key,
     optimistic: (cur: TaskPage | undefined) => cur?.tasks && { ...cur, tasks: [row, ...cur.tasks] },
     send: async (idempotencyKey) => {
-      const made = await operation(
-        'POST /api/v2/tasks',
-        { body: { title: input.title, pipeline: input.pipeline, ...(input.owner ? { owner: input.owner } : {}) } },
-        { idempotencyKey },
+      const made = filed(
+        await operation(
+          'POST /api/v2/tasks',
+          { body: { title: input.title, pipeline: input.pipeline, ...(input.owner ? { owner: input.owner } : {}) } },
+          { idempotencyKey },
+        ),
       );
       if (!into || made.task.stage_id === into) return made;
       // A new task has no stage of its own choosing: it is filed into the first, then moved. A refused move keeps it.
@@ -1291,7 +1303,7 @@ export async function moreTagTasks(id: string): Promise<void> {
 }
 
 /** A task filed with this tag on it (POST /api/v2/tasks `labels`): it shows on the tag's page at once. */
-export async function createTaggedTask(id: string, key: string, input: NewTask): Promise<TaskItem> {
+export async function createTaggedTask(id: string, key: string, input: NewTask, idempotencyKey?: string): Promise<TaskItem> {
   const tmp = `tmp:${newId()}`;
   const first = queryClient.getQueryData<Pipeline[]>(pipelinesQuery.queryKey)?.find((p) => p.id === input.pipeline)?.stages[0];
   const now = new Date().toISOString();
@@ -1311,12 +1323,15 @@ export async function createTaggedTask(id: string, key: string, input: NewTask):
   } as unknown as Task;
   const { task } = await write<{ task: TaskItem }>({
     key: tagQuery(id).queryKey,
+    idempotencyKey,
     optimistic: (d: TagDetail | undefined) => d && { ...d, tasks: [row, ...d.tasks] },
-    send: (idempotencyKey) =>
-      operation(
-        'POST /api/v2/tasks',
-        { body: { title: input.title, pipeline: input.pipeline, labels: [key], ...(input.owner ? { owner: input.owner } : {}) } },
-        { idempotencyKey },
+    send: async (sendKey) =>
+      filed(
+        await operation(
+          'POST /api/v2/tasks',
+          { body: { title: input.title, pipeline: input.pipeline, labels: [key], ...(input.owner ? { owner: input.owner } : {}) } },
+          { idempotencyKey: sendKey },
+        ),
       ),
     settle: (d: TagDetail | undefined, answer) => d && { ...d, tasks: d.tasks.map((t) => (t.id === tmp ? (answer.task as unknown as Task) : t)) },
   });

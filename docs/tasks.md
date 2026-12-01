@@ -292,7 +292,8 @@ what it waits on. Open **Why here** for its origin. Needs you on Tasks asks Tico
 (`POST /api/v2/needs-you/sort`); the list beside a task never does. A row opens the task at its own address, with Needs
 you as the list beside it (title only, in the same order). Once you approve and nothing else on it waits on you
 (another approval, or a ❓ to you), the next task in that order opens, whatever its pipeline; after the last, Tasks
-again. A new order that lands while you are on a row, or have a task from the list open, moves only the rows below it.
+again. Only a task opened from Needs you goes on like this: one opened from a board, a search or a link stays open
+once answered. A new order that lands while you are on a row, or have a task from the list open, moves only the rows below it.
 The order holds on a phone, with the list tucked away, and past the list's cap.
 
 A task with an open ❓ to you has its card right under its row, so you answer it without leaving the list: the agent's
