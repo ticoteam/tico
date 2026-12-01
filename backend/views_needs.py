@@ -11,6 +11,7 @@ moved ones too) through `_V()` when it runs, typed as the views module itself, s
 
 import hashlib
 import json
+from datetime import datetime
 from typing import Any, cast
 
 from . import task_privacy as privacy
@@ -589,7 +590,9 @@ def notice_items(c: Any, auth: Any, who: Any) -> list[dict[str, Any]]:
     if not capped:
         return []
     visible = auth.task_sql(c, who)
-    at = usage_limits.clock()  # pyright: ignore[reportUnknownMemberType] - untyped usage_limits.clock
+    default = usage_limits.company(c)  # pyright: ignore[reportUnknownMemberType] - untyped usage_limits.company
+    # One moment for every bot here, the one over() reads each at.
+    at = cast("datetime", usage_limits.moment(None, default))  # pyright: ignore[reportUnknownMemberType] - untyped usage_limits.moment
     out: list[dict[str, Any]] = []
     for bot in capped:
         actor = H.bot_actor(bot)  # pyright: ignore[reportUnknownMemberType] - untyped H.bot_actor
@@ -606,7 +609,7 @@ def notice_items(c: Any, auth: Any, who: Any) -> list[dict[str, Any]]:
         ]
         if not tasks:
             continue
-        met = cast("dict[str, Any] | None", usage_limits.over(c, bot, at))  # pyright: ignore[reportUnknownMemberType] - untyped usage_limits.over
+        met = cast("dict[str, Any] | None", usage_limits.over(c, bot, default=default))  # pyright: ignore[reportUnknownMemberType] - untyped usage_limits.over
         if not met or met.get("scope") != "bot" or met.get("cap_source") != "bot":
             continue
         if not any(_waits_on(c, tid, actor) for tid in tasks):

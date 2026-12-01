@@ -164,6 +164,16 @@ class Default(dict):
         self.memo = {}
 
 
+def moment(at=None, default=None):
+    """The moment a read is made at: `at`, else the pass's own (kept on the Default the pass reads with, so every bot,
+    pool and period end of one pass is read at the same moment, its memos kept), else the clock now."""
+    if at is not None:
+        return at
+    if isinstance(default, Default):
+        return default.memo.setdefault("at", clock())
+    return clock()
+
+
 def company(c):
     """The default for bots with no limit of their own: {hourly_usd, daily_usd, weekly_usd, monthly_usd, count_subscription}.
     Subscription runs count unless the team turned that off."""
@@ -442,7 +452,7 @@ def pool_state(c, scope, at=None, default=None):
 
 def _pool_state(c, scope, at, default):
     caps = shown(c, pools(c, default).get(scope) or pool(c, scope))
-    when = bounds(at)
+    when = bounds(moment(at, default))
     result = {**caps, "percent": 0, "blocked": None}
     for name, label_ in PERIODS:
         result[label_ + "_spent"] = None
@@ -481,7 +491,7 @@ def state(c, bot, at=None, default=None, mine=None):
     reached, and `blocked` (the period) when a limit is met, its own or a pool's; `blocked_by` then says whose."""
     default = default if default is not None else company(c)
     limits, source = effective(c, bot, default, mine)
-    when = bounds(at)
+    when = bounds(moment(at, default))
     result = {
         **limits,
         "source": source,
@@ -602,15 +612,15 @@ def over(c, bot, at=None, default=None):
     `name` names a pool or budget; `until` is when the period turns over (UTC; "" for a one-time budget). A bot's own
     scope says where its cap came from (`cap_source`: `bot` when set on the bot, `company` when it is the default it
     inherits). Read at one moment: a call across a period's turn reads its spend and its end in the same period."""
-    at = at or clock()
-    found = state(c, bot, at, default)
+    default = default if default is not None else company(c)
+    found = state(c, bot, at, default)  # `at` None keeps the pass's memos; its moment is the pass's own
     met = found["blocked_by"]
     if not met:
         return None
     if met["scope"] == "budget":
         return dict(met)
     source = {"cap_source": found["source"].get(met["period"])} if met["scope"] == "bot" else {}
-    return {**met, **source, "until": bounds(at)[met["period"]][2] + "Z"}
+    return {**met, **source, "until": bounds(moment(at, default))[met["period"]][2] + "Z"}
 
 
 def resets(period, until):
