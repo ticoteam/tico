@@ -403,7 +403,7 @@ function OAuthAppDialog({ app, onClose }: { app: GoogleOAuthApp; onClose: () => 
       open
       onOpenChange={(o) => !o && onClose()}
       title="Google OAuth app"
-      description="For mail Workspace does not cover: each person connects their own Google with it. Add this redirect address to the app in Google Cloud."
+      description="For mail Workspace does not cover: each person connects their own Google account."
       className="connect"
       actions={
         <>
@@ -422,6 +422,29 @@ function OAuthAppDialog({ app, onClose }: { app: GoogleOAuthApp; onClose: () => 
         </>
       }
     >
+      <ol className="connect-guide" aria-label="Setup steps">
+        <li>
+          Open{' '}
+          <a href="https://console.cloud.google.com/apis/library" target="_blank" rel="noreferrer">
+            Google Cloud
+          </a>{' '}
+          and enable <strong>Gmail API</strong> and <strong>Google Calendar API</strong>.
+        </li>
+        <li>
+          Under{' '}
+          <a href="https://console.cloud.google.com/auth/audience" target="_blank" rel="noreferrer">
+            Audience
+          </a>
+          , set it to <strong>Internal</strong> or <strong>External</strong> with yourself as a test user.
+        </li>
+        <li>
+          Under{' '}
+          <a href="https://console.cloud.google.com/auth/clients" target="_blank" rel="noreferrer">
+            Clients
+          </a>{' '}
+          create a <strong>Web application</strong>, add the redirect address below, then paste the client ID and secret here.
+        </li>
+      </ol>
       <Copyable label="Redirect address" value={app.redirect_uri} shown />
       <Field label="Client ID" value={id} onValueChange={setId} autoFocus />
       <Field label="Client secret" type="password" value={secret} onValueChange={setSecret} autoComplete="off" />

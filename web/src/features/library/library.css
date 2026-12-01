@@ -203,8 +203,9 @@
 /* Edit a skill: the text is the dialog's body, wide enough to read and scrolling inside its field */
 html:not([data-layout="cards"]) .modal.sk-edit{width:var(--measure)}
 .modal.sk-edit .field.is-area textarea{max-height:50dvh;overflow-y:auto}
-.modal .connect-cmd{display:flex;align-items:center;gap:var(--s-2);padding:var(--s-1) var(--s-1) var(--s-1) var(--s-3);border-radius:var(--r-ctl);background:var(--well)}
-.modal .connect-cmd code{flex:1;min-width:0;overflow-x:auto;white-space:nowrap;scrollbar-width:none;color:var(--ink)}
+.modal .connect-cmd{display:flex;align-items:center;gap:var(--s-2);padding:var(--s-1) var(--s-1) var(--s-1) var(--s-3);border-radius:var(--r-ctl);background:var(--well);min-width:0}
+.modal .connect-cmd code{flex:1;min-width:0;overflow-wrap:anywhere;font-size:var(--t-xs);color:var(--ink)}
+.modal .connect-cmd .ibtn,.modal .connect-cmd button{flex:none}
 .modal .connect-dev{display:grid;gap:var(--s-2)}
 .modal .connect-dev .fact{height:28px}
 .modal.connect .field input{font-family:var(--font-code);font-size:var(--t-xs)}
@@ -212,11 +213,15 @@ html:not([data-layout="cards"]) .modal.sk-edit{width:var(--measure)}
 .modal .connect-steps li{counter-increment:step}
 .modal .connect-steps li::before{content:counter(step) ". "}
 .modal .connect-steps li[aria-current="step"]{color:var(--ink);font-weight:var(--w-strong)}
-.modal .connect-copy{display:grid;gap:var(--s-1)}
+.modal .connect-copy{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--s-1);min-width:0}
 .modal .connect-label{font-size:var(--t-xs);color:var(--muted)}
 .modal .connect-wait,.modal .connect-problem{margin:0;font-size:var(--t-xs);color:var(--muted)}
 .modal .connect-problem{color:var(--ink)}
 .modal .connect-link{justify-self:start;font-size:var(--t-xs)}
+.modal .connect-guide{display:grid;gap:var(--s-2);margin:0;padding:0;list-style:none;counter-reset:guide;font-size:var(--t-xs);color:var(--muted)}
+.modal .connect-guide li{counter-increment:guide}
+.modal .connect-guide li::before{content:counter(guide) ". ";font-weight:var(--w-strong);color:var(--ink)}
+.modal .connect-guide a{color:var(--link);text-decoration:underline;text-underline-offset:2px}
 
 /* ---------- tools: the list, the open tool beside it ---------- */
 .lib .held{display:grid;place-items:center;flex:none;color:var(--muted)}
