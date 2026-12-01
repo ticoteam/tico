@@ -194,10 +194,9 @@ function banner(f: SyncField, w: Words, url: string): Banner | null {
   const base = { field: f.field, line: hold.line || f.line };
   switch (hold.code) {
     case 'held': {
-      const actions: BannerAction[] =
-        f.field === 'status' && d.target
-          ? [{ choice: 'move_as_me', label: 'Move it as me', primary: true }, { choice: 'keep_tico', label: "Send Tico's status" }]
-          : [{ choice: 'keep_tico', label: "Send Tico's title", primary: true }];
+      // Moving it as you needs the stage the issue's status maps in to; one that maps nowhere leaves only Tico's side.
+      const send: BannerAction = { choice: 'keep_tico', label: f.field === 'status' ? "Send Tico's status" : "Send Tico's title" };
+      const actions: BannerAction[] = f.field === 'status' && d.target ? [{ choice: 'move_as_me', label: 'Move it as me', primary: true }, send] : [{ ...send, primary: true }];
       return { ...base, kind: 'held', title: 'Held by Tico', missing: list(d.missing), actions: [...actions, { choice: 'wait', label: 'Wait' }] };
     }
     case 'conflict':
@@ -280,7 +279,7 @@ export function checkMap(rows: MapDraftRow[], stages: { id: string; name: string
   rows.forEach((r, i) => {
     if (!r.status_id) return;
     const others = rows.map((o, j) => ({ o, j })).filter(({ o, j }) => j !== i && o.status_id);
-    const takenBy = others.find(({ o }) => r.inbound && o.inbound && o.status_id === r.status_id && o.stage_id !== r.stage_id);
+    const takenBy = others.find(({ o }) => r.inbound && o.inbound && o.status_id === r.status_id);
     const sentAlready = others.find(({ o, j }) => j < i && r.outbound && o.outbound && o.stage_id === r.stage_id);
     if (takenBy) out[i] = { error: `${statusName(r.status_id)} already moves a task to ${stageName(takenBy.o.stage_id)}` };
     else if (sentAlready) out[i] = { error: `${stageName(r.stage_id)} already sends ${statusName(sentAlready.o.status_id)}` };

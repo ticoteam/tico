@@ -4,7 +4,7 @@ import type { ReactNode } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryClient } from '@/data';
 import { Toasts } from '@/kit/Toast';
-import { MapTable } from './IssueSyncSettings';
+import { IssueSyncSettings, MapTable } from './IssueSyncSettings';
 import { LinkSync } from './LinkSync';
 import { wordsFor, type SyncPair, type SyncPreview } from './model';
 import { SyncBanners } from './SyncBanners';
@@ -15,7 +15,8 @@ import { SyncBanners } from './SyncBanners';
 
 type Reply = { status?: number; body: unknown };
 const sent: { url: string; method: string; body: Record<string, unknown> }[] = [];
-let reply: (url: string, method: string, body: Record<string, unknown>) => Reply | null = () => null;
+const read: string[] = [];
+let reply: (url: string, method: string, body: Record<string, unknown>) => Reply | null | Promise<Reply | null> = () => null;
 let pair: SyncPair | null = null;
 
 const LINK = { id: 'l1', url: 'https://acme.atlassian.net/browse/HM-12', source: 'jira', item_type: 'issue', connection_id: 'c1' };
@@ -64,6 +65,7 @@ function base(url: string): Reply {
 beforeAll(() => queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } }));
 beforeEach(() => {
   sent.length = 0;
+  read.length = 0;
   reply = () => null;
   pair = null;
   queryClient.clear();
@@ -71,7 +73,8 @@ beforeEach(() => {
     const method = init?.method ?? 'GET';
     const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : {};
     if (method !== 'GET') sent.push({ url: String(url), method, body });
-    const r = reply(String(url), method, body) ?? base(String(url));
+    else read.push(String(url));
+    const r = (await reply(String(url), method, body)) ?? base(String(url));
     return new Response(JSON.stringify(r.body), { status: r.status ?? 200, headers: { 'Content-Type': 'application/json' } });
   });
 });
@@ -104,7 +107,7 @@ describe('Sync title & status on a link', () => {
     expect(within(dialog).getByText(/Pick which wins first/)).toBeTruthy();
     expect(sent[0]).toMatchObject({ method: 'POST', body: { dry_run: true, title_only: false } });
 
-    reply = (url, method, body) => {
+    reply = (_url, method, body) => {
       if (method !== 'POST' || body.dry_run !== false) return null;
       pair = active([{ field: 'status', state: 'synced', shown: 'matching', needs_owner: 0, line: '' }]); // the server's state from now on
       return { body: { pair } };
@@ -116,7 +119,7 @@ describe('Sync title & status on a link', () => {
 
   it('a changed preview is read again rather than consented to', async () => {
     let reads = 0;
-    reply = (url, method, body) => {
+    reply = (_url, _method, body) => {
       if (body.dry_run === true) return { body: { preview: preview({ consent_hash: `hash-${++reads}` }) } };
       if (body.dry_run === false) return refused(409, 'preview_changed', 'What syncing would do has changed');
       return null;
@@ -129,7 +132,7 @@ describe('Sync title & status on a link', () => {
   });
 
   it('says why a link cannot sync, with nothing to confirm', async () => {
-    reply = (url, method, body) => (body.dry_run ? refused(422, 'record_integration', 'Syncing goes only through a company record integration') : null);
+    reply = (_url, _method, body) => (body.dry_run ? refused(422, 'record_integration', 'Syncing goes only through a company record integration') : null);
     show(<LinkSync task="t1" pipeline="eng" link={LINK} />);
     fireEvent.click(await screen.findByRole('switch'));
     const dialog = await screen.findByRole('dialog');
@@ -138,7 +141,7 @@ describe('Sync title & status on a link', () => {
   });
 
   it('without a status mapping offers Title only, or the mapping for this pipeline', async () => {
-    reply = (url, method, body) => (body.dry_run ? { body: { preview: preview({ status_locked: 'no_status_map', fields: ['title'], map_id: null }) } } : null);
+    reply = (_url, _method, body) => (body.dry_run ? { body: { preview: preview({ status_locked: 'no_status_map', fields: ['title'], map_id: null }) } } : null);
     show(<LinkSync task="t1" pipeline="eng" link={LINK} />);
     fireEvent.click(await screen.findByRole('switch'));
     const dialog = await screen.findByRole('dialog');
@@ -147,7 +150,7 @@ describe('Sync title & status on a link', () => {
   });
 
   it('release close-out owning the status leaves the title alone to sync', async () => {
-    reply = (url, method, body) => (body.dry_run ? { body: { preview: preview({ status_locked: 'release_closeout', fields: ['title'] }) } } : null);
+    reply = (_url, _method, body) => (body.dry_run ? { body: { preview: preview({ status_locked: 'release_closeout', fields: ['title'] }) } } : null);
     show(<LinkSync task="t1" pipeline="eng" link={LINK} />);
     fireEvent.click(await screen.findByRole('switch'));
     const dialog = await screen.findByRole('dialog');
@@ -188,6 +191,23 @@ describe('the banners on a synced task', () => {
     await waitFor(() => expect(screen.queryByRole('region', { name: 'Held by Tico' })).toBeNull());
   });
 
+  it('a move refused for anything but what the stage misses says why, and asks no reason to push past', async () => {
+    pair = held;
+    show(<SyncBanners task="t1" pipeline="eng" links={[LINK]} />);
+    const banner = await screen.findByRole('region', { name: 'Held by Tico' });
+    reply = (url) => (url.endsWith('/sync/resolve') ? refused(403, 'task_not_shared', 'You cannot work this task') : null);
+    fireEvent.click(within(banner).getByRole('button', { name: 'Move it as me' }));
+    expect(await within(banner).findByText('You cannot work this task')).toBeTruthy();
+    expect(within(banner).queryByRole('textbox', { name: 'Why move it anyway' })).toBeNull();
+  });
+
+  it('a task whose only linked items cannot sync never reads a sync pair', async () => {
+    const pr = { id: 'l2', url: 'https://github.com/acme/app/pull/7', source: 'github', item_type: 'pull_request', connection_id: 'c9' };
+    show(<SyncBanners task="t1" pipeline="eng" links={[pr]} />);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(read.filter((u) => u.endsWith('/sync'))).toEqual([]);
+  });
+
   it("Send Tico's status and Wait answer the held field", async () => {
     pair = held;
     show(<SyncBanners task="t1" pipeline="eng" links={[LINK]} />);
@@ -203,7 +223,7 @@ describe('the banners on a synced task', () => {
     show(<SyncBanners task="t1" pipeline="eng" links={[LINK]} />);
     const banner = await screen.findByRole('region', { name: 'Both changed' });
     expect(within(banner).getByText('Login broken')).toBeTruthy();
-    reply = (url, method) => (method === 'DELETE' ? { body: { pair: null } } : null);
+    reply = (_url, method) => (method === 'DELETE' ? { body: { pair: null } } : null);
     fireEvent.click(within(banner).getByRole('button', { name: 'Stop syncing' }));
     await waitFor(() => expect(sent.at(-1)).toMatchObject({ method: 'DELETE', url: '/api/v2/tasks/t1/links/l1/sync' }));
   });
@@ -263,6 +283,7 @@ describe('the status mapping table', () => {
     show(<MapTable pipelineId="eng" stages={stages} mayChange provider="jira" connectionId="c1" scope="" words={wordsFor('jira')} />);
     expect(screen.getByText('Name the project to map its statuses.')).toBeTruthy();
     expect(sent).toEqual([]);
+    expect(read.filter((u) => u.includes('/issue-sync/statuses'))).toEqual([]);
   });
 
   it('someone who may not change the pipeline reads the map without saving it', async () => {
@@ -271,5 +292,40 @@ describe('the status mapping table', () => {
     expect(await screen.findByText('Only someone who may change this pipeline maps it.')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
     expect(screen.getByRole('table', { name: 'Stages and Linear workflow states' })).toBeTruthy();
+  });
+});
+
+describe('Settings > Issue sync', () => {
+  it('starts the table from the saved map even when the maps are read after the connection', async () => {
+    queryClient.setQueryData(['pipelines'], [
+      { id: 'eng', name: 'Eng', mayChange: true, stages: [{ id: 'eng-build', name: 'Build' }, { id: 'eng-review', name: 'Review' }] },
+    ]);
+    queryClient.setQueryData(['issue-sync', 'connections'], [{ provider: 'linear', label: 'Linear', connection_id: 'c1', name: 'Linear HQ', tenant: 'acme' }]);
+    let arrive: (r: Reply) => void = () => {};
+    const maps = new Promise<Reply>((go) => (arrive = go));
+    const statuses = [
+      { id: 's-2', name: 'In Progress', category: 'started' },
+      { id: 's-3', name: 'Done', category: 'completed' },
+    ];
+    reply = (url) => (url.includes('/issue-sync/maps') ? maps : url.includes('/issue-sync/statuses') ? { body: { statuses } } : null);
+    show(<IssueSyncSettings open="eng" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Linear' }));
+    await waitFor(() => expect(read.some((u) => u.includes('/issue-sync/maps'))).toBe(true));
+    const rows = [
+      { stage_id: 'eng-build', status_id: 's-2', status_name: 'In Progress', category: 'started', inbound: true, outbound: true },
+      { stage_id: '__done__', status_id: 's-3', status_name: 'Done', category: 'completed', inbound: true, outbound: true },
+    ];
+    arrive({ body: { maps: [{ id: 'm1', pipeline_id: 'eng', provider: 'linear', connection_id: 'c1', scope: '', rows }] } });
+    expect(await screen.findByText('Not shown in Linear: Review')).toBeTruthy();
+  });
+
+  it('a failed read of the saved maps shows no table to save over them', async () => {
+    queryClient.setQueryData(['pipelines'], [{ id: 'eng', name: 'Eng', mayChange: true, stages: [{ id: 'eng-build', name: 'Build' }] }]);
+    queryClient.setQueryData(['issue-sync', 'connections'], [{ provider: 'jira', label: 'Jira', connection_id: 'c1', name: 'Tracker', tenant: 'acme.atlassian.net' }]);
+    reply = (url) => (url.includes('/issue-sync/maps') ? refused(503, 'unavailable', 'Try again in a moment') : null);
+    show(<IssueSyncSettings open="eng" />);
+    expect(await screen.findByText(/Try again in a moment/)).toBeTruthy();
+    expect(screen.queryByRole('table')).toBeNull();
+    expect(screen.queryByText('Name the project to map its statuses.')).toBeNull();
   });
 });

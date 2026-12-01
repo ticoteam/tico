@@ -198,6 +198,41 @@ def test_with_a_status_map_both_fields_sync_and_a_starting_difference_waits_on_t
     assert json.loads(fields["status"]["base"]) == {"stage": "eng-build", "status": ""}
 
 
+def test_an_open_task_hears_when_its_sync_waits_on_its_owner_pauses_or_stops(api, jira):
+    # The task view reads its pair under its own key, which the task's row leaves out: each change to what that view
+    # shows (a hold put or answered, a pause, a stop) is a `sync` change on the task's stream.
+    assert _map(api, jira)[0].status_code == 200
+    tid, lid = _task(api, connection=jira, pipeline="eng")
+    from backend.item_sources import jira as JS
+
+    def read(url, headers, params, seconds):
+        status = {"name": "To Do", "statusCategory": {"key": "new"}}
+        return 200, {
+            "fields": {"summary": "Login is broken", "status": status, "updated": "2026-11-30T10:00:00.000+0000"}
+        }
+
+    assert JS.refresh(_store(api), api.app.state.vault, sender=read) == 1
+
+    def heard():
+        with _store(api).read() as c:
+            sql = "SELECT COUNT(*) FROM changes WHERE topic='tasks' AND kind='sync' AND subject_id=?"
+            return c.execute(sql, (tid,)).fetchone()[0]
+
+    assert heard() == 0
+    pair = _consent(api, tid, lid)  # the titles differ: the title waits on Ben
+    assert heard() == 1
+    waited = api.post(
+        f"/api/v2/tasks/{tid}/sync/resolve", json={"field": "title", "choice": "wait"}, headers=headers("ben-test")
+    )
+    assert waited.status_code == 200, waited.text
+    assert heard() == 2
+    with _store(api).transaction() as c:
+        assert S.pause(c, pair["id"], "The connection was lost")
+    assert heard() == 3
+    assert api.delete(f"/api/v2/tasks/{tid}/links/{lid}/sync", headers=headers("ben-test")).status_code == 200
+    assert heard() == 4
+
+
 def test_a_status_mapped_by_id_alone_starts_the_same_as_jira_s_status_with_that_id(api, jira):
     _map(api, jira, rows=[{"stage_id": "eng-build", "status_id": "1", "inbound": True, "outbound": True}])
     tid, lid = _task(api, connection=jira, pipeline="eng")

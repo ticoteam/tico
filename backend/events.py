@@ -2361,6 +2361,7 @@ EVENTS_DESCRIPTION = (
     "When the batch moved its owner or status, `was` (`owner`, `status`) is what they were, only to a viewer who could "
     "read the task before and can now; a viewer who never could gets no event. "
     "Refetch files and linked pages when `kinds` includes `files`, even if `kind` is `update`. "
+    "Refetch the task's issue sync pair when `kinds` includes `sync`. "
     "A `bulk: true` event without `id` means read task lists in full.\n"
     "- `meeting_items`: `meeting_id`, `kind`; refetch items. `presence`: `place`; refetch presence. "
     "Explicit meeting/task subscriptions receive one `gone: true` on access loss, rechecked within 60 seconds.\n"
