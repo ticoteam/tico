@@ -361,7 +361,7 @@ def _create_task(c, auto, run_id, args, values, step=None):
     seen = _took(c, auto, reuse) if reuse else None
     if seen:  # this event again (a replay), whether or not its task has ended since: nothing new
         return {"ok": True, "detail": f"already on task {seen}", "task": seen, "reused": True}
-    twin = _open_twin(c, auto, owner, actor, reuse) if reuse else None
+    twin = _twin(c, auto, owner, actor, reuse) if reuse else None
     if twin:
         return _join(c, auto, actor, twin, reuse, _text(args, "body") or title)
     due, marker, refs = _occurrence(c, auto, args, values)
@@ -389,16 +389,20 @@ def _create_task(c, auto, run_id, args, values, step=None):
     return {"ok": True, "detail": f"task {row['id']}", "task": row["id"]}
 
 
-# A create_task with `reuse` keeps one open task per break (automation_task_keys). The step names the break by keys,
-# strongest first ("alarm:5115", "release:ticoteam/tico@refs/heads/main@v0.6.254"); a key whose value renders empty is
-# left out, and a step whose keys are all empty files a task as any other does. A call whose break matches an open task
-# this automation filed adds one comment to it (`comment`, else the body) and files nothing. Two breaks match on the
-# first kind both name: the same alarm is the same break, two different alarms are two breaks whatever their release,
-# and with no alarm on one side the release decides. The matched task takes the keys it lacked, so the next call can
-# match it by its alarm. `event` names this call (a run link): an event any task of this automation already took, open
-# or ended, files and says nothing, so a re-run of a delivery acts once. `title_has` covers the open tasks filed before
-# the step had keys: one this automation's owner filed for the same owner, with no keys, whose title holds that text, is
-# the break's task.
+# A create_task with `reuse` keeps one task per break (automation_task_keys). The step names the break by keys,
+# strongest first ("alarm:5115", "green:<the last green run's link>", "release:ticoteam/tico@refs/heads/main@v0.6.254");
+# a key whose value renders empty is left out, and a step whose keys are all empty files a task as any other does. A
+# call whose break matches a task this automation filed adds one comment to it (`comment`, else the body) and files
+# nothing. Two breaks match on the first kind both name: the same alarm is the same break, two different alarms are two
+# breaks whatever their release, and with no alarm on one side the next kind decides. The matched task takes the keys
+# it lacked, so the next call can match it by its alarm. A task that is done or closed still matches when the kind that
+# decided is one the step lists in `through` (kinds no later break can share, such as the alarm or the green run before
+# the break): its owner ended it before the break did, so it is reopened (`_join`). A kind not listed matches open
+# tasks only, so a new break at the same release files its own task. `event` names this call (a run link): an event any task
+# of this automation already took, open or ended, files and says nothing, so a re-run of a delivery acts once.
+# `title_has` covers the open tasks filed before the step had keys: one this automation's owner filed for the same
+# owner, with no keys, whose title holds that text, is the break's task.
+REOPENED = "Another run of this break failed after the task ended: main is still red."
 EVENT = "#event"  # automation_task_keys.kind of an event the task already took; a step's own kinds never start with #
 REUSE_TEXT = 500
 
@@ -415,8 +419,10 @@ def _reuse(args):
             keys.setdefault(kind, value)
     if not keys:
         return None
+    through = given.get("through")
     return {
         "keys": keys,
+        "through": {str(kind).strip() for kind in through} if isinstance(through, list) else set(),
         "event": " ".join(str(given.get("event") or "").split())[:REUSE_TEXT],
         "comment": _text(given, "comment"),
         "title_has": str(given.get("title_has") or "")[:REUSE_TEXT],
@@ -424,11 +430,11 @@ def _reuse(args):
 
 
 def _same_break(mine, theirs):
-    """The rank of the kind that matched (0 the strongest), or None. The first kind both name decides; with none in
+    """The rank and kind that matched (rank 0 the strongest), or None. The first kind both name decides; with none in
     common they are not the same break."""
     for rank, (kind, value) in enumerate(mine.items()):
         if kind in theirs:
-            return rank if theirs[kind] == value else None
+            return (rank, kind) if theirs[kind] == value else None
     return None
 
 
@@ -443,21 +449,26 @@ def _took(c, auto, reuse):
     return row["task_id"] if row else None
 
 
-def _open_twin(c, auto, owner, actor, reuse):
-    """The open task this automation filed for the same break, else an open one filed before it had keys. A match on a
-    stronger kind wins (the same alarm over an older task that shares only the release); among equals, the oldest."""
-    held = {}
+def _twin(c, auto, owner, actor, reuse):
+    """The task this automation filed for the same break: an open one, or an ended one matched on a `through` kind;
+    else an open one filed before the step had keys. A match on a stronger kind wins (the same alarm over an older task
+    that shares only the release); among equals, the oldest."""
+    held, ended = {}, set()
     for row in c.execute(
-        "SELECT k.task_id, k.kind, k.value FROM automation_task_keys k JOIN tasks t ON t.id=k.task_id "
-        "WHERE k.automation_id=? AND t.status='open' AND k.kind!=? ORDER BY t.created_at, t.rowid",
+        "SELECT k.task_id, k.kind, k.value, t.status FROM automation_task_keys k JOIN tasks t ON t.id=k.task_id "
+        "WHERE k.automation_id=? AND k.kind!=? ORDER BY t.created_at, t.rowid",
         (auto["id"], EVENT),
     ):
         held.setdefault(row["task_id"], {})[row["kind"]] = row["value"]
+        if row["status"] != "open":
+            ended.add(row["task_id"])
     best = None
     for task_id, theirs in held.items():
-        rank = _same_break(reuse["keys"], theirs)
-        if rank is not None and (best is None or rank < best[0]):
-            best = (rank, task_id)
+        found = _same_break(reuse["keys"], theirs)
+        if found is None or (task_id in ended and found[1] not in reuse["through"]):
+            continue
+        if best is None or found[0] < best[0]:
+            best = (found[0], task_id)
     if best:
         return best[1]
     if not reuse["title_has"].strip():
@@ -472,10 +483,24 @@ def _open_twin(c, auto, owner, actor, reuse):
 
 
 def _join(c, auto, actor, task_id, reuse, said):
-    """One comment on the break's open task for this call (`_took` has ruled out an event it already took)."""
+    """One comment on the break's task for this call (`_took` has ruled out an event it already took). The comment
+    wakes nobody: an open task's owner is already at work on it. A task ended before the break did is reopened first,
+    which puts it back in front of its owner, unless a person closed it (a bot never reopens that) or the automation's
+    owner may not work it; then the comment alone keeps the run link on it."""
+    row = H.task(c, task_id) or {}
+    if row.get("status") in ("done", "closed") and _may_reopen(c, actor, row):
+        H.task_move(c, actor, task_id, "reopen", REOPENED, row["version"])
     H.task_comment(c, actor, task_id, reuse["comment"] or said, wake=False, extra_refs=_chain_refs(auto))
     _keep(c, auto, task_id, reuse)
     return {"ok": True, "detail": f"comment on task {task_id}", "task": task_id, "reused": True}
+
+
+def _may_reopen(c, actor, row):
+    """Whether the automation's owner may reopen this ended task: it can work it, and no person closed it if it is a bot
+    (task_calls.task_move refuses that)."""
+    if row.get("status") == "closed" and H.is_bot(actor) and H.is_human(row.get("closed_by_id")):
+        return False
+    return H.task_can_work(c, actor, row)
 
 
 def _keep(c, auto, task_id, reuse):

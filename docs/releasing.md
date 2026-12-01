@@ -523,10 +523,13 @@ The Release Owner bot on Tico Team owns the release path. CI hands it three thin
 - `queue-flaky`: tests in a queue group passed only on their retry (the group still merged).
 - `validation-red`: a release validation of main went red (the `main-red` job in `ci.yml`).
 
-A `validation-red` also names its break: the open `main-red` issue (none yet on a break's first failure) and the
-repository, ref and version being validated. The Release Owner's automation files its task with `reuse`
-(backend/automation_actions.py), so a break has one open task: each later failed run adds one comment with its run
-link there, and a new task is filed only once that one is done or closed.
+A `validation-red` also names its break: the open `main-red` issue (none yet on a break's first failure), the newest
+green validation run before it (the same for every red run of one break, the first included), and the repository, ref
+and version being validated. The Release Owner's automation files its task with `reuse`
+(backend/automation_actions.py), so a break has one task until main is green again: each later failed run adds one
+comment with its run link there. When the task was done or closed before main recovered, a later failure of the same
+break (same alarm or same green run) reopens it, unless a person closed it. The first red run after main recovers names
+a newer green run and a new alarm, so it files a new task, even at the same version.
 
 The bot decides what it is and acts the same day. A flaky test is fixed at its cause or deleted, never retried,
 quarantined or given a longer wait. A real break is fixed, or sent to the pull request's author with the failing test
