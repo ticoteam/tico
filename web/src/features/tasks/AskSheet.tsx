@@ -7,6 +7,7 @@ import { Ago } from '@/kit/Ago';
 import { Dialog } from '@/kit/Dialog';
 import { FlowMark } from '@/kit/FlowMark';
 import { TaskRow } from '@/kit/Row';
+import { Swipe, type SwipeSide } from '@/kit/Swipe';
 import { Face } from './parts';
 import { flowQuery, type FlowRequest } from './queries';
 
@@ -54,27 +55,27 @@ export function useAskSheet(on: boolean) {
 
 /** An ask's row in For you: what it asks, who asks, how long it has waited. A plain click opens its sheet over For you;
     its address opens the same sheet from anywhere (a new tab, a copied link). */
-export function AskRow({ it }: { it: FlowRequest }) {
+export function AskRow({ it, snooze }: { it: FlowRequest; snooze?: SwipeSide }) {
   const go = useAskAddress();
   const open = (e: MouseEvent<HTMLAnchorElement>) => {
     if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
     e.preventDefault();
     void go(it.id);
   };
-  return (
-    <div className="flow-row">
-      <TaskRow
-        title={requestTitle(it)}
-        href={askHref(it.id)}
-        target={`request:${it.id}`}
-        mark={<FlowMark />}
-        avatar={<Face actor={requestFrom(it)} />}
-        at={since(it)}
-        onClick={open}
-        aria-haspopup="dialog"
-      />
-    </div>
+  const row = (
+    <TaskRow
+      title={requestTitle(it)}
+      href={askHref(it.id)}
+      target={`request:${it.id}`}
+      mark={<FlowMark />}
+      avatar={<Face actor={requestFrom(it)} />}
+      at={since(it)}
+      onClick={open}
+      aria-haspopup="dialog"
+    />
   );
+  // For you swipes it left to snooze, when the person may (swipe.tsx snoozeSide)
+  return <div className="flow-row">{snooze ? <Swipe left={snooze}>{row}</Swipe> : row}</div>;
 }
 
 /** The sheet: who asks and when on one line, what they want as its title, then the ask's own body and buttons

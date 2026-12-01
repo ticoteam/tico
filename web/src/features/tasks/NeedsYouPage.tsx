@@ -1,4 +1,4 @@
-import { useInfiniteQuery, useMutation, useQuery, useSuspenseQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery, useSuspenseQuery } from '@tanstack/react-query';
 import { Link, useLocation } from '@tanstack/react-router';
 import { useEffect, useRef, useSyncExternalStore, type ReactNode, type SyntheticEvent } from 'react';
 import { hearPlaces, heldRow, holdRow } from '@/lib';
@@ -7,13 +7,15 @@ import { Button, FillContext } from '@/kit/Button';
 import { Empty } from '@/kit/Empty';
 import { Popover, useCards } from '@/kit/Popover';
 import { TaskRow } from '@/kit/Row';
+import { Swipe, useSwipeGuard, type SwipeSide } from '@/kit/Swipe';
 import { useFollow } from '@/live/follow';
 import { List, ReadFault, Section } from '@/pagekinds';
 import { AskRow } from './AskSheet';
 import { Capped, LIST_CAP, LIST_SHOW, PHONE_ROW_H, RowMore, ROW_H } from './capped';
 import { forYouRows, useForYouDrawn, useNeedsYouDrawn, type ForYouRow } from './needs';
 import { Blocks, Face } from './parts';
-import { flowListParams, flowListQuery, flowOriginQuery, flowQuery, flowSnoozedAsksQuery, flowTask, unsnoozeFlowAsk, useContactNames, useNeedsYouSort, type Flow, type FlowEntry, type FlowItem, type FlowQuestion } from './queries';
+import { snoozeSide, unsnoozeAskSide } from './swipe';
+import { flowListParams, flowListQuery, flowOriginQuery, flowQuery, flowSnoozedAsksQuery, flowTask, useContactNames, useNeedsYouSort, type Flow, type FlowEntry, type FlowItem, type FlowQuestion } from './queries';
 import './tasks.css';
 
 /** How many rows stay live while Tico sorts the list (backend/needs_order.py); the rest wait for the new order. */
@@ -81,21 +83,24 @@ function RowCard({ it, q }: { it: FlowItem; q: FlowQuestion }) {
     there, all of it its own: named by its line (a ❓'s without its mark), else the task's title, and beside it what
     that item is about when the server says (a page's title, a payment); never another item's. Elsewhere (All), the
     task. */
-function FlowRow({ it, entry, contact }: { it: FlowItem; entry?: FlowEntry; contact?: string }) {
+function FlowRow({ it, entry, contact, snooze }: { it: FlowItem; entry?: FlowEntry; contact?: string; snooze?: SwipeSide }) {
   const title = entry ? questionLine(entry.line) || it.title : it.about || it.title;
   // a ❓'s card under a task's row asks it: the row does not say it again
   const reason = entry ? entry.about : it.questions?.some((q) => q.line === it.reason) ? undefined : it.reason;
+  const row = (
+    <TaskRow
+      title={title}
+      href={`/task/${it.number ?? encodeURIComponent(it.id)}`}
+      target={`task:${it.number ?? it.id}`}
+      late={it.late}
+      pills={<>{reason && reason !== title && <span className="flow-reason" title={reason}>{reason}</span>}{contact && <span className="pill flow-contact" title={contact}>{contact}</span>}<Blocks t={it} /></>}
+      avatar={<Face actor={it.owner_id} />}
+      at={it.since}
+    />
+  );
   return (
     <div className="flow-row">
-      <TaskRow
-        title={title}
-        href={`/task/${it.number ?? encodeURIComponent(it.id)}`}
-        target={`task:${it.number ?? it.id}`}
-        late={it.late}
-        pills={<>{reason && reason !== title && <span className="flow-reason" title={reason}>{reason}</span>}{contact && <span className="pill flow-contact" title={contact}>{contact}</span>}<Blocks t={it} /></>}
-        avatar={<Face actor={it.owner_id} />}
-        at={it.since}
-      />
+      {snooze ? <Swipe left={snooze}>{row}</Swipe> : row}
       <Popover trigger={<Button variant="quiet" aria-label={`Why here for ${title}`}>Why here</Button>} className="flow-why" label="Why here" align="end">
         <OriginDetails it={it} reason={entry ? entry.line : it.reason} />
       </Popover>
@@ -154,12 +159,16 @@ function FlowShelf({ owner, shelf }: { owner?: string; shelf: 'snoozed' | 'done'
 }
 
 function SnoozedAsk({ id, title, href, until }: { id: string; title: string; href?: string; until: string }) {
-  const wake = useMutation({ mutationFn: () => unsnoozeFlowAsk(id) });
+  // a swipe right and its own Unsnooze are the one change, one at a time (one guard), each with the Undo bar once the
+  // server has taken it
+  const unsnooze = unsnoozeAskSide(id, until);
+  const guard = useSwipeGuard();
   return (
     <div className="flow-row">
-      <TaskRow title={title} href={href} at={until} />
-      <Button variant="quiet" disabled={wake.isPending} onClick={() => wake.mutate()}>Unsnooze</Button>
-      {wake.isError && <p role="alert">Couldn’t unsnooze the ask.</p>}
+      <Swipe right={unsnooze} buttons={false} guard={guard}>
+        <TaskRow title={title} href={href} at={until} />
+      </Swipe>
+      <Button variant="quiet" disabled={guard.busy} onClick={() => guard.go(unsnooze.run)}>Unsnooze</Button>
     </div>
   );
 }
@@ -202,6 +211,8 @@ function Mine({ sorting, bare = false, pipeline, none }: { sorting: boolean; bar
   const places = [...new Set(rows.map((row) => row.id))];
   const at = new Map(places.map((id, i) => [id, i] as const));
   const firstCard = rows.find(answersHere)?.key;
+  // For you swipes left to snooze; a pipeline's For you pill does not swipe (P10)
+  const swipes = pipeline === undefined;
   const heldAt = held ? rows.findLastIndex((row) => row.id === held) : -1;
   const shownTo = heldAt + 1; // the rows down to the one the person is on stay drawn
   const draw = (row: ForYouRow) => (
@@ -209,9 +220,9 @@ function Mine({ sorting, bare = false, pipeline, none }: { sorting: boolean; bar
       onPointerDownCapture={on(row.id)} onFocusCapture={on(row.id)}>
       <FillContext value={row.key === firstCard}>
         {row.request
-          ? <AskRow it={row.request} />
+          ? <AskRow it={row.request} snooze={swipes ? snoozeSide(row) : undefined} />
           : <>
-            <FlowRow it={row.task} entry={row.entry} contact={row.task.entity_id ? names.get(row.task.entity_id) : undefined} />
+            <FlowRow it={row.task} entry={row.entry} contact={row.task.entity_id ? names.get(row.task.entity_id) : undefined} snooze={swipes ? snoozeSide(row) : undefined} />
             {row.entry.question && <div className="flow-card"><RowCard it={row.task} q={row.entry.question} /></div>}
           </>}
       </FillContext>
