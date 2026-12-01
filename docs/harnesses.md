@@ -492,25 +492,27 @@ talking to a server from before this change drops the field instead of going off
 
 ## Contract check with the real CLIs
 
-Tests drive fake `claude` and `codex` scripts, but a computer runs the real ones, at the newest version unless pinned.
+A computer runs the real `claude`, `codex` and `agy` CLIs, at the newest version unless pinned.
 `scripts/cli_contract.sh` runs the real CLIs in an empty home, up to authentication and never through it, and reads
 what they print with the runner's own code (`runner-rs/src/cli_contract.rs`):
 
-- `--version` is readable, and every command and flag the runner passes still exists;
-- signed out, `claude auth status --json` and `codex login status` answer in the words the status check reads;
+- each Connect-capable manifest has live sign-in coverage and a readable `--version`;
+- the commands and flags the runner passes to Claude Code and Codex still exist;
+- signed out, `claude auth status --json`, `codex login status` and `agy models` answer as the status check expects;
 - `claude setup-token`, in the terminal the runner opens, shows a link and a prompt for the code; a made-up code is
   never in what the runner reports or logs (masked or drawn) and gives the "OAuth error … Press Enter to retry" screen;
 - `claude auth login --claudeai` (a full Claude login's Connect) shows a link back to the manual-code page and a
   prompt; a made-up code is never in what the runner reports or logs, though Claude Code 2.1.327 draws it;
 - `codex login --device-auth` shows a link and a one-time code (never entered);
-- a turn with no login ends as a refused sign-in for both, not as a general failure.
+- Antigravity Connect starts in a separate plan home, shows a Google sign-in link and asks for a code;
+- a Claude Code or Codex turn with no login ends as a refused sign-in.
 
 ```bash
-scripts/cli_contract.sh            # the claude and codex on PATH
-scripts/cli_contract.sh --latest   # the newest of each from npm, as a cloud computer gets them
+scripts/cli_contract.sh            # the claude, codex and agy on PATH
+scripts/cli_contract.sh --latest   # install Claude and Codex from npm and Antigravity via Google's updater
 ```
 
-It needs network access to Anthropic and OpenAI, takes about two minutes after the build, and never opens a browser.
+It needs network access to Anthropic, OpenAI and Google, takes about two minutes after the build, and never opens a browser.
 Release validation runs it with `--latest` on every full validation (job `cli-contract`, Linux), which the release
 train starts once a day; the job is not part of the release verdict. Read it before a release: a red `cli-contract`
 names what the CLI changed.
