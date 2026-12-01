@@ -12,7 +12,7 @@ from backend import automation_actions as A
 from backend import automations as AU
 from backend import web_push
 from backend.store import H
-from backend.tests.helpers.api import headers, post
+from backend.tests.helpers.api import get, headers, post
 from backend.tests.helpers.fake_gmail import fake_gmail  # noqa: F401 - pytest fixture
 
 
@@ -142,10 +142,23 @@ def test_notify_person_posts_to_assistant_room_without_waking_and_refuses_non_pe
     assert jobs_after == jobs_before  # NO wake of the Assistant
 
     msgs = sql(
-        api, "SELECT body, refs FROM messages WHERE conversation_id=? ORDER BY rowid DESC LIMIT 1", (res["room"],)
+        api,
+        "SELECT body, sender_id, kind, refs FROM messages WHERE conversation_id=? ORDER BY rowid DESC LIMIT 1",
+        (res["room"],),
     )
     assert len(msgs) == 1 and msgs[0]["body"] == "Urgent from CEO"
-    assert json.loads(msgs[0]["refs"])["notify_person"] is True
+    assert msgs[0]["sender_id"] == "bot:assistant"
+    assert msgs[0]["kind"] == "say"
+    refs = json.loads(msgs[0]["refs"])
+    assert refs["notify_person"] is True
+    assert refs["assistant"] is True
+
+    # The message is visible to ana via GET /api/v2/conversations/{room}/messages
+    api_msgs = get(api, f"conversations/{res['room']}/messages")
+    visible = [m for m in api_msgs if m["body"] == "Urgent from CEO"]
+    assert len(visible) == 1
+    assert visible[0]["sender_id"] == "bot:assistant"
+    assert visible[0]["kind"] == "say"
 
 
 def test_notify_person_dedupes_by_message_or_24h_thread_window_and_enforces_daily_cap(api):

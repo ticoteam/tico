@@ -146,6 +146,30 @@ def test_a_refused_mailbox_stops_the_bot_granted_on_it_and_cards_its_person_with
         ]
 
 
+def test_the_start_backfill_repairs_a_legacy_shared_row_at_a_person_s_own_email(api, private, google):
+    """A pre-P1 mailbox row for a person's own email stored as kind='shared', person_id=NULL is repaired to
+    kind='personal', person_id=<pid> by the startup backfill, preserving existing bot grants."""
+    with api.app.state.store.transaction() as c:
+        row = MA.ensure_mailbox(c, CARA, kind="shared", created_by="legacy")
+        MA.give(c, row, "bot", "ops", "read", "human:ana")
+    legacy = mailbox(api, CARA)
+    assert (legacy["kind"], legacy["person_id"]) == ("shared", None)
+    upload(api, new_code(api), key_json(private))
+    check_key(api)
+    repaired = mailbox(api, CARA)
+    assert (repaired["kind"], repaired["person_id"]) == ("personal", "cara")
+    assert repaired["id"] == legacy["id"]
+    with api.app.state.store.read() as c:
+        grant = c.execute(
+            "SELECT level FROM mailbox_accesses WHERE mailbox_id=? AND grantee_type='bot' AND grantee_id='ops'",
+            (legacy["id"],),
+        ).fetchone()
+    assert grant and grant["level"] == "read"
+    with api.app.state.store.read() as c:
+        evts = c.execute("SELECT action FROM events WHERE action='mailbox.claimed'").fetchall()
+    assert len(evts) == 1
+
+
 def test_a_message_bot_s_declared_mailbox_still_stands_for_its_person_before_their_own(api):
     post(api, "access/humans/cara", {"inbox_bot": "ops", "mailbox": "sales@acme.example"})
     with api.app.state.store.transaction() as c:

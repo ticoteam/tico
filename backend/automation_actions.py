@@ -816,15 +816,14 @@ def _notify_person(c, auto, run_id, args, values):
     auto_actor = "automation:" + auto["id"]
     room = assistant.ensure_room(c, recipient, assistant_bot)
     refs = {
+        "assistant": True,
         "automation": auto["id"],
         "automation_run": run_id,
         "notify_person": True,
         **({"mail_thread": thread_id} if thread_id else {}),
         **_chain_refs(auto),
     }
-    ok, detail = R._tell_bot(c, auto_actor, assistant_bot, text, refs, wake=False, room=room)
-    if not ok:
-        return _fail(detail)
+    H._write_message(c, "bot:" + assistant_bot, recipient, text, room, "say", refs, None, None, delivered_at=H.now())
     push = bool(args.get("push"))
     H.event(
         c,
