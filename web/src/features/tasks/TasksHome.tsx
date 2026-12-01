@@ -3,6 +3,7 @@ import { useLocation } from '@tanstack/react-router';
 import { Empty } from '@/kit/Empty';
 import { useFollow } from '@/live/follow';
 import { List, ReadFault, type PageTab } from '@/pagekinds';
+import { AskSheet, useAskSheet } from './AskSheet';
 import { forYouCount } from './needs';
 import { NeedsYouList } from './NeedsYouList';
 import { NeedsYouSnoozedAsks, useNeedsYouSorting } from './NeedsYouPage';
@@ -28,6 +29,8 @@ export function TasksHome() {
   // For you here is the Needs you page: it asks Tico to sort it, as the page does (never the list beside a task)
   const sorting = useNeedsYouSorting(true);
   const rows = flow.data ? forYouCount(flow.data) : 0;
+  // an ask with no task opens its sheet over For you (`?ask=`), from its row or from a link
+  const asking = useAskSheet(pill === 'for-you');
   const tabs: PageTab[] = [
     { label: 'For you', to: '/tasks', count: rows || undefined, target: 'tasks:for-you' },
     // while it is the open pill it stays, so the last Unsnooze does not take the page out from under the person
@@ -44,23 +47,26 @@ export function TasksHome() {
       tabsAfter={pill === 'for-you' ? <span className="flow-sorting" role="status">{sorting ? 'Tico is sorting…' : ''}</span> : undefined}
       state="ready"
       sections={
-        pill === 'snoozed' ? (
-          <NeedsYouSnoozedAsks bare />
-        ) : flow.data ? (
-          rows > 0 ? (
-            <NeedsYouList sorting={sorting} />
+        <>
+          {pill === 'snoozed' ? (
+            <NeedsYouSnoozedAsks bare />
+          ) : flow.data ? (
+            rows > 0 ? (
+              <NeedsYouList sorting={sorting} />
+            ) : (
+              <Empty title="Nothing waits on you" />
+            )
+          ) : flow.isError ? (
+            <p className="flow-shelf-state">
+              <ReadFault what="For you" reads={[flow]} inline />
+            </p>
           ) : (
-            <Empty title="Nothing waits on you" />
-          )
-        ) : flow.isError ? (
-          <p className="flow-shelf-state">
-            <ReadFault what="For you" reads={[flow]} inline />
-          </p>
-        ) : (
-          <p className="flow-shelf-state" role="status">
-            Loading
-          </p>
-        )
+            <p className="flow-shelf-state" role="status">
+              Loading
+            </p>
+          )}
+          {pill === 'for-you' && <AskSheet it={asking.it} onClose={asking.close} />}
+        </>
       }
     />
   );

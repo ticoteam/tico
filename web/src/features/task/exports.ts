@@ -9,7 +9,7 @@ export { useApprovalCards, approvalCard, type ApprovalScope } from './ThreadCard
 export { AskCard } from './AskCard';
 export { ChatQuestions } from './ChatQuestions';
 export { SendMark, TaskSend } from './sending';
-export { RequestCard } from './Requests';
+export { RequestCard, requestFrom, requestTitle } from './Requests';
 export { QuestionCard } from './QuestionCard';
 export { questionLine } from './waits';
 export { CardFix, lineFor, StatusLine } from './StatusLine';
