@@ -161,14 +161,26 @@ def plan_connected(c: sqlite3.Connection) -> bool:
     return False
 
 
-def plan_owed(c: sqlite3.Connection) -> bool:
+def plan_owed(c: sqlite3.Connection, loads: Any = None) -> bool:
     """Whether a company a setup file made still owes its owner's setup in the app (onboarding.load `live_owed`) and
     has no plan connected yet. Any other company is never held here. Read on every claim: the one flag, not the
-    whole onboarding record."""
+    whole onboarding record, and once per claim or Health read with `loads` (claim_loads.Loads)."""
+    if loads is not None and loads.plan_owed is not None:
+        return loads.plan_owed
     row: Any = c.execute(
         "SELECT json_extract(value,'$.live_owed') FROM registry_metadata WHERE key='onboarding' AND json_valid(value)"
     ).fetchone()
-    return bool(row and row[0]) and not plan_connected(c)
+    owed = bool(row and row[0]) and not plan_connected(c)
+    if loads is not None:
+        loads.plan_owed = owed
+    return owed
+
+
+def waits_for_plan(c: sqlite3.Connection, settings: Any, bot: str, loads: Any = None) -> bool:
+    """Whether `bot`'s turn on the Gateway waits for a plan (`needs_plan`): any agent but the assistant, which runs
+    setup itself, in a company that owes its setup with no plan connected. Asked only of a turn already known to be
+    on the Gateway."""
+    return settings is not None and bot != settings.assistant_bot and plan_owed(c, loads)
 
 
 def _wake(c: sqlite3.Connection, task_id: str, bot: str) -> None:

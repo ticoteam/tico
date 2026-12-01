@@ -5,9 +5,13 @@ import json
 
 import pytest
 
-from backend import check_models, execution, setup_drafts
+from backend import check_models, execution, models_preset, setup_drafts
+from backend.store import H
+from backend.tests.helpers import credentials
 from backend.tests.helpers.api import assign, post, ready, runner
 from backend.tests.helpers.gateway_connection import KEY, fake_gateway, put_bot_on, save, setup
+from backend.tests.helpers.model_subscriptions import on
+from backend.tests.helpers.models_preset import CLAUDE, choose
 
 GATEWAY_CHECK = {"runtime": "pi", "model": "tico-medium-1.0", "harness": "pi", "effort": "", "role": "review"}
 
@@ -24,6 +28,12 @@ def company(api, monkeypatch, bots, owed):
         put_bot_on(api, bot, "kimi-k3")
         assign(api, machine, bot)
     ready(api, machine, bots)
+    owe(api, owed)
+    return machine
+
+
+def owe(api, owed):
+    """The company owes (or does not owe) its setup from a setup file (company_import sets `live_owed`); no plan."""
     with api.app.state.store.transaction() as c:
         row = c.execute("SELECT value FROM registry_metadata WHERE key='onboarding'").fetchone()
         record = {**(json.loads(row[0]) if row else {}), "live_owed": owed}
@@ -32,7 +42,6 @@ def company(api, monkeypatch, bots, owed):
             (json.dumps(record),),
         )
         assert not setup_drafts.plan_connected(c)
-    return machine
 
 
 def task_on_gateway(api, bot):
@@ -60,6 +69,42 @@ def test_an_agent_waits_for_a_plan_while_setup_is_owed_and_runs_once_one_is_conn
     assert refusals(api, "ops") == [setup_drafts.NEEDS_PLAN]
     monkeypatch.setattr(setup_drafts, "plan_connected", lambda c: True)
     assert claim(api, machine, "ops")["config"]["model"] == GATEWAY_CHECK["model"]
+
+
+def test_the_assistant_runs_though_agents_waiting_for_a_plan_are_ahead_of_it(api, monkeypatch):
+    """The recommended path: agents on Claude, nobody signed in yet, so every turn would move to the Gateway."""
+    credentials.setup(api)
+    monkeypatch.setenv("TICO_GATEWAY_KEY", KEY)
+    choose(api, models_preset.RECOMMENDED)
+    bots = ["ops", "assistant"]
+    machine = runner(api)
+    for bot in bots:
+        on(api, bot, "claude", CLAUDE["model"])
+        assign(api, machine, bot)
+    with api.app.state.store.read() as c:  # readiness names each bot by its id
+        ids = {bot: (H.resolve_bot(c, bot) or {}).get("id", bot) for bot in bots}
+    signed_out = {"runtime": "claude", "model": CLAUDE["model"], "repository_present": True}
+    readiness = {
+        "schema_version": 1,
+        "isolated": True,
+        "runtimes": {"claude": {"installed": True, "authenticated": "missing"}, "pi": {"installed": True}},
+        "bots": {ids[bot]: {**signed_out, "ready": False, "configuration_valid": True} for bot in bots},
+    }
+    heartbeat = {"version": "test", "platform": "test", "readiness": readiness}
+    post(api, "runners/heartbeat", {**heartbeat, "capabilities": ["attempt_credentials_v1"]}, token=machine["token"])
+    owe(api, True)
+    for n in range(execution.CLAIM_PICKS + 1):
+        post(
+            api, "tasks", {"owner": "ops", "title": "Synthetic check %d" % n, "body": "Use only the synthetic fixture"}
+        )
+    post(api, "tasks", {"owner": "assistant", "title": "Summarize", "body": "Use only the synthetic fixture"})
+    with api.app.state.store.transaction() as c:  # the agent's work first in the claim's order
+        c.execute("UPDATE jobs SET redirect=1 WHERE bot_id='ops'")
+    attempt = post(api, "jobs/claim", {"start_places": True}, token=machine["token"])["attempt"]
+    assert attempt and attempt["bot"] == "assistant" and attempt["config"]["waiting_for_sign_in"] == "claude"
+    with api.app.state.store.read() as c:
+        queued = c.execute("SELECT count(*) FROM jobs WHERE bot_id='ops' AND state='queued'").fetchone()[0]
+        assert queued == execution.CLAIM_PICKS + 1
 
 
 @pytest.mark.parametrize(("bot", "owed"), [("assistant", True), ("ops", False)], ids=["assistant", "setup-done"])

@@ -469,6 +469,12 @@ def _claim_refusal(
         # A Tico Cloud company out of credit: no new turn that would spend it. A bot on its own subscription or keys
         # still runs; this one starts again once credit lands, with no restart.
         return "out_of_credit", None
+    if (E.gateway_connection.is_tico(filled.get("model")) or waits) and E.setup_drafts.waits_for_plan(
+        c, settings, bot, loads
+    ):
+        # Every turn of this agent would spend Gateway credit before the owner connects a plan: its whole queue waits,
+        # so none of it fills a claim's picks ahead of the assistant's (start_claimed refuses it again under the lock).
+        return E.setup_drafts.NEEDS_PLAN, None
     if E.gateway_connection.is_tico(filled.get("model")) and not E.models_preset.runs_gateway(ready):
         # A Tico model runs only where bots run as their own user, or on a cloud machine (runner-rs/src/gateway_relay.rs
         # Separation): elsewhere the runner would refuse the turn, so the work waits here instead of failing there.
@@ -826,15 +832,13 @@ def job_refusal(
     # it when the turn moves on (backend/task_wakes.py), so the claim does not judge a task's waits again.
     wanted = E.check_models.of(c, task_id, job["bot_id"], loads=loads)
     config = E.check_models.apply(followed, wanted)
-    if (
-        settings is not None
-        and job["bot_id"] != settings.assistant_bot
-        and E.setup_drafts.on_gateway(E.setup_drafts.no_gateway(config), wanted)
-        and E.setup_drafts.plan_owed(c)
-    ):
-        # Passed over here, not only refused when handed out (start_claimed), so held agents' work never fills a
-        # claim's picks ahead of the assistant's; the turn is read first, so only a Gateway turn reads the plan state.
-        return E.setup_drafts.NEEDS_PLAN
+    if E.setup_drafts.on_gateway(E.setup_drafts.no_gateway(config), wanted):
+        # A turn on a Gateway model or check that start_claimed refuses (a setup draft's, or an agent's before its
+        # company's first plan) is passed over here too, so it never fills a claim's picks ahead of other work.
+        if E.setup_drafts.status(c, task_id, loads):
+            return E.setup_drafts.DRAFT_NEEDS_PLAN
+        if E.setup_drafts.waits_for_plan(c, settings, job["bot_id"], loads):
+            return E.setup_drafts.NEEDS_PLAN
     if runner is not None and settings is not None:
         bot = job["bot_id"]
         choices = (
@@ -869,6 +873,8 @@ def job_refusal(
                 waits = E.models_preset.waiting(record, ready, config)
                 if (gateway or waits) and E.cloud_access.frozen(c, loads.access if loads else E.cloud_access.access(c)):
                     return "out_of_credit"
+                if (gateway or waits) and E.setup_drafts.waits_for_plan(c, settings, bot, loads):
+                    return E.setup_drafts.NEEDS_PLAN
                 if gateway and not E.models_preset.runs_gateway(ready):
                     return "not_isolated" if ready.get("isolated") is False else "isolation_unknown"
                 if not preparing and bot not in (ready.get("bots") or cast("dict[Any, Any]", {})):
