@@ -56,6 +56,8 @@ _finance_visible: Any = finance_visible
 _finance_directory: Any = finance_directory
 _lenses: Any = lenses
 _finance_actions: Any = finance_actions
+_templating: Any = templating
+_rules: Any = rules
 
 
 class FinanceReader:
@@ -237,7 +239,7 @@ def finance_rule_action(action: str) -> Any:
         ctx: Any = None,
     ) -> dict[str, Any]:
         data: Any = values.get("data") if isinstance(values.get("data"), dict) else {}
-        params = {**params, "payload": templating.render_json(params.get("payload") or {}, values)}
+        params = {**params, "payload": _templating.render_json(params.get("payload") or {}, values)}
         done = _finance_actions.watch(
             conn,
             rule_id,
@@ -374,7 +376,7 @@ def register() -> None:
     area_hooks.register_finance(FINANCE)
     webhook_hooks.register(FINANCE_WEBHOOKS, FINANCE_WEBHOOK_HANDLERS)
     for action in _finance_actions.WATCH_ACTIONS:
-        rules.register_event_action(action, finance_rule_action(action), label="Finance")
+        _rules.register_event_action(action, finance_rule_action(action), label="Finance")
     task_asks.register_on_ok("finance", finance_ok)
     org_hooks.subscribe(org_changed)
     module_lifespans.register("finance", _finance_lifespan)
