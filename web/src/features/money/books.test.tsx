@@ -177,6 +177,60 @@ describe('Payables @s406 @s449', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Void' }));
     await waitFor(() => expect(posted.slice(-1)).toEqual([{ kind: 'bill_void', payload: { bill_id: 'b2', reason: 'Twice' } }]));
   });
+
+  it('a scheduled bill is taken off its schedule from its menu, stays open, and Settings > Modules reads its blockers again', async () => {
+    const scheduled = doc({ id: 'b3', kind: 'bill', vendor: { name: 'Acme' }, total: 8000, remaining: 8000, status: 'scheduled', pay_on: '2099-01-01' });
+    const { posted } = serve([
+      ['/finance/bills/b3', scheduled],
+      ['status=draft', { bills: [] }],
+      ['/finance/bills', { bills: [scheduled], bills_email: '' }],
+    ]);
+    queryClient.setQueryData(['modules'], []);
+    show('/company/finance?tab=payables&panel=bill:b3');
+    const panel = await screen.findByRole('complementary', { name: 'Acme' });
+    fireEvent.click(await within(panel).findByRole('button', { name: 'More for Acme' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Unschedule' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Unschedule bill' });
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Reason' }), { target: { value: 'Finance is turning off' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Unschedule' }));
+    await waitFor(() => expect(posted.slice(-1)).toEqual([{ kind: 'bill_unschedule', payload: { bill_id: 'b3', reason: 'Finance is turning off' } }]));
+    expect(queryClient.getQueryState(['modules'])?.isInvalidated).toBe(true);
+  });
+
+  it('a scheduled bill whose payment the bank has not answered for offers neither Unschedule nor Reschedule', async () => {
+    const unsure = doc({ id: 'b5', kind: 'bill', vendor: { name: 'Acme' }, total: 8000, remaining: 8000, status: 'scheduled', payment: { status: 'unknown' } });
+    serve([
+      ['/finance/bills/b5', unsure],
+      ['status=draft', { bills: [] }],
+      ['/finance/bills', { bills: [unsure], bills_email: '' }],
+    ]);
+    show('/company/finance?tab=payables&panel=bill:b5');
+    const panel = await screen.findByRole('complementary', { name: 'Acme' });
+    expect(await within(panel).findByRole('button', { name: 'Mark paid' })).toBeTruthy();
+    expect(within(panel).queryByRole('button', { name: 'Reschedule' })).toBeNull();
+    fireEvent.click(within(panel).getByRole('button', { name: 'More for Acme' }));
+    expect(await screen.findByRole('menuitem', { name: 'Void' })).toBeTruthy();
+    expect(screen.queryByRole('menuitem', { name: 'Unschedule' })).toBeNull();
+  });
+
+  it('a dialog open on one bill closes when the panel moves to another', async () => {
+    const one = doc({ id: 'b6', kind: 'bill', vendor: { name: 'Acme' }, total: 8000, remaining: 8000, status: 'scheduled', pay_on: '2099-01-01' });
+    const two = doc({ id: 'b7', kind: 'bill', vendor: { name: 'Initech' }, total: 9000, remaining: 9000, status: 'scheduled', pay_on: '2099-01-01' });
+    serve([
+      ['/finance/bills/b6', one],
+      ['/finance/bills/b7', two],
+      ['status=draft', { bills: [] }],
+      ['/finance/bills', { bills: [one, two], bills_email: '' }],
+    ]);
+    const router = show('/company/finance?tab=payables&panel=bill:b6');
+    const panel = await screen.findByRole('complementary', { name: 'Acme' });
+    fireEvent.click(await within(panel).findByRole('button', { name: 'More for Acme' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Unschedule' }));
+    expect(await screen.findByRole('dialog', { name: 'Unschedule bill' })).toBeTruthy();
+    await router.navigate({ to: '/company/finance', search: { tab: 'payables', panel: 'bill:b7' } as never });
+    expect(await screen.findByRole('complementary', { name: 'Initech' })).toBeTruthy();
+    expect(screen.queryByRole('dialog', { name: 'Unschedule bill' })).toBeNull();
+  });
 });
 
 describe('Receivables @s407', () => {
@@ -505,6 +559,7 @@ describe('Money stays the person’s own press @s406 @s407 @s411', () => {
       ['finance.markPaid', { kind: 'bill', doc: 'b1', amount: 10 }],
       ['finance.markPaid', { kind: 'invoice', doc: 'i1', amount: 10 }],
       ['finance.voidBill', { bill: 'b1' }],
+      ['finance.unscheduleBill', { bill: 'b1' }],
       ['finance.sendInvoice', { invoice: 'i1' }],
       ['finance.writeOff', { invoice: 'i1', amount: 10 }],
       ['finance.unfreezeCard', { card: 'c1' }],

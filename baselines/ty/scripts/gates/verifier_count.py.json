@@ -1,0 +1,19 @@
+{
+  "version": 0,
+  "files": {
+    "scripts/gates/verifier_count.py": [
+      {
+        "rule": "not-subscriptable",
+        "startColumn": 68,
+        "endColumn": 81,
+        "lineCount": 1
+      },
+      {
+        "rule": "not-subscriptable",
+        "startColumn": 34,
+        "endColumn": 51,
+        "lineCount": 1
+      }
+    ]
+  }
+}

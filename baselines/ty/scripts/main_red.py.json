@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "scripts/main_red.py": [
+      {
+        "rule": "missing-union-attribute",
+        "startColumn": 12,
+        "endColumn": 50,
+        "lineCount": 1
+      }
+    ]
+  }
+}

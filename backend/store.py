@@ -878,6 +878,7 @@ class Store:
         # How each optional module runs in this process: read from the database once, at the first start
         # (boot_modules: create_app, before it adds routes, or initialize).
         self.module_boot = dict(module_state.BOOT_DEFAULT)
+        self.module_checks: dict[str, str] = {}  # what each module's final check at this start came to (A-6)
         self.modules_booted = False
 
     def connect(self, factory=None, check_same_thread=True):
@@ -1137,6 +1138,9 @@ class Store:
             return self.module_boot
         from . import api_routing, module_state
 
+        # A module turning off with its restart confirmed is checked first, in one BEGIN IMMEDIATE write before any of
+        # its workers or routes: it boots off below only when its final check found nothing open (A-6).
+        self.module_checks = module_state.final_checks(self)
         with self.read() as c:
             self.module_boot = module_state.boot(c)
         self.modules_booted = True

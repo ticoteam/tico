@@ -1,0 +1,25 @@
+{
+  "version": 0,
+  "files": {
+    "scripts/pr_checks.py": [
+      {
+        "rule": "unsupported-operator",
+        "startColumn": 87,
+        "endColumn": 107,
+        "lineCount": 1
+      },
+      {
+        "rule": "missing-union-attribute",
+        "startColumn": 64,
+        "endColumn": 85,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-assignment",
+        "startColumn": 16,
+        "endColumn": 30,
+        "lineCount": 1
+      }
+    ]
+  }
+}

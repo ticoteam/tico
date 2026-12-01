@@ -1026,7 +1026,7 @@ CADDY_ROOTS = ("backend/caddy_assets.py", "backend/tests/test_caddy_container.py
 # listed for it, and no other test. The generic data path would instead run every module that globs *.json on an
 # unknown folder, and those reach conftest: one baseline piece selected 930 Python tests. The gates do not depend on
 # this table. The static job in .github/workflows/pr-checks.yml runs scripts/lint.sh (ruff against its baseline) and
-# scripts/check_types.sh (basedpyright against its baseline) on every pull request that is not a draft, and on every
+# scripts/check_types.sh (ty against its baseline) on every pull request that is not a draft, and on every
 # merge group. A draft skips the static job until it is marked ready. The table chooses only the tests.
 OWNED_DATA = {
     # The advisory gate's inventories and dispositions, and its pre-#4077 fixture (scripts/osv_gate.py).
@@ -1034,7 +1034,7 @@ OWNED_DATA = {
     "scripts/tests/fixtures/advisories/": ("scripts/tests/test_osv_gate.py",),
     "baselines/": (
         "scripts/tests/test_lint_baseline.py",  # scripts/lint_baseline.py: baselines/ruff
-        "scripts/tests/test_pyright_baseline.py",  # scripts/pyright_baseline.py and check_pyright_ratchet.py
+        "scripts/tests/test_ty_baseline.py",  # scripts/ty_baseline.py and check_ty_ratchet.py
         "scripts/tests/test_baseline_files.py",  # scripts/baseline_files.py: the folders the two scripts share
     ),
 }

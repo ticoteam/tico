@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "backend/skill_usage.py": [
+      {
+        "rule": "unsupported-operator",
+        "startColumn": 23,
+        "endColumn": 33,
+        "lineCount": 1
+      }
+    ]
+  }
+}

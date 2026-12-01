@@ -1,0 +1,43 @@
+{
+  "version": 0,
+  "files": {
+    "backend/gateway_tiers.py": [
+      {
+        "rule": "possibly-missing-submodule",
+        "startColumn": 11,
+        "endColumn": 23,
+        "lineCount": 1
+      },
+      {
+        "rule": "possibly-missing-submodule",
+        "startColumn": 24,
+        "endColumn": 36,
+        "lineCount": 1
+      },
+      {
+        "rule": "unsupported-operator",
+        "startColumn": 35,
+        "endColumn": 53,
+        "lineCount": 1
+      },
+      {
+        "rule": "unsupported-operator",
+        "startColumn": 76,
+        "endColumn": 97,
+        "lineCount": 1
+      },
+      {
+        "rule": "unsupported-operator",
+        "startColumn": 39,
+        "endColumn": 57,
+        "lineCount": 1
+      },
+      {
+        "rule": "unsupported-operator",
+        "startColumn": 12,
+        "endColumn": 33,
+        "lineCount": 1
+      }
+    ]
+  }
+}

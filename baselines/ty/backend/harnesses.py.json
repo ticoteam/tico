@@ -1,0 +1,19 @@
+{
+  "version": 0,
+  "files": {
+    "backend/harnesses.py": [
+      {
+        "rule": "missing-union-attribute",
+        "startColumn": 38,
+        "endColumn": 61,
+        "lineCount": 1
+      },
+      {
+        "rule": "missing-union-attribute",
+        "startColumn": 49,
+        "endColumn": 61,
+        "lineCount": 1
+      }
+    ]
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "version": 0,
+  "files": {
+    "setup/owned.py": [
+      {
+        "rule": "invalid-assignment",
+        "startColumn": 8,
+        "endColumn": 45,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 35,
+        "endColumn": 38,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 82,
+        "endColumn": 93,
+        "lineCount": 1
+      },
+      {
+        "rule": "not-callable",
+        "startColumn": 8,
+        "endColumn": 19,
+        "lineCount": 1
+      },
+      {
+        "rule": "not-callable",
+        "startColumn": 8,
+        "endColumn": 19,
+        "lineCount": 1
+      }
+    ]
+  }
+}

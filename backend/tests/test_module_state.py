@@ -102,7 +102,8 @@ def test_the_admin_reads_and_moves_finance_and_a_member_may_do_neither(api):
     (finance,) = listed.json()["modules"]
     assert {k: finance[k] for k in ON} == ON
     assert finance["id"] == "finance" and finance["running"] == "on" and finance["restart_pending"] is False
-    assert finance["readiness"] == {"checked": False, "blockers": []}
+    assert finance["readiness"]["checked"] is True and finance["readiness"]["ready"] is True  # nothing open
+    assert finance["phase"] == "on"
     member = api.get("/api/v2/modules", headers=headers("cara-test"))
     assert member.status_code == 403, member.text
 
@@ -113,15 +114,17 @@ def test_the_admin_reads_and_moves_finance_and_a_member_may_do_neither(api):
     asked = api.post("/api/v2/modules/finance", json={"state": "turning_off"}, headers=headers("ben-test"))
     assert asked.status_code == 200, asked.text
     assert asked.json()["state"] == "turning_off" and asked.json()["requested_by"] == "human:ben"
-    confirmed = api.post(
+    direct = api.post(
         "/api/v2/modules/finance", json={"state": "off", "off_at_restart": True}, headers=headers("ana-test")
     )
+    assert direct.status_code == 409, direct.text  # off only at a restart, by its final check (A-6)
+    confirmed = api.post("/api/v2/modules/finance", json={"off_at_restart": True}, headers=headers("ana-test"))
     assert confirmed.status_code == 200, confirmed.text
     body = confirmed.json()
-    assert body["state"] == "off" and body["confirmed_by"] == "human:ana" and body["requested_by"] == "human:ben"
+    assert body["state"] == "turning_off" and body["phase"] == "ready" and body["requested_by"] == "human:ben"
     assert body["off_at_restart"] is True and body["restart_pending"] is True
-    assert body["running"] == "on"  # stored, not yet acted on: boot_mode runs every module On
-    assert stored(api.app.state.store.settings.db_path)["finance"]["state"] == "off"
+    assert body["running"] == "on"  # stored, not yet acted on: the final check runs at the next start
+    assert stored(api.app.state.store.settings.db_path)["finance"]["off_at_restart"] is True
 
 
 def test_going_back_on_clears_off_at_restart_unless_the_same_change_sets_it(company):

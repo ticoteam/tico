@@ -11,7 +11,7 @@
 # actionlint (workflows), migration order, gates.sh (shared gate scripts and ast-grep rules with fixtures),
 # check_node_types.py (the .cts/.mts scripts under scripts/, type-check strictly), the
 # OpenAPI document (backend.openapi_v2 --check), the status value table (build_status_docs.py --check),
-# check_wire_contract.py (runner wire contract), check_types.sh (basedpyright on the backend against its baseline), and
+# check_wire_contract.py (runner wire contract), check_types.sh (ty on Tico's Python code against its baseline), and
 # cargo fmt for the Rust crates scripts/rust_checks.sh formats (the merge queue runs that one; the static job does not).
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 2
@@ -277,12 +277,12 @@ else
   skip "verification gates" "no file changed"
 fi
 
-# 10. Python types: basedpyright on pyrightconfig.json's include list, against its baseline and the strict-module
-# ratchet. Pyright follows imports, so a change to any Python file, or to the packages the venv installs, can change it.
-if touched '\.pyi?$|^pyrightconfig\.json$|^scripts/(check_types\.sh|check_pyright_ratchet\.py|pyright_baseline\.py|baseline_files\.py|pyright-legacy-modules\.txt)$|^baselines/pyright/|^backend/requirements[^/]*\.(txt|in)$'; then
-  job "types (basedpyright baseline)" env PYRIGHT_BASE_REF="$ratchet" bash scripts/check_types.sh
+# 10. Python types: ty on ty.toml's include list, against its baseline and ratchet. ty follows imports, so a change to
+# any Python file, or to the packages the venv installs, can change it.
+if touched '\.pyi?$|^ty\.toml$|^scripts/(check_types\.sh|check_ty_ratchet\.py|ty_baseline\.py|baseline_files\.py)$|^baselines/ty/|^backend/requirements[^/]*\.(txt|in)$'; then
+  job "types (ty baseline)" env TY_BASE_REF="$ratchet" bash scripts/check_types.sh
 else
-  skip "types (basedpyright baseline)" "no Python or type config changed"
+  skip "types (ty baseline)" "no Python or type config changed"
 fi
 
 # Wait for each check in order and print its line; a failure shows its output.

@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "backend/sql.py": [
+      {
+        "rule": "no-matching-overload",
+        "startColumn": 20,
+        "endColumn": 21,
+        "lineCount": 11
+      }
+    ]
+  }
+}

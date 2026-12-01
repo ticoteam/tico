@@ -2,6 +2,7 @@ import { useQuery, type UseQueryOptions } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { Suspense, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { meQuery } from '@/data';
+import { ModulesSettings } from '@/features/modules/exports';
 import { IssueSyncSettings } from '@/features/sync/exports';
 import { AddAgentButton } from '@/features/team/exports';
 import { Empty } from '@/kit/Empty';
@@ -31,6 +32,7 @@ const BODY: Record<SectionId, (p: { open?: string; who?: HistoryWho }) => ReactN
   providers: ({ open }) => <Providers open={open} />,
   tasks: () => <Tasks />,
   'issue-sync': ({ open }) => <IssueSyncSettings open={open} />,
+  modules: () => <ModulesSettings />,
   contacts: ({ open }) => <Contacts open={open} />,
   account: () => <Account />,
   security: () => <Security />,

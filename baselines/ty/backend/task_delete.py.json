@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "backend/task_delete.py": [
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 46,
+        "endColumn": 62,
+        "lineCount": 1
+      }
+    ]
+  }
+}

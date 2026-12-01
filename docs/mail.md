@@ -54,6 +54,21 @@ owner. They resume when the inbox has an eligible owner and go to triage if over
 When Gmail confirms a send on an existing outside thread and the mailbox feeds the Directory, Tico stores a receipt
 in that thread with Gmail's message ID and, when available, its timestamp.
 
+## Google Workspace MCP
+
+Google's official Workspace MCP servers (`gmailmcp.googleapis.com` and `calendarmcp.googleapis.com`) give per-user
+MCP access to Gmail and Calendar through an OAuth client with the **"Use this client for an AI-powered agent"** flag.
+
+- **Whole Workspace (domain-wide delegation)**: the Cloud Shell setup script (`scripts/google-setup.sh`) enables the
+  MCP APIs alongside the core APIs. If the organization restricts them, the script prints a note and continues; the
+  admin must allow `gmailmcp.googleapis.com` and `calendarmcp.googleapis.com` before Feb 1, 2027 (Workspace AI Tools
+  Addendum).
+- **Per-user Connect Google**: the person's OAuth client needs the AI-powered-agent flag checked when creating the
+  Web application client under Google Cloud > Auth platform > Clients.
+- **`TICO_GOOGLE_MCP`**: controls whether Tico uses the Workspace MCP servers. `auto` (default) enables them when
+  the MCP APIs are reachable; `on` requires them (fails if unreachable); `off` disables them and uses only the
+  built-in connection.
+
 ## Organizing live
 
 With Whole Workspace, use `tico email archive|unarchive|mark-read|mark-unread|star|unstar|important|not-important|

@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "backend/check_models.py": [
+      {
+        "rule": "no-matching-overload",
+        "startColumn": 39,
+        "endColumn": 57,
+        "lineCount": 1
+      }
+    ]
+  }
+}

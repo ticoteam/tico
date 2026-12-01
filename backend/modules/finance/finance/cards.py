@@ -132,8 +132,16 @@ def sync(ctx: Ctx, card_id: str, aid: str, by: str, after: str = "") -> None:
         key = f"card-sync-{card_id}-after-{after}" if after else f"card-sync-{card_id}-{aid or ctx.at}"
         queue(ctx, card, "card_sync", {}, key, aid, by)
         return
+    from . import turn_off
+
     limit = issue_limit(ctx.c, card)
-    if str(card["sync_status"]) == WAITING and limit > 0 and not SK.card_create_waiting(ctx.c, card_id):
+    # While Finance turns off, a held-back card stays held back: issuing it is a new obligation (turn_off.py).
+    if (
+        str(card["sync_status"]) == WAITING
+        and limit > 0
+        and not turn_off.turning_off(ctx.c)
+        and not SK.card_create_waiting(ctx.c, card_id)
+    ):
         asked = SK.card_create_payload(ctx.c, card_id)
         queue(
             ctx,
@@ -668,9 +676,13 @@ def unfreeze_with_room(ctx: Ctx, budget_id: str = "", aid: str = "") -> int:
 def lift_eligible(ctx: Ctx, budget_id: str = "") -> list[Any]:
     """The cards a budget's cutoff froze that every budget over them now has room for: a new period, a raise, or a
     hold or reserve released (§8.2). A card a person froze is never among them. With `budget_id`, only cards under
-    that budget are looked at."""
+    that budget are looked at. None while Finance turns off: a frozen card stays frozen (turn_off.py)."""
+    from . import turn_off
     from .budgeting import subtree
     from .core import dates
+
+    if turn_off.turning_off(ctx.c):
+        return []
 
     budgets = ctx.budgets()
     scope = subtree(ctx, budget_id) if budget_id else None

@@ -113,7 +113,7 @@ fails with a message naming what never arrived; a loop that stops quietly at its
   legitimate. Name that state. If it should never exist, find what produced it and fix that.
 - Before you silence a diagnostic, ask whether it is the failure your change should fix. If it is, fix it.
 - The form is `<tool comment> - <reason>`: `# noqa: BLE001 - every network failure is one answer: the check failed`.
-  The same goes for `type: ignore`, `pyright: ignore`, `pragma: no cover`, `#[allow]`, `@ts-expect-error`, `skipif`
+  The same goes for `type: ignore`, `ty: ignore`, `pyright: ignore`, `pragma: no cover`, `#[allow]`, `@ts-expect-error`, `skipif`
   and `xfail`. A double has no tool comment: write `# double: <reason>`.
 - A skip message says what is missing and where the test does run. A service that never comes up, a deadline, or a
   premise of the test that fails is `pytest.fail` with what was seen, never a skip.
@@ -166,7 +166,7 @@ Stop and reread the rules when your diff has any of these, or when you catch you
 
 - `sleep(`, `waitForTimeout`, `setTimeout` inside a test, or a bigger number after `timeout`
 - `retry`, `rerun`, `flaky`, `skip`, `xfail`, `mock.patch`, `MagicMock`, or `monkeypatch.setattr` on a module of ours
-- `noqa`, `type: ignore`, `pyright: ignore`, `pragma: no cover`, `#[allow`, `@ts-expect-error`, `# double:`
+- `noqa`, `type: ignore`, `ty: ignore`, `pyright: ignore`, `pragma: no cover`, `#[allow`, `@ts-expect-error`, `# double:`
 - An assertion removed or loosened: `==` to `<=`, an exact count to `abs(a - b) <= n`, `toBe(3)` to `toBeGreaterThan(0)`
 - A baseline number that goes up, or a deleted test with no reason in the commit body
 - "Should pass now." "Probably a flake." "Unrelated to my change."

@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "scripts/benchmark_growth.py": [
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 63,
+        "endColumn": 87,
+        "lineCount": 1
+      }
+    ]
+  }
+}

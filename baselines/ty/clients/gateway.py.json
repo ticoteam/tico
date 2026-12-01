@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "clients/gateway.py": [
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 21,
+        "endColumn": 40,
+        "lineCount": 1
+      }
+    ]
+  }
+}

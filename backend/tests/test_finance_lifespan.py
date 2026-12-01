@@ -297,7 +297,7 @@ def test_the_books_worker_the_lifespan_starts_reads_the_next_page_at_once_while_
     passes: list[str] = []
     reading = iter([True, True, True])
     monkeypatch.setattr(books_sync, "pass_once", lambda *a, **k: passes.append("pass") or [])
-    monkeypatch.setattr(books_sync, "_reading", lambda _store: next(reading, False))
+    monkeypatch.setattr(books_sync, "reading", lambda _store: next(reading, False))
     for module in (gateway_sync, sync, ad_import):
         monkeypatch.setattr(module, "start", lambda *a, **k: None)
     app = timers_on(tmp_path)

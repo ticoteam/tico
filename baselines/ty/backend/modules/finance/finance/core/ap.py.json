@@ -1,0 +1,25 @@
+{
+  "version": 0,
+  "files": {
+    "backend/modules/finance/finance/core/ap.py": [
+      {
+        "rule": "redundant-cast",
+        "startColumn": 60,
+        "endColumn": 84,
+        "lineCount": 1
+      },
+      {
+        "rule": "redundant-cast",
+        "startColumn": 60,
+        "endColumn": 84,
+        "lineCount": 1
+      },
+      {
+        "rule": "redundant-cast",
+        "startColumn": 60,
+        "endColumn": 84,
+        "lineCount": 1
+      }
+    ]
+  }
+}
