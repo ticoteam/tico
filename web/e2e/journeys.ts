@@ -272,9 +272,7 @@ test("an agent's newest pictures and videos lead its sidebar and its task; each 
   await expect(page.locator('.vw-title:visible')).not.toHaveText(made.title);
   // the video shows its still until it plays
   await expect(page.locator('video.fv-img')).toHaveAttribute('poster', /\/poster\?v=1$/);
-  // the layer's way in finished (its title no longer crossing the task's)
-  await page.waitForFunction(() => document.getAnimations().every((a) => a.playState !== 'running' || a.effect?.getComputedTiming().endTime === Infinity));
-  await page.screenshot({ path: test.info().outputPath('made-video-1440.png') });
+  await page.screenshot({ path: test.info().outputPath('made-video-1440.png'), animations: 'disabled' });
   await page.keyboard.press('Escape');
   await expect(layers(page)).toHaveCount(1);
   clean(page);
