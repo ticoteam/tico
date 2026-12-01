@@ -25,7 +25,7 @@ export function StreamLineRow({ line }: { line: StreamLine }) {
   const [open, setOpen] = useState(false);
   const what = line.href && !line.items?.length ? <Out href={line.href}>{line.text}</Out> : line.text;
   const words = (
-    <span className="ev-text">
+    <span className="stream-ev-text">
       {line.who && <b>{line.who}</b>}
       {line.who && line.text ? (line.said ? ' ' : ' · ') : ''}
       {what}
@@ -35,23 +35,23 @@ export function StreamLineRow({ line }: { line: StreamLine }) {
   );
   if (!line.items?.length)
     return (
-      <div className="ev" data-target={`event:${line.key}`}>
-        <span className="ev-ico" aria-hidden>
+      <div className="stream-ev" data-target={`event:${line.key}`}>
+        <span className="stream-ev-ico" aria-hidden>
           {line.icon}
         </span>
         {words}
       </div>
     );
   return (
-    <div className="ev-bundle" data-target={`bundle:${line.key}`}>
-      <button type="button" className="ev" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
-        <span className="ev-ico" aria-hidden>
+    <div className="stream-ev-bundle" data-target={`bundle:${line.key}`}>
+      <button type="button" className="stream-ev" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+        <span className="stream-ev-ico" aria-hidden>
           {open ? '▾' : '▸'}
         </span>
         {words}
       </button>
       {open && (
-        <ul className="ev-items">
+        <ul className="stream-ev-items">
           {line.items.map((x) => (
             <li key={x.key}>
               {x.href ? <Out href={x.href}>{x.text}</Out> : x.text}
@@ -68,11 +68,11 @@ export function AskedAgain({ who, onOpen }: { who?: string | null; onOpen: () =>
   const actor = useActor(who ?? undefined);
   const name = actor?.name ?? (who?.startsWith('bot:') ? agentWords(who) : 'Someone');
   return (
-    <button type="button" className="ev ev-again" onClick={onOpen}>
-      <span className="ev-ico" aria-hidden>
+    <button type="button" className="stream-ev stream-ev-again" onClick={onOpen}>
+      <span className="stream-ev-ico" aria-hidden>
         ↻
       </span>
-      <span className="ev-text">
+      <span className="stream-ev-text">
         <b>{name}</b> · Asked again below
       </span>
     </button>
