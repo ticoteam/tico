@@ -237,7 +237,7 @@ def _default_ask_member(store, tier: str, payload: dict[str, Any]) -> dict[str, 
             },
         },
     }
-    ans = engine.ask(payload, questions, label=f"rule-court@{tier}")
+    ans = engine(payload, questions, label=f"rule-court@{tier}")
     answers = ans.get("answers") or {}
     p_val = float((answers.get("permit") or {}).get("value") or 0.0)
     c_val = float((answers.get("constitutional_invalid") or {}).get("value") or 0.0)
