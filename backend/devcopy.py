@@ -56,6 +56,7 @@ EMPTY = (
     "maintenance_requests",
     # queued work
     "job_recovery",
+    "wake_retries",  # a person's Retry of a stopped run (backend/wake_retry.py): the copy retries nothing
     "service_jobs",
     "doc_source_jobs",
     "update_queue",

@@ -747,6 +747,12 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
             aid,
         ),
     )
+    if body.outcome == "completed" and row["task_id"]:
+        # A completed turn on the task supersedes the bot's stopped wakes on it, in other chats too (wake_retry).
+        from . import thread_bot_status
+
+        statuses: Any = thread_bot_status
+        statuses.send_for_task(c, row["task_id"], row["bot_id"])
     E.task_reads.run_moved(c, aid)
     quota_continue = bool(source_pause and not body.fallback and row['thread_id'] and worked)  # pyright: ignore[reportUnknownArgumentType] - untyped attempt row from Execution.attempt
     if quota_continue:
