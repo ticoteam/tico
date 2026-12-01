@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useState, type FormEvent, type ReactNode } from 'react';
 import { Button } from '@/kit/Button';
 import { Field } from '@/kit/Field';
+import { Link } from '@/kit/Link';
 import { newId } from '@/lib/ids';
 import { press } from './parts';
 import { addApiTool, addMcp, catalogQuery, googleQuery, myGoogleQuery, probeMcp, startSignIn, toolsQuery, type CatalogService, type ToolRow } from './queries';
@@ -22,16 +23,25 @@ export function ConnectGoogle({ skip }: { skip: ReactNode }) {
     : app && app.source !== 'env'
       ? () => setSetting(true)
       : null;
+  // a sign-in that came back refused says why here, as Tools › Settings › Email does
+  const failed = mine.data?.status === 'failed';
   return (
-    <div className="setup-acts">
-      {connect && (
-        <Button variant="primary" onClick={connect}>
-          Connect Google
-        </Button>
+    <>
+      {failed && (
+        <span className="f-err" role="status">
+          {mine.data?.message || 'Not connected'}
+        </span>
       )}
-      {skip}
-      {setting && app && <OAuthAppDialog app={app} onClose={() => setSetting(false)} />}
-    </div>
+      <div className="setup-acts">
+        {connect && (
+          <Button variant="primary" onClick={connect}>
+            {failed ? 'Try again' : 'Connect Google'}
+          </Button>
+        )}
+        {skip}
+        {setting && app && <OAuthAppDialog app={app} onClose={() => setSetting(false)} />}
+      </div>
+    </>
   );
 }
 
@@ -40,23 +50,31 @@ export function ConnectGoogle({ skip }: { skip: ReactNode }) {
 export function ConnectTool({ id, name, skip }: { id: string; name: string; skip: ReactNode }) {
   const catalog = useQuery(catalogQuery);
   const index = useQuery(toolsQuery);
-  const [pasting, setPasting] = useState(false);
+  // a key to paste, with why the sign-in did not start when it failed
+  const [pasting, setPasting] = useState<{ why: string | null } | null>(null);
   const service = catalog.data?.find((s) => s.id === id);
-  if (pasting && service) return <KeyForm service={service} onCancel={() => setPasting(false)} />;
+  if (pasting && service) return <KeyForm service={service} why={pasting.why} onCancel={() => setPasting(null)} />;
+  // Open Tools is a link: on a phone, a link pressed in Tico's card puts the card down to show the page
   const connect =
     id === 'slack' || !catalog.data ? null : !service ? (
-      <Button variant="primary" onClick={() => press('tools.open', {}, 'Not opened')}>
+      <Link className="btn btn-fill" href="/library/tools">
         Open Tools
-      </Button>
+      </Link>
     ) : (
       <Button
         variant="primary"
+        // the tools read first, so a second press signs the row the first one added in again
+        disabled={!!service.mcp_url && index.isPending}
         onClick={
           service.mcp_url
             ? async () => {
-                if (!(await signIn(service, index.data?.rows ?? []))) setPasting(true);
+                try {
+                  if (!(await signIn(service, index.data?.rows ?? []))) setPasting({ why: null });
+                } catch (err) {
+                  setPasting({ why: err instanceof Error && err.message ? err.message : 'Sign-in did not start' });
+                }
               }
-            : () => setPasting(true)
+            : () => setPasting({ why: null })
         }
       >
         {`Connect ${name}`}
@@ -74,7 +92,8 @@ export function ConnectTool({ id, name, skip }: { id: string; name: string; skip
 }
 
 /** The vendor's MCP server, added once (a row already there for its address is signed in again), then its sign-in
-    page. False when the server has no sign-in of its own to start: the card takes a key instead. */
+    page. False when the server has no sign-in of its own to start: the card takes a key instead, as it does when this
+    throws (the server down, or a row there that signs in with a key). */
 async function signIn(service: CatalogService, rows: readonly ToolRow[]): Promise<boolean> {
   const host = new URL(service.mcp_url).host;
   let tool = rows.find((r) => r.kind === 'api' && r.detail === host)?.id.replace(/^api:/, '');
@@ -88,11 +107,11 @@ async function signIn(service: CatalogService, rows: readonly ToolRow[]): Promis
 }
 
 /** A catalog service's key, sent once with the new tool (one request key per key typed, as Find or connect). */
-function KeyForm({ service, onCancel }: { service: CatalogService; onCancel: () => void }) {
+function KeyForm({ service, why, onCancel }: { service: CatalogService; why: string | null; onCancel: () => void }) {
   const [value, setValue] = useState('');
   const [attempt, setAttempt] = useState(newId);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(why);
   const save = async (e: FormEvent) => {
     e.preventDefault();
     if (!value.trim()) return;

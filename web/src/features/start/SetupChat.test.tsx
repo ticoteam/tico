@@ -160,7 +160,8 @@ describe('Setup in Tico’s chat, for a company a setup file made', () => {
     // one card at a time, Gmail not among them; a tool the catalog does not know opens Tools
     const tools = await log().findByText(/your tools/);
     expect(tools.textContent).not.toMatch(/Gmail/);
-    expect(await within(cardUnder(/your tools/)).findByRole('button', { name: 'Open Tools' })).toBeTruthy();
+    // a link, so a phone puts Tico's card down to show Tools
+    expect((await within(cardUnder(/your tools/)).findByRole('link', { name: 'Open Tools' })).getAttribute('href')).toBe('/library/tools');
     expect(within(cardUnder(/your tools/)).queryByText('Linear')).toBeNull();
     skipIn(cardUnder(/your tools/));
     // a vendor with an MCP server signs in there
@@ -244,8 +245,32 @@ describe('Setup in Tico’s chat, for a company a setup file made', () => {
     await screen.findByRole('log', { name: 'Setup with Tico' });
     expect(await log().findByText('Slack isn’t on this server yet')).toBeTruthy();
     skipIn(cardUnder(/your tools/));
-    expect(await within(cardUnder(/your tools/)).findByRole('button', { name: 'Open Tools' })).toBeTruthy();
+    expect(await within(cardUnder(/your tools/)).findByRole('link', { name: 'Open Tools' })).toBeTruthy();
     expect(within(cardUnder(/your tools/)).queryByText('Connected')).toBeNull();
+  });
+
+  it('a Google sign-in that came back refused says why on the Gmail card', async () => {
+    serve(FROM_FILE);
+    answers['GET /api/v2/mail/google'] = { body: { ...NO_GOOGLE, status: 'failed', message: 'redirect_uri_mismatch' } };
+    show();
+    await screen.findByRole('log', { name: 'Setup with Tico' });
+    const gmail = await waitFor(() => cardUnder(/Connect Gmail/));
+    expect(await within(gmail).findByText('redirect_uri_mismatch')).toBeTruthy();
+    expect(within(gmail).getByRole('button', { name: 'Try again' })).toBeTruthy();
+  });
+
+  it('a vendor sign-in that does not start falls back to its key, with why', async () => {
+    serve({ ...FROM_FILE, company_import: { ...FROM_FILE.company_import!, tools: [{ id: 'linear', name: 'Linear' }] } });
+    answers['GET /api/v2/mail/google'] = { body: { ...NO_GOOGLE, status: 'connected', mailbox: 'me@acme.example' } };
+    answers['POST /api/v2/mcp-tools/probe'] = refusal(422, 'unreachable', 'That server did not answer');
+    show();
+    await screen.findByRole('log', { name: 'Setup with Tico' });
+    const connect = await log().findByRole('button', { name: 'Connect Linear' });
+    await waitFor(() => expect((connect as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(connect);
+    expect(await log().findByLabelText('Linear key')).toBeTruthy();
+    expect(log().getByText('That server did not answer')).toBeTruthy();
+    expect(sent('POST', '/api/v2/mcp-tools')).toHaveLength(0);
   });
 
   it('a 0.4 file shows no tool cards, and a Gmail already connected is done: no one to invite goes straight to live', async () => {
