@@ -415,9 +415,13 @@ def test_a_question_to_the_person_waits_in_their_list_and_the_answer_wakes_the_a
     )
     owner.end()
     co.beat()
-    assert co.new_in_list(before) == [("question", task)], "the question did not reach the person's list once"
+    seen = {item["id"] for item in before}
+    new_items = [item for item in co.needs_you() if item["id"] not in seen]
+    assert [(item["kind"], item["task_id"]) for item in new_items] == [("question", task)], (
+        "the question did not reach the person's list once"
+    )
     assert not [bot for bot, queued in co.queued() if queued == task], "a bot is woken on a task that waits on a person"
-    co.person("POST", f"tasks/{task}/comments", {"text": "Integers only."})
+    co.person("POST", f"tasks/{task}/comments", {"text": "Integers only.", "ask": new_items[0]["id"]})
     co.beat()
     assert co.new_in_list(before) == [], "the answered question is still in the person's list"
     # The reply is a comment to the asker: it wakes the owner itself (a steer), not a wake Tico writes.
