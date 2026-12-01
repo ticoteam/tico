@@ -35,6 +35,10 @@ __all__ = [
     "notice_items",
     "needs_wake",
     "needs_taskless_still",
+    "NOTICE_TASKS",
+    "_settles_asks",
+    "_waits_on",
+    "_taskless_mark",
     "_asked_page",
     "needs_lines",
     "needs_shown",
@@ -311,7 +315,7 @@ def needs_items(
     items = [it for it in items if not (it["kind"] == "question" and str(it.get("mark_id")) in filed)]
     # The asks listed: a card that only settles asks waiting on them is not listed beside them (_settles_asks).
     asked = {(str(it["task_id"]), str(it["requirement_id"])) for it in items if it["kind"] == "ask"}
-    cards = [card for card in V.tico_items(c, who) if not _settles_asks(c, auth, who, card, asked)]
+    cards = [card for card in V.tico_items(c, who) if not V._settles_asks(c, auth, who, card, asked)]  # pyright: ignore[reportPrivateUsage] - views' own _settles_asks, read through V so a patch of views reaches it
     taskless: list[dict[str, Any]] = []
     for it in V.request_items(c, auth, who) + goals + cards + V.notice_items(c, auth, who):
         until = ask_snoozes.held(snoozes, me, it) if it["kind"] in ask_snoozes.TASKLESS else None
@@ -510,13 +514,14 @@ def goal_items(c: Any, auth: Any, who: Any, count_only: Any) -> list[dict[str, A
 def tico_items(c: Any, who: Any) -> list[dict[str, Any]]:
     """The caller's own Confirm cards that may still run (assistant.needs_cards: proposed within CONFIRM_TTL_H), as
     Needs-you rows (`kind` tico_ok): confirmed in its chat (`conversation_id`) by the person's own click."""
+    V = _V()
     from . import assistant
 
     return [
         {
             "kind": "tico_ok",
             "id": "tico_ok:" + card["id"],
-            "line": _clip(card["summary"], 200),
+            "line": V._clip(card["summary"], 200),  # pyright: ignore[reportPrivateUsage] - views' own _clip, read through V so a patch of views reaches it
             "since": card["created_at"],
             "expires_at": card["expires_at"],
             **({"conversation_id": card["conversation_id"]} if card["conversation_id"] else {}),
@@ -593,6 +598,7 @@ def notice_items(c: Any, auth: Any, who: Any) -> list[dict[str, Any]]:
     default = usage_limits.company(c)  # pyright: ignore[reportUnknownMemberType] - untyped usage_limits.company
     # One moment for every bot here, the one over() reads each at.
     at = cast("datetime", usage_limits.moment(None, default))  # pyright: ignore[reportUnknownMemberType] - untyped usage_limits.moment
+    V = _V()
     out: list[dict[str, Any]] = []
     for bot in capped:
         actor = H.bot_actor(bot)  # pyright: ignore[reportUnknownMemberType] - untyped H.bot_actor
@@ -604,7 +610,7 @@ def notice_items(c: Any, auth: Any, who: Any) -> list[dict[str, Any]]:
             for r in c.execute(
                 f"SELECT id FROM tasks WHERE status='open' AND (owner_id=? OR assignee_id=?) AND ({visible}) "
                 "ORDER BY updated_at DESC LIMIT ?",
-                (actor, actor, NOTICE_TASKS),
+                (actor, actor, V.NOTICE_TASKS),
             ).fetchall()
         ]
         if not tasks:
@@ -612,7 +618,7 @@ def notice_items(c: Any, auth: Any, who: Any) -> list[dict[str, Any]]:
         met = cast("dict[str, Any] | None", usage_limits.over(c, bot, default=default))  # pyright: ignore[reportUnknownMemberType] - untyped usage_limits.over
         if not met or met.get("scope") != "bot" or met.get("cap_source") != "bot":
             continue
-        if not any(_waits_on(c, tid, actor) for tid in tasks):
+        if not any(V._waits_on(c, tid, actor) for tid in tasks):  # pyright: ignore[reportPrivateUsage] - views' own _waits_on, read through V so a patch of views reaches it
             continue
         name = found.get("display_name") or found.get("slug") or bot
         periods = cast("dict[str, tuple[str, str, str]]", usage_limits.bounds(at))  # pyright: ignore[reportUnknownMemberType] - untyped usage_limits.bounds
@@ -808,8 +814,8 @@ def needs_taskless_still(c: Any, auth: Any, who: Any, items: Any) -> bool:
         current += V.tico_items(c, who)
     if "notice" in kinds:
         current += V.notice_items(c, auth, who)
-    now_marks = {_taskless_mark(item) for item in current}
-    return all(_taskless_mark(item) in now_marks for item in held)
+    now_marks = {V._taskless_mark(item) for item in current}  # pyright: ignore[reportPrivateUsage] - views' own _taskless_mark, read through V so a patch of views reaches it
+    return all(V._taskless_mark(item) in now_marks for item in held)  # pyright: ignore[reportPrivateUsage] - views' own _taskless_mark, read through V so a patch of views reaches it
 
 
 def _rows_of(item: Any) -> list[Any]:
