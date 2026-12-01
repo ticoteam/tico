@@ -73,7 +73,7 @@ describe('the ❓ a plain comment answers', () => {
         wait('qmark:new', 'human:me', '2030-01-07T10:00:00Z'),
         wait('qmark:hers', 'human:ana', '2030-01-07T11:00:00Z'),
         wait('r1', 'human:me', '2030-01-07T12:00:00Z'),
-        wait('qmark:draft', 'human:me', '2030-01-07T13:00:00Z', ['Send', 'Edit', 'Later']),
+        wait('qmark:draft', 'human:me', '2030-01-07T13:00:00Z', ['Approve', 'Edit', 'Drop']),
       ],
     } as unknown as TaskData;
     expect(newestQuestionFor(t, 'human:me')).toBe('qmark:new');

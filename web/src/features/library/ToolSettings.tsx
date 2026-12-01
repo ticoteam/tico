@@ -394,7 +394,7 @@ function KeyDialog({ domain: was, onClose }: { domain: string; onClose: () => vo
 
 /** The Google OAuth app people sign in with when no Workspace key covers their mail: its client ID and secret (the
     secret typed here only, sealed on the server), and the redirect address to give it in Google Cloud. */
-function OAuthAppDialog({ app, onClose }: { app: GoogleOAuthApp; onClose: () => void }) {
+export function OAuthAppDialog({ app, onClose }: { app: GoogleOAuthApp; onClose: () => void }) {
   const [id, setId] = useState(app.client_id ?? '');
   const [secret, setSecret] = useState('');
   const [busy, go] = useGo(onClose);

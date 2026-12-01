@@ -102,3 +102,5 @@ export const loadContacts = (qc: QueryClient, s: Pick<ContactsSearch, 'type' | '
 };
 
 export { libraryPageQuery, pageKinds } from './queries';
+// What the first run reads to know Google or a named tool is connected (start/SetupChat).
+export { googleQuery, myGoogleQuery, toolsQuery, type ToolRow } from './queries';

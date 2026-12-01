@@ -51,7 +51,7 @@ REASONS: dict[str, Reason] = {
         "an account to be verified",
     ),
     # A task made from a draft an agent wrote in setup (backend/setup_drafts.py).
-    "draft_wait": _r("Its draft from setup waits for your Send", RUNS, "a setup draft's Send"),
+    "draft_wait": _r("Its draft from setup waits for your approval", RUNS, "a setup draft's approval"),
     "draft_needs_plan": _r(
         "Its draft from setup runs on your connected plan, never on Gateway credit", RUNS, "a connected plan"
     ),
