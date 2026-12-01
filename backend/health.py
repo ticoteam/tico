@@ -158,6 +158,7 @@ QUEUE_WAITS = (
     "task_turn_out",
     "draft_wait",
     "draft_needs_plan",
+    "needs_plan",
     "handed_back",
     "claim_held",
     "scoped",

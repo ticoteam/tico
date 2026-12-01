@@ -55,6 +55,10 @@ REASONS: dict[str, Reason] = {
     "draft_needs_plan": _r(
         "Its draft from setup runs on your connected plan, never on Gateway credit", RUNS, "a connected plan"
     ),
+    # Before the owner connects a plan in setup, agents wait for it (setup_drafts.plan_owed).
+    "needs_plan": _r(
+        "Agents start once you connect your plan in setup, never on Gateway credit", RUNS, "a connected plan"
+    ),
     # The task was given to this bot while another bot's turn on it was out (execution.turn_moved_on).
     "task_turn_out": _r(
         "Its task was handed to it mid-turn: it starts when the earlier owner's turn ends",

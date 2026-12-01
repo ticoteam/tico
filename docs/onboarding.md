@@ -104,7 +104,8 @@ change, any other reply asks again, and **Later** leaves it out of Needs you unt
 draft is the agent's to do once it can run, and only on a connected plan or API key: the handout works out the turn's
 model as it would hand it out, with no Gateway fallback, and a turn still on the Gateway is not handed out and stays
 queued (`draft_needs_plan`). Nothing runs or is
-sent before that. A role whose agent drafted something
+sent before that. Every other agent waits the same way until the owner connects a plan (`needs_plan`): while a company
+a setup file made still owes its setup in the app, no agent's turn runs on Gateway credit. The Assistant is not held. A role whose agent drafted something
 starts live, so its agent is there to hold the work; a draft by a role a person holds, or one with no template yet, is
 not imported (`unowned` in the preview's `drafts` counts). Each said rule becomes an active company rule every agent
 follows, in the visitor's words, added by the owner (two with the same words are one rule); the preview lists them in

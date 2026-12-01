@@ -1538,12 +1538,18 @@ class Execution:
                 tier,
                 falls_back=models_preset.computer_falls_back(c, runner["id"]),
             )
+        # A setup draft's work, and any agent's before the owner of a company a setup file made connects a plan, runs on
+        # a connected plan or API key, never on Gateway credit: the turn as it would be handed out, with no Gateway
+        # fallback; one still on the Gateway is not handed out and stays queued. The assistant runs setup itself.
+        needs_plan = ""
         if setup_drafts.status(c, task_id):
-            # A setup draft's work runs on a connected plan or API key, never on Gateway credit: the turn as it would be
-            # handed out, with no Gateway fallback; one still on the Gateway is not handed out and stays queued.
+            needs_plan = setup_drafts.DRAFT_NEEDS_PLAN
+        elif row["bot_id"] != self.store.settings.assistant_bot and setup_drafts.plan_owed(c):
+            needs_plan = setup_drafts.NEEDS_PLAN
+        if needs_plan:
             config = setup_drafts.no_gateway(config)
             if setup_drafts.on_gateway(config, check):
-                return {"attempt": None, "payer_wait": setup_drafts.DRAFT_NEEDS_PLAN}
+                return {"attempt": None, "payer_wait": needs_plan}
         if config.get("waiting_for_sign_in") or check and gateway_connection.is_tico(check.get("model")):
             # Moved to the Gateway for this turn, or a check on a Tico model: after a hold on it ends, this is the
             # Gateway's one probe.
