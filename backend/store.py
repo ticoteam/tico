@@ -875,8 +875,10 @@ class Store:
             store_hooks.opened(self)  # a new Store on this file starts with no store hooks (backend/store_hooks.py)
         from . import module_state
 
-        # How each optional module runs in this process: read from the database at each start (initialize).
+        # How each optional module runs in this process: read from the database once, at the first start
+        # (boot_modules: create_app, before it adds routes, or initialize).
         self.module_boot = dict(module_state.BOOT_DEFAULT)
+        self.modules_booted = False
 
     def connect(self, factory=None, check_same_thread=True):
         path = self.settings.db_path
@@ -1118,12 +1120,24 @@ class Store:
         # Once per install: routines and wake rules become automations (backend/redesign_migration.py). Each object
         # in its own write, so a restart part way goes on where it stopped.
         redesign_migration.cutover(self, new=self.new_file)
-        # Last: how each optional module runs from this start, read once (backend/module_state.py). Every entry
-        # point that starts a store reads it here: the server and the demo (backend/app.py's lifespan), manage.py.
-        from . import module_state
+        # Last: how each optional module runs from this start (backend/module_state.py). Every entry point that starts
+        # a store reads it here, if create_app did not already: the server and the demo (backend/app.py), manage.py.
+        self.boot_modules()
+
+    def boot_modules(self):
+        """How each optional module runs on this store, read from its database once (backend/module_state.py `boot`),
+        and a module booted off bound Off for this store alone (backend/api_routing.py `boot_store`): Finance keeps
+        only its custody. Later calls change nothing, so the routes create_app added and the hooks the store bound
+        always agree with `module_boot`; a stored change takes effect at the next start."""
+        if self.modules_booted:
+            return self.module_boot
+        from . import api_routing, module_state
 
         with self.read() as c:
             self.module_boot = module_state.boot(c)
+        self.modules_booted = True
+        api_routing.boot_store(self)
+        return self.module_boot
 
     def module_state(self, module=None):
         """The stored state of every optional module by id, or of one (backend/module_state.py)."""

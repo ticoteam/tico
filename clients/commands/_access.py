@@ -648,10 +648,21 @@ def offered_to(tool_):
 UNLISTED = frozenset({"tico_finance_card_fill"})
 
 
-def listing(local=False, kind=None, profile=None):
+# The tools of an optional module a company can turn off (backend/module_state.py), by the module that defines them:
+# where the company runs the module off, no list shows them and a call by name is refused.
+MODULE_TOOLS = {"finance": "clients.commands.finance"}
+
+
+def module_of(tool):
+    """The optional module (MODULE_TOOLS) a tool belongs to, or None for a tool every company has."""
+    defined_in = getattr(tool.get("fn"), "__module__", "")
+    return next((module for module, source in MODULE_TOOLS.items() if defined_in == source), None)
+
+
+def listing(local=False, kind=None, profile=None, off=frozenset()):
     """`tools/list` payload: the public fields of every tool this server may offer this kind of caller (all of them
-    when the kind is not known), never an UNLISTED one, the Assistant only ASSISTANT_TOOLS, and with a profile only its
-    list (PROFILES). Sorted by name, so the order never depends on where a tool is defined (and `tico_<noun>_<verb>`
+    when the kind is not known), never an UNLISTED one nor one of a module the company runs `off`, the Assistant only
+    ASSISTANT_TOOLS, and with a profile only its list (PROFILES). Sorted by name, so the order never depends on where a tool is defined (and `tico_<noun>_<verb>`
     names keep a noun's tools together). Only the Assistant's listing is compacted (_advertised): every other caller gets the full schema, which
     a caller checks (backend/tests/test_mcp.py)."""
     compact = kind == "assistant"
@@ -663,6 +674,7 @@ def listing(local=False, kind=None, profile=None):
         }
         for t in sorted(TOOLS, key=lambda t: t["name"])
         if t["name"] not in UNLISTED
+        and module_of(t) not in off
         and (local or not t.get("local"))
         and (kind is None or kind in offered_to(t))
         and (kind != "assistant" or t["name"] in ASSISTANT_TOOLS)

@@ -156,3 +156,17 @@ def register_modules() -> None:
     channels.register()  # Slack, Calendar and Mail, as Core reads them (backend/channel_hooks.py)
     support.register()
     growth.register()
+
+
+def boot_store(store: Any) -> None:
+    """A store's modules as its company runs them (`store.module_boot`, read once by Store.boot_modules): a module the
+    store boots off binds its Off for that store alone, never for another store or the process. Finance Off keeps only
+    its custody (backend/custody_hooks.py, registered for the process whatever a company runs): its hooks answer as
+    Off (backend/area_hooks.py `FinanceOff`), and its deliveries, OK steps and rule actions are off in that store.
+    create_app adds none of its routes and the lifespan starts none of its workers (backend/module_lifespans.py)."""
+    if getattr(store.settings, "db_path", None) is None:
+        return  # a database in memory binds nothing (backend/store_hooks.py keys hooks by the database file)
+    from .modules.finance import registration as finance
+
+    if store.module_boot.get("finance") == "off":
+        finance.off(store)

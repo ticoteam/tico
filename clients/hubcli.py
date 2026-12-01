@@ -475,7 +475,9 @@ def _group_subparsers(sub, name):
     return next(a for a in sub.choices[name]._actions if isinstance(a, argparse._SubParsersAction))
 
 
-def parser():
+def parser(off=frozenset()):
+    """The whole command line. A module the company runs `off` (backend/module_state.py, read by modules_off) adds
+    none of its commands, so help lists none."""
     p = HubParser(
         prog=PROG,
         description="Tico: tasks, messages, bots and the rest of your team's work",
@@ -1416,7 +1418,8 @@ def parser():
     cli_spec.add(sub, tools_admin.CREDENTIAL_CLI, parents={("credential",): cred})  # clients/commands/tools_admin.py
     cli_spec.add(sub, tools_commands.SLACK)  # tico slack: clients/commands/tools.py
     cli_spec.add(sub, computers.SUPPORT)  # tico support: clients/commands/computers.py
-    cli_spec.add(sub, finance.CLI)  # tico finance: clients/commands/finance.py
+    if "finance" not in off:
+        cli_spec.add(sub, finance.CLI)  # tico finance: clients/commands/finance.py
     # Contacts (backend/entities/routes.py): every reader sees what the read rule lets it see; writes name their actor.
     cli_spec.add(sub, products_commands.PRODUCTS)  # tico products: clients/commands/products.py (backend/products.py)
     cli_spec.add(sub, page_history_commands.PAGE_HISTORY)  # tico page-history: clients/commands/page_history.py
@@ -1726,10 +1729,39 @@ def main(argv):
     return run(argv, who, **extras)
 
 
+# The commands of an optional module a company can turn off, by its first word (clients/commands/_access.py MODULE_TOOLS).
+MODULE_COMMANDS = ("finance",)
+
+
+def modules_off(argv):
+    """The optional modules this company runs off, asked of the hub (`GET /config` `features.<module>` false) only for a
+    line that names one of their commands or asks for the whole list (no command, or top-level help), and only where
+    HUB_API_URL is set. None are off when that cannot be read: the hub still refuses each call itself."""
+    words = [a for a in argv if not a.startswith("-")]
+    listing = not words and (not argv or "-h" in argv or "--help" in argv)
+    if not (listing or words and words[0] in MODULE_COMMANDS):
+        return frozenset()
+    url = os.environ.get("HUB_API_URL")
+    if not url:
+        return frozenset()
+    from clients.tico import APIError, Client
+
+    try:
+        features = Client(url, os.environ.get("HUB_TOKEN", ""), timeout=5, retries=0).features()
+    except (APIError, OSError, ValueError):
+        return frozenset()
+    return frozenset(m for m in MODULE_COMMANDS if isinstance(features, dict) and features.get(m) is False)
+
+
 def run(argv, who, profile=None, fields=None):
     """One command line in its current spelling: parsed here, then answered here or sent to the hub. `profile` and
     `fields` are the global --profile and --fields main() took off the line (clients/cli_plumbing.py)."""
-    p = parser()
+    off = modules_off(argv)
+    words = [a for a in argv if not a.startswith("-")]
+    if words and words[0] in off:
+        print(f"tico {words[0]}: {words[0].title()} is off for this company", file=sys.stderr)
+        return cli_plumbing.EXIT_USAGE
+    p = parser(off)
     try:
         args = parse(p, argv)
     except SystemExit as e:  # argparse already said what was wrong, or printed help

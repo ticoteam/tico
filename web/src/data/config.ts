@@ -26,6 +26,18 @@ export const configQuery = queryOptions({
   staleTime: Infinity,
 });
 
+const MODULES = ['finance'];
+
+/** The optional modules this company runs off: GET /api/v2/config sends `features.<module>: false` only then
+    (backend/onboarding.py client_features), outside the generated schema. Their pages leave the menu and search. */
+export function modulesOff(config: unknown): ReadonlySet<string> {
+  const features = (config as { features?: Record<string, unknown> } | undefined)?.features ?? {};
+  return new Set(MODULES.filter((m) => features[m] === false));
+}
+
+/** Whether the menu and search show a page ('company/finance'): every page, except a module's that is off. */
+export const pageShown = (off: ReadonlySet<string>) => (page: string) => !(off.has('finance') && page === 'company/finance');
+
 export async function readConfigOnce(client: QueryClient, signal: AbortSignal) {
   const key = configQuery.queryKey;
   const before = client.getQueryState(key)?.dataUpdateCount;

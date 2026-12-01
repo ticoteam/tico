@@ -27,7 +27,7 @@ from pydantic import Field
 
 from . import mailbox_access as access
 from backend import outbound_email as OE
-from backend import api_routing
+from backend import api_routing, area_hooks
 from backend.deps import Injected
 from backend import rule_links
 from backend import task_asks
@@ -1564,7 +1564,7 @@ UNCONFIRMED = "The connector did not confirm delivery"
 def _outcome(c, row, status, detail=""):
     """What the provider's answer means beyond the send: the OK's task ends done only when the email went, closed
     with what happened otherwise (the OK stays used: nothing else goes under it), and a Finance email reports to its
-    invoice (finance/delivery.py `outcome`)."""
+    invoice through the store's Finance (backend/area_hooks.py `mail_outcome`; nothing where Finance is off)."""
     rid = row["approval_id"]
     if rid and status == "sent":
         task_asks.settle(c, rid, "Sent the email.")
@@ -1572,9 +1572,7 @@ def _outcome(c, row, status, detail=""):
         words = "Not sent: " + (detail or "the mail service refused it") if status == "failed" else UNCONFIRMED
         task_asks.not_done(c, rid, words[:300] + ". Nothing else goes out under this OK.")
     if row["via"] == "finance":
-        from backend.modules.finance.finance import delivery as finance_delivery
-
-        finance_delivery.outcome(c, dict(row), status, detail)
+        area_hooks.finance().mail_outcome(c, dict(row), status, detail)
 
 
 def _outside_send_thread(c, row, thread_id):

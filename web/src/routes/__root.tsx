@@ -9,9 +9,11 @@ import {
   configQuery,
   forgetView,
   meQuery,
+  modulesOff,
   noteView,
   pageKey,
   pageOwnersQuery,
+  pageShown,
   recordVisit,
   setRecentHere,
   faultedPage,
@@ -552,6 +554,8 @@ function AppMenu({ note }: { note: ReactNode }) {
           ...(roadmapPipeline(pipelines) ? [{ id: 'roadmap', name: 'Roadmap', to: '/roadmap' }] : []),
         ]}
         counts={{ flow: some(flow), support: some(support) }}
+        // a module the company runs off has no page in the menu (Company › Finance)
+        can={pageShown(modulesOff(config))}
         threads={
           <Suspense fallback={null}>
             <MenuThreads asks={asks.threads} />

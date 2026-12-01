@@ -647,6 +647,33 @@ def test_only_app_and_api_routing_may_import_growth_under_backend_modules():
         assert hits(path, "from ...finance.store import ads\nfrom ... import mail\nfrom . import growth_sync\n") == {}
 
 
+def test_no_module_but_finance_imports_finance_eagerly_or_inside_a_function():
+    """Finance can be off for a company (task 5713): Growth, Mail and the Demo reach it through backend/area_hooks.py,
+    and each import of its package from another module counts, one hit per statement."""
+    text = (
+        "from backend.modules.finance.finance.context import load\n"
+        "from backend.modules.finance.finance.store import ads as SA\n"
+        "import backend.modules.finance.registration\n"
+        "def wire():\n"
+        "    from backend.modules.finance.finance import ad_import\n"
+    )
+    for path in (
+        "backend/modules/growth/growth_finance.py",
+        "backend/modules/channels/mail/email_sending.py",
+        "backend/modules/demo/demo_sections/finance.py",
+    ):
+        assert hits(path, text) == {"module-imports-finance": 4}, path
+    for path in ("backend/modules/finance/registration.py", "backend/tests/test_growth_finance.py", "backend/app.py"):
+        assert "module-imports-finance" not in hits(path, text), path
+    relative = "from ..finance.finance.context import load\ndef wire():\n    from ..finance.finance import ad_import\n"
+    assert hits("backend/modules/growth/growth_finance.py", relative) == {"module-imports-finance": 2}
+    assert hits("backend/modules/channels/mail/email_sending.py", "from ...finance import delivery\n") == {
+        "module-imports-finance": 1
+    }
+    calls = "from backend import area_hooks\nfrom ..demo_sections import growth\n"
+    assert hits("backend/modules/demo/demo_sections/finance.py", calls) == {}
+
+
 @pytest.mark.parametrize(
     "path", ["backend/scheduler.py", "backend/cards.py", "backend/task_asks.py", "backend/kpis.py"]
 )

@@ -1,0 +1,329 @@
+"""A company that runs Finance off (backend/module_state.py, its stored state `off`) boots with Finance's custody only:
+- none of Finance's routes is added (/api/v2/finance and its estimates, items, locations and projects), so the served
+  OpenAPI document lists none of them, and every other path is as On;
+- Finance's hooks answer as a company without Finance (backend/area_hooks.py `FinanceOff`), never a LookupError: a
+  run's hold and the CI day's dollar budget do nothing, while the ticket's VM-minutes cap (Core) still refuses;
+- the Directory's read rule denies what a reader would have seen through Finance's book (backend/entities/visible.py);
+- Growth's Finance ad spend source answers `unavailable` and keeps the spend it last wrote;
+- Finance's workers do not start, its rows stay as they were, its custody (a key its source reads, its schema step at
+  start, a dev copy's scrub) still runs;
+- the MCP list, the CLI and the config's features hide Finance; Mail and the Demo reach Finance through its hook.
+A company that runs Finance On serves the same paths and capabilities as before."""
+
+import sqlite3
+from contextlib import closing, contextmanager
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+
+from backend import area_hooks, ci_runs, custody_hooks, devcopy, rules, task_asks, webhook_hooks
+from backend.app import create_app
+from backend.entities import visible
+from backend.modules.channels.mail import email_sending
+from backend.modules.demo.demo_sections import finance as demo_finance
+from backend.modules.finance import registration as finance_reg
+from backend.modules.finance.finance import actions as FA
+from backend.modules.finance.finance import ci as FC
+from backend.modules.finance.finance import lifespan as finance_lifespan
+from backend.modules.finance.finance.custody import CUSTODY
+from backend.modules.finance.finance.store import ads as SA
+from backend.modules.growth import growth_finance as GF
+from backend.store import H, Store
+from backend.store_hooks import OFF
+from backend.tests.helpers.api import api_settings, get, headers, post
+from backend.tests.helpers.company import seed
+from backend.tests.helpers.finance_ad_spend import setup_import, tool
+from backend.tests.helpers.finance_fixtures import AT, OWNER, act, budget, books, finance_template, store  # noqa: F401
+from backend.tests.helpers.tool_visibility import bank, finance_source
+from clients import hubcli
+from clients.commands import _mcp
+from clients.commands._access import listing
+
+FINANCE = "/api/v2/finance"
+ENTITY = "organization/secret-holdings"
+CI_BOT = "bot:coder"
+
+
+def turn_off(store):
+    """The company's Finance state set off, as an owner does it (on -> turning_off -> off): it runs off from the next
+    start."""
+    store.update_module_state("finance", "human:ana", state="turning_off")
+    store.update_module_state("finance", "human:ana", state="off")
+
+
+@contextmanager
+def started(settings):
+    app = create_app(settings)
+    with TestClient(app) as client:
+        yield client
+
+
+def finance_rows(path):
+    """Every fin_ table's row count, read from the file."""
+    with closing(sqlite3.connect(path)) as c:
+        names = [
+            r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table' AND substr(name,1,4)='fin_'")
+        ]
+        return {name: c.execute(f'SELECT count(*) FROM "{name}"').fetchone()[0] for name in names}
+
+
+def served_paths(client):
+    served = client.get("/api/v2/openapi.json", headers=headers())
+    assert served.status_code == 200, served.text
+    return set(served.json()["paths"])
+
+
+def finance_routes():
+    """Every path Finance adds (backend/modules/finance/registration.py `mount`): /api/v2/finance and the estimates,
+    items, locations and projects its routes serve."""
+    from backend.modules.finance import bills_address, finance_ads_routes, finance_routes as routes
+
+    return {r.path for made in (routes.router, finance_ads_routes.router, bills_address.router) for r in made.routes}
+
+
+def spend(client, month):
+    rows = get(client, f"growth/cohorts?channel=search-ads&month={month}")["cohorts"]
+    return rows[0]["spend"] if rows else None
+
+
+@pytest.fixture
+def company(tmp_path, api_database):
+    """The fictional company with Finance set up, one Meta Ads account's spend, a Growth Finance ad spend source synced
+    from it, a contact seen only through Finance's book, and a bank key a Finance source reads, started On once; then
+    its Finance turned off. What the On start saw is kept beside its settings."""
+    settings = api_settings(tmp_path)
+    with closing(sqlite3.connect(api_database.as_uri() + "?mode=ro", uri=True)) as source:
+        with closing(sqlite3.connect(settings.db_path)) as target:
+            source.backup(target)
+    month = AT[:7]
+    with started(settings) as on:
+        store = on.app.state.store
+        with store.transaction() as c:
+            seed(c)
+            assert FA.ensure_setup(c, store.settings.owner_email)
+        tool(store, "meta-ads", "meta-ads")
+        setup_import(store, "meta-ads", "meta_ads", {})
+        with store.transaction() as c:
+            aid = SA.upsert_account(c, "meta-ads", "meta_ads", "111", "Paid rental", "USD", AT)
+            SA.replace_spend(c, aid, AT[:10], AT[:10], [SA.SpendRow(AT[:10], "brand", "Brand", 1000, "USD")], AT)
+            c.execute(
+                "INSERT INTO entities (id, type, name, name_key, created_by, created_at, updated_at) "
+                "VALUES (?, 'organization', 'Secret Holdings', 'secret holdings', 'seed', ?, ?)",
+                (ENTITY, AT, AT),
+            )
+            c.execute(
+                "INSERT INTO entity_sources (id, entity_id, source_type, source_id, visibility, created_at) "
+                "VALUES ('src-secret', ?, 'finance_book', 'book-1', 'restricted', ?)",
+                (ENTITY, AT),
+            )
+        post(on, "growth/channels", {"slug": "search-ads", "name": "Search Ads"})
+        src = post(
+            on,
+            "growth/sources",
+            {
+                "truth_for": "spend",
+                "system": "Finance ad spend",
+                "sync_kind": GF.KIND,
+                "sync_map": {"campaigns": {"meta_ads:111:brand": "search-ads"}},
+            },
+        )
+        assert post(on, f"growth/sources/{src['id']}/sync", {})["ok"]
+        tid, _rw, ro = bank(on, None)
+        finance_source(on, ro, "Acme checking")
+        with store.read() as c:
+            sees = visible.visible(c, "human:ana", ENTITY)
+        was = SimpleNamespace(
+            paths=served_paths(on),
+            features=get(on, "config")["features"],
+            spend=spend(on, month),
+            sees=sees,
+        )
+        turn_off(store)
+    return SimpleNamespace(settings=settings, on=was, source=src["id"], month=month, tool=tid, key=ro)
+
+
+def test_a_company_that_runs_finance_off_serves_no_finance_route_and_keeps_its_books(company):
+    on = company.on
+    assert any(p.startswith(FINANCE) for p in on.paths) and "finance" not in on.features  # On, as before
+    before = finance_rows(company.settings.db_path)
+    with started(company.settings) as off:
+        assert off.app.state.module_boot == {"finance": "off"}
+        paths = served_paths(off)
+        assert not [p for p in paths if p.startswith(FINANCE)]
+        assert paths == on.paths - finance_routes()  # nothing but Finance's own routes (estimates, items, ...) went
+        assert off.get(f"{FINANCE}/bills-address", headers=headers()).status_code == 404
+        assert get(off, "config")["features"] == {**on.features, "finance": False}
+        (finance,) = get(off, "modules")["modules"]
+        assert (finance["state"], finance["running"], finance["restart_pending"]) == ("off", "off", False)
+    assert before and finance_rows(company.settings.db_path) == before  # Finance's rows stay as they were
+
+
+def test_finance_hooks_answer_as_off_and_never_raise_where_the_company_runs_it_off(company, monkeypatch):
+    with started(company.settings) as off:
+        store = off.app.state.store
+        with store.read() as c:
+            monkeypatch.setattr(area_hooks, "_finance", None)  # not even the process's Finance is reached
+            fin = area_hooks.finance()
+            assert fin.is_set_up(c) is False and fin.reader(c, "human:ana") is None
+            assert fin.run_hold(c, "assistant", "job-1") is False  # a run's hold does nothing
+            assert fin.ci_book(c) is None and fin.ci_day_share(c, AT) == (None, None)
+            assert fin.cutoffs(c, None).of("assistant") is None
+            assert fin.ad_spend(c) is area_hooks.UNAVAILABLE and fin.demo_books(c) is None
+            assert fin.books_check(c, None, AT)["words"] == area_hooks.OFF_WORDS
+            # Finance's deliveries, OK steps and rule actions are off in this store, never the process's.
+            assert webhook_hooks._stores.find(c, "finance") is OFF
+            assert task_asks._ON_OK_STORES.find(c, "finance") is OFF
+            assert {rules._ACTION_STORES.find(c, a) for a in finance_reg.FINANCE_RULE_ACTIONS} == {OFF}
+
+
+def test_the_directory_denies_what_a_reader_saw_through_finance_where_it_is_off(company):
+    assert company.on.sees is True  # On, the owner sees the contact through Finance's book
+    with started(company.settings) as off:
+        with off.app.state.store.read() as c:
+            assert visible.reader(c, "human:ana").grants["finance_book"] == ()
+            assert visible.visible(c, "human:ana", ENTITY) is False
+
+
+def test_growth_keeps_its_last_finance_spend_and_says_finance_is_unavailable_where_it_is_off(company):
+    assert company.on.spend == 10.0
+    with started(company.settings) as off:
+        ran = post(off, f"growth/sources/{company.source}/sync", {})
+        assert (ran["ok"], ran.get("unavailable"), ran["error"]) == (False, True, GF.OFF_TEXT)
+        assert spend(off, company.month) == 10.0  # the last good figure, never zeroed for want of a feed
+
+
+def test_finances_workers_do_not_start_and_its_custody_still_runs_where_it_is_off(company, monkeypatch, tmp_path):
+    started_modules, inits = [], []
+    monkeypatch.setattr(finance_lifespan, "start", lambda run: started_modules.append(run))
+    real_init = CUSTODY.on_init
+    monkeypatch.setattr(CUSTODY, "on_init", lambda c: inits.append(c) or real_init(c))
+    with started(company.settings) as off:
+        assert started_modules == [] and inits  # no worker; the schema step still ran at start
+        gone = off.delete(f"/api/v2/api-tools/{company.tool}/keys/{company.key}", headers=headers())
+        assert gone.status_code == 409 and gone.json()["error"]["code"] == "key_in_use", gone.text
+        assert CUSTODY in custody_hooks.registered()
+        store = off.app.state.store
+        for c in store.pool:
+            c.close()
+        store.pool.clear()
+        scrubbed = []
+        real_scrub = CUSTODY.scrub_dev_copy
+        monkeypatch.setattr(CUSTODY, "scrub_dev_copy", lambda c, at: scrubbed.append(at) or real_scrub(c, at))
+        devcopy.build(company.settings.db_path, tmp_path / "copy" / "hub.sqlite", days=30)
+        assert scrubbed  # a dev copy still makes Finance's tables inert
+    with started(turned_on(company)) as on:
+        assert on.app.state.module_boot == {"finance": "on"} and len(started_modules) == 1
+
+
+def turned_on(company):
+    """The same company turned back On: Finance's workers start again at the next start."""
+    store = Store(company.settings)
+    try:
+        store.update_module_state("finance", "human:ana", state="on")
+    finally:
+        store.close()
+    return company.settings
+
+
+def test_the_ci_day_budget_does_nothing_and_the_ticket_cap_still_refuses_where_finance_is_off(books):
+    with books.transaction() as c:
+        act(c, OWNER, "budget_update", {"budget_id": budget(c, "CI"), "amount": 3_100})  # $1.00 a day
+        assert FC.day_share(c, AT)[1] == 100
+    turn_off(books)
+    books.close()
+    off = Store(books.settings)
+    try:
+        off.initialize()
+        with off.transaction() as c:
+
+            def permit(task_id, remote_id):
+                body = ci_runs.Permit(task_id=task_id, remote_id=remote_id, cpus=8, minutes=50)
+                return ci_runs.permit(c, CI_BOT, body, 0.0016, 120, AT)
+
+            def ticket(title):
+                return H.task_create(c, OWNER, title, "Scenario task.", CI_BOT, deduplicate=False, lint=False)["id"]
+
+            # On, the seventh 16-cent run no longer fits $1.00; off, no day share gates and nothing is held.
+            for n in range(7):
+                assert permit(ticket(f"Share run {n}"), f"66666666666{n}")["allowed"] is True
+            assert c.execute("SELECT count(*) FROM fin_holds WHERE source='ci'").fetchone()[0] == 0
+            capped = ticket("Capped")
+            for n in range(3):
+                assert permit(capped, f"88888888888{n}")["allowed"] is True  # 150 minutes counted from the third
+            refused = permit(capped, "999999999999")
+            assert refused["allowed"] is False and "120 VM-minutes" in refused["message"]
+    finally:
+        off.close()
+
+
+def test_mail_and_the_demo_reach_finance_through_its_hook_and_do_nothing_where_it_is_off(company, monkeypatch):
+    reached = []
+    monkeypatch.setattr(
+        finance_reg, "_finance_delivery", SimpleNamespace(outcome=lambda c, row, status, detail: reached.append(status))
+    )
+    monkeypatch.setattr(FA, "act", lambda *a, **k: pytest.fail("the Demo wrote Finance's books while it is off"))
+    row = {"approval_id": None, "via": "finance", "id": "d1"}
+    before = finance_rows(company.settings.db_path)
+    with started(company.settings) as off:
+        store = off.app.state.store
+        with store.transaction() as c:
+            email_sending._outcome(c, row, "sent")
+        demo_finance.seed(SimpleNamespace(write=lambda fn: _write(store, fn), now=AT))
+    assert reached == [] and finance_rows(company.settings.db_path) == before
+    with started(turned_on(company)) as on:
+        with on.app.state.store.transaction() as c:
+            email_sending._outcome(c, row, "sent")
+    assert reached == ["sent"]  # On, Mail still reports an invoice's email to Finance
+
+
+def _write(store, fn):
+    with store.transaction() as c:
+        return fn(c)
+
+
+def test_the_mcp_list_hides_finance_tools_and_refuses_a_call_to_one_where_finance_is_off():
+    class Api:
+        def __init__(self, features):
+            self.features = features
+
+        def get(self, path):
+            assert path == "config"
+            return {"features": self.features}
+
+    def tools(protocol):
+        return {
+            t["name"] for t in protocol.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})["result"]["tools"]
+        }
+
+    on = tools(_mcp.Protocol(Api({"tico_meet": False}), kind="owner"))
+    off = tools(_mcp.Protocol(Api({"finance": False}), kind="owner"))
+    finance = {name for name in on if name.startswith("tico_finance_")}
+    assert finance and off == on - finance
+    assert on == {t["name"] for t in listing(kind="owner")}  # On lists what it always listed
+    called = _mcp.Protocol(Api({}), kind="owner", off=frozenset({"finance"})).handle(
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": sorted(finance)[0], "arguments": {}}}
+    )
+    assert "module_off" in str(called["result"]) and called["result"].get("isError") is True
+
+
+def test_the_server_tells_clients_finance_is_off_only_where_it_is(company):
+    with started(company.settings) as off:
+        assert get(off, "config")["features"]["finance"] is False
+    assert "finance" not in company.on.features
+
+
+def test_the_cli_offers_no_finance_command_where_finance_is_off(monkeypatch, capsys):
+    def commands(p):
+        return set(next(a for a in p._actions if a.__class__.__name__ == "_SubParsersAction").choices)
+
+    assert "finance" in commands(hubcli.parser()) and "finance" not in commands(hubcli.parser(frozenset({"finance"})))
+    asked = []
+    monkeypatch.setenv("HUB_API_URL", "http://localhost:9")
+    monkeypatch.setattr("clients.tico.Client.features", lambda self: asked.append(1) or {"finance": False})
+    assert hubcli.modules_off(["finance", "budgets"]) == frozenset({"finance"})
+    assert hubcli.modules_off(["tasks", "list"]) == frozenset() and asked == [1]  # only a Finance line asks
+    assert hubcli.run(["finance", "budgets"], None) == hubcli.cli_plumbing.EXIT_USAGE
+    assert "Finance is off for this company" in capsys.readouterr().err
+    monkeypatch.delenv("HUB_API_URL")
+    assert hubcli.modules_off(["finance", "budgets"]) == frozenset()
