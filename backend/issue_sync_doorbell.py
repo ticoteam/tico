@@ -110,10 +110,8 @@ def _linear(c: Any, connection_id: str, payload: Row, headers: Mapping[str, str]
 
 
 READERS: dict[str, Reader] = {"jira": _jira, "linear": _linear}
-PRESET = {
-    "jira": "jira",
-    "linear": "linear",
-}  # the signature check (backend/trigger_presets.py) each provider's calls take
+# The signature check (backend/trigger_presets.py) each provider's calls take.
+PRESET = {"jira": "jira", "linear": "linear"}
 
 
 def of(c: Any, trigger_id: str) -> Row | None:
