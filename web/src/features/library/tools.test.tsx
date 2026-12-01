@@ -2337,6 +2337,7 @@ describe('the Tools page: requests, connections by vendor, find or connect', () 
     id: `access:${id}`,
     line: `Clerk asks for ${name}`,
     since: '2026-11-20T09:00:00Z',
+    snoozable: true,
     from_id: 'bot:b1',
     access: { id, state: 'open', subject: 'bot:b1', subject_name: 'Clerk', resource_type: type, resource_name: name, level: 'read', why: '' },
   });
