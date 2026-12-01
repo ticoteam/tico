@@ -1,4 +1,4 @@
-"""tico.company.yaml: written from a draft as format 0.3 or 0.4, and read back from format 0.2, 0.3 or 0.4.
+"""tico.company.yaml: written from a draft as format 0.3, 0.4 or 0.5, and read back from format 0.2 to 0.5.
 
 The file holds the plan only: never `undo`, `chat`, `removed` or `pending`, and never a credential. Format 0.2 differs
 from the page's 0.1 in its goals (a measure, unit, direction and numbers in place of free-text target and due date),
@@ -12,6 +12,9 @@ Format 0.4 adds what the setup page's swarm made: `drafts` (each agent's drafted
 and `said` (the rules the visitor said in their own words), written after `tools:`, and a person's optional `email`. It
 is written only when one of them is present (a release before v0.6.258 cannot read it), so any other plan is written
 as 0.3, byte for byte, as before.
+Format 0.5 is 0.4 with `tools.named`: the tools the visitor named (`{id, name}`, at most 12), for the app's setup to
+offer connecting. It is written only when a tool is named (a release before it cannot read it); 0.4's fields read the
+same under either header.
 """
 
 import datetime as dt
@@ -24,7 +27,8 @@ from .keys import scrub_all
 FORMAT = "0.2"  # read only: never written
 STRATEGY_FORMAT = "0.3"
 SWARM_FORMAT = "0.4"
-FORMATS = (FORMAT, STRATEGY_FORMAT, SWARM_FORMAT)
+NAMED_FORMAT = "0.5"
+FORMATS = (FORMAT, STRATEGY_FORMAT, SWARM_FORMAT, NAMED_FORMAT)
 # The longest file read, in characters: the file of any draft within LIMITS["draft_bytes"] (its YAML is longer than
 # the draft's JSON by its keys and indents, never twice as long).
 FILE_CHARS = 2 * D.LIMITS["draft_bytes"]
@@ -79,7 +83,8 @@ def to_yaml(draft, created=None):
     head_id = head["id"] if head else "you"
     strategy = D.has_strategy(draft) or any("bet" in g for g in draft["goals"])
     swarm = bool(draft.get("drafts") or draft.get("said")) or any(p.get("email") for p in draft["people"])
-    version = SWARM_FORMAT if swarm else STRATEGY_FORMAT
+    named = draft["tools"].get("named") or []
+    version = NAMED_FORMAT if named else SWARM_FORMAT if swarm else STRATEGY_FORMAT
     L = [line % version if "%s" in line else line for line in HEADER]
     L += [
         "version: %s" % version,
@@ -173,6 +178,8 @@ def to_yaml(draft, created=None):
         "  mode: %s" % draft["tools"]["mode"],
         "  connect: [%s]  # connected after setup, never during it" % ", ".join(tool_list(draft)),
     ]
+    if named:
+        L += _items("named", named, 2, lambda t: ["id: %s" % word(t["id"]), "name: %s" % q(t["name"])])
     if swarm:
         L += swarm_lines(draft, head_id)
     return "\n".join(L) + "\n"
@@ -403,7 +410,7 @@ def _strategy(raw):
 
 
 def read(text):
-    """A company file's parsed YAML, as it is (D.DraftError when it isn't a format 0.2, 0.3 or 0.4 file Tico can read)."""
+    """A company file's parsed YAML, as it is (D.DraftError when it isn't a format 0.2 to 0.5 file Tico can read)."""
     import yaml  # PyYAML: only reading a file needs it.
 
     if not isinstance(text, str) or len(text) > FILE_CHARS:
@@ -426,8 +433,9 @@ def from_document(doc):
     """The draft a parsed company file holds (`read`). Key-shaped strings in it are removed. The draft starts on the
     chart tab with no undo, chat, removed or pending."""
     doc, _ = scrub_all(doc)
-    # email, drafts and said are read only under a 0.4 header
-    swarm = isinstance(doc, dict) and str(doc.get("version")) == SWARM_FORMAT
+    # email, drafts and said are read only under a 0.4 or 0.5 header, the tools named only under 0.5
+    version = str(doc.get("version")) if isinstance(doc, dict) else ""
+    swarm = version in (SWARM_FORMAT, NAMED_FORMAT)
     company = doc.get("company")
     company = company if isinstance(company, dict) else {}
     draft = D.blank()
@@ -538,6 +546,9 @@ def from_document(doc):
         "mode": tools.get("mode"),
         "connect": (tools.get("connect") or []) if tools.get("mode") == "custom" else [],
     }
+    named = _rows(tools, "named") if version == NAMED_FORMAT else []
+    if named:
+        draft["tools"]["named"] = [{"id": _str(t.get("id")), "name": _str(t.get("name"))} for t in named]
     draft["seq"] = len(draft["people"]) + len(draft["bots"]) + len(draft["goals"]) + 1
     if isinstance(doc.get("strategy"), dict):
         draft["strategy"] = _strategy(doc["strategy"])

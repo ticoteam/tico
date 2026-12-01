@@ -20,6 +20,10 @@ an approved one is the agent's to do, which it starts once it can run (a plan co
 whose agent drafted something is live, so the agent is there to hold its work. Each rule the visitor said is a company
 rule every agent follows, in their words. A person with an email is kept to invite (`company_import.people`), never
 invited by the import.
+
+A format 0.5 file also names the visitor's own tools (`tools.named`): the setup record keeps them as
+`company_import.tools` ([{id, name}]) for the in-app setup to offer connecting, one step each. The import connects
+nothing.
 """
 
 import hashlib
@@ -706,6 +710,7 @@ def apply(onboarding, c, who, text, fingerprint):
         # how many rules said became company rules.
         **({"drafts": summary["drafts"]} if saved.get("drafts") else {}),
         **({"said": len(set(said.values()))} if said else {}),
+        **({"tools": saved["tools"]["named"]} if saved["tools"].get("named") else {}),
     }
     onboarding._store(c, record, who.actor)
     c.execute(

@@ -87,7 +87,7 @@ in the file, `goal` one of its goals, `kind` one of `email`, `post`, `list`, `pa
 `status` `waiting`, `approved` or `skipped`; at most 300, a title up to 120 characters and a body up to 2000. `said`
 lists the rules the visitor said in their own words as `{id, text, by}` (`by` a person in the file; at most 40, each up
 to 200 characters). A person may carry the `email` the visitor typed for them. Tico reads `email`, `drafts` and `said`
-only under a `version: 0.4` header. The file is written as 0.4 only when one
+only under a `version: 0.4` or `0.5` header. The file is written as 0.4 only when one
 of these is present; any other plan is written as 0.3 or 0.2 byte for byte, as before. Drafts come into the plan only
 from the swarm (`company_file.add_drafts`); the setup chat decides on them (`mark_draft`, `edit_draft`) and keeps or
 takes back what was said (`add_said_rule`, `remove_said_rule`). A draft's title is one line. An edit that changes an
@@ -116,6 +116,11 @@ instructions over the company's rules. The setup record keeps `company_import.dr
 token or support reading as them), from the imported plan only the owner can read. It is
 never on the setup record that runners, bots and Admins read, and the import never sends to it. The kept plan holds
 no draft text. Importing the same file again makes no task or rule twice.
+
+**Unreleased:** A format 0.5 file is 0.4 plus `tools.named`, the tools the visitor named on the setup page (at most
+12, each `{id, name}`: `id` a short id, `name` up to 40 characters). The file is written as 0.5 only when a tool is
+named, and 0.4's fields read the same under either header. The import connects nothing: the setup record keeps them
+as `company_import.tools`, and setup in the app offers connecting each one.
 
 This starter import supports one owner and catalog AI employees with the default rules. The signed-in owner remains
 the owner; a file does not add sign-in accounts. A person the file names who holds a role has no seat or bot for it:

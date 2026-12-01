@@ -3,7 +3,8 @@
 A draft is the object the tico.team/setup page keeps (setup.js `blankDraft()`): step, company, people, bots, goals,
 rules, tools and seq, and `strategy` once the Strategy step has drafted one (optional: a draft without it is still
 valid). Two more optional parts come from the swarm: `drafts`, the work the agents drafted (each waiting on the visitor,
-approved or skipped), and `said`, the rules the visitor said in their own words. The server adds four fields the page passes back untouched and the company file never holds:
+approved or skipped), and `said`, the rules the visitor said in their own words. `tools` may name the visitor's own
+tools (`named`: Gmail, Shopify), each as {id, name}, for the app's setup to offer connecting. The server adds four fields the page passes back untouched and the company file never holds:
 `undo` (the draft before Agent Ops's last change), `chat` (the conversation so far), `removed` (bots taken off the chart,
 so they are not added back unasked) and `pending` (teams Agent Ops has suggested removing). Anything else is refused.
 """
@@ -97,6 +98,8 @@ TOP = ("step", "company", "people", "bots", "goals", "rules", "tools", "seq")
 OPTIONAL = ("strategy", "drafts", "said")
 DRAFT_FIELDS = ("id", "bot", "kind", "title", "body", "status")
 SAID_FIELDS = ("id", "text", "by")
+# A named tool's id: a key of backend/tool_services.py SERVICES, gmail, slack or shopify, else a slug of its name.
+TOOL_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
 BET_ID = re.compile(r"b[1-9]")
 URL = re.compile(r"https?://\S+", re.I)
@@ -156,7 +159,7 @@ class DraftError(ValueError):
         self.said = plain is not None  # `plain` was written for the owner, not made from the message
 
 
-PLACES = (("bots", "Role"), ("people", "Person"), ("goals", "Goal"))
+PLACES = (("bots", "Role"), ("people", "Person"), ("goals", "Goal"), ("tools.named", "Tool"))
 
 
 def _plain(message):
@@ -545,6 +548,15 @@ def _said_row(raw, at):
     }
 
 
+def _named_row(raw, at):
+    """A tool the visitor named (format 0.5): its id and the name the visitor knows it by, one line."""
+    field = "tools.named[%d]" % at
+    _keys(raw, field, ("id", "name"))
+    if not isinstance(raw["id"], str) or not TOOL_ID.fullmatch(raw["id"]):
+        raise DraftError(field + ".id must be a short id (a-z, 0-9 and -, up to 40 characters)")
+    return {"id": raw["id"], "name": clean(_text(raw["name"], field + ".name", LIMITS["tool_name"], empty=False))}
+
+
 # ---------------------------------------------------------------------------------------------------- the strategy
 def _url(value, field, empty=True):
     """An http(s) address with a host and no user name or password in it (a credential never lands in the plan)."""
@@ -823,7 +835,7 @@ def check(raw, snapshot=False):
     if isinstance(seq, bool) or not isinstance(seq, int) or not 1 <= seq <= LIMITS["seq"]:
         raise DraftError("draft.seq must be a counter")
     rules = _keys(raw["rules"], "rules", ("mode", "never", "review"))
-    tools = _keys(raw["tools"], "tools", ("mode", "connect"))
+    tools = _keys(raw["tools"], "tools", ("mode", "connect"), ("named",))
     if rules["mode"] not in ("defaults", "custom") or tools["mode"] not in ("defaults", "custom"):
         raise DraftError("rules.mode and tools.mode are defaults or custom")
     if rules["review"] not in REVIEW:
@@ -853,6 +865,11 @@ def check(raw, snapshot=False):
         serves = regions(company["regions"], "company.regions")
         if serves:
             draft["company"]["regions"] = serves  # absent when the company says nothing about where it serves
+    if tools.get("named") is not None:
+        rows = _list(tools["named"], "tools.named", LIMITS["named_tools"])
+        if rows:  # absent when empty
+            draft["tools"]["named"] = [_named_row(t, i) for i, t in enumerate(rows)]
+            _unique(draft["tools"]["named"], "tools.named")
     if raw.get("strategy") is not None:
         draft["strategy"] = _strategy(raw["strategy"])
     if raw.get("drafts") is not None:

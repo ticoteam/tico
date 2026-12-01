@@ -67,11 +67,13 @@ export interface FilePerson {
   invited_at?: string | null;
 }
 /** What a setup file left (backend/company_import.py `apply`). `drafts` (format 0.4): how many of the file's drafts
-    wait on the owner in Needs you, were approved, skipped, or had no agent. */
+    wait on the owner in Needs you, were approved, skipped, or had no agent. `tools` (format 0.5): the tools the visitor
+    named, for setup to offer connecting. */
 export interface FileImport {
   fingerprint: string;
   people?: FilePerson[];
   drafts?: { waiting?: number; approved?: number; skipped?: number; unowned?: number };
+  tools?: { id: string; name: string }[];
 }
 export interface SetupRecord {
   names: SetupNames;
