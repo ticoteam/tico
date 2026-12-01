@@ -17,7 +17,7 @@ import { Dot } from '@/tico/dot';
 import { AskStrip } from './AskStrip';
 import { TicoChips } from './Chips';
 import { useFeedLines } from './feed';
-import { IntroPin } from './Intro';
+import { useIntroLines } from './Intro';
 import { okCard } from './OkCard';
 import { ticoPowerQuery, useTicoPower } from './power';
 import { TicoOff } from './TicoOff';
@@ -33,7 +33,7 @@ const SetupChat = lazy(() => import('@/features/start/exports').then((m) => ({ d
    first three tasks they asked for that finished, the rest in one group, the notices in another, a hold they can lift
    with Fix; housekeeping never shows. Every message reaches Tico, so its box has no @ list. Under a message that
    links one OK waiting on the person, a card that opens it (OkCard). In the head, a call with Tico (AssistantCall). A
-   page's first-visit intro shows over the box (IntroPin).
+   page's first-visit intro is one more of Tico's messages (Intro.tsx useIntroLines).
    While the owner owes the first run, the sheet holds it in place of the chat (SetupChat: nothing runs before a plan is
    connected, so Tico's first lines are the app's own); once they finish, its lines stay above the chat for the page's
    life. */
@@ -51,6 +51,8 @@ export function TicoSheet() {
   const me = useQuery(meQuery).data?.id;
   const chatting = !owed && power?.available !== false && !!room.data;
   const feed = useFeedLines(chatting);
+  const intros = useIntroLines();
+  const extra = [...setupLines, ...feed.extra, ...intros];
   // A failed read (most often a release's restart) says why, and is read again (both halves of it) once the stream is
   // back; only while its fault is what the sheet shows.
   const faulted = !owed && power?.available !== false && !room.data && room.isError;
@@ -87,14 +89,9 @@ export function TicoSheet() {
             id={room.data}
             variant="tico"
             from={fromPage(pageAt(path ?? '/', search))}
-            foot={
-              <>
-                <IntroPin />
-                <TicoChips room={room.data} />
-              </>
-            }
+            foot={<TicoChips room={room.data} />}
             below={okCard}
-            extra={setupLines.length || feed.extra.length ? [...setupLines, ...feed.extra] : undefined}
+            extra={extra.length ? extra : undefined}
             feed={feed.lines}
           />
         </>

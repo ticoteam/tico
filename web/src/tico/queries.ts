@@ -69,6 +69,8 @@ export function markIntroSeen(page: string): Promise<unknown> {
   const at = { [page]: new Date().toISOString() };
   return write({
     key: introsSeenQuery.queryKey,
+    // not read yet: shown once the server answers with every page, not as a map of this one alone
+    wait: !queryClient.getQueryData(introsSeenQuery.queryKey),
     optimistic: (was: IntrosSeen | undefined) => ({ ...at, ...was }),
     send: (idempotencyKey) => api.post<GetPreferenceResponse>(`/api/v2/preferences/${INTROS_KEY}`, { value: at }, { idempotencyKey }),
     settle: (_was: IntrosSeen | undefined, answer) => answer.value,
