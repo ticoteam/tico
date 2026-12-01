@@ -1,12 +1,13 @@
-"""Ratchet for scripts/check_types.sh: the ty baseline only shrinks, new modules must pass ty with zero baselined
-diagnostics, and ty.toml cannot be loosened.
+"""Ratchet for scripts/check_types.sh: the ty baseline only shrinks per (file, rule), new modules must pass ty with
+zero baselined diagnostics, and ty.toml cannot be loosened.
 
-ty itself fails on any diagnostic not in .ty/baseline.json. This script adds what ty does not enforce on its own:
+ty itself fails on any diagnostic not in the baseline. This script adds what ty does not enforce on its own:
 
     python3 scripts/check_ty_ratchet.py            fail on malformed or stale baseline pieces (deleted/excluded files)
-    python3 scripts/check_ty_ratchet.py --base REF also fail when any file's baseline count grew, or when ty.toml
+    python3 scripts/check_ty_ratchet.py --base REF also fail when any (file, rule) baseline count grew, or when ty.toml
                                                    loosened (more excludes, an include removed, a rule weakened,
-                                                   error-on-warning disabled, or allowed-unresolved-imports added)
+                                                   [[overrides]] added, error-on-warning disabled, or
+                                                   allowed-unresolved-imports / replace-imports-with-any added)
 
 Renames since REF carry their baseline entries to the new path, so moving a file does not count as growth
 (`renames_since`: a module re-indented as it moved counts too).
@@ -32,6 +33,10 @@ RULE_RANK = {"ignore": 0, "warn": 1, "error": 2}
 
 def git(*args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, check=False)
+
+
+def git_ref_exists(ref: str) -> bool:
+    return git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}").returncode == 0
 
 
 def git_show(ref: str, path: str) -> str | None:
@@ -112,67 +117,108 @@ def git_files(ref: str, path: str) -> list[str]:
     return done.stdout.split() if done.returncode == 0 else []
 
 
+def rule_counts(
+    files: dict[str, list[dict[str, object]]], renames: dict[str, str] | None = None
+) -> collections.Counter[tuple[str, str]]:
+    """Count baselined diagnostics by (rel_path, rule)."""
+    counts: collections.Counter[tuple[str, str]] = collections.Counter()
+    for key, entries in files.items():
+        path = ty_baseline.rel_of(key)
+        if renames:
+            path = renames.get(path, path)
+        for entry in entries:
+            rule = str(entry.get("rule", "<unknown>"))
+            counts[(path, rule)] += 1
+    return counts
+
+
 def growth(ref: str, config: dict[str, Any]) -> list[str]:
-    """Problems versus git ref `ref`. Skipped while the ref has no ty baseline yet (the first PR that adds one)."""
-    old_files = ty_baseline.layout_at(ref)
-    if old_files is None:
-        print(f"ty ratchet: {ref} has no ty baseline yet; growth checks skipped")
+    """Problems versus git ref `ref`. Skipped only when `ref` has no ty.toml yet (the first PR adopting ty)."""
+    if not git_ref_exists(ref):
+        return [f"ty ratchet: unknown git ref {ref!r}"]
+    old_config_text = git_show(ref, CONFIG)
+    if old_config_text is None:
+        print(f"ty ratchet: {ref} has no {CONFIG} yet; growth checks skipped")
         return []
+    old_config = tomllib.loads(old_config_text)
+    old_files = ty_baseline.layout_at(ref) or {}
     renames = renames_since(ref)
     problems: list[str] = []
-    old_counts: collections.Counter[str] = collections.Counter()
-    for key, entries in old_files.items():
-        path = ty_baseline.rel_of(key)
-        old_counts[renames.get(path, path)] += len(entries)
-    for key, entries in sorted(ty_baseline.load_layout().items()):
-        path = ty_baseline.rel_of(key)
+
+    old_rules = old_config.get("rules", {})
+    new_rules = config.get("rules", {})
+    introduced_rules = {
+        rule
+        for rule, level in new_rules.items()
+        if rule != "all" and level in ("warn", "error") and old_rules.get(rule) in (None, "ignore")
+    }
+
+    old_counts = rule_counts(old_files, renames=renames)
+    new_counts = rule_counts(ty_baseline.load_layout())
+    for (path, rule), count in sorted(new_counts.items()):
         if not (ROOT / path).exists():
             continue  # stale piece check in check() reports deleted files
-        if len(entries) > old_counts.get(path, 0):
+        if rule in introduced_rules:
+            continue  # a newly enabled rule may bring its initial baseline
+        previous = old_counts.get((path, rule), 0)
+        if count > previous:
             problems.append(
-                f"baseline grew: {path} has {len(entries)} entries, {ref} had {old_counts.get(path, 0)}; "
+                f"baseline grew: {path} [{rule}] has {count} entries, {ref} had {previous}; "
                 "fix the error instead of baselining it"
             )
-    old_config_text = git_show(ref, CONFIG)
-    if old_config_text is not None:
-        old_config = tomllib.loads(old_config_text)
-        old_src = old_config.get("src", {})
-        new_src = config.get("src", {})
-        for pattern in sorted(set(new_src.get("exclude", [])) - set(old_src.get("exclude", []))):
-            problems.append(f"ty.toml src.exclude added: {pattern} (excluded code is not checked)")
-        checked = set(modules(config))
-        for path in sorted(set(old_src.get("include", [])) - set(new_src.get("include", []))):
-            covered = [
-                p for p in git_files(ref, path) if p.endswith(".py") and not excluded(p, old_src.get("exclude", []))
-            ]
-            if covered and all(renames.get(p, p) in checked for p in covered):
-                continue
-            problems.append(f"ty.toml src.include removed: {path}")
-        old_rules = old_config.get("rules", {})
-        new_rules = config.get("rules", {})
-        for rule, level in sorted(new_rules.items()):
-            old_level = old_rules.get(rule)
-            if old_level is None:
-                if level in ("ignore", "warn"):
-                    problems.append(f"ty.toml rules.{rule} lowered to {level}")
-            elif RULE_RANK.get(level, -1) < RULE_RANK.get(old_level, -1):
-                problems.append(f"ty.toml rules.{rule} weakened: {old_level} -> {level}")
-        for rule, old_level in sorted(old_rules.items()):
-            if rule not in new_rules and old_level == "error":
-                problems.append(f"ty.toml rules.{rule} removed (was {old_level})")
-        old_eow = old_config.get("terminal", {}).get("error-on-warning", True)
-        new_eow = config.get("terminal", {}).get("error-on-warning", True)
-        if old_eow and not new_eow:
-            problems.append("ty.toml terminal.error-on-warning turned off")
-        old_allowed = set(old_config.get("analysis", {}).get("allowed-unresolved-imports", []))
-        new_allowed = set(config.get("analysis", {}).get("allowed-unresolved-imports", []))
-        for pattern in sorted(new_allowed - old_allowed):
-            problems.append(f"ty.toml analysis.allowed-unresolved-imports added: {pattern}")
+
+    old_src = old_config.get("src", {})
+    new_src = config.get("src", {})
+    for pattern in sorted(set(new_src.get("exclude", [])) - set(old_src.get("exclude", []))):
+        problems.append(f"ty.toml src.exclude added: {pattern} (excluded code is not checked)")
+    checked = set(modules(config))
+    for path in sorted(set(old_src.get("include", [])) - set(new_src.get("include", []))):
+        covered = [p for p in git_files(ref, path) if p.endswith(".py") and not excluded(p, old_src.get("exclude", []))]
+        if covered and all(renames.get(p, p) in checked for p in covered):
+            continue
+        problems.append(f"ty.toml src.include removed: {path}")
+
+    for rule, level in sorted(new_rules.items()):
+        old_level = old_rules.get(rule)
+        if old_level is None:
+            if level in ("ignore", "warn"):
+                problems.append(f"ty.toml rules.{rule} lowered to {level}")
+        elif RULE_RANK.get(level, -1) < RULE_RANK.get(old_level, -1):
+            problems.append(f"ty.toml rules.{rule} weakened: {old_level} -> {level}")
+    for rule, old_level in sorted(old_rules.items()):
+        if rule not in new_rules and old_level in ("warn", "error"):
+            problems.append(f"ty.toml rules.{rule} removed (was {old_level})")
+
+    if config.get("overrides"):
+        problems.append(
+            "ty.toml [[overrides]] is not allowed (keep shared rules global so subtrees cannot weaken them)"
+        )
+
+    old_eow = old_config.get("terminal", {}).get("error-on-warning", True)
+    new_eow = config.get("terminal", {}).get("error-on-warning", True)
+    if old_eow and not new_eow:
+        problems.append("ty.toml terminal.error-on-warning turned off")
+
+    old_analysis = old_config.get("analysis", {})
+    new_analysis = config.get("analysis", {})
+    for key in ("allowed-unresolved-imports", "replace-imports-with-any"):
+        old_items = set(old_analysis.get(key, []))
+        new_items = set(new_analysis.get(key, []))
+        for pattern in sorted(new_items - old_items):
+            problems.append(f"ty.toml analysis.{key} added: {pattern}")
+    if old_analysis.get("respect-type-ignore-comments", True) and not new_analysis.get(
+        "respect-type-ignore-comments", True
+    ):
+        problems.append("ty.toml analysis.respect-type-ignore-comments turned off")
     return problems
 
 
 def check(config: dict[str, Any], found: list[str], base: str | None) -> list[str]:
     problems = ty_baseline.layout_problems()
+    if config.get("overrides"):
+        problems.append(
+            "ty.toml [[overrides]] is not allowed (keep shared rules global so subtrees cannot weaken them)"
+        )
     checked = set(found)
     for path in sorted(ty_baseline.load_layout()):
         if path not in checked:

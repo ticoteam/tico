@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "backend/legacy_spellings.py": [
+      {
+        "rule": "unsound-yield",
+        "startColumn": 14,
+        "endColumn": 44,
+        "lineCount": 1
+      }
+    ]
+  }
+}

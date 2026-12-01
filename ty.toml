@@ -1,6 +1,6 @@
 # Static type checking for Tico's Python code (ty 1.0.0).
-# The gate is scripts/check_types.sh, which generates .ty/baseline.json from baselines/ty/ and passes
-# --baseline .ty/baseline.json so bare `uvx ty@1.0.0 check` works on a fresh checkout and reports every finding.
+# The gate is scripts/check_types.sh, which generates a temporary baseline JSON from baselines/ty/ and passes
+# --baseline so bare `uvx ty@1.0.0 check` works on a fresh checkout and reports every finding.
 # CONTRIBUTING.md and scripts/check_ty_ratchet.py describe how the baseline only shrinks.
 
 [environment]
@@ -33,6 +33,17 @@ exclude = [
 blanket-ignore-comment = "error"
 disjoint-cast = "error"
 division-by-zero = "error"
+mismatched-enum-name = "error"
+mismatched-namedtuple-name = "error"
+possibly-missing-attribute = "error"
+possibly-missing-import = "error"
+unsound-yield = "error"
+
+[analysis]
+strict-generic-narrowing = false
+strict-equality-semantics = false
+return-type-inference = "never"
+respect-type-ignore-comments = true
 
 [terminal]
 error-on-warning = true

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Type-check Tico's Python code with ty (pinned) against its baseline in baselines/ty/ (one file per module; ty reads
-# the .ty/baseline.json generated from them), then run the ratchet in scripts/check_ty_ratchet.py. The baseline only
-# shrinks, and every new module must pass ty with zero baselined diagnostics. Takes ~1.5 seconds on a Mac; CI runs it
-# inside the static checks job.
+# Type-check Tico's Python code with ty (pinned) against its baseline in baselines/ty/ (one file per module; each run
+# generates its own temporary baseline JSON from them so concurrent checks never race), then run the ratchet in
+# scripts/check_ty_ratchet.py. The baseline only shrinks per (file, rule), and every new module must pass ty with zero
+# baselined diagnostics. Takes ~1.5 seconds on a Mac; CI runs it inside the static checks job.
 #   scripts/check_types.sh                                 check: fails on any new diagnostic or warning
-#   scripts/check_types.sh --writebaseline                 rewrite baselines/ty/ after fixes (review the diff)
+#   scripts/check_types.sh --writebaseline                 rewrite baselines/ty/ after fixes (full project only)
 #   TY_BASE_REF=origin/main scripts/check_types.sh         also fail when the baseline grew or ty.toml loosened
 #   scripts/check_types.sh path/to/file.py                 extra arguments go to ty check (a file to check alone)
 # Local setup: scripts/dev_setup.sh creates .venv with Python 3.15, backend/requirements-dev.txt, and uv. This script
@@ -41,16 +41,23 @@ for arg in "$@"; do
   esac
 done
 
+tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/tico-ty-baseline.XXXXXX")"
+tmp_baseline="$tmp_dir/baseline.json"
+trap 'rm -rf "$tmp_dir"' EXIT
+
 if [ "$write_baseline" = 1 ]; then
-  mkdir -p .ty
-  uvx "$TY" check --python "$PYTHON_BIN" --baseline .ty/baseline.json --update-baseline ${extra_args[@]+"${extra_args[@]}"}
-  "$PYTHON_BIN" scripts/ty_baseline.py --split
+  if [ "${#extra_args[@]}" -gt 0 ]; then
+    echo "check_types: --writebaseline must run on the full project with no path arguments" >&2
+    exit 2
+  fi
+  uvx "$TY" check --python "$PYTHON_BIN" --baseline "$tmp_baseline" --update-baseline
+  "$PYTHON_BIN" scripts/ty_baseline.py --split --in "$tmp_baseline"
   exit 0
 fi
 
-# The pieces in baselines/ty/ are the source; ty reads the single file generated from them (git-ignored).
-"$PYTHON_BIN" scripts/ty_baseline.py --generate
-uvx "$TY" check --python "$PYTHON_BIN" --baseline .ty/baseline.json ${extra_args[@]+"${extra_args[@]}"}
+# The pieces in baselines/ty/ are the source; ty reads a per-run temporary file generated from them.
+"$PYTHON_BIN" scripts/ty_baseline.py --generate --out "$tmp_baseline"
+uvx "$TY" check --python "$PYTHON_BIN" --baseline "$tmp_baseline" ${extra_args[@]+"${extra_args[@]}"}
 
 base_ref="${TY_BASE_REF:-${PYRIGHT_BASE_REF:-}}"
 if [ -n "$base_ref" ]; then

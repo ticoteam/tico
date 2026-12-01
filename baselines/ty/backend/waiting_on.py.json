@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "backend/waiting_on.py": [
+      {
+        "rule": "unsound-yield",
+        "startColumn": 14,
+        "endColumn": 33,
+        "lineCount": 1
+      }
+    ]
+  }
+}
