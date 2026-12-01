@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The runner's contract with the real `claude` and `codex` CLIs (runner-rs/src/cli_contract.rs, docs/harnesses.md).
+# The runner's contract with the real `claude`, `codex` and `agy` CLIs (runner-rs/src/cli_contract.rs, docs/harnesses.md).
 # Runs whichever of them are on PATH, in an empty home, up to authentication and never through it.
 #
 #   scripts/cli_contract.sh            # the CLIs on PATH
@@ -11,9 +11,10 @@ if [ "${1:-}" = --latest ]; then
   tools="$(mktemp -d)"
   trap 'rm -r "$tools"' EXIT
   npm install --silent --no-audit --no-fund --prefix "$tools" @anthropic-ai/claude-code@latest @openai/codex@latest
-  export PATH="$tools/node_modules/.bin:$PATH"
+  AGY_PREFIX="$tools/antigravity" "$root/runner-rs/harnesses/antigravity-install-v1.sh"
+  export PATH="$tools/antigravity/bin:$tools/node_modules/.bin:$PATH"
 fi
-for cli in claude codex; do
+for cli in claude codex agy; do
   command -v "$cli" >/dev/null || { echo "cli contract: no \`$cli\` on PATH (try --latest)" >&2; exit 2; }
 done
 # One test at a time: each starts a real CLI, and two of them wait on the provider's answer.
