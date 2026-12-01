@@ -193,9 +193,11 @@ export function snapshotRun(run: RunSnapshot, agent: string): LiveRun {
   const pieces = run.parts ?? (run.text?.trim() ? [{ kind: 'reply', text: run.text }] : []);
   const texts = pieces.filter((p) => p.kind !== 'tool').map((p) => p.text);
   const last = pieces.at(-1);
-  if (!last) return { run: id, bot: agent, parts: [], typing: null, doing: 'think', ended: false };
-  if (last.kind === 'tool') return { run: id, bot: agent, parts: texts, typing: null, doing: 'work', label: last.text, ended: false };
-  return { run: id, bot: agent, parts: texts.slice(0, -1), typing: last.text, doing: 'type', ended: false };
+  // its start, so its working line counts its minutes ("Working… 3 min")
+  const since = run.started_at ? { since: run.started_at } : {};
+  if (!last) return { run: id, bot: agent, parts: [], typing: null, doing: 'think', ended: false, ...since };
+  if (last.kind === 'tool') return { run: id, bot: agent, parts: texts, typing: null, doing: 'work', label: last.text, ended: false, ...since };
+  return { run: id, bot: agent, parts: texts.slice(0, -1), typing: last.text, doing: 'type', ended: false, ...since };
 }
 
 /** An agent's run on the task as its session shows it (GET .../execution?agent=), read on opening and again on each

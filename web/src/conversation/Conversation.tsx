@@ -23,7 +23,7 @@ import { jumpTo, onJump } from './Outline';
 import { ChatPlace } from './Rich';
 import { quoteFrom, quoteOf, Replying } from './Quote';
 import { SessionLine, type Session } from './Session';
-import { installConversationLive, isDmChanged, markRead, postableQuery, rowsOf, sendMessage, timelineQuery, type TaskSend } from './queries';
+import { installConversationLive, isDmChanged, markRead, postableQuery, rowsOf, sendMessage, timelineQuery, useUnsent, withUnsent, type TaskSend } from './queries';
 import { useReplying, type Answering, type ShownIn } from './replying';
 import { ReplyBox } from './ReplyBox';
 import { AskedAgain, StreamLineRow, YourTurn } from './Stream';
@@ -353,7 +353,8 @@ export function Conversation({ id, variant, title, actor, session, from, starter
   const timeline = useInfiniteQuery(timelineQuery(id, view));
   const comments = !!view && 'comments' in view;
   // the Agent bar's rows that failed when its DM changed under them, kept by its agent, for Retry here
-  const own = rowsOf(timeline.data);
+  // a send that failed stays, with its words, files and Retry, even where a read of the timeline again no longer holds it
+  const own = withUnsent(rowsOf(timeline.data), useUnsent(id, view));
   // Every agent answering, the same row in every chat: a session shows its own agent's, and every run of its here; the
   // comments, each agent's answer to a comment shown here (its work for anything else is in its session).
   const answering = useReplying(id, shownIn(view, own), view && 'session' in view ? view.session : undefined);
@@ -684,7 +685,7 @@ export function Conversation({ id, variant, title, actor, session, from, starter
           if (it.k === 'did') return <DidLine text={it.text} fault={it.fault} done={it.done} />;
           if (it.k === 'live') return <LiveRow r={it.r} variant={variant} text={it.text} />;
           if (it.k === 'stuck') return <ReplyLine key={`${it.key}:${it.code ?? ''}:${it.detail}`} bot={it.bot} name={it.name} variant={variant} why="stuck" detail={it.detail} fix={it.fix} code={it.code} until={it.until} />;
-          if (it.k === 'quiet') return <ReplyLine bot={it.bot} variant={variant} why={it.why} thread={id} retry={it.retry} />;
+          if (it.k === 'quiet') return <ReplyLine bot={it.bot} variant={variant} why={it.why} thread={id} wake={it.wake} retry={it.retry} />;
           if (it.k === 'line') return <StreamLineRow line={it.line} />;
           if (it.k === 'ask') {
             const a = it.a;
@@ -709,7 +710,8 @@ export function Conversation({ id, variant, title, actor, session, from, starter
               variant={variant}
               me={myId}
               cont={it.cont}
-              onRetry={(m) => send(m.body ?? '', m.files ?? [], m)}
+              // Retry only where the box would send: a thread that went read-only keeps the failed words, without Retry
+              onRetry={canPost ? (m) => send(m.body ?? '', m.files ?? [], m) : undefined}
               card={card}
               below={below}
               onReply={canReply && !extraIds.has(it.m.id) && (!comments || someones(it.m)) && mayReply(it.m) ? startReply : undefined}

@@ -107,6 +107,8 @@ export interface TimelinePage {
   messages: ChatMessage[];
   next_cursor?: string | number | null;
   read_marks?: Record<string, number>;
+  /** First page only: the thread it reads, whose root's bot status `bot_status` is (a sub-thread's root is another). */
+  thread?: { root_id?: string | null } | null;
   /** First page only: the bots the thread waits on, and the version of that read (a later read is never older). */
   bot_status?: BotWait[];
   bot_status_version?: number;

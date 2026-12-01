@@ -178,6 +178,27 @@ describe('QuestionCard', () => {
     expect(screen.getByRole('button', { name: 'Withdraw' }).getAttribute('aria-busy')).toBeNull();
   });
 
+  it('keeps a refused Withdraw’s words when the reviewer’s decision brings the answers back, never "Kept blocked"', async () => {
+    reply = () => ({ body: { held: { id: 'h1', reason: 'Asks to a person' } } });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <QuestionCard id="qmark:q8" task="t1" line="❓ Which DSN?" choices={['Staging']} who="bot:qa" bare />
+      </QueryClientProvider>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Staging' }));
+    await heldRead();
+    // the reviewer kept it blocked just before the Withdraw: the server refuses it, and the hold read again says kept
+    hold = { id: 'h1', state: 'kept', can_withdraw: false };
+    vi.stubGlobal('fetch', async (_url: string, init?: RequestInit) =>
+      (init?.method ?? 'GET') === 'POST'
+        ? new Response(JSON.stringify({ error: { code: 'conflict', detail: 'This hold is already decided' } }), { status: 409, headers: { 'Content-Type': 'application/json' } })
+        : new Response(JSON.stringify(hold), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Withdraw' }));
+    expect(await screen.findByRole('button', { name: 'Staging' })).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toBe('This hold is already decided');
+  });
+
   it('wraps a long question and answer inside the card rather than clipping them, and shows focus', () => {
     const style = document.createElement('style');
     style.textContent = ['../../styles/parts.css', './ask.css'].map((f) => fs.readFileSync(new URL(f, here), 'utf8')).join('\n');

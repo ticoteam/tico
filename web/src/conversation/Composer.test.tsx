@@ -1,4 +1,5 @@
 import { QueryClientProvider } from '@tanstack/react-query';
+import { StrictMode } from 'react';
 import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { directoryQuery, queryClient, type Actor, type Directory } from '@/data';
@@ -311,5 +312,20 @@ describe('the offline bar', () => {
     // gone while typed in (the chat closed): its slot goes with it
     view.unmount();
     expect(slot.result.current).toBeNull();
+  });
+
+  it('keeps the slot of a box focused as it mounts, through Strict Mode setting its effects up twice', () => {
+    const slot = renderHook(() => useOfflineSlot());
+    render(
+      <StrictMode>
+        <QueryClientProvider client={queryClient}>
+          <Composer id="c1" me={ME} to="Tico" onSend={vi.fn()} fill={{ text: 'Ship it' }} />
+        </QueryClientProvider>
+      </StrictMode>,
+    );
+    expect(document.activeElement).toBe(box());
+    const at = slot.result.current;
+    expect(at?.className).toBe('offbar-slot');
+    expect(at && at.compareDocumentPosition(box()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });

@@ -73,34 +73,36 @@ export function QuestionCard({ id, task = '', thread, line, detail, choices = []
   const held = state.at === 'held' ? state : null;
   // read when held, and again on each live `needs` frame (live/patch.ts): a hold's decision moves its people's Needs you
   const hold = useQuery({ ...holdQuery(held?.hold ?? ''), enabled: !!held?.hold }).data;
-  // Withdraw: busy from the press until the server has it; the hold it withdrew comes back kept with no word of a block.
-  const [withdrawing, setWithdrawing] = useState(false);
-  // the hold this card is withdrawing, named before the answer: its decision may be drawn before the press settles
-  const [withdrew, setWithdrew] = useState('');
+  // Withdraw, per hold: busy from the press until the server answers. Taken, the hold comes back kept with nothing said;
+  // refused (decided meanwhile), its words stay with the answers the decision brings back.
+  const [withdrawal, setWithdrawal] = useState<{ hold: string; at: 'pending' | 'done' | 'refused'; why?: string } | null>(null);
+  const mine = withdrawal && held && withdrawal.hold === held.hold ? withdrawal : null;
+  const withdrawing = mine?.at === 'pending';
   const withdraw =
     held?.hold && hold?.can_withdraw !== false
       ? async () => {
           if (withdrawing) return;
-          setWithdrawing(true);
-          setWithdrew(held.hold);
+          const id = held.hold;
+          setWithdrawal({ hold: id, at: 'pending' });
           setError('');
           try {
-            await withdrawHold(held.hold);
+            await withdrawHold(id);
+            setWithdrawal({ hold: id, at: 'done' });
           } catch (e) {
-            setWithdrew('');
-            setError(e instanceof NeedsConnection ? 'Needs a connection' : e instanceof ApiError ? e.message : 'Not withdrawn. Try again.');
-          } finally {
-            setWithdrawing(false);
+            const why = e instanceof NeedsConnection ? 'Needs a connection' : e instanceof ApiError ? e.message : 'Not withdrawn. Try again.';
+            setWithdrawal({ hold: id, at: 'refused', why });
+            setError(why);
           }
         }
       : undefined;
-  // Decided: sent, the reply went (the ❓ clears and the card goes with it); kept by its reviewer, it was never sent;
-  // withdrawn by the person, the answers are back and nothing more is said.
-  if (held && hold && hold.id === held.hold && hold.state !== 'held') {
+  // Decided: sent, the reply went (the ❓ clears and the card goes with it); kept, it was never sent: by the person's own
+  // Withdraw (nothing more said), or by its reviewer ("Kept blocked", or the refused Withdraw's words). Not while a
+  // Withdraw waits for its answer, which says which it was.
+  if (held && hold && hold.id === held.hold && hold.state !== 'held' && !withdrawing) {
     if (hold.state === 'sent') setState({ at: 'sent' });
     else {
       setState({ at: 'open' });
-      setError(withdrew === held.hold ? '' : 'Kept blocked: not sent');
+      setError(mine?.at === 'done' ? '' : mine?.at === 'refused' ? (mine.why ?? '') : 'Kept blocked: not sent');
     }
   }
   if (state.at === 'sent') return null;

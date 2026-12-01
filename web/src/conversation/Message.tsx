@@ -547,23 +547,25 @@ function doingWords(r: LiveRun, now: number): string {
   return gone >= SHOW_MINUTES_MS ? `Working… ${Math.floor(gone / 60_000)} min` : 'Working…';
 }
 
-/** What a run with no words yet is doing, its minutes moving on each half minute while it counts them. Keyed by its
-    `since`, so a new start counts from a fresh now. */
-function Doing({ r }: { r: LiveRun }) {
+/** A reply being written: its text so far, or what it is doing, with the typing dots; from the moment the agent got
+    the message (`doing: 'wait'`). The streaming words are drawn only: a screen reader is told that the agent got the
+    message, or, while it works with no words yet, what it is doing and for how long ("QA: Working… 3 min"). */
+export function LiveRow({ r, variant, text }: { r: LiveRun; variant: Variant; text: string }) {
+  // a new start counts from a fresh now
+  return <Live key={r.since ?? ''} r={r} variant={variant} text={text} />;
+}
+
+function Live({ r, variant, text }: { r: LiveRun; variant: Variant; text: string }) {
+  const who = whoOf({ sender_id: r.bot }, variant, undefined, useActor(r.bot)?.name);
+  // now, again each half minute while its minutes count
   const [now, setNow] = useState(() => Date.now());
-  const counts = r.doing !== 'wait' && !!r.since;
+  const counts = r.doing !== 'wait' && !!r.since && !text;
   useEffect(() => {
     if (!counts) return;
     const t = setInterval(() => setNow(Date.now()), 30_000);
     return () => clearInterval(t);
   }, [counts]);
-  return <>{doingWords(r, now)}</>;
-}
-
-/** A reply being written: its text so far, or what it is doing, with the typing dots; from the moment the agent got
-    the message (`doing: 'wait'`). Heard once, when posted; a screen reader is told only that the agent got it. */
-export function LiveRow({ r, variant, text }: { r: LiveRun; variant: Variant; text: string }) {
-  const who = whoOf({ sender_id: r.bot }, variant, undefined, useActor(r.bot)?.name);
+  const doing = text ? '' : doingWords(r, now);
   const dots = (
     <span className="typing">
       <i />
@@ -579,11 +581,11 @@ export function LiveRow({ r, variant, text }: { r: LiveRun; variant: Variant; te
           <div className="msg-meta">
             <b>{who.name}</b>
           </div>
-          {text ? <Markdown text={text} compact streaming tail={r.ended ? null : dots} /> : <p><Doing key={r.since ?? ''} r={r} />{dots}</p>}
+          {text ? <Markdown text={text} compact streaming tail={r.ended ? null : dots} /> : <p>{doing}{dots}</p>}
         </div>
       </div>
       <span className="sr-only" role="status">
-        {r.doing === 'wait' && !text ? `${who.name} got your message` : ''}
+        {text ? '' : r.doing === 'wait' ? `${who.name} got your message` : `${who.name}: ${doing}`}
       </span>
     </>
   );
@@ -594,28 +596,31 @@ const USAGE_LIMIT_CODES = new Set(['payer_wait', 'cooling_off']);
 
 /** A Retry refusal that says only that the wake moved on (retried, superseded, answered, its task ended): the status
     read again says what it is now, so nothing more is said. */
-const MOVED_ON = new Set(['moved_on', 'superseded', 'ended', 'not_stopped']);
+const MOVED_ON = new Set(['moved_on', 'superseded', 'answered', 'ended', 'not_stopped']);
 
 /**
  * "Stopped before replying", with Retry while the server says this reader may retry it (`retry`). Busy from the press
  * until the status moves on (the row goes when its wake is queued again); a refusal is said under the line, except one
- * that says the wake already moved on, which the status read again shows.
+ * that says the wake already moved on, which the status read again shows. The line is one per wake (its key): a
+ * refusal stays while the status read again offers no Retry (a paused agent), and goes when another run of the wake can
+ * be retried.
  */
 function Stopped({ who, thread, retry }: { who: Who; thread?: string; retry?: WakeRetry }) {
   const [busy, setBusy] = useState<string | null>(null);
-  const [error, setError] = useState('');
+  const [refused, setRefused] = useState<{ run: string; text: string } | null>(null);
   const can = !!retry && !!thread;
   const pressed = busy !== null && busy === retry?.run;
+  const error = refused && (!retry || retry.run === refused.run) ? refused.text : '';
   const go = async () => {
     if (!can || pressed) return;
     setBusy(retry.run);
-    setError('');
+    setRefused(null);
     try {
       await retryWake(thread, retry.wake, retry.run);
     } catch (e) {
       setBusy(null);
       if (e instanceof ApiError && MOVED_ON.has(e.code)) return;
-      setError(e instanceof ApiError ? e.message : 'Not retried. Try again.');
+      setRefused({ run: retry.run, text: e instanceof ApiError ? e.message : 'Not retried. Try again.' });
     }
   };
   return (
@@ -641,9 +646,9 @@ function Stopped({ who, thread, retry }: { who: Who; thread?: string; retry?: Wa
 }
 
 /** Where a reply ends without being one: something stops the agent (`stuck`, what), or its run ended with no reply
-    ('none': it finished; 'failed': it stopped, with Retry while `retry` names the stopped run of `thread`). One line, so
-    the person is never left waiting on nothing. */
-export function ReplyLine({ bot, name, variant, why, detail, fix, code, until, thread, retry }: { bot: string; name?: string; variant: Variant; why: 'none' | 'failed' | 'stuck'; detail?: string; fix?: BotFix | null; code?: string | null; until?: string | null; thread?: string; retry?: WakeRetry }) {
+    ('none': it finished; 'failed': it stopped, its `wake`, with Retry while `retry` names the stopped run of `thread`).
+    One line, so the person is never left waiting on nothing. */
+export function ReplyLine({ bot, name, variant, why, detail, fix, code, until, thread, wake, retry }: { bot: string; name?: string; variant: Variant; why: 'none' | 'failed' | 'stuck'; detail?: string; fix?: BotFix | null; code?: string | null; until?: string | null; thread?: string; wake?: string; retry?: WakeRetry }) {
   // the server's name for it, where this page has not read the agent
   const who = whoOf({ sender_id: bot }, variant, undefined, useActor(bot)?.name ?? (name || undefined));
   const [waiting, setWaiting] = useState(false);
@@ -688,6 +693,6 @@ export function ReplyLine({ bot, name, variant, why, detail, fix, code, until, t
       </div>
     );
   }
-  if (why === 'failed') return <Stopped key={retry?.run ?? ''} who={who} thread={thread} retry={retry} />;
+  if (why === 'failed') return <Stopped key={wake ?? retry?.wake ?? ''} who={who} thread={thread} retry={retry} />;
   return <DidLine text={`${who.name} finished without replying`} face={<Face who={who} size={22} />} status />;
 }

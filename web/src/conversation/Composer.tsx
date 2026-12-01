@@ -120,6 +120,8 @@ export function Composer({ id, me, to, onSend, fill, label: own, attach = true, 
   const offSlot = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const slot = offSlot.current;
+    // focused already (focus kept across Strict Mode's second setup, or an autofocus): this box holds the slot
+    if (slot && box.current && document.activeElement === box.current) setOfflineSlot('typing', slot);
     return () => setOfflineSlot('typing', null, slot);
   }, []);
   const picker = useRef<HTMLInputElement>(null);

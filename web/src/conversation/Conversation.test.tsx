@@ -139,6 +139,8 @@ beforeEach(() => {
 });
 afterEach(() => {
   ran.mockClear();
+  // sends left unsent go with the session, as at a sign-out
+  connectionChanged('signed-out');
   queryClient.clear();
   vi.unstubAllGlobals();
   vi.useRealTimers();
@@ -235,6 +237,63 @@ describe('Conversation', () => {
     });
     expect(screen.queryByRole('textbox')).toBeNull();
     expect(screen.getByRole('note').textContent).toBe('Archived · read only');
+  });
+
+  it('keeps the first key once a send may have landed, even when a later try is refused (an archived thread), so it never lands twice', async () => {
+    let reply: Reply = { status: 500, body: { error: { code: 'boom', detail: 'Broke' } } };
+    serve(() => reply);
+    show();
+    type('Ship it');
+    expect(await screen.findByText(/^Not sent/)).toBeTruthy();
+    // archived meanwhile: the replay of the first is refused, which says nothing of whether it landed
+    reply = { status: 422, body: { error: { code: 'archived', detail: 'This thread is archived' } } };
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(sends()).toHaveLength(2));
+    expect(await screen.findByText(/^Not sent/)).toBeTruthy();
+    // open again: the retry is the first send's, under its key
+    reply = { status: 200, body: msg(3, ME, 'Ship it') };
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(sends()).toHaveLength(3));
+    expect(new Set(sends().map((p) => keyOf.get(p))).size).toBe(1);
+  });
+
+  it('keeps a failed send, its files and its Retry when a 409 reads the timeline again without it', async () => {
+    let fail = true;
+    serve((url) =>
+      url.includes('/timeline')
+        ? { status: 200, body: { messages: [msg(1, 'bot:qa', 'Morning')], next_cursor: null, read_marks: {} } }
+        : fail
+          ? { status: 409, body: { error: { code: 'conflict', detail: 'Changed' } } }
+          : { status: 200, body: msg(3, ME, 'Ship it') },
+    );
+    show();
+    const box = screen.getByRole('textbox', { name: 'Message Ana' });
+    fireEvent.change(box, { target: { value: 'Ship it' } });
+    fireEvent.keyDown(box, { key: 'Enter' });
+    expect(await screen.findByText(/^Not sent/)).toBeTruthy();
+    // the 409's read of the timeline has landed: the server's page holds no such row, and the words are still here
+    await waitFor(() => expect(screen.getByText('Morning')).toBeTruthy());
+    await waitFor(() => expect(queryClient.getQueryData<{ pages: { messages: ChatMessage[] }[] }>(key)?.pages[0]?.messages.some((m) => m.id.startsWith('tmp:'))).toBe(false));
+    expect(screen.getByText('Ship it')).toBeTruthy();
+    fail = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(screen.queryByText(/^Not sent/)).toBeNull());
+    expect(screen.getAllByText('Ship it')).toHaveLength(1);
+  });
+
+  it('keeps a failed send where the thread went read-only, without Retry, and offers Retry once it may post again', async () => {
+    serve(() => ({ status: 500, body: { error: { code: 'boom', detail: 'Broke' } } }));
+    const at = (canPost: boolean) => <Conversation id={T} variant="side" title="Ana" actor="bot:qa" from={FROM} canPost={canPost} readOnly="Archived · read only" />;
+    const view = render(at(true), { wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider> });
+    type('Ship it');
+    expect(await screen.findByText(/^Not sent/)).toBeTruthy();
+    view.rerender(at(false));
+    expect(screen.getByText('Ship it')).toBeTruthy();
+    expect(screen.getByText(/^Not sent/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+    expect(screen.getByRole('note').textContent).toBe('Archived · read only');
+    view.rerender(at(true));
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
   });
 
   it('retries a send the server refused under a new key, so the retry is not answered with the saved refusal', async () => {
@@ -1016,6 +1075,52 @@ describe('an agent answering', () => {
     await act(async () => readAgain());
   });
 
+  it('keeps a refused Retry said while the status read again offers no Retry, and drops it for a new run of the wake', async () => {
+    serve((url) => (url.includes('/retry') ? { status: 409, body: { error: { code: 'paused', detail: 'QA Owner is paused' } } } : new Promise(() => {})));
+    show();
+    waiting(wait('stopped', 'm2', { wake_id: 'w1', retryable: true, retry_id: 'run1' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect((await screen.findByRole('alert')).textContent).toBe('QA Owner is paused');
+    // paused: the same wake, no Retry now; the refusal says why
+    waiting(wait('stopped', 'm2', { wake_id: 'w1', retryable: false, retry_id: null }));
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+    expect(screen.getByRole('alert').textContent).toBe('QA Owner is paused');
+    // a new run of it stopped too, and may be retried: the old refusal is not its
+    waiting(wait('stopped', 'm2', { wake_id: 'w1', retryable: true, retry_id: 'run2' }));
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('says nothing when a Retry finds the wake answered already', async () => {
+    serve((url) => (url.includes('/retry') ? { status: 409, body: { error: { code: 'answered', detail: 'It replied already' } } } : new Promise(() => {})));
+    show();
+    waiting(wait('stopped', 'm2', { wake_id: 'w1', retryable: true, retry_id: 'run1' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(posts.filter((p) => p.url.includes('/retry'))).toHaveLength(1));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Retry' }).getAttribute('aria-busy')).toBeNull());
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it("draws a sub-thread's stopped agent from its root's status, as the stream sends it, and a Retry reads the root's again", async () => {
+    const SUB = 'sub1';
+    const reads: string[] = [];
+    serve((url) => {
+      reads.push(url);
+      if (url.includes(`/threads/${SUB}/timeline`)) return { status: 200, body: { messages: [msg(5, ME, 'In the sub-thread', { thread_id: SUB, conversation_id: SUB })], next_cursor: null, read_marks: {}, thread: { root_id: T }, bot_status: [] } };
+      if (url.includes('/retry')) return { status: 200, body: { wake_id: 'w1', retry_id: 'run1', job_id: 'j1', state: 'queued', at: at(6) } };
+      return { status: 200, body: { bots: [] } };
+    });
+    queryClient.setQueryData(['me'], { id: ME, email: '', role: 'person', slug: null });
+    render(chat(SUB), { wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider> });
+    expect(await screen.findByText('In the sub-thread')).toBeTruthy();
+    // the stream names the root
+    emit('threads', [{ kind: 'bot_status', thread_id: T, root_id: T, bots: [wait('stopped', 'm5', { wake_id: 'w1', retryable: true, retry_id: 'run1' })] }]);
+    expect(screen.getByText('Stopped before replying ·')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(reads.some((u) => u.endsWith(`/threads/${T}/bot-status`))).toBe(true));
+    expect(reads.some((u) => u.includes(`/threads/${SUB}/bot-status`))).toBe(false);
+  });
+
   it("says a refused Retry under the line and offers it again, but says nothing when the wake already moved on", async () => {
     let refusal = { code: 'paused', detail: 'QA Owner is paused' };
     serve((url) => (url.includes('/retry') ? { status: 409, body: { error: refusal } } : { status: 200, body: { bots: [wait('stopped', 'm2', { wake_id: 'w1', retryable: true, retry_id: 'run1' })], version: 0 } }));
@@ -1040,6 +1145,12 @@ describe('an agent answering', () => {
     expect(live()).not.toMatch(/min/);
     waiting(wait('working', 'm2', { run_id: 'r1', detail: 'Thinking', since: ago(3) }));
     expect(live()).toContain('Working… 3 min');
+    // a screen reader hears what it does and for how long; never its streaming words
+    const heard = () => [...document.querySelectorAll('.sr-only[role="status"]')].map((e) => e.textContent).join('|');
+    expect(heard()).toContain('QA Owner: Working… 3 min');
+    words('Half way there');
+    expect(heard()).not.toContain('Half way');
+    expect(heard()).not.toContain('Working');
   });
 
   it("draws nothing for a run the server lists no row for, and says what stops an agent that can't reply", () => {
