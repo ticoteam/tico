@@ -64,6 +64,8 @@ CUTOVER_PREREQUISITES = {
     "20261125055536_page_apps": ("20261125055503_page_kit.sql",),
     # flight_slow_parts alters a table this drops: on a company at the floor, run newest first, the ALTER runs first.
     "20261127053651_drop_hub_flight_tables": ("20261126013526_flight_slow_parts.sql",),
+    # Relationship core adds the earlier tasks columns before the routine flag is appended.
+    "20261130232612_task_routine": ("20261122122620_relationship_core.py",),
 }
 RETIRED_LIST = "retired.txt"
 # Older releases recorded their pre-file history as `legacy_user_version_<N>` and `legacy_cloud_<N>` rows with this
