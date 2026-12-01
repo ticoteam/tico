@@ -1,4 +1,5 @@
 import type { QueryKey } from '@tanstack/react-query';
+import type { TaskEvent as ApiTaskEvent } from '@/api/schema';
 import { queryClient } from '@/data/query-client';
 import { keys } from '@/data/keys';
 import { asksGone } from '@/data/needs';
@@ -137,19 +138,7 @@ export interface TaskList<T extends TaskRow = TaskRow> {
   next_after?: string | null;
 }
 /** backend/api_schemas/live_events.py TaskEvent; a followed task's access loss is `{task_id, gone}` with no seq. */
-export interface TaskEvent<T extends TaskRow = TaskRow> {
-  seq?: number;
-  actor?: string | null;
-  at?: string;
-  id?: string;
-  task_id?: string;
-  kind?: string;
-  kinds?: string[];
-  task?: T;
-  gone?: boolean;
-  bulk?: boolean;
-  was?: { owner: string | null; status: string | null };
-}
+export type TaskEvent<T extends TaskRow = TaskRow> = Omit<ApiTaskEvent, 'task'> & { task?: T };
 
 /** The change number a task list was read at; -1 when it does not say. */
 export function listSeq(list: { cursor?: unknown } | undefined): number {
