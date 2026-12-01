@@ -1273,7 +1273,7 @@ describe('Google', () => {
     await waitFor(() => expect(list(sent)).toContainEqual(['POST', '/api/v2/mail/google/connect', {}]));
   });
 
-  it('saves and removes the Google OAuth app from the ⋯, showing the redirect address to give Google', async () => {
+  it('saves and removes the Google OAuth app from the ⋯, showing guided steps, Google Cloud links, redirect address and copy control', async () => {
     const app = { configured: false, source: null, redirect_uri: 'https://tico.example.test/api/v2/mail/google/callback', client_id: null };
     let state = google({ me: ME_BOX, oauth: app });
     const sent = serve((url) => (url === '/api/v2/google' ? state : url.endsWith('/mail/google') ? UNSET : url.endsWith('/oauth-client') ? { oauth: app } : undefined));
@@ -1284,7 +1284,26 @@ describe('Google', () => {
     expect(screen.getByRole('button', { name: 'Set up' })).toBeTruthy();
     await pick('Google settings', 'Google OAuth app');
     const dialog = await screen.findByRole('dialog', { name: 'Google OAuth app' });
+
+    // Guided steps with numbered instructions and Google Cloud links
+    const steps = within(dialog).getByRole('list', { name: 'Setup steps' });
+    const items = within(steps).getAllByRole('listitem');
+    expect(items).toHaveLength(3);
+    const links = within(steps).getAllByRole('link');
+    expect(links.map((a) => a.getAttribute('href'))).toEqual([
+      'https://console.cloud.google.com/apis/library',
+      'https://console.cloud.google.com/auth/audience',
+      'https://console.cloud.google.com/auth/clients',
+    ]);
+    for (const a of links) {
+      expect(a.getAttribute('target')).toBe('_blank');
+      expect(a.getAttribute('rel')).toBe('noreferrer');
+    }
+
+    // Redirect address with copy button visible inside the dialog
     expect(within(dialog).getByRole('group', { name: 'Redirect address' }).textContent).toContain(app.redirect_uri);
+    expect(within(dialog).getByRole('button', { name: 'Copy redirect address' })).toBeTruthy();
+
     expect(within(dialog).queryByRole('button', { name: 'Remove' })).toBeNull();
     fireEvent.change(within(dialog).getByLabelText('Client ID'), { target: { value: ' app-id.example.test ' } });
     fireEvent.change(within(dialog).getByLabelText('Client secret'), { target: { value: 'fake-secret-3333' } });
