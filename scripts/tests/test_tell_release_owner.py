@@ -15,13 +15,19 @@ ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts/ci/tell_release_owner.sh"
 
 
-def _serve(status=200, issues=()):
+def _serve(status=200, issues=(), runs=None):
+    """A fake Tico hook and GitHub API: the open main-red issues, and `runs` ({path prefix: JSON}) for the run reads."""
     calls = []
 
     class Handler(BaseHTTPRequestHandler):
-        def do_GET(self):  # GitHub's issues list, for the open main-red alarm
+        def do_GET(self):
             calls.append(({k.lower(): v for k, v in self.headers.items()}, self.path))
-            body = json.dumps(list(issues)).encode()
+            found = [v for k, v in (runs or {}).items() if self.path.startswith(k)]
+            if not found and "/issues?" not in self.path:
+                self.send_response(404)
+                self.end_headers()
+                return
+            body = json.dumps(found[0] if found else list(issues)).encode()
             self.send_response(200)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -127,8 +133,10 @@ def test_a_red_validation_names_its_break_so_tico_keeps_one_task_for_it():
     finally:
         server.shutdown()
     assert result.returncode == 0 and flaky.returncode == 0, result.stderr + flaky.stderr
-    [(_, asked), (_, red), (_, other)] = calls  # one alarm lookup, for the validation only
-    assert asked.startswith("/repos/ticoteam/tico/issues?labels=main-red&state=open")
+    asked = [path for _, path in calls if isinstance(path, str)]
+    [(_, red), (_, other)] = [call for call in calls if isinstance(call[1], bytes)]
+    assert asked[0].startswith("/repos/ticoteam/tico/issues?labels=main-red&state=open")
+    assert all("/repos/ticoteam/tico/" in path for path in asked)  # every lookup is for the validation only
     sent = json.loads(red)
     assert sent["alarm"] == "5115"  # the oldest open issue, as scripts/main_red.py edits; a pull request is no alarm
     assert sent["release"] == "ticoteam/tico@refs/heads/main@v0.6.254" and sent["version"] == "v0.6.254"
@@ -158,3 +166,111 @@ def test_without_an_alarm_lookup_the_release_still_names_the_break():
     [(_, body)] = calls
     sent = json.loads(body)
     assert sent["alarm"] == "" and sent["release"] == "ticoteam/tico@refs/heads/main@v0.6.254"
+
+
+GREEN = "https://github.com/ticoteam/tico/actions/runs/"
+
+
+def test_a_red_validation_names_the_last_green_run_before_it_even_before_its_alarm_exists():
+    """The break's first failure has no alarm yet (main-red.yml opens it after the run), so the hand-off also names the
+    newest green validation of the same workflow and branch created before this run: every red run of one break names
+    the same green run, and the first red run after main recovers names the run that recovered it."""
+    workflow_runs = [
+        {"id": 50, "created_at": "2026-11-30T22:20:00Z", "html_url": GREEN + "50"},  # after this run: not before it
+        {"id": 42, "created_at": "2026-11-30T21:41:05Z", "html_url": GREEN + "42"},
+        {
+            "id": 41,
+            "created_at": "2026-11-30T21:00:00Z",
+            "updated_at": "2026-11-30T21:14:00Z",
+            "html_url": GREEN + "41",
+        },
+        {"id": 30, "created_at": "2026-11-30T19:00:00Z", "html_url": GREEN + "30"},
+    ]
+    runs = {
+        "/repos/ticoteam/tico/actions/runs/42": {"id": 42, "workflow_id": 7, "created_at": "2026-11-30T21:41:05Z"},
+        "/repos/ticoteam/tico/actions/workflows/7/runs?": {"workflow_runs": workflow_runs},
+    }
+    server, calls = _serve(runs=runs)
+    port = server.server_port
+    env = dict(
+        TICO_RELEASE_OWNER_HOOK="http://127.0.0.1:%d/hook" % port,
+        TICO_RELEASE_OWNER_HOOK_SECRET="s",
+        GITHUB_API_URL="http://127.0.0.1:%d" % port,
+        GITHUB_SERVER_URL="https://github.com",
+        GITHUB_REPOSITORY="ticoteam/tico",
+        GITHUB_REF="refs/heads/main",
+        GITHUB_RUN_ID="42",
+    )
+    try:
+        result = _run("validation-red", "Validate %s as v0.6.426 from v0.6.425" % ("a" * 40), **env)
+        flaky = _run("queue-flaky", "backend/tests/test_a.py::test_b", **env)
+    finally:
+        server.shutdown()
+    assert result.returncode == 0 and flaky.returncode == 0, result.stderr + flaky.stderr
+    [red, other] = [json.loads(body) for _, body in calls if isinstance(body, bytes)]
+    assert red["alarm"] == "" and red["green"] == GREEN + "41" and red["green_at"] == "2026-11-30T21:14:00Z"
+    [listed] = [path for _, path in calls if isinstance(path, str) and "/workflows/" in path]
+    assert "branch=main" in listed and "status=success" in listed
+    assert "created=%3C2026-11-30T21:41:05Z" in listed  # pages from before this run: newer green runs cannot fill it
+    assert other["green"] == ""  # only a validation of main names a break
+
+
+def test_without_the_run_lookup_the_alarm_and_release_still_name_the_break():
+    server, calls = _serve(issues=[{"number": 5721}])  # the run reads answer 404
+    port = server.server_port
+    try:
+        result = _run(
+            "validation-red",
+            "Validate %s as v0.6.426 from v0.6.425" % ("a" * 40),
+            TICO_RELEASE_OWNER_HOOK="http://127.0.0.1:%d/hook" % port,
+            TICO_RELEASE_OWNER_HOOK_SECRET="s",
+            GITHUB_API_URL="http://127.0.0.1:%d" % port,
+            GITHUB_REPOSITORY="ticoteam/tico",
+            GITHUB_REF="refs/heads/main",
+            GITHUB_RUN_ID="42",
+        )
+    finally:
+        server.shutdown()
+    assert result.returncode == 0, result.stderr
+    [sent] = [json.loads(body) for _, body in calls if isinstance(body, bytes)]
+    assert sent["green"] == "" and sent["alarm"] == "5721"
+    assert sent["release"] == "ticoteam/tico@refs/heads/main@v0.6.426"
+
+
+def test_an_alarm_opened_before_the_last_green_run_ended_is_the_last_breaks_and_is_not_sent():
+    """main-red.yml closes the alarm in its own job after the green run, later or not at all, so the first red run of the
+    next break can still read it open."""
+    runs = {
+        "/repos/ticoteam/tico/actions/runs/42": {"id": 42, "workflow_id": 7, "created_at": "2026-11-30T23:00:00Z"},
+        "/repos/ticoteam/tico/actions/workflows/7/runs?": {
+            "workflow_runs": [
+                {
+                    "id": 41,
+                    "created_at": "2026-11-30T22:12:00Z",
+                    "updated_at": "2026-11-30T22:26:00Z",
+                    "html_url": "g41",
+                }
+            ]
+        },
+    }
+    sent = {}
+    for opened in ("2026-11-30T21:33:51Z", "2026-11-30T23:15:00Z"):  # before the green run ended; after it
+        server, calls = _serve(issues=[{"number": 5721, "created_at": opened}], runs=runs)
+        port = server.server_port
+        try:
+            result = _run(
+                "validation-red",
+                "Validate %s as v0.6.426 from v0.6.425" % ("a" * 40),
+                TICO_RELEASE_OWNER_HOOK="http://127.0.0.1:%d/hook" % port,
+                TICO_RELEASE_OWNER_HOOK_SECRET="s",
+                GITHUB_API_URL="http://127.0.0.1:%d" % port,
+                GITHUB_REPOSITORY="ticoteam/tico",
+                GITHUB_REF="refs/heads/main",
+                GITHUB_RUN_ID="42",
+            )
+        finally:
+            server.shutdown()
+        assert result.returncode == 0, result.stderr
+        [sent[opened]] = [json.loads(body) for _, body in calls if isinstance(body, bytes)]
+    assert sent["2026-11-30T21:33:51Z"]["alarm"] == "" and sent["2026-11-30T21:33:51Z"]["green"] == "g41"
+    assert sent["2026-11-30T23:15:00Z"]["alarm"] == "5721"

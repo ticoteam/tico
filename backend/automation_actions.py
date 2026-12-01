@@ -19,6 +19,7 @@ Tico's, as a rule's is. What it writes carries its chain (`auto["chain"]`, the a
 turn on it cannot start them again.
 """
 
+from datetime import datetime, timezone
 import json
 import re
 
@@ -361,9 +362,9 @@ def _create_task(c, auto, run_id, args, values, step=None):
     seen = _took(c, auto, reuse) if reuse else None
     if seen:  # this event again (a replay), whether or not its task has ended since: nothing new
         return {"ok": True, "detail": f"already on task {seen}", "task": seen, "reused": True}
-    twin = _open_twin(c, auto, owner, actor, reuse) if reuse else None
+    twin = _twin(c, auto, owner, actor, reuse) if reuse else None
     if twin:
-        return _join(c, auto, actor, twin, reuse, _text(args, "body") or title)
+        return _join(c, auto, actor, twin[0], reuse, _text(args, "body") or title, over=twin[1])
     due, marker, refs = _occurrence(c, auto, args, values)
     from . import person_asks
 
@@ -389,16 +390,25 @@ def _create_task(c, auto, run_id, args, values, step=None):
     return {"ok": True, "detail": f"task {row['id']}", "task": row["id"]}
 
 
-# A create_task with `reuse` keeps one open task per break (automation_task_keys). The step names the break by keys,
-# strongest first ("alarm:5115", "release:ticoteam/tico@refs/heads/main@v0.6.254"); a key whose value renders empty is
-# left out, and a step whose keys are all empty files a task as any other does. A call whose break matches an open task
-# this automation filed adds one comment to it (`comment`, else the body) and files nothing. Two breaks match on the
-# first kind both name: the same alarm is the same break, two different alarms are two breaks whatever their release,
-# and with no alarm on one side the release decides. The matched task takes the keys it lacked, so the next call can
-# match it by its alarm. `event` names this call (a run link): an event any task of this automation already took, open
-# or ended, files and says nothing, so a re-run of a delivery acts once. `title_has` covers the open tasks filed before
-# the step had keys: one this automation's owner filed for the same owner, with no keys, whose title holds that text, is
-# the break's task.
+# A create_task with `reuse` keeps one task per break (automation_task_keys). The step names the break by keys,
+# strongest first ("green:<the last green run's link>", "alarm:5115", "release:ticoteam/tico@refs/heads/main@v0.6.254");
+# a key whose value renders empty is left out, and a step whose keys are all empty files a task as any other does. A
+# call whose break matches a task this automation filed adds one comment to it (`comment`, else the body) and files
+# nothing. Two breaks match on the first kind both name: the same alarm is the same break, two different alarms are two
+# breaks whatever their release, and with no alarm on one side the next kind decides. The matched task takes the keys
+# it lacked, so the next call can match it by its alarm. A task that is done or closed still matches when the kind that
+# decided is one the step lists in `through` (kinds no later break can share, such as the alarm or the green run before
+# the break): its owner ended it before the break did, so it is reopened (`_join`). A kind not listed matches open
+# tasks only, so a new break at the same release files its own task. `since` is when the break began (the time the
+# last green run ended): a task filed before it belongs to an earlier break and never matches, open or ended, and an
+# ended task filed after it matches on any kind (the first failure's task, filed before any alarm, when its green run
+# could not be read). A `since` that does not read as a time is left out. A task is also over once a task filed after
+# it names a different `green` key, so a stale alarm read with no green run cannot reach it. `event` names this call (a run link): an event any task
+# of this automation already took, open or ended, files and says nothing, so a re-run of a delivery acts once.
+# `title_has` covers the open tasks filed before the step had keys: one this automation's owner filed for the same
+# owner, with no keys, whose title holds that text, and not before `since`, is the break's task.
+REOPENED = "Another run of this break failed after the task ended: main is still red."
+GREEN = "green"  # the kind that names the last green run before a break: a newer one on a later task ends this one
 EVENT = "#event"  # automation_task_keys.kind of an event the task already took; a step's own kinds never start with #
 REUSE_TEXT = 500
 
@@ -415,20 +425,32 @@ def _reuse(args):
             keys.setdefault(kind, value)
     if not keys:
         return None
+    through = given.get("through")
     return {
         "keys": keys,
+        "through": {str(kind).strip() for kind in through} if isinstance(through, list) else set(),
+        "since": _instant(given.get("since")),
         "event": " ".join(str(given.get("event") or "").split())[:REUSE_TEXT],
         "comment": _text(given, "comment"),
         "title_has": str(given.get("title_has") or "")[:REUSE_TEXT],
     }
 
 
+def _instant(value):
+    """A time a template rendered (GitHub's `2026-11-30T22:26:00Z`, Tico's own with microseconds), or None."""
+    try:
+        at = datetime.fromisoformat(str(value or "").strip())
+    except ValueError:
+        return None
+    return at if at.tzinfo else at.replace(tzinfo=timezone.utc)
+
+
 def _same_break(mine, theirs):
-    """The rank of the kind that matched (0 the strongest), or None. The first kind both name decides; with none in
+    """The rank and kind that matched (rank 0 the strongest), or None. The first kind both name decides; with none in
     common they are not the same break."""
     for rank, (kind, value) in enumerate(mine.items()):
         if kind in theirs:
-            return rank if theirs[kind] == value else None
+            return (rank, kind) if theirs[kind] == value else None
     return None
 
 
@@ -443,39 +465,91 @@ def _took(c, auto, reuse):
     return row["task_id"] if row else None
 
 
-def _open_twin(c, auto, owner, actor, reuse):
-    """The open task this automation filed for the same break, else an open one filed before it had keys. A match on a
-    stronger kind wins (the same alarm over an older task that shares only the release); among equals, the oldest."""
-    held = {}
+def _twin(c, auto, owner, actor, reuse):
+    """The task this automation filed for the same break, and whether a later break has begun since (`over`), never one
+    filed before `since`, nor one a later task's green run ended unless this call names its green run: an open one, or
+    an ended one
+    matched on a `through` kind or filed after `since`; else an open one filed before the step had keys. A match on a
+    stronger kind wins (the same green run over an older task that shares only the release); among equals, the
+    oldest."""
+    held, ended, earlier = {}, set(), set()
+    since = reuse["since"]
     for row in c.execute(
-        "SELECT k.task_id, k.kind, k.value FROM automation_task_keys k JOIN tasks t ON t.id=k.task_id "
-        "WHERE k.automation_id=? AND t.status='open' AND k.kind!=? ORDER BY t.created_at, t.rowid",
+        "SELECT k.task_id, k.kind, k.value, t.status, t.created_at FROM automation_task_keys k "
+        "JOIN tasks t ON t.id=k.task_id WHERE k.automation_id=? AND k.kind!=? ORDER BY t.created_at, t.rowid",
         (auto["id"], EVENT),
     ):
         held.setdefault(row["task_id"], {})[row["kind"]] = row["value"]
+        if row["status"] != "open":
+            ended.add(row["task_id"])
+        filed = _instant(row["created_at"])
+        if since and (filed is None or filed < since):
+            earlier.add(row["task_id"])
+    # A task is over once a task filed after it names a different green run: main went green in between.
+    later, over = set(), set()
+    for task_id in reversed(list(held)):
+        green = held[task_id].get(GREEN)
+        if green and later - {green}:
+            over.add(task_id)
+        later |= {green} if green else set()
     best = None
     for task_id, theirs in held.items():
-        rank = _same_break(reuse["keys"], theirs)
-        if rank is not None and (best is None or rank < best[0]):
-            best = (rank, task_id)
+        found = _same_break(reuse["keys"], theirs)
+        # An over task still takes a late failure that names its own green run: it is that break's, not a new one.
+        if found is None or task_id in earlier or (task_id in over and found[1] != GREEN):
+            continue
+        if task_id in ended and found[1] not in reuse["through"] and not since:
+            continue
+        if best is None or found[0] < best[0]:
+            best = (found[0], task_id)
     if best:
-        return best[1]
+        return best[1], best[1] in over
     if not reuse["title_has"].strip():
         return None
-    row = c.execute(
-        "SELECT id FROM tasks WHERE status='open' AND owner_id=? AND requester_id=? AND instr(title, ?) > 0 "
-        "AND id NOT IN (SELECT task_id FROM automation_task_keys WHERE automation_id=?) ORDER BY created_at, rowid "
-        "LIMIT 1",
+    for row in c.execute(
+        "SELECT id, created_at FROM tasks WHERE status='open' AND owner_id=? AND requester_id=? AND instr(title, ?) > 0 "
+        "AND id NOT IN (SELECT task_id FROM automation_task_keys WHERE automation_id=?) ORDER BY created_at, rowid",
         (owner, actor, reuse["title_has"], auto["id"]),
-    ).fetchone()
-    return row["id"] if row else None
+    ):
+        filed = _instant(row["created_at"])
+        if not since or (filed is not None and filed >= since):
+            return row["id"], False
+    return None
 
 
-def _join(c, auto, actor, task_id, reuse, said):
-    """One comment on the break's open task for this call (`_took` has ruled out an event it already took)."""
+def _join(c, auto, actor, task_id, reuse, said, over=False):
+    """One comment on the break's task for this call (`_took` has ruled out an event it already took). The comment
+    wakes nobody: an open task's owner is already at work on it. A task ended before the break did is reopened first,
+    which puts it back in front of its owner, unless a person closed it (a bot never reopens that) or the automation's
+    owner may not work it; then the comment alone keeps the run link on it. A late failure of a break main has
+    recovered from since (`over`) only leaves its link."""
+    row = H.task(c, task_id) or {}
+    if not over and row.get("status") in ("done", "closed") and _may_reopen(c, actor, row):
+        _reopen(c, actor, row)
     H.task_comment(c, actor, task_id, reuse["comment"] or said, wake=False, extra_refs=_chain_refs(auto))
     _keep(c, auto, task_id, reuse)
     return {"ok": True, "detail": f"comment on task {task_id}", "task": task_id, "reused": True}
+
+
+def _reopen(c, actor, row):
+    """Reopen the ended task. A move Tico refuses for a reason checked nowhere before it (the stage it lands in, say)
+    leaves the task as it was, with no refusal on record (it is written inside the savepoint), and the comment still
+    goes on."""
+    c.execute("SAVEPOINT reuse_reopen")
+    try:
+        H.task_move(c, actor, row["id"], "reopen", REOPENED, row["version"])
+    except (H.Refused, Problem):
+        c.execute("ROLLBACK TO reuse_reopen")
+    finally:
+        c.execute("RELEASE reuse_reopen")
+
+
+def _may_reopen(c, actor, row):
+    """Whether the automation's owner may reopen this ended task: it can work it, and no person closed it if it is a bot
+    (task_calls.task_move refuses that)."""
+    if row.get("status") == "closed" and H.is_bot(actor) and H.is_human(row.get("closed_by_id")):
+        return False
+    return H.task_can_work(c, actor, row)
 
 
 def _keep(c, auto, task_id, reuse):
