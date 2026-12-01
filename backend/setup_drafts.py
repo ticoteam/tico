@@ -13,6 +13,10 @@ A draft is the agent's own words from before the company had an account, so the 
 - `approved`: the agent carries it out, only on a connected plan or API key. The handout resolves the turn's model as
   it would hand it out, with no Gateway fallback (`no_gateway`); a turn whose model is still the Gateway is not handed
   out and stays queued (execution.start_claimed: `draft_needs_plan`).
+
+Until the owner of a company a setup file made connects a plan (`plan_owed`), every agent's turn is held the same way
+(`needs_plan`): agents never run on Gateway credit before a plan. The assistant is not held: it walks the owner through
+setup.
 """
 
 import sqlite3
@@ -39,6 +43,7 @@ SENT = (
 # The claim's reasons (backend/health.py HELD has their words).
 DRAFT_WAIT = "draft_wait"
 DRAFT_NEEDS_PLAN = "draft_needs_plan"
+NEEDS_PLAN = "needs_plan"
 
 
 def hold(c: sqlite3.Connection, task_id: str, bot: str, person: str, kind: str, status: str) -> None:
@@ -136,7 +141,8 @@ def _asked_here(c: sqlite3.Connection, mark_id: str, task_id: str, bot: str) -> 
 
 def plan_connected(c: sqlite3.Connection) -> bool:
     """Whether the company can run work on its own plan or key: a connected plan or API key (model_subscriptions, one
-    not waiting to be reconnected), or a computer signed in to a runtime itself."""
+    not waiting to be reconnected), or a computer signed in to a runtime itself. Not the Gateway's own runtime: pi
+    reads signed in whenever none of its bots needs an OpenRouter key, which is no plan."""
     from . import models_preset as _models_preset
     from . import store as _store
 
@@ -151,9 +157,31 @@ def plan_connected(c: sqlite3.Connection) -> bool:
     for found in c.execute("SELECT readiness FROM runners_with_state WHERE revoked_at IS NULL"):
         ready: Any = store.readiness_document(found[0])
         runtimes: Any = ready.get("runtimes") or {}
-        if any(preset.signed_in(ready, runtime) for runtime in runtimes):
+        if any(preset.signed_in(ready, runtime) for runtime in runtimes if runtime != preset.GATEWAY_RUNTIME):
             return True
     return False
+
+
+def plan_owed(c: sqlite3.Connection, loads: Any = None) -> bool:
+    """Whether a company a setup file made still owes its owner's setup in the app (onboarding.load `live_owed`) and
+    has no plan connected yet. Any other company is never held here. Read on every claim: the one flag, not the
+    whole onboarding record, and once per claim or Health read with `loads` (claim_loads.Loads)."""
+    if loads is not None and loads.plan_owed is not None:
+        return loads.plan_owed
+    row: Any = c.execute(
+        "SELECT json_extract(value,'$.live_owed') FROM registry_metadata WHERE key='onboarding' AND json_valid(value)"
+    ).fetchone()
+    owed = bool(row and row[0]) and not plan_connected(c)
+    if loads is not None:
+        loads.plan_owed = owed
+    return owed
+
+
+def waits_for_plan(c: sqlite3.Connection, settings: Any, bot: str, loads: Any = None) -> bool:
+    """Whether `bot`'s turn on the Gateway waits for a plan (`needs_plan`): any agent but the assistant, which runs
+    setup itself, in a company that owes its setup with no plan connected. Asked only of a turn already known to be
+    on the Gateway."""
+    return settings is not None and bot != settings.assistant_bot and plan_owed(c, loads)
 
 
 def _wake(c: sqlite3.Connection, task_id: str, bot: str) -> None:
