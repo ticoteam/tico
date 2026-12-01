@@ -844,7 +844,14 @@ def check_as(
                 (key, json.dumps(broken), call, H.now()),
             )
             c.execute("DELETE FROM org_rule_verdicts WHERE created_at<?", (H.shift(H.now(), days=-CACHE_DAYS),))
-        return {**done, "call": call}
+        res = {**done, "call": call}
+        from . import org_rule_court
+
+        if org_rule_court.eligible(res):
+            ruling = org_rule_court.review_inline(store, res, output)
+            if ruling is not None:
+                res["court"] = ruling
+        return res
     except Exception as exc:
         # Only the judge being out fails open (`_ask` turns its failures into error codes: a timeout, an error, a
         # malformed answer, the breaker). Anything else is a fault here: the write fails, never goes unchecked.
@@ -1705,6 +1712,34 @@ def apply(
     repeat = False
     if mode == "block" and _repeats(c, author, strictest["id"]) >= REPEAT_BLOCKS - 1:
         mode, repeat = "escalate", True
+    ruling = verdict.get("court")
+    if isinstance(ruling, dict) and not too_large and mode == "block" and not repeat:
+        from . import org_rule_court
+
+        court_mode = ruling.get("mode") or org_rule_court.mode(c)
+        court_outcome = ruling.get("outcome")
+        if court_mode == "advise":
+            if court_outcome != "skip":
+                org_rule_court.record_ruling_event(c, verdict, ruling, "advised")
+        elif court_mode == "release":
+            if court_outcome == "permit" and not verdict.get("unchecked_rules"):
+                org_rule_court.record_ruling_event(c, verdict, ruling, "permitted")
+                warn_only = [r for r in broken if r["if_broken"] == "warn"]
+                if warn_only:
+                    broken = warn_only
+                    strictest = warn_only[0]
+                    mode = "warn"
+                else:
+                    return (
+                        _warn_structured(c, verdict, verdict["structured_warned"], tell, payload)
+                        if verdict.get("structured_warned")
+                        else None
+                    )
+            elif court_outcome in ("split", "constitutional_flag"):
+                org_rule_court.record_ruling_event(c, verdict, ruling, "escalated")
+                mode = "escalate"
+            elif court_outcome != "skip":
+                org_rule_court.record_ruling_event(c, verdict, ruling, "upheld")
     if mode == "warn":
         line = f"Warning: {_author_name(c, author)}'s message may break the rule '{strictest['text']}'."
         H.event(

@@ -810,6 +810,7 @@ def view(c, auth, who, row, ctx, dues=None, quote=True):
         "if_broken": row["if_broken"],
         "reviewer": reviewer,
         "exact_check": row["exact_check"],
+        "gate": json.loads(row["gate"]) if isinstance(row.get("gate"), str) else row.get("gate"),
         **_bound_view(c, auth, who, row, ctx),
         "status": row["status"],
         "suggested_by": row["suggested_by"],
@@ -1206,6 +1207,15 @@ def decide_rule(c, auth, who, rule_id, body, action, by_ok=False):
         _check_manage(c, auth, who, scope, ctx)
         _exact_fits(row["toward_scope"], row["exact_check"])  # the check it is accepted with
         _check_version(row, body.get("version"))
+        from . import org_rule_gate
+
+        org_rule_gate.check_accept_gate(
+            c,
+            who,
+            row,
+            scope_override=scope,
+            override_gate=bool(body.get("override_gate")),
+        )
         before = _core(row)
         extra = {"decided_by": who.actor, "decided_at": H.now()}
         if scope != row["who"]:
@@ -1888,7 +1898,15 @@ def ok_given(c, grant, ctx):
         raise Problem("conflict", "This suggestion changed after it was asked: it needs a new ask", 409)
     if not ctx.auth.bot_admin(who):
         raise Problem("forbidden", "Only the owner or an Admin adds a clerk's draft", 403)
-    decide_rule(c, ctx.auth, who, row["id"], {"version": row["version"]}, "accept", by_ok=True)
+    decide_rule(
+        c,
+        ctx.auth,
+        who,
+        row["id"],
+        {"version": row["version"], "override_gate": bool(content.get("override_gate"))},
+        "accept",
+        by_ok=True,
+    )
     task_asks.use(c, rid, grant["subject"], content, grant["asked_by_id"])
     H.attempt(c, H.task_done, H.TICO_ACTOR, task_id, f"Added: {row['text']}"[:500])
 
@@ -2208,6 +2226,7 @@ class RuleOk(Contract):
 class RuleDecide(Contract):
     version: int | None = Field(default=None, ge=1)
     who: RuleScope | None = None
+    override_gate: bool = False
 
 
 BASIS_FIELD = Field(
@@ -2541,7 +2560,11 @@ def rules_accept(request: Request, rule_id: str, body: RuleDecide, deps: Injecte
     auth = deps.auth
     mutate = deps.mutate
     who = request.state.identity
-    data = {"version": body.version, "who": None if body.who is None else body.who.model_dump()}
+    data = {
+        "version": body.version,
+        "who": None if body.who is None else body.who.model_dump(),
+        "override_gate": body.override_gate,
+    }
 
     def work(c):
         return decide_rule(c, auth, who, rule_id, data, "accept")
