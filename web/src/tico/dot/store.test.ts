@@ -1,8 +1,11 @@
 import { createElement } from 'react';
 import { render } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { freeze, now, seek, setMotionChoice } from '@/motion';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { freeze, now, seek, setMotionChoice, thaw } from '@/motion';
 import { createDot, Dot, type DotController } from '@/tico/dot';
+
+const fs = (await import(/* @vite-ignore */ 'node:' + 'fs')) as { readFileSync(file: URL, encoding: 'utf8'): string };
+const here = import.meta.url; // not inline: Vite would turn `new URL('…', import.meta.url)` into an asset import
 
 type Call = { el: Element; frames: Keyframe[]; opts: KeyframeAnimationOptions };
 let calls: Call[] = [];
@@ -162,5 +165,102 @@ describe('one-shots and levels', () => {
     ctl.set('wait');
     seek(6000);
     expect(shots('translateX')).toHaveLength(0);
+  });
+});
+
+describe('lean RAF lifecycle and visibility pause (C1)', () => {
+  afterEach(() => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+    document.dispatchEvent(new Event('visibilitychange'));
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+    freeze(0);
+  });
+
+  it('stops painting once lean-in completes and re-arms painting on clear("type")', () => {
+    vi.useFakeTimers();
+    let t = 1000;
+    vi.spyOn(performance, 'now').mockImplementation(() => t);
+    const rafQueue: FrameRequestCallback[] = [];
+    vi.spyOn(globalThis, 'requestAnimationFrame').mockImplementation((cb) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    });
+    vi.spyOn(globalThis, 'cancelAnimationFrame').mockImplementation(() => {});
+
+    thaw();
+    ctl.set('type');
+    expect(rafQueue).toHaveLength(1);
+
+    // Mid lean-in (100ms < 200ms): still animating, schedules another frame.
+    t = 1100;
+    rafQueue.shift()!(t);
+    expect(w.style.transform).toContain('translate(');
+    expect(rafQueue).toHaveLength(1);
+
+    // Lean-in finished (200ms): reaches resting transform and STOPS scheduling RAF.
+    t = 1200;
+    rafQueue.shift()!(t);
+    expect(w.style.transform).toMatch(/^translate\(0\.8%,\s*3%\)$/);
+    expect(rafQueue).toHaveLength(0);
+
+    // Clearing type re-arms painting for the 300ms lean-out.
+    t = 2000;
+    ctl.clear('type');
+    expect(rafQueue).toHaveLength(1);
+
+    // Mid lean-out (150ms): moving back toward rest.
+    t = 2150;
+    rafQueue.shift()!(t);
+    expect(w.style.transform).not.toMatch(/^translate\(0\.8%,\s*3%\)$/);
+    expect(w.style.transform).not.toBe('');
+    expect(rafQueue).toHaveLength(1);
+
+    // Lean-out finished (300ms): clears transform and stops RAF.
+    t = 2300;
+    vi.advanceTimersByTime(300);
+    while (rafQueue.length) rafQueue.shift()!(t);
+    expect(w.style.transform).toBe('');
+    expect(rafQueue).toHaveLength(0);
+  });
+
+  it('pauses .dw with is-idle when document.hidden is true and resumes when visible', () => {
+    expect(w.classList.contains('is-idle')).toBe(false);
+
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(w.classList.contains('is-idle')).toBe(true);
+
+    Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(w.classList.contains('is-idle')).toBe(false);
+  });
+
+  it('marks newly attached .dw as is-idle if document is already hidden', () => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+    const other = createDot();
+    const { container, unmount } = render(createElement(Dot, { of: other, size: 30 }));
+    const dw = container.querySelector('.dw') as HTMLElement;
+    expect(dw.classList.contains('is-idle')).toBe(true);
+    unmount();
+    other.reset();
+  });
+
+  it('uses compositor-only animations in styles/dot.css and tico/dot/dot.css', () => {
+    const stylesDot = fs.readFileSync(new URL('../../styles/dot.css', here), 'utf8');
+    const ticoDot = fs.readFileSync(new URL('./dot.css', here), 'utf8');
+    const blobKf = stylesDot.match(/@keyframes\s+blob\s*\{[\s\S]*?\}\s*\}/)?.[0] ?? '';
+    expect(blobKf).not.toBe('');
+    expect(blobKf).not.toMatch(/border-radius/);
+    expect(stylesDot).not.toMatch(/\.dot\s+b\s*\{[^}]*filter\s*:\s*blur\(/);
+    expect(stylesDot).toMatch(/\.dot\s+b\s*\{[^}]*radial-gradient\(\s*closest-side\s*,\s*var\(--dot-glint\)\s*,\s*transparent\s*\)/);
+
+    const thinkKf = ticoDot.match(/@keyframes\s+think\s*\{[\s\S]*?\}\s*\}/)?.[0] ?? '';
+    expect(thinkKf).not.toBe('');
+    expect(thinkKf).not.toMatch(/border-radius/);
+    expect(thinkKf).toMatch(/rotate\(/);
+
+    expect(ticoDot).toMatch(/\.motes\s+em\s*\{[^}]*animation\s*:\s*none/);
+    expect(ticoDot).toMatch(/\.dw\.n1\s+\.motes\s+em:nth-child\(-n\+1\)[^{]*\{[^}]*animation\s*:/);
   });
 });

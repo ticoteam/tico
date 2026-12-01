@@ -1,6 +1,11 @@
 import { act, renderHook } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readPref, removePref, usePref, writePref } from './prefs';
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  localStorage.clear();
+});
 
 describe('prefs', () => {
   it('returns the fallback, then what was written, under the tico-next: prefix', () => {
@@ -21,5 +26,22 @@ describe('prefs', () => {
     expect(readPref('width.v1', 320)).toBe(320);
     writePref('width.v1', 400);
     expect(readPref('width.v1', 320)).toBe(400);
+  });
+
+  it('serves the in-memory fallback when setItem throws QuotaExceededError, and clears it once writes succeed again', () => {
+    writePref('quota.v1', 'old');
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('QuotaExceededError', 'QuotaExceededError');
+    });
+
+    writePref('quota.v1', 'new');
+    expect(readPref('quota.v1', 'default')).toBe('new');
+
+    setItem.mockRestore();
+    writePref('quota.v1', 'persisted');
+    expect(localStorage.getItem('tico-next:quota.v1')).toBe('"persisted"');
+    // Clearing the memory fallback means direct localStorage updates are observed again
+    localStorage.setItem('tico-next:quota.v1', '"from-storage"');
+    expect(readPref('quota.v1', 'default')).toBe('from-storage');
   });
 });
