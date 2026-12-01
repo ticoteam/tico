@@ -9,7 +9,8 @@ start, restart or sweep any of it.
   the books are still read in full) and the ad spend import (ad_import.py). They run when the timers do and in a
   rehearsal, where they only record what they would send as withheld (the ad import starts none). They stop with the
   run's other background Loops (backend/background.py `stop_all`, one join deadline for all).
-- Finance upkeep (`Upkeep`, the "finance_upkeep" loop, every UPKEEP_SECONDS while the timers run): restarts a Gateway or
+- Finance upkeep (`Upkeep`, the "finance_upkeep" loop while the timers run, as often as the scheduler's pass that ran
+  it before: every Automations > Heartbeat seconds, never under UPKEEP_SECONDS): restarts a Gateway or
   bank worker that died, sets Finance up and builds the Finance Owner, drains waiting `finance.*` events, ends expired
   holds, posts usage and prepaids, watches documents, opens next month's period, looks for subscriptions, and hourly
   ends the actions whose OK was given or taken back (`ok_sweep`, durably). Each step has its own short transaction; one
@@ -33,7 +34,7 @@ from ..module_lifespans import Run
 
 log = logging.getLogger("tico.finance.lifespan")
 SR: Any = _system_routines  # untyped
-UPKEEP_SECONDS = 10.0  # Finance upkeep's pass, as often as the scheduler's pass that ran it before
+UPKEEP_SECONDS = 10.0  # Finance upkeep's shortest rest, the scheduler pass's floor (backend/heartbeat.py REST_FLOOR)
 DEMO_SECONDS = 3.0  # the demo's short Finance jobs, as often as its keep-alive tick
 
 
@@ -129,9 +130,13 @@ class Upkeep:
         self.checked: dict[str, datetime] = {}  # Finance job -> its last start in this run
 
     def periodic(self, on_error: Callable[[Exception], object] | None = None) -> Periodic:
-        return Periodic(
-            "finance_upkeep", self.tick, every=UPKEEP_SECONDS, on_error=on_error or _logged("finance_upkeep")
-        )
+        return Periodic("finance_upkeep", self.tick, every=self.seconds, on_error=on_error or _logged("finance_upkeep"))
+
+    def seconds(self) -> float:
+        """The rest before the next pass, read after each: the Heartbeat's beat (5 to 60 s), at least UPKEEP_SECONDS."""
+        from .. import heartbeat
+
+        return max(float(heartbeat.interval(self.store)), UPKEEP_SECONDS)
 
     def due(self, key: str, at: datetime, every: timedelta) -> bool:
         last = self.checked.get(key)

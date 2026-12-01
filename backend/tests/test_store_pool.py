@@ -479,7 +479,7 @@ def test_a_freed_store_with_a_vault_is_collected_and_its_idle_connections_closed
     """A pooled connection carries its store's vault while handed out (Finance seals with it), and the vault holds the
     store: one still carrying it while idle would keep a store nobody holds alive, its connections open."""
     s = store(tmp_path)
-    s.credential_vault = Vault(s)  # as install_credentials binds it
+    s.credential_vault = Vault(s)  # as credentials.wire binds it
     with s.read() as idle:
         assert idle.credential_vault is s.credential_vault
     freed = weakref.ref(s)

@@ -186,6 +186,19 @@ def test_a_demo_runs_the_bank_worker_and_its_short_jobs_only_against_a_local_mer
 
 
 # ------------------------------------------------------------------------------------------------ Finance upkeep
+def test_the_upkeep_follows_the_heartbeat_with_the_schedulers_ten_second_floor(api):
+    """Upkeep ran on the scheduler's pass: every Automations > Heartbeat seconds, never more often than every 10."""
+    from backend import heartbeat
+
+    store = api.app.state.store
+    periodic = lifespan.Upkeep(store).periodic()
+    assert periodic.interval() == 10, "the default beat"
+    for beat, every in ((30, 30), (5, 10), (60, 60)):
+        with store.transaction() as c:
+            heartbeat.save_interval(c, "test", beat)
+        assert periodic.interval() == every, f"a {beat} s beat, read at each pass"
+
+
 def test_the_upkeep_sweeps_approvals_hourly_in_a_durable_transaction(api, monkeypatch):
     """The hourly Finance sweep ends actions whose OK was given, as the OK route does: its commit reaches the disk
     before the pass goes on (store.transaction(durable=True))."""

@@ -595,7 +595,7 @@ def credential_secret(c: sqlite3.Connection, vault: object, credential_id: str) 
 
 
 # The credential vault (backend/credentials.py `Vault`) is the store's own: `store.credential_vault`, bound when its app is
-# built (credentials.install_credentials) or by `bind_vault`, and handed by the store to each connection it gives out
+# built (credentials.wire) or by `bind_vault`, and handed by the store to each connection it gives out
 # (store.py `_take`). Finance reads it from the connection, so two apps or stores in one process never seal, open or
 # queue with each other's. A payee's bank details are sealed into a vault row the moment they are asked for; Finance
 # keeps only the row's id.
