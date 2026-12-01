@@ -1,6 +1,6 @@
 # pyright: strict
 """Sources: places outside Tico a task can wait on or link to (docs/dev/pipelines-v3.md "Sources and items"). One module
-each, named in SOURCES: GitHub, Jira, and Close.
+each, named in SOURCES: GitHub, Jira, Close and Linear.
 
 A source module has `SOURCE` (its id), `NAME`, `ITEMS` (its item types) and `CONDITIONS` (what a requirement of kind
 `item` can ask of one of its items), `match_link(url)` (the item a link is), optionally `match_key(item_type, text)` (an
@@ -21,7 +21,7 @@ from types import ModuleType
 from typing import Any, cast
 from urllib.parse import urlsplit
 
-SOURCES = ("github", "jira", "close")
+SOURCES = ("github", "jira", "close", "linear")
 
 
 @dataclass(frozen=True)
@@ -62,6 +62,10 @@ def source(source_id: object) -> ModuleType | None:
         from . import close
 
         return close
+    if source_id == "linear":
+        from . import linear
+
+        return linear
     return None
 
 
@@ -148,6 +152,10 @@ def outside_item(
         from . import close
 
         tools = sorted(close.integrations(conn))
+    elif found[0] == "linear":  # every workspace is on linear.app: the connection bound to the link's workspace
+        from . import linear
+
+        tools = linear.serving(conn, host, for_lookup=for_lookup)
     else:
         tools = serving(conn, host)
     if connection_id:

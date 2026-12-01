@@ -1,8 +1,8 @@
 """Two-way issue sync's engine against any tracker (backend/issue_sync.py "The engine"): one suite every provider's
 `SYNC` passes, run here against a fake tracker in two flavors (backend/tests/helpers/issue_sync_fake.py: exact titles
-up to 255 characters, and squeezed titles up to 40), and against Jira's own provider, `SYNC` and outbound sender with a
-fake Jira at their network seam. Each test drives the real gate (outbound_actions), the real task commands and the real
-change log; only the tracker's network is fake."""
+up to 255 characters, and squeezed titles up to 40), and against Jira's and Linear's own providers, `SYNC`s and outbound
+senders with only their APIs fake at their network seams. Each test drives the real gate (outbound_actions), the real
+task commands and the real change log; only the tracker's network is fake."""
 
 import ast
 import json
@@ -51,8 +51,7 @@ def world(request, api, monkeypatch):
                 {"name": "Ship", "owner": "assignee"},
             ),
         )
-    tool = F.connection(api, flavor)
-    fake = F.register(monkeypatch, flavor, {tool})
+    tool, fake = F.provide(api, monkeypatch, flavor)
     body = {"pipeline_id": "eng", "provider": flavor.name, "connection_id": tool, "rows": MAP}
     made = api.post("/api/v2/issue-sync/maps", json=body, headers=headers("ana-test"))
     assert made.status_code == 200, made.text

@@ -1650,7 +1650,7 @@ def superseded(request: Request, oid: str, body: OutboundSupersede, deps: Inject
 
 
 # The channels that ship. Each module imports this one only inside its functions, so either may be imported first.
-from . import outbound_jira, outbound_sms
+from . import outbound_jira, outbound_linear, outbound_sms
 
 register(
     Adapter(
@@ -1663,5 +1663,14 @@ register(
     )
 )
 
+register(
+    Adapter(
+        outbound_linear.CHANNEL,
+        outbound_linear.prepare,
+        outbound_linear.dispatch,
+        outbound_linear.reconcile,
+        defaults=dict(outbound_linear.DEFAULTS),
+    )
+)
 outbound_sms.register_adapters()
 register(Adapter(outbound_slack.CHANNEL, None, outbound_slack.dispatch, defaults=outbound_slack.DEFAULTS))
