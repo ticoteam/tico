@@ -28,10 +28,12 @@ Each accepted call is kept (raw body, headers) for the trigger's `keep_days`, so
 that was given it can read it in parts, and one delivery can be run again. A call's type comes from the
 trigger's `type_from` (a header name, or a JSON pointer starting with /).
 
-A trigger whose `consumer` is `finance` is Finance's (it becomes one when a Finance preset, `mercury`, is set;
-trigger_presets.FINANCE): its calls go to Finance, never to rules or automations; only a finance admin makes one,
-changes, signs, replays, recovers or deletes it, whoever made it;
-and its kept calls are Finance's, never listed here.
+A trigger whose `consumer` is `finance` is Finance's (it becomes one when a Finance preset, `mercury`, is set; Finance
+registers its presets and what its deliveries do in backend/webhook_hooks.py): its calls go to Finance, never to rules or
+automations; only a finance admin makes one, changes, signs, replays, recovers or deletes it, whoever made it;
+and its kept calls are Finance's, never listed here. Where the company runs Finance Off (its store bound Finance's
+handlers off), a call to it is acked and recorded as "Finance is off", and neither its body nor anything read from it is
+kept.
 """
 
 import asyncio
@@ -54,6 +56,7 @@ from . import hubdb as H
 from . import models as M
 from . import tico_notices
 from . import trigger_presets as P
+from . import webhook_hooks as WH
 from .models import Contract
 from .slugs import slugify
 from .store import Problem
@@ -70,6 +73,7 @@ PATH = "/api/v2/hooks/"  # under /api/v2: the runner hostname routes only that p
 EVENT = "webhook."  # a routine runs `on: webhook.<id>`
 RECEIVED = "webhook.received"  # what rules see
 ID = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
+AUTOMATIONS = "automations"  # the consumer of a trigger rules and automations hear; any other is a module's
 HOURLY = 60  # deliveries an hour unless the trigger says otherwise; also the refusals logged an hour
 MAX_HOURLY = 600
 KEEP_DAYS = 7
@@ -200,8 +204,29 @@ def finance_owned(trigger):
 
 
 def _consumer_for(preset):
-    """The consumer a verification preset implies: a Finance preset (Mercury's) makes its trigger Finance's."""
-    return "finance" if preset in P.FINANCE else "automations"
+    """The consumer a verification preset implies: a module's preset (Finance's: Mercury's) makes its trigger the
+    module's (backend/webhook_hooks.py)."""
+    return WH.owner(preset) or AUTOMATIONS
+
+
+def _presets():
+    """Every preset a trigger may have: Core's and each registered module's."""
+    return P.PRESETS + WH.presets()
+
+
+def _module_of(trigger):
+    """The module whose trigger this is (its preset's, else its `consumer`), or None for one rules and automations
+    hear."""
+    owner = WH.owner(effective_preset(trigger))
+    if owner is not None:
+        return owner
+    return trigger["consumer"] if trigger["consumer"] != AUTOMATIONS else None
+
+
+def _module_off(module):
+    """The result row of a delivery its module does not take in this store: "Finance is off"."""
+    words = WH.off_words(module)
+    return {"outcome": module, "target": module, "ok": False, "detail": words}
 
 
 def _finance_admin(c, who):
@@ -223,12 +248,13 @@ def _may_change(c, who, trigger, what):
 
 def _leave_finance(c, found, preset):
     """A trigger moved off Finance takes no bank payloads with it: its kept calls go (Finance has its own copy)."""
-    if finance_owned(found) and preset not in P.FINANCE:
+    if finance_owned(found) and WH.owner(preset) is None:
         c.execute("DELETE FROM trigger_bodies WHERE trigger_id=?", (found["id"],))
 
 
 def type_spec(trigger):
-    return trigger["type_from"] or P.TYPE_FROM.get(effective_preset(trigger), "")
+    preset = effective_preset(trigger)
+    return trigger["type_from"] or P.TYPE_FROM.get(preset) or WH.type_from(preset)
 
 
 def hourly_of(trigger):
@@ -360,17 +386,17 @@ def sign(c, who, vault, trigger_id, body):
         H.event(c, who.actor, "trigger.signing_off", trigger_id, {})
         return {"id": trigger_id, "signed": False, "preset": "none"}
     preset = body.preset or (effective_preset(found) if effective_preset(found) != "none" else "hmac")
-    if preset not in P.PRESETS or preset == "none":
+    if preset not in _presets() or preset == "none":
         raise Problem(
             "trigger",
             "A preset is one of: "
-            + ", ".join(p for p in P.PRESETS if p != "none")
+            + ", ".join(p for p in _presets() if p != "none")
             + " (to stop checking, turn signing off)",
             422,
         )
-    if preset in P.FINANCE:
+    if WH.owner(preset) is not None:
         _finance_only(c, who, "make a Finance trigger of")  # its calls would go to Finance
-    if preset in P.HQ_CHECKED:
+    if WH.hq_checked(preset):
         raise Problem(
             "trigger",
             "Intuit and Xero calls are checked by Tico HQ, which holds their keys; this install has none",
@@ -393,9 +419,9 @@ def update(c, who, settings, vault, trigger_id, body):
     unheard call does."""
     found = _row(c, trigger_id)
     _may_change(c, who, found, "change")
-    if body.preset in P.FINANCE:
+    if body.preset and WH.owner(body.preset) is not None:
         _finance_only(c, who, "make a Finance trigger of")
-    if body.preset in P.HQ_CHECKED:
+    if body.preset and WH.hq_checked(body.preset):
         raise Problem(
             "trigger",
             "Intuit and Xero calls are checked by Tico HQ, which holds their keys; this install has none",
@@ -423,10 +449,10 @@ def update(c, who, settings, vault, trigger_id, body):
             raise Problem("trigger", "unheard is log or note", 422)
         sets["unheard"] = body.unheard
     if body.preset is not None and body.preset != effective_preset(found):
-        if body.preset not in P.PRESETS:
-            raise Problem("trigger", "A preset is one of: " + ", ".join(P.PRESETS), 422)
+        if body.preset not in _presets():
+            raise Problem("trigger", "A preset is one of: " + ", ".join(_presets()), 422)
         if body.preset == "none":
-            sets["signing_secret"], sets["preset"], sets["consumer"] = None, "none", "automations"
+            sets["signing_secret"], sets["preset"], sets["consumer"] = None, "none", AUTOMATIONS
         else:
             # The signing secret stays; it must suit the new preset (a Standard Webhooks one is whsec_ and base64).
             if not found["signing_secret"]:
@@ -663,26 +689,14 @@ def _route(c, found, delivery, type_, via, body, headers, auth):
     shown = content + (f"\nThe rest: tico trigger delivery {trigger_id} {delivery} --part 2" if cut else "")
     payload = _payload_of(body)
     fired = []
-    if effective_preset(found) == "stripe_finance":
-        # Stripe's balance events are Finance's alone (backend/finance/stripe_sync.py): kept once by event id, a
-        # doorbell only, never shown to rules.
-        from .finance import actions as finance
-
-        status = finance.stripe_delivery(c, payload if isinstance(payload, dict) else {})
-        return fired, [{"outcome": "finance", "target": "finance", "ok": status in ("kept", "seen"), "detail": status}]
-    if effective_preset(found) in ("intuit", "xero"):
-        # QuickBooks and Xero events are Finance's too (spec §3.4, §10): kept once by event id for the books worker.
-        from .finance import actions as finance
-
-        status = finance.books_delivery(c, effective_preset(found), payload if isinstance(payload, dict) else {})
-        return fired, [{"outcome": "finance", "target": "finance", "ok": status != "refused", "detail": status}]
-    if finance_owned(found):
-        # Finance's calls (its bank's events, backend/finance/sync.py) are Finance's alone: kept once by event id, never
-        # shown to rules.
-        from .finance import actions as finance
-
-        kept = finance.receive(c, payload if isinstance(payload, dict) else {})
-        return fired, [{"outcome": "finance", "target": "finance", "ok": True, "detail": "kept" if kept else "seen"}]
+    if (module := _module_of(found)) is not None:
+        # A module's calls (Finance's: its bank's, Stripe's, QuickBooks' and Xero's events) are the module's alone,
+        # handed to what it registered (backend/webhook_hooks.py), never shown to rules. Off in this store (a replay of
+        # a call kept before), nothing reads it.
+        handlers = WH.handlers(c, module)
+        if handlers is None:
+            return fired, [_module_off(module)]
+        return fired, [handlers.deliver(c, effective_preset(found), payload if isinstance(payload, dict) else {})]
     if builtin(trigger_id):
         # A notice from Tico Team is judged once, as `tico.notice`; `webhook.received` is for senders outside Tico.
         results = tico_notices.arrived(c, found, delivery, type_, via, body, payload, content, _judge)
@@ -767,7 +781,13 @@ def receive(
     at = received_at or H.now()
     preset = effective_preset(found)
     delivery = delivery_id or sender or P.body_id(preset, body) or P.fallback_id(headers, body, at)
-    if preset in P.HQ_CHECKED:
+    if (module := _module_of(found)) is not None and WH.handlers(c, module) is None:
+        # The company runs this trigger's module Off: the call is acked and recorded, and neither its body, its
+        # headers, its type nor its id in the ledger is kept, so nothing of it waits for the module to come back.
+        off = [_module_off(module)]
+        _log(c, trigger_id, delivery, sender, body, 0, "accepted", WH.off_words(module), via=via, results=off, at=at)
+        return Received("accepted", 202, delivery, None, rules=off)
+    if WH.hq_checked(preset):
         # Tico HQ checked this call with the provider's key (spec §3.4), so the install takes it only over its own relay.
         # This address never takes one: the install holds no key to check it with, whatever the headers say.
         if via != "gateway":

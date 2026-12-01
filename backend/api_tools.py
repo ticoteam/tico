@@ -675,22 +675,12 @@ def access_rows(c, who, tool_id, admins, auth=None, usage=True):
     return sorted(out, key=lambda r: (r["kind"] != "person", r["name"].lower()))
 
 
-def _finance_sources(c, key_ids):
-    """The Finance connections (fin_connections: reading its status and key is allowed outside backend/finance) that
-    read one of these keys and are not disconnected, oldest first; none on an install without Finance's tables."""
-    ids = [str(k) for k in key_ids if k]
-    if not ids:
-        return []
-    try:
-        return c.execute(
-            f"SELECT credential_ref, name, provider, last_sync_at FROM fin_connections WHERE credential_ref "
-            f"IN ({','.join('?' * len(ids))}) AND status<>'disconnected' ORDER BY created_at, id",
-            ids,
-        ).fetchall()
-    except sqlite3.OperationalError as exc:  # no Finance here
-        if "no such table" not in str(exc):
-            raise
-        return []
+def _module_sources(c, key_ids):
+    """The module connections that still read one of these keys (Finance's, `fin_connections`), from each module's
+    custody (backend/custody_hooks.py), registered whether or not the module runs: (label, source) each."""
+    from . import custody_hooks
+
+    return custody_hooks.key_sources(c, key_ids)
 
 
 def finance_rows(c, tool_id):
@@ -699,11 +689,11 @@ def finance_rows(c, tool_id):
     Read-only here: it goes when the source is disconnected."""
     keys = {k["id"]: k for k in _keys(c, tool_id)}
     level, used = None, None
-    for row in _finance_sources(c, keys):
-        lv = "read_write" if keys[row["credential_ref"]]["access_level"] == "read_write" else "read"
+    for _label, row in _module_sources(c, list(keys)):
+        lv = "read_write" if keys[row.credential_ref]["access_level"] == "read_write" else "read"
         level = lv if RANK[lv] > RANK.get(level, 0) else level
-        if (row["last_sync_at"] or "") > (used or ""):
-            used = row["last_sync_at"]
+        if (row.last_sync_at or "") > (used or ""):
+            used = row.last_sync_at
     if level is None:
         return []
     return [
@@ -1650,10 +1640,10 @@ def update_tool(c, who, tool_id, body, admins, auth=None):
 
 
 def finance_user(c, key_ids):
-    """The name of a Finance connection (fin_connections, on installs with Finance) that still reads one of these keys:
+    """The name of a Finance connection (fin_connections, read by Finance's custody) that still reads one of these keys:
     any status but disconnected. None when none does."""
-    rows = _finance_sources(c, key_ids)
-    return (rows[0]["name"] or rows[0]["provider"] or "it") if rows else None
+    rows = _module_sources(c, key_ids)
+    return rows[0][1].name if rows else None
 
 
 def refuse_finance_key(c, key_ids):

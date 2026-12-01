@@ -6,7 +6,7 @@ them (scripts/landmines.py `core-imports-app`). Each area registers here what Co
 import an area themselves.
 
 - Finance (backend/finance/ and the Finance Owner, backend/bookkeeper.py): Finance upkeep's reads and the Finance
-  Owner's checks, an automation's routine filed in the Finance pipeline, a payee's fingerprint in the vault rotation,
+  Owner's checks, an automation's routine filed in the Finance pipeline,
   and the bills address (backend/bills_address.py): a bill emailed to it and the drain that files it, for inbound mail.
   Also the CI budget and its holds (backend/ci_runs.py), the Finance lines a bot is handed at its turn start
   (execution), the budget cutoffs that hold a bot or refuse a video (usage_limits, providers_routes), who may edit a
@@ -15,7 +15,8 @@ import an area themselves.
   store), and whether the Finance Owner runs and its slug (system routines, Updates, onboarding).
   Also a run's hold on its Finance budget at claim and its settle when it ends (execution), and the org chart's
   changes, which Finance's view grants follow (backend/org_hooks.py, spec 7.5).
-  Finance's own jobs and setup still go through backend/finance/actions.py, the one bridge Core imports.
+  Also Finance's setup at each start (backend/app.py). Its jobs and upkeep run in its own lifespan
+  (backend/module_lifespans.py), so no Core file imports Finance's actions any more.
 - Market (backend/market.py, market_briefing.py, market_watch.py, modules/market/): who may post the week's
   briefing from an automation, the post itself, the page monitors' daily read, the company file's market part
   (company import), a watched page's read and change (listening's Page sources), and the market pages and writers a
@@ -32,7 +33,7 @@ Finance is per store (backend/store_hooks.py): the process registers its Finance
 Finance differently (Off) registers its own with `register_finance(area, store=...)`, for its database alone. Each call
 through `finance()` reaches the Finance of the store its connection is on, or the process's when that store registered
 none, so two apps in one process never turn off or overwrite each other's Finance. A hook that is handed no connection
-(a payee's digest, the Finance Owner's slug) reads the process's; the bills drain reads its store's."""
+(the Finance Owner's slug) reads the process's; the bills drain reads its store's."""
 
 from collections.abc import Iterable, Sequence
 from typing import Any, Protocol
@@ -87,10 +88,6 @@ class Finance(Protocol):
     def filing(self, c: Any, owner: str) -> tuple[str | None, str | None]:
         """Where a task for `owner` goes, as (pipeline, stage): the Finance pipeline for the Finance Owner, else
         (None, None)."""
-        ...
-
-    def payee_details_hash(self, method: str, info: dict[str, Any]) -> str:
-        """The unkeyed digest of where a payee's money goes (method and account, or the mailing address)."""
         ...
 
     def bill_emailed(self, c: Any, item: dict[str, Any]) -> None:
@@ -171,6 +168,10 @@ class Finance(Protocol):
 
     def revalidate_org(self, c: Any) -> None:
         """The org chart changed: Finance's view grants follow it at once (spec 7.5)."""
+        ...
+
+    def ensure_setup(self, c: Any, owner_email: str) -> bool:
+        """Finance set up on this install (backend/finance/setup.py), at each start: idempotent, one short step."""
         ...
 
     def run_hold(self, c: Any, bot: str, job_id: str) -> bool:
@@ -346,9 +347,6 @@ class _StoreFinance:
     def filing(self, c: Any, owner: str) -> tuple[str | None, str | None]:
         return finance_of(c).filing(c, owner)
 
-    def payee_details_hash(self, method: str, info: dict[str, Any]) -> str:
-        return _found(None).payee_details_hash(method, info)
-
     def bill_emailed(self, c: Any, item: dict[str, Any]) -> None:
         finance_of(c).bill_emailed(c, item)
 
@@ -411,6 +409,9 @@ class _StoreFinance:
 
     def revalidate_org(self, c: Any) -> None:
         finance_of(c).revalidate_org(c)
+
+    def ensure_setup(self, c: Any, owner_email: str) -> bool:
+        return finance_of(c).ensure_setup(c, owner_email)
 
     def run_hold(self, c: Any, bot: str, job_id: str) -> bool:
         return finance_of(c).run_hold(c, bot, job_id)

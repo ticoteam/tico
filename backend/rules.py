@@ -53,6 +53,7 @@ from fastapi import Request
 
 from . import api_routing
 from . import event_catalog as CAT, hubdb as H, templating, tico_notices, task_trigger_rules as TTR
+from .store_hooks import OFF, Off, StoreHooks
 from .migrations import renames
 from .api_contract import api_v2
 from .deps import Injected
@@ -74,15 +75,9 @@ BOT_TO_BOT = "bot_to_bot"
 # actions (`wake_bot`, `send_webhook`) do not, so they also run from events without one (judge_event).
 TASK_ACTIONS = ("close", "move", "ask", "relate", "note", "assign", "add_tag", "remove_tag")
 TAG_ACTIONS = ("add_tag", "remove_tag")
-EVENT_ACTIONS = (
-    "wake_bot",
-    "send_webhook",
-    "create_task",
-    "forward",
-    "finance_freeze_cards",
-    "finance_pause_budget",
-    "finance_act",
-)
+# A module's own event actions (Finance's `finance_freeze_cards`, `finance_pause_budget`, `finance_act`) are registered
+# by the module (register_event_action), not listed here.
+EVENT_ACTIONS = ("wake_bot", "send_webhook", "create_task", "forward")
 # The two that make something new from an event judged once (judge_event) refuse a message event: its ledger is what
 # makes a repeated call do nothing.
 ONCE_ACTIONS = ("create_task", "forward")
@@ -949,7 +944,7 @@ def _act(conn, decision, row, message=None):
     `send_webhook`) with or without one. `message` is the message being judged, for the event actions' templates."""
     params = decision.params or {}
     action = params.get("action")
-    run = EVENT_RUNNERS.get(action)
+    run = event_runner(conn, action)
     if run:
         values = _message_values(conn, row, message or {})
         found = run(
@@ -1364,42 +1359,59 @@ def _run_create_task(conn, rule_id, by, params, values, *, event, subject, revis
     return {**result, "ok": True, "detail": f"task {row['id']}"}
 
 
-def _finance(action):
-    """`finance_freeze_cards {budget_id?}`, `finance_pause_budget {budget_id?}`, `finance_act {kind, payload,
-    dry_run?}`: a Finance action as the rule's maker (backend/finance/actions.watch), so its rights and gates apply.
-    The payload's templates read the event; `budget_id` defaults to the event's budget."""
-
-    def run(conn, rule_id, by, params, values, *, event, subject, revision, task=None, ctx=None):
-        from .finance import actions as finance
-
-        data = values.get("data") if isinstance(values.get("data"), dict) else {}
-        params = {**params, "payload": templating.render_json(params.get("payload") or {}, values)}
-        done = finance.watch(
-            conn, rule_id, by or H.TICO_ACTOR, action, params, data, f"rule-{rule_id}-{action}-{event}-{subject}"[:200]
-        )
-        ok = done.status in ("committed", "needs_approval")
-        detail = done.status if ok else f"{done.status}: {done.reason}"[:300]
-        return {
-            "outcome": action,
-            "target": str(params.get("budget_id") or data.get("budget_id") or params.get("kind") or ""),
-            "ok": ok,
-            "detail": detail,
-        }
-
-    return run
-
-
 # The event actions: `wake_bot {bot, text}`, `send_webhook {webhook, type, data}`, `create_task {owner, title, body}`,
-# `forward {webhook}` and the three Finance ones. Each returns its result row.
+# `forward {webhook}`, and each module's, registered by the module (register_event_action: Finance's three,
+# backend/modules/areas/registration.py). Each returns its result row.
 EVENT_RUNNERS = {
     "wake_bot": _run_wake_bot,
     "send_webhook": _run_send_webhook,
     "create_task": _run_create_task,
     "forward": _run_forward,
-    "finance_freeze_cards": _finance("finance_freeze_cards"),
-    "finance_pause_budget": _finance("finance_pause_budget"),
-    "finance_act": _finance("finance_act"),
 }
+_MODULE_ACTIONS = {}  # a module's event action -> the module's name for a person ("Finance")
+_ACTION_STORES = StoreHooks()
+
+
+def register_event_action(name, runner, *, label, store=None):
+    """A module's event action, run as `runner(conn, rule_id, by, params, values, *, event, subject, revision,
+    task=None, ctx=None)` -> its result row. Once a process; with `store`, that store's own runner
+    (backend/store_hooks.py), never another store's, and None there is the module off in that store: the action then
+    fails with "<label> is off" and does nothing."""
+    if store is not None:
+        _ACTION_STORES.bind(store, name, OFF if runner is None else runner)
+        _MODULE_ACTIONS.setdefault(name, label)
+    elif runner is None:
+        raise ValueError("Only a store turns a module's action off")
+    elif name in TASK_ACTIONS or name in EVENT_ACTIONS:
+        raise ValueError(f"{name} is Core's own action")
+    else:
+        EVENT_RUNNERS[name] = runner
+        _MODULE_ACTIONS[name] = label
+
+
+def _off(action):
+    """The runner of a module's action in a store that runs the module Off: a visible failure, nothing done."""
+
+    def run(conn, rule_id, by, params, values, *, event, subject, revision, task=None, ctx=None):
+        return {
+            "outcome": action,
+            "target": "",
+            "ok": False,
+            "detail": f"{_MODULE_ACTIONS.get(action, 'Its module')} is off",
+        }
+
+    return run
+
+
+def event_runner(conn, action):
+    """The runner of event action `action` in `conn`'s store: its own, else the process's (EVENT_RUNNERS); one that
+    fails "<Module> is off" when its module is off there; None for no such action."""
+    if not isinstance(action, str) or not action:
+        return None
+    own = _ACTION_STORES.find(conn, action)
+    if isinstance(own, Off):
+        return _off(action)
+    return own if own is not None else EVENT_RUNNERS.get(action)
 
 
 def _event_target(row, params):
@@ -1559,9 +1571,9 @@ def _judge_event(conn, event, ctx, actor):
             )
         elif outcome == ASK:
             ok, detail = _event_ask(conn, row, name, params, values, ctx)
-        elif outcome == ACTION and params.get("action") in EVENT_RUNNERS:
+        elif outcome == ACTION and (run := event_runner(conn, params.get("action"))) is not None:
             with TTR.from_action(row["id"]):
-                found = EVENT_RUNNERS[params["action"]](
+                found = run(
                     conn,
                     row["id"],
                     row["created_by"],
