@@ -2052,7 +2052,7 @@ export function pageHref({ file, v, vs, ...filters }: PagesSearch) {
   for (const [key, value] of Object.entries({ ...filters, file, v, vs })) {
     if (value) query.set(key, String(value));
   }
-  return `/library/pages${query.size ? '?' + query : ''}`;
+  return `/library/pages${query.size ? '?' + query.toString() : ''}`;
 }
 
 export function refreshPages(id: string) {
