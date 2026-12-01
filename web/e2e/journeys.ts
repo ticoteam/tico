@@ -105,7 +105,7 @@ const titleWhole = (page: Page) =>
     return words.getBoundingClientRect().width <= h.getBoundingClientRect().width + 0.5;
   });
 
-test('sign in; an old link and a /next link land on their page; a head title never gives way before its search', async ({ browser, hub }) => {
+test('sign in; old and /next links still work; the Tasks title fits when Search opens from More', async ({ browser, hub }) => {
   const [draft] = hub.facts.board.tasks;
   const page = await open(browser, hub, '/');
   // signed in: home is Tasks, and the menu names Dana
@@ -124,18 +124,19 @@ test('sign in; an old link and a /next link land on their page; a head title nev
   await expect(page.locator('.pk-head h1')).toHaveText('Tasks');
   await expect(page.getByText(draft!.title)).toBeVisible();
 
-  // The Tasks head, from a narrow desktop to a wide one: the search shrinks to its magnifier before the title loses a
-  // letter (seen on live as "Ta…"). At 1080 the menu and Tico stay open, so the page is at its narrowest.
+  // At 1080 both side panels stay open, leaving less room for the title and search.
+  const head = page.locator('header.pk-head');
+  const search = head.getByRole('textbox', { name: 'Search tasks' });
   for (const width of [1000, 1080, 1280, 1440]) {
     await page.setViewportSize({ width, height: 900 });
-    await page.goto(`${hub.url}/tasks/launch`);
-    const search = page.locator('.pk-head .search');
+    await page.goto(`${hub.url}/tasks/launch?view=list`);
+    await expect(head.getByRole('heading', { level: 1 })).toHaveText('Tasks');
+    await expect(search).toHaveCount(0);
+    await head.getByRole('button', { name: 'More', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Search', exact: true }).click();
     await expect(search).toBeVisible();
-    await expect(page.locator('.pk-head h1')).toHaveText('Tasks');
-    expect(await titleWhole(page), `the title is whole at ${width}`).toBe(true);
-    const w = (await search.boundingBox())!.width;
-    expect(w, `the search is between its magnifier and its width at ${width}`).toBeGreaterThanOrEqual(31.5);
-    expect(w).toBeLessThanOrEqual(208.5);
+    await expect(search).toBeFocused();
+    await expect.poll(() => titleWhole(page), { message: `the title is whole at ${width}px` }).toBe(true);
   }
   clean(page);
 });
