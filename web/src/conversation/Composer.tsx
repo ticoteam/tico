@@ -1,10 +1,11 @@
-import { useCallback, useId, useLayoutEffect, useRef, useState, type DragEvent, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type DragEvent, type KeyboardEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { directoryQuery, type Actor } from '@/data';
 import { Avatar } from '@/kit/Avatar';
 import { IconButton } from '@/kit/IconButton';
 import { Icon } from '@/kit/Icon';
 import { MenuItemBody } from '@/kit/Menu';
+import { setOfflineSlot } from '@/kit/OfflineBar';
 import { toast } from '@/kit/Toast';
 import { readPref, writePref } from '@/prefs';
 import { mentionAt, mentionMatches, mentionText } from './mentions';
@@ -114,6 +115,13 @@ export function Composer({ id, me, to, onSend, fill, label: own, attach = true, 
   const [files, setFiles] = useState<File[]>([]);
   const [sending, setSending] = useState(false);
   const box = useRef<HTMLTextAreaElement>(null);
+  // The app's one offline bar stands right above the box while it is typed in (kit/OfflineBar): this box names its slot
+  // when it takes the focus and clears it when it loses it, or goes.
+  const offSlot = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const slot = offSlot.current;
+    return () => setOfflineSlot('typing', null, slot);
+  }, []);
   const picker = useRef<HTMLInputElement>(null);
   const [shownFor, setShownFor] = useState(`${me}:${id}`);
   const [filled, setFilled] = useState(fill);
@@ -280,6 +288,7 @@ export function Composer({ id, me, to, onSend, fill, label: own, attach = true, 
           : undefined
       }
     >
+      <div className="offbar-slot" ref={offSlot} />
       {files.length > 0 && (
         <div className="composer-tray">
           {files.map((f, i) => {
@@ -306,9 +315,11 @@ export function Composer({ id, me, to, onSend, fill, label: own, attach = true, 
           readOnly={sending}
           onChange={(e) => type(e.target.value, e.target.selectionStart)}
           onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
+          onFocus={() => setOfflineSlot('typing', offSlot.current)}
           onBlur={() => {
             setCaret(null);
             setEntered(false);
+            setOfflineSlot('typing', null, offSlot.current);
           }}
           onPointerDown={() => setEntered(true)}
           // Tab's key comes up in the box it moved to; Cmd+J's and the Tico button's focus brings no Tab

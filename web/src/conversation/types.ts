@@ -125,6 +125,8 @@ export interface LiveRun {
   /** Its newest tool call in a few words ("Reading Finance"), from the `runs` topic's step `label`; while it waits, what
       it finishes first ("Busy with other work"). */
   label?: string;
+  /** Since when it has worked on the message (its status row's `since`): its line counts the minutes past two. */
+  since?: string;
   ended: boolean;
 }
 
@@ -142,7 +144,8 @@ export interface BotWait {
   actor: string;
   name: string;
   /** 'up_next': it got the message and finishes other work first; 'cant_reply': something stops it (`detail` says
-      what); 'working': a run took it; 'replied', 'no_reply', 'stopped': how that run ended, for a minute. */
+      what); 'working': a run took it; 'replied', 'no_reply': how that run ended, for a minute; 'stopped': its run
+      stopped before replying, kept until it is retried, a newer message or turn supersedes it, or its task ends. */
   state: 'up_next' | 'cant_reply' | 'working' | 'replied' | 'no_reply' | 'stopped';
   detail: string;
   since: string;
@@ -156,6 +159,12 @@ export interface BotWait {
   code?: string | null;
   /** When a plan's usage limit resets (a usage limit's 'cant_reply' only, ISO): the line says it in the reader's time. */
   until?: string | null;
+  /** The wake of `message_id`: what a Retry names (POST /api/v2/wakes/{wake_id}/retry). */
+  wake_id?: string;
+  /** 'stopped' only: this reader may Retry it now (running it again repeats nothing, and they may wake the agent here). */
+  retryable?: boolean;
+  /** 'stopped' and `retryable` only: the stopped run, which a Retry claims. */
+  retry_id?: string | null;
 }
 
 /** A row of a task's Comments that is not a message, drawn among the messages by its time: one muted event line at the

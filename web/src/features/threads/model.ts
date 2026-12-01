@@ -157,6 +157,17 @@ export const tasksAgentOf = (t: Thread | undefined, me: string | undefined) => (
 /** The agent of the viewer's 1:1 chat with one (a DM of the two of them, no task's), where its ❓s are cards. */
 export const dmAgentOf = (t: Thread | undefined, me: string | undefined): string | undefined => (isDm(t) && !t?.task_id ? agentOf(t, me) : undefined);
 
+/** Why the viewer may read `t` but not write in it, as the line in the box's place says it (P17): an archived thread,
+    an agent's room only its manager may direct (`agent`, its name), or plainly read only. Null when they may post, or
+    before it is read. */
+export function readOnlyOf(t: Thread | undefined, agent?: string): string | null {
+  if (!t || t.me?.can_post !== false) return null;
+  if (t.archived_at) return 'Archived · read only';
+  const home = t.audience === 'home' && typeof t.home?.actor === 'string' ? t.home.actor : '';
+  if (home.startsWith('bot:')) return `Only its manager can direct ${agent || 'this agent'}`;
+  return 'Read only';
+}
+
 /** What the Team tab holds, not Threads: your DM with one teammate, and an agent's own Home (its room is the agent's,
     as your DM is). */
 export const isOneToOne = (t: Thread, me: string | undefined) =>

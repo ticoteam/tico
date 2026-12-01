@@ -11,7 +11,16 @@ import type { BotWait, LiveRun } from './types';
 export type Answering =
   | { k: 'live'; key: string; r: LiveRun; text: string }
   | { k: 'stuck'; key: string; bot: string; name: string; detail: string; fix: BotWait['fix']; code: BotWait['code']; until: BotWait['until'] }
-  | { k: 'quiet'; key: string; bot: string; why: 'none' | 'failed' };
+  | { k: 'quiet'; key: string; bot: string; why: 'none' | 'failed'; retry?: WakeRetry };
+
+/** What a Retry of a stopped wake names: its wake and the stopped run (the status row's `retry_id`). */
+export interface WakeRetry {
+  wake: string;
+  run: string;
+}
+
+/** A stopped row's Retry, only while the server says this reader may retry it now. */
+const retryOf = (w: BotWait): WakeRetry | undefined => (w.state === 'stopped' && w.retryable && w.retry_id && w.wake_id ? { wake: w.wake_id, run: w.retry_id } : undefined);
 
 /** Which agents' answers a view of the thread draws: `bot`, and `message`, the person's message it answers. */
 export type ShownIn = (bot: string, message: string) => boolean;
@@ -48,9 +57,10 @@ export function replyingRows(live: readonly LiveRun[], waits: readonly BotWait[]
     if (w.state === 'replied') continue;
     if (w.state === 'cant_reply') out.push({ k: 'stuck', key: `stuck:${w.actor}`, bot: w.actor, name: w.name, detail: w.detail, fix: w.fix ?? null, code: w.code ?? null, until: w.until ?? null });
     else if (w.state === 'no_reply' || w.state === 'stopped')
-      out.push({ k: 'quiet', key: `quiet:${w.actor}:${w.message_id}`, bot: w.actor, why: w.state === 'no_reply' ? 'none' : 'failed' });
+      out.push({ k: 'quiet', key: `quiet:${w.actor}:${w.message_id}`, bot: w.actor, why: w.state === 'no_reply' ? 'none' : 'failed', retry: retryOf(w) });
     else {
-      const r = (w.state === 'working' && w.run_id && live.find((x) => x.run === w.run_id)) || waitRun(w);
+      const found = (w.state === 'working' && w.run_id && live.find((x) => x.run === w.run_id)) || waitRun(w);
+      const r = w.state === 'working' && w.since ? { ...found, since: w.since } : found;
       out.push({ k: 'live', key: `live:${r.run}`, r, text: liveText(r) });
     }
   }

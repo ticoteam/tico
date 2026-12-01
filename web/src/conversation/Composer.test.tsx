@@ -1,7 +1,8 @@
 import { QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { directoryQuery, queryClient, type Actor, type Directory } from '@/data';
+import { useOfflineSlot } from '@/kit/OfflineBar';
 import { Toasts } from '@/kit/Toast';
 import { Composer } from './Composer';
 
@@ -286,5 +287,29 @@ describe('files', () => {
     expect(tray()).toEqual([]);
     // not prevented: the browser pastes what it can as words
     expect(pasted).toBe(true);
+  });
+});
+
+describe('the offline bar', () => {
+  it('stands right above the box while it is typed in, and leaves with the focus or the box', () => {
+    const slot = renderHook(() => useOfflineSlot());
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        <Composer id="c1" me={ME} to="Tico" onSend={vi.fn()} />
+      </QueryClientProvider>,
+    );
+    expect(slot.result.current).toBeNull();
+    act(() => box().focus());
+    const at = slot.result.current;
+    expect(at?.className).toBe('offbar-slot');
+    // right above the box: the slot comes before it
+    expect(at && at.compareDocumentPosition(box()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    act(() => box().blur());
+    expect(slot.result.current).toBeNull();
+    act(() => box().focus());
+    expect(slot.result.current).toBe(at);
+    // gone while typed in (the chat closed): its slot goes with it
+    view.unmount();
+    expect(slot.result.current).toBeNull();
   });
 });

@@ -13,7 +13,7 @@ export type NavNoteProps = {
   onDismiss?: () => void;
 };
 
-/** A note at the foot of the menu (pages/15-start/start.css .nav-note): the offline bar, or one notice for the app. */
+/** A note at the foot of the menu (pages/15-start/start.css .nav-note): one notice for the app. */
 export function NavNote({ icon, title, children, onDismiss }: NavNoteProps) {
   return (
     <div className="nav-note" role="status">
@@ -32,11 +32,15 @@ export type OfflineBarProps = {
   held: number;
 };
 
-/** "Offline", and how many changes wait to send. The shell shows it while `useLiveStatus()` is 'offline'. */
+/** "Offline · reconnecting", and how many changes wait to send: one slim line. The shell draws exactly one, while
+    `useLiveStatus()` is 'offline', in the slot `useOfflineSlot()` names (above the box being typed in, else above the
+    phone's bar of icons), else in the menu's foot. */
 export function OfflineBar({ held }: OfflineBarProps) {
+  const words = ['Offline', 'reconnecting', held === 1 ? '1 change to send' : held > 1 ? `${held} changes to send` : ''];
   return (
-    <NavNote icon="offline" title="Offline">
-      {held > 0 && <span>{held === 1 ? '1 change is held and will send.' : `${held} changes are held and will send.`}</span>}
-    </NavNote>
+    <div className="offbar" role="status">
+      <Icon name="offline" />
+      <span>{words.filter(Boolean).join(' · ')}</span>
+    </div>
   );
 }

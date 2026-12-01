@@ -134,8 +134,9 @@ export const waitsQuery = (id: string) =>
     },
     initialData: { bots: [] } as Waits,
     staleTime: Infinity,
-    // a `replied` row ends nothing the stream could miss: its reply is in the chat
-    refetchInterval: (q) => (q.state.data?.bots.some((b) => b.state !== 'replied') ? WAITS_BACKSTOP_MS : false),
+    // a `replied` row ends nothing the stream could miss (its reply is in the chat), and a `stopped` one stays until a
+    // Retry, a newer message or its task's end, each of which sends its own `bot_status` change
+    refetchInterval: (q) => (q.state.data?.bots.some((b) => b.state !== 'replied' && b.state !== 'stopped') ? WAITS_BACKSTOP_MS : false),
     enabled: !!id,
   });
 
@@ -350,12 +351,25 @@ const pageFor = (s: Send): FromPage | null => (!s.from ? null : s.variant === 't
 /** The thread a `toDm` send was written to, when it is not the one the chat shows. */
 const movedTo = (s: Send, real: ChatMessage) => !!s.toDm && !!(real.conversation_id || real.thread_id) && (real.conversation_id || real.thread_id) !== s.id;
 
+/**
+ * The Idempotency-Key of each send not yet taken, by its pending row: Retry of a "Not sent" message sends it under the
+ * key it was first sent with, so a send whose answer never came (a dropped connection, a gateway's 5xx after the write)
+ * lands once, never twice. A refusal (4xx) is saved under its key and wrote nothing: that key is dropped, and the next
+ * Retry has a fresh one, or it would only replay the refusal.
+ */
+const sendKeys = new Map<string, string>();
+
+/** Whether the server answered `e` with a refusal: it wrote nothing, and saved that answer under the key. */
+const refusedOutright = (e: unknown) => e instanceof ApiError && e.status >= 400 && e.status < 500;
+
 export async function sendMessage(given: Send): Promise<ChatMessage | null> {
   // a file goes as a thread message, which carries no `to` (the task's comment route has no upload yet): a message to
   // an agent's session takes none, whatever its box held
   const bare = !!given.task?.to && !given.replyTo;
   const s = { ...given, from: pageFor(given), ...(bare && { files: [] }) };
   const tmp = s.retry ?? `tmp:${newId()}`;
+  const idempotencyKey = sendKeys.get(tmp) ?? newId();
+  sendKeys.set(tmp, idempotencyKey);
   const row: ChatMessage = {
     id: tmp,
     thread_id: s.under ?? s.id,
@@ -390,12 +404,15 @@ export async function sendMessage(given: Send): Promise<ChatMessage | null> {
       // back in its box (`onFailed`).
       revert: (d: Timeline | undefined) => withRows(d, s.toDm ? (rows) => rows.filter((m) => m.id !== tmp) : markRow(tmp, 'failed')),
       offline: 'hold',
+      idempotencyKey,
     });
+    sendKeys.delete(tmp);
     const real = answerOf(answer);
     if (real && movedTo(s, real)) s.onMoved?.(real.conversation_id ?? real.thread_id ?? '');
     return real;
   } catch (e) {
     // The Agent bar keeps no failed row (`revert`): its words go back into its box (`onFailed`), for Send again
+    if (s.toDm || refusedOutright(e)) sendKeys.delete(tmp);
     if (s.toDm) s.onFailed?.(e);
     return null;
   }
@@ -547,6 +564,21 @@ export function setWaits(cid: string, bots: BotWait[], version?: number): void {
 /** What the live row says: its pieces and what is being typed, a blank line between. */
 export const liveText = (r: LiveRun) =>
   [...r.parts, r.typing ?? ''].map((p) => p.trim()).filter(Boolean).join('\n\n');
+
+/**
+ * Retry a wake whose run stopped before replying (POST /api/v2/wakes/{wake_id}/retry), with the stopped run its status
+ * row named. The server claims it once per stopped run, so a second press, whatever its key, queues nothing. Each press
+ * has its own Idempotency-Key: a refusal (a paused agent) is saved under its key, and a later press once that lifts must
+ * not replay it. Whatever the answer, the thread's status is read again: a Retry moves the row to up next, a refusal
+ * that says the wake moved on takes it away. Rejects with the server's refusal.
+ */
+export async function retryWake(thread: string, wake: string, run: string): Promise<void> {
+  try {
+    await operation('POST /api/v2/wakes/{wake_id}/retry', { path: { wake_id: wake }, body: { retry_id: run } }, { idempotencyKey: newId() });
+  } finally {
+    void queryClient.invalidateQueries({ queryKey: waitsKey(thread), exact: true });
+  }
+}
 
 /** The signed-in person's actor id, from the cache. */
 export const meId = () => queryClient.getQueryData<{ id?: string }>(keys.me())?.id;

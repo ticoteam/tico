@@ -67,9 +67,10 @@ vi.mock('@/tico', async (orig) => ({
 vi.mock('@/conversation', async (orig) => ({
   ...(await orig<object>()),
    ticoRoomQuery: { queryKey: ['tico-room'], queryFn: async () => 'room', staleTime: Infinity } }));
+const liveNow = vi.hoisted(() => ({ status: 'live' as 'live' | 'offline' }));
 vi.mock('@/live', async (orig) => ({
   ...(await orig<object>()),
-   startLive: vi.fn(), useLiveStatus: () => 'live' }));
+   startLive: vi.fn(), useLiveStatus: () => liveNow.status }));
 vi.mock('@/data', async (orig) => ({
   ...(await orig<object>()),
   meQuery: {
@@ -351,6 +352,7 @@ beforeEach(() => {
   asks.length = 0;
   config.held = null;
   risk.fails = 0;
+  liveNow.status = 'live';
   resetDesktopReports();
 });
 afterEach(() => {
@@ -520,6 +522,28 @@ describe('the root', () => {
       expect(screen.queryByRole('dialog')).toBeNull();
       expect(screen.queryByRole('navigation', { name: 'Breadcrumb' })).toBeNull();
       expect(within(screen.getByRole('navigation', { name: 'Bar' })).getByRole('button', { name: 'Company' }).getAttribute('aria-current')).toBe('true');
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { value: 1024, configurable: true });
+      window.dispatchEvent(new Event('resize'));
+    }
+  });
+});
+
+describe('the offline bar', () => {
+  it('is one bar: in the menu foot on a wide window, right above the bar of icons on a phone', async () => {
+    liveNow.status = 'offline';
+    show('/');
+    await screen.findByRole('heading', { name: 'Home' });
+    await waitFor(() => expect(document.querySelectorAll('.offbar')).toHaveLength(1));
+    expect(document.querySelector('.offbar')?.closest('.offbar-menu')).toBeTruthy();
+    cleanup();
+    Object.defineProperty(window, 'innerWidth', { value: 390, configurable: true });
+    window.dispatchEvent(new Event('resize'));
+    try {
+      show('/');
+      await waitFor(() => expect(document.querySelector('.phone > .ph-offline > .offbar')).toBeTruthy());
+      expect(document.querySelectorAll('.offbar')).toHaveLength(1);
+      expect(document.querySelector('.offbar')?.textContent).toBe('Offline · reconnecting');
     } finally {
       Object.defineProperty(window, 'innerWidth', { value: 1024, configurable: true });
       window.dispatchEvent(new Event('resize'));

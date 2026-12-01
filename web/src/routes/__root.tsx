@@ -1,6 +1,7 @@
 import { useInfiniteQuery, useQuery, type QueryClient } from '@tanstack/react-query';
 import { CatchBoundary, Link, Outlet, createRootRouteWithContext, useLocation, useRouter, useRouterState } from '@tanstack/react-router';
 import { Suspense, lazy, useEffect, useState, type CSSProperties, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { ActionsRoot, run } from '@/actions';
 import { reportCallToDesktop, useCallWindow } from '@/desktop';
 import { AppActSheet, StatusDots, ticoRoomQuery } from '@/conversation';
@@ -39,7 +40,7 @@ import { Icon } from '@/kit/Icon';
 import { Dialog } from '@/kit/Dialog';
 import { IconButton } from '@/kit/IconButton';
 import { MenuItem } from '@/kit/Menu';
-import { OfflineBar } from '@/kit/OfflineBar';
+import { OfflineBar, useOfflineSlot } from '@/kit/OfflineBar';
 import { Placeholder } from '@/kit/placeholder/Placeholder';
 import { Segmented } from '@/kit/Segmented';
 import { Toasts } from '@/kit/Toast';
@@ -224,6 +225,10 @@ function App() {
   useInitialReleaseRefresh(signedIn);
   const status = useLiveStatus();
   const held = useHeldCount();
+  // The app's one offline bar: right above the box being typed in, else above the phone's bar of icons, else in the
+  // menu's foot. Never one per chat or page.
+  const offSlot = useOfflineSlot();
+  const offline = status === 'offline';
   const panel = usePagePanelOpen();
 
   const at = {
@@ -344,8 +349,10 @@ function App() {
           menu={
             <AppMenu
               note={
-                status === 'offline' ? (
-                  <OfflineBar held={held} />
+                offline && !offSlot ? (
+                  <div className="offbar-menu">
+                    <OfflineBar held={held} />
+                  </div>
                 ) : (
                   <UpdateNotice />
                 )
@@ -372,6 +379,7 @@ function App() {
       <Later on={!!adding}>{adding ? <AddTeammate step={adding} team={addTo ?? ''} /> : null}</Later>
       <ActionsRoot dot={dotEl} fold={foldSheet} />
       <Toasts />
+      {offline && offSlot && createPortal(<OfflineBar held={held} />, offSlot)}
       {/* what a page app asks to write, over whatever frame asked */}
       <AppActSheet />
       {/* a task over any page (`?task=`), and over it the file `files.view` opens */}
