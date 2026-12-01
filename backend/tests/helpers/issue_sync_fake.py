@@ -5,7 +5,10 @@ its item source's `SYNC` (`item_sources.source(name).SYNC`) and its outbound ada
 which hands `set_title` and `set_status` to `issue_sync.deliver` and `issue_sync.look_up` as a real one would.
 
 The `jira` flavor is no fake of the engine's side at all: Jira's own Provider, item source `SYNC` and outbound sender
-run, and only Jira's network is fake (backend/tests/helpers/jira_sync_fake.py at item_sources/jira.py `TRANSPORT`)."""
+run, and only Jira's network is fake (backend/tests/helpers/jira_sync_fake.py at item_sources/jira.py `TRANSPORT`).
+The `linear` flavor likewise runs Linear's own provider, SYNC and adapter, with only its GraphQL API fake
+(backend/tests/helpers/linear_fake.py at item_sources/linear.py `TRANSPORT`), behind a record integration bound to
+its workspace."""
 
 import ipaddress
 import re
@@ -39,13 +42,16 @@ class Flavor:
     label: str
     max_title: int
     squeeze: bool  # whitespace runs become one space and the ends are trimmed
+    url: str = "https://tracker.acme.example/{workspace}/issue/{key}"  # an issue's link
 
 
 JIRA = Flavor("jira", "Jira", 255, False)  # the real Jira adapter, at its network seam
+LINEAR = Flavor("linear", "Linear", 255, False, "https://linear.app/{workspace}/issue/{key}")  # the real Linear adapter
 FLAVORS = (
     Flavor("acme_tracker", "Acme Tracker", 255, False),
     Flavor("globex_tracker", "Globex Tracker", 40, True),
     JIRA,
+    LINEAR,
 )
 
 
@@ -139,6 +145,20 @@ def _prepare(c, settings, actor, destination, payload, *, operation, connection_
     return "external", destination
 
 
+def provide(api, monkeypatch, flavor: Flavor) -> tuple[str, Any]:
+    """(connection, fake) for a flavor: a record integration Ben writes through, and the tracker behind it."""
+    if flavor.name == LINEAR.name:
+        from backend.tests.helpers import linear_fake as LF
+
+        fake = LF.install(monkeypatch)
+        tool = LF.tool(api)
+        LF.bind(api, tool)
+        grant(api, tool, "human:ben")
+        return tool, fake
+    tool = connection(api, flavor)
+    return tool, register(monkeypatch, flavor, {tool})
+
+
 def register(monkeypatch, flavor: Flavor, allowed: set[str]) -> Any:
     """Register the fake under `flavor.name` everywhere the engine looks a provider up, for this test only. Jira is
     registered already: only its network is replaced."""
@@ -213,7 +233,10 @@ def grant(api, tool, subject, level="read_write"):
 
 
 def linked_task(api, flavor: Flavor, tool: str, key="ENG-7", title="Fix the login page", **more):
-    url = f"https://{J.HOST}/browse/{key}" if flavor.name == JIRA.name else f"https://{SITE}/{WORKSPACE}/issue/{key}"
+    if flavor.name == JIRA.name:
+        url = f"https://{J.HOST}/browse/{key}"
+    else:
+        url = flavor.url.format(workspace=WORKSPACE, key=key)
     task = post(api, "tasks", {"owner": "ops", "title": title, "body": "Login fails.", **more}, token="ben-test")
     links = post(api, f"tasks/{task['id']}/links", {"url": url}, token="ben-test")["links"]
     lid = next(link["id"] for link in links if link["url"] == url)

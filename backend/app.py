@@ -356,6 +356,9 @@ def _configure_app(
     from . import issue_sync_routes
 
     api_routing.include(app, issue_sync_routes.router)  # a task synced with an outside issue, and status maps
+    from . import linear_routes
+
+    api_routing.include(app, linear_routes.router)  # a Linear connection bound to its workspace
 
     bot_seats_routes.wire(
         app,

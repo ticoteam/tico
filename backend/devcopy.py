@@ -94,6 +94,8 @@ EMPTY = (
     "issue_sync_cursor",
     "issue_sync_audience",
     "issue_sync_holds",
+    # Which Linear workspace a connection's key is bound to (backend/item_sources/linear.py): a copy syncs nothing.
+    "linear_workspaces",
     "schedules",
     "schedule_config",
     "schedule_occurrences",
