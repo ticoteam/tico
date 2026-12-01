@@ -1778,8 +1778,8 @@ def _run(argv, who, profile, fields, off):
         args = parse(p, argv)
     except SystemExit as e:  # argparse already said what was wrong, or printed help
         return 0 if not e.code else cli_plumbing.EXIT_USAGE
-    if not getattr(args, "fn", None):
-        p.print_help(sys.stderr)
+    if not getattr(args, "fn", None):  # a bare group (`tico task`) prints the whole list: without a module that is off
+        parser(off or modules_off([], profile)).print_help(sys.stderr)
         return cli_plumbing.EXIT_USAGE
     local = cli_plumbing.local_command(args)  # tico auth add|list|use|remove: no company needed
     if local is not None:

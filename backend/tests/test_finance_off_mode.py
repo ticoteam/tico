@@ -382,6 +382,7 @@ def test_the_cli_offers_no_finance_command_where_finance_is_off(monkeypatch, cap
     # a command line asks nothing before its call: a company running Finance sees no extra request
     assert hubcli.modules_off(["finance", "budgets"]) == hubcli.modules_off(["tasks", "list"]) == frozenset()
     assert hubcli.modules_off(["tasks", "list"], refused=True) == frozenset() and asked == [1, 1]
+    run_line = hubcli._run
     sent = []
     monkeypatch.setattr(hubcli, "_run", lambda argv, *a: hubcli.cli_plumbing.EXIT_REFUSED)  # refused for its own reason
     assert hubcli.run(["finance", "budgets"], None) == hubcli.cli_plumbing.EXIT_REFUSED and asked == [1, 1]
@@ -393,6 +394,10 @@ def test_the_cli_offers_no_finance_command_where_finance_is_off(monkeypatch, cap
     assert hubcli.run(["finance", "budgets"], None) == 0 and asked == [1, 1, 1]
     assert hubcli.run(["finance", "--help"], None) == hubcli.cli_plumbing.EXIT_USAGE and asked == [1, 1, 1, 1]
     assert "Finance is off for this company" in capsys.readouterr().err
+    monkeypatch.setattr(hubcli, "_run", run_line)
+    assert hubcli.run(["task"], None) == hubcli.cli_plumbing.EXIT_USAGE  # a bare group prints the whole list
+    printed = capsys.readouterr().err
+    assert "task" in printed and "finance" not in printed
     monkeypatch.delenv("HUB_API_URL")
     assert hubcli.modules_off(["finance", "budgets"], refused=True) == frozenset()
 
