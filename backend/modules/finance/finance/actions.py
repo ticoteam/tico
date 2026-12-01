@@ -38,7 +38,7 @@ from . import prepaids, purchasing, topups
 from . import posting
 from . import raw_totals, runs
 from . import setup as setup_mod
-from . import books_link, books_sync, delivery, rights, sync, tax, usage
+from . import books_link, books_sync, delivery, rights, sync, tax, turn_off, usage
 from . import statement_upload, vendors
 from .context import APPROVER_KEY, Ctx, is_set_up, load
 from .core import kinds as K
@@ -455,6 +455,7 @@ def act(
             raise FinanceError(INVALID, f"no Finance action {kind}")
         if kind not in K.LIVE:
             raise FinanceError(NOT_AVAILABLE, f"{kind} is not available yet")
+        turn_off.fenced(c, kind, body)  # no new money obligation while Finance turns off
         ctx = load(c, at)
     except FinanceError as e:
         return _finish_refused(c, p, kind, body, key, action_id, e, dry_run, at)
@@ -652,6 +653,7 @@ def _ask(
     rule: str,
     asks: Sequence[tuple[str, str]] | None = None,
 ) -> str:
+    turn_off.ask_fenced(ctx.c, kind, body)  # no new Finance ask while Finance turns off, unless it winds down
     requester = _requester(ctx.c, who)
     payload = _approval_payload(action_id, kind, body, what)
     title = what.removesuffix(f" (Finance action {action_id})")
@@ -863,6 +865,11 @@ def void_for_recipient(
     approver = payments.admin_person(ctx, p.who)
     if not approver:  # nobody else decides the new details (§6.3): the ask fails, as _reask fails one
         _close(ctx, SX.by_id(ctx.c, action_id), "failed", DENIED, "nobody else decides this now; ask again")
+        return ""
+    try:
+        turn_off.ask_fenced(ctx.c, kind, body)
+    except FinanceError as e:  # Finance is turning off: the new details are not asked for, as when nobody decides
+        _close(ctx, SX.by_id(ctx.c, action_id), "denied", e.code, e.message)
         return ""
     approval_id = _ask(ctx, action_id, kind, body, what, p.who, approver, RECIPIENT_RULE)
     _audit(

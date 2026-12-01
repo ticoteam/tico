@@ -668,9 +668,13 @@ def unfreeze_with_room(ctx: Ctx, budget_id: str = "", aid: str = "") -> int:
 def lift_eligible(ctx: Ctx, budget_id: str = "") -> list[Any]:
     """The cards a budget's cutoff froze that every budget over them now has room for: a new period, a raise, or a
     hold or reserve released (§8.2). A card a person froze is never among them. With `budget_id`, only cards under
-    that budget are looked at."""
+    that budget are looked at. None while Finance turns off: a frozen card stays frozen (turn_off.py)."""
+    from . import turn_off
     from .budgeting import subtree
     from .core import dates
+
+    if turn_off.turning_off(ctx.c):
+        return []
 
     budgets = ctx.budgets()
     scope = subtree(ctx, budget_id) if budget_id else None
