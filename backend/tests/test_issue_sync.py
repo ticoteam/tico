@@ -330,6 +330,30 @@ def test_an_answer_is_to_the_hold_shown_and_a_newer_one_is_shown_before_it_is_an
     assert fresh.status_code == 200, fresh.text
 
 
+def test_an_answer_to_a_stopped_pair_s_hold_does_not_act_on_a_new_pair_with_the_same_hold(api, jira):
+    tid, lid = _task(api, connection=jira)
+    from backend.item_sources import jira as JS
+
+    def read(url, headers, params, seconds):
+        status = {"name": "To Do", "statusCategory": {"key": "new"}}
+        return 200, {
+            "fields": {"summary": "Login is broken", "status": status, "updated": "2026-11-30T10:00:00.000+0000"}
+        }
+
+    assert JS.refresh(_store(api), api.app.state.vault, sender=read) == 1
+    old = _consent(api, tid, lid)  # the titles differ: Ben sees the hold, then the sync stops and starts again
+    seen = {f["field"]: f for f in old["fields"]}["title"]["hold"]["seen"]
+    assert api.delete(f"/api/v2/tasks/{tid}/links/{lid}/sync", headers=headers("ben-test")).status_code == 200
+    new = _consent(api, tid, lid)
+    assert new["id"] != old["id"]
+    shown = {f["field"]: f for f in new["fields"]}["title"]["hold"]
+    assert shown["detail"]["remote"] == "Login is broken"  # the same hold, word for word, on the new pair
+    answer = {"field": "title", "choice": "keep_tico", "seen": seen}
+    stale = api.post(f"/api/v2/tasks/{tid}/sync/resolve", json=answer, headers=headers("ben-test"))
+    assert stale.status_code == 409 and stale.json()["error"]["code"] == "hold_changed", stale.text
+    assert shown["seen"] != seen
+
+
 def S_view(api, pair_id):
     with _store(api).read() as c:
         return S.pair_view(c, pair_id)

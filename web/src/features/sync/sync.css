@@ -25,6 +25,7 @@
 
 /* a banner on the task: one raised card per field that waits on a person */
 .sync-banners{display:flex;flex-direction:column;gap:var(--s-2);margin:0 0 var(--s-3)}
+.sync-banners:empty{margin:0}
 .sync-banner{display:flex;flex-direction:column;gap:var(--s-1h);padding:var(--s-2h) var(--s-3);border-radius:var(--r-card);background:var(--raised);box-shadow:inset 0 0 0 1px var(--line-strong);color:var(--ink-2);overflow-wrap:anywhere}
 .sync-banner.is-held,.sync-banner.is-conflict,.sync-banner.is-refused{background:var(--raised-hover)}
 .sync-banner-top{display:flex;align-items:center;flex-wrap:wrap;gap:var(--s-2)}

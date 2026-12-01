@@ -23,16 +23,16 @@ export interface SyncBannersProps {
 export function SyncBanners({ task, pipeline, links }: SyncBannersProps) {
   const syncable = links.some(isSyncable);
   const sync = useQuery({ ...taskSyncQuery(task), enabled: syncable });
+  if (!syncable) return null;
   const pair = sync.data;
-  if (!pair) return null;
-  const link = links.find((l) => l.id === pair.link_id);
-  const shown = banners(pair, link?.url ?? '');
-  if (!shown.length) return null;
+  const link = pair ? links.find((l) => l.id === pair.link_id) : undefined;
+  const shown = pair ? banners(pair, link?.url ?? '') : [];
+  // One polite live region that stays while no banner shows, so a hold, a pause or a refusal arriving is read out.
+  // Each banner is keyed by the hold it shows: a new hold on the same field starts afresh, with no earlier reason.
   return (
-    <div className="sync-banners">
-      {shown.map((b) => (
-        <SyncBanner key={`${b.kind}-${b.field ?? 'pair'}`} banner={b} pair={pair} task={task} pipeline={pipeline} link={link} />
-      ))}
+    <div className="sync-banners" role="status">
+      {pair &&
+        shown.map((b) => <SyncBanner key={`${b.kind}-${b.field ?? 'pair'}-${b.seen ?? ''}`} banner={b} pair={pair} task={task} pipeline={pipeline} link={link} />)}
     </div>
   );
 }

@@ -60,7 +60,15 @@ export function IssueSyncSettings({ open }: { open?: string }) {
         )}
         {connection && <Field label={w.scope} placeholder={w.scopeHint} value={scope} onValueChange={(v) => setScope(v.trim())} wide={false} autoComplete="off" />}
       </div>
-      {!connections.isPending && !connection && (
+      {connections.isError && !connection && (
+        <div className="sync-note" role="alert">
+          Couldn't read the {w.label} connections: {connections.error.message}{' '}
+          <Button variant="plain" busy={connections.isFetching} onClick={() => void connections.refetch()}>
+            Try again
+          </Button>
+        </div>
+      )}
+      {connections.isSuccess && !connection && (
         <Empty title={`No ${w.label} connection`} text={`Add ${w.label} in Tools as a company record integration with a read and write key.`} />
       )}
       {saved.length > 0 && (

@@ -1,5 +1,5 @@
 import { QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryClient } from '@/data';
@@ -212,6 +212,32 @@ describe('the banners on a synced task', () => {
     await waitFor(() => expect(read.filter((u) => u.endsWith('/tasks/t1/sync')).length).toBe(reads + 1));
   });
 
+  it('a reason typed for one held move is not sent with the next hold on that field', async () => {
+    pair = held;
+    show(<SyncBanners task="t1" pipeline="eng" links={[LINK]} />);
+    let banner = await screen.findByRole('region', { name: 'Held by Tico' });
+    reply = (url) => (url.endsWith('/sync/resolve') ? refused(409, 'task_not_met', 'Not met: PR open') : null);
+    fireEvent.click(within(banner).getByRole('button', { name: 'Move it as me' }));
+    fireEvent.change(await within(banner).findByRole('textbox', { name: 'Why move it anyway' }), { target: { value: 'Reviewed on a call' } });
+    const next = { ...held.fields[0]!, line: 'Tico held the move from Jira: Not met: QA report', hold: { ...held.fields[0]!.hold!, line: 'Tico held the move from Jira: Not met: QA report', detail: { target: 'eng-qa', missing: ['QA report'], remote: 's-4' }, seen: 'k2' } };
+    pair = active([next]); // the issue moved again: the server and the open task now show the newer hold
+    act(() => queryClient.setQueryData(['tasks', 'detail', 't1', 'sync'], pair));
+    expect(await screen.findByText('QA report')).toBeTruthy();
+    banner = screen.getByRole('region', { name: 'Held by Tico' });
+    expect(within(banner).queryByRole('textbox', { name: 'Why move it anyway' })).toBeNull();
+  });
+
+  it('a sync change is said aloud: the banners sit in a polite status region that stays while none show', async () => {
+    pair = active([]);
+    show(<SyncBanners task="t1" pipeline="eng" links={[LINK]} />);
+    await waitFor(() => expect(read.some((u) => u.endsWith('/tasks/t1/sync'))).toBe(true));
+    const region = await screen.findByRole('status');
+    expect(region.textContent).toBe('');
+    act(() => queryClient.setQueryData(['tasks', 'detail', 't1', 'sync'], held));
+    expect(await within(region).findByRole('region', { name: 'Held by Tico' })).toBeTruthy();
+    expect(screen.getByRole('status')).toBe(region);
+  });
+
   it('a task whose only linked items cannot sync never reads a sync pair', async () => {
     const pr = { id: 'l2', url: 'https://github.com/acme/app/pull/7', source: 'github', item_type: 'pull_request', connection_id: 'c9' };
     show(<SyncBanners task="t1" pipeline="eng" links={[pr]} />);
@@ -331,6 +357,29 @@ describe('Settings > Issue sync', () => {
     expect(await screen.findByText('Not shown in Linear: Review')).toBeTruthy();
     // a side stage is a stage like any other: its saved row stays in the table, so a save keeps it
     expect(screen.getByRole('switch', { name: 'Blocked sends it to Linear' })).toBeTruthy();
+  });
+
+  it('a failed read of the connections says so and reads again, rather than saying there is none', async () => {
+    queryClient.setQueryData(['pipelines'], [{ id: 'eng', name: 'Eng', mayChange: true, stages: [{ id: 'eng-build', name: 'Build' }] }]);
+    reply = (url) => (url.includes('/issue-sync/connections') ? refused(503, 'unavailable', 'Try again in a moment') : null);
+    show(<IssueSyncSettings open="eng" />);
+    expect(await screen.findByText(/Try again in a moment/)).toBeTruthy();
+    expect(screen.queryByText('No Jira connection')).toBeNull();
+    const reads = read.filter((u) => u.includes('/issue-sync/connections')).length;
+    reply = (url) => (url.includes('/issue-sync/connections') ? { body: { connections: [] } } : null);
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText('No Jira connection')).toBeTruthy();
+    expect(read.filter((u) => u.includes('/issue-sync/connections')).length).toBe(reads + 1);
+  });
+
+  it('opening the page reads the connections again, so one added in Tools since shows', async () => {
+    queryClient.setQueryData(['pipelines'], [{ id: 'eng', name: 'Eng', mayChange: true, stages: [{ id: 'eng-build', name: 'Build' }] }]);
+    queryClient.setQueryData(['issue-sync', 'connections'], []);
+    const added = { provider: 'jira', label: 'Jira', connection_id: 'c1', name: 'Tracker', tenant: 'acme.atlassian.net' };
+    reply = (url) => (url.includes('/issue-sync/connections') ? { body: { connections: [added] } } : url.includes('/issue-sync/maps') ? { body: { maps: [] } } : null);
+    show(<IssueSyncSettings open="eng" />);
+    expect(await screen.findByRole('textbox', { name: 'Project' })).toBeTruthy();
+    expect(screen.queryByText('No Jira connection')).toBeNull();
   });
 
   it('a failed read of the saved maps shows no table to save over them', async () => {

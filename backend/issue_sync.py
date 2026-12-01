@@ -655,7 +655,9 @@ def pair_view(c: Any, pair_id: str) -> Row:
     holds = {
         str(h["field"]): h
         for h in _rows(
-            c, "SELECT field, code, line, detail, owner, waited_at FROM issue_sync_holds WHERE pair_id=?", (pair_id,)
+            c,
+            "SELECT pair_id, field, code, line, detail, owner, waited_at FROM issue_sync_holds WHERE pair_id=?",
+            (pair_id,),
         )
     }
     label = _label(str(pair.get("provider") or ""))
@@ -683,8 +685,9 @@ def pair_view(c: Any, pair_id: str) -> Row:
 
 
 def _seen(hold: Row) -> str:
-    """What a hold shows, as a short key: an answer sent with it acts only on the hold its sender saw."""
-    return hashlib.sha256(f"{hold['code']}\n{hold['detail'] or ''}".encode()).hexdigest()[:16]
+    """What a hold shows, as a short key: an answer sent with it acts only on the hold its sender saw, on that pair (a
+    sync stopped and started again is a new pair, whose hold can read the same)."""
+    return hashlib.sha256(f"{hold['pair_id']}\n{hold['code']}\n{hold['detail'] or ''}".encode()).hexdigest()[:16]
 
 
 def _status_names(c: Any, pair: Row, detail: Row) -> dict[str, str]:

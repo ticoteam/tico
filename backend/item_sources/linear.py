@@ -789,6 +789,6 @@ PROVIDER = P.register(
         scope=lambda key: key.rpartition("-")[0],  # ENG-12: the team ENG
         audience="everyone who can see this issue's team in its Linear workspace",
         connections=lambda conn: integrations(conn),
-        scope_name=lambda scope: scope.strip() if UUID.match(scope.strip()) else scope.strip().upper(),
+        scope_name=lambda scope: scope.strip().lower() if UUID.match(scope.strip()) else scope.strip().upper(),
     )
 )

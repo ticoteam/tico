@@ -86,8 +86,10 @@ export const syncMapsQuery = (pipeline: string) =>
     enabled: !!pipeline,
   });
 
+/** Read again each time the page opens: a connection added, changed or removed in Tools since then shows. */
 export const syncConnectionsQuery = queryOptions({
   queryKey: ['issue-sync', 'connections'] as const,
+  refetchOnMount: 'always',
   queryFn: async ({ signal }) => ((await operation('GET /api/v2/issue-sync/connections', {}, { signal })) as { connections: SyncConnection[] }).connections,
 });
 

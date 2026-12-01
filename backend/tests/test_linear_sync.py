@@ -211,7 +211,7 @@ def test_a_status_map_saved_for_a_team_key_in_any_case_is_the_one_its_issues_syn
     assert r.json()["preview"]["map_id"] == made.json()["map"]["id"]
 
 
-def test_a_status_map_saved_for_a_team_s_uuid_keeps_it_as_linear_spells_it(api, bound):
+def test_a_status_map_saved_for_a_team_s_uuid_saves_it_as_linear_spells_it(api, bound):
     from backend.tests.helpers.engine import pipeline
 
     with store(api).transaction() as c:
@@ -219,11 +219,19 @@ def test_a_status_map_saved_for_a_team_s_uuid_keeps_it_as_linear_spells_it(api, 
     rows = [
         {"stage_id": "eng-build", "status_id": "s-doing", "status_name": "Doing", "inbound": True, "outbound": True}
     ]
-    team = LF.TEAM_ID.lower()
-    body = {"pipeline_id": "eng", "provider": "linear", "connection_id": bound, "scope": team, "rows": rows}
+    team = LF.TEAM_ID.lower()  # Linear answers its UUIDs in lower case, so one typed in capitals is saved that way
+    body = {
+        "pipeline_id": "eng",
+        "provider": "linear",
+        "connection_id": bound,
+        "scope": f" {team.upper()} ",
+        "rows": rows,
+    }
     made = api.post("/api/v2/issue-sync/maps", json=body, headers=headers("ana-test"))
     assert made.status_code == 200, made.text
     assert made.json()["map"]["scope"] == team
+    again = api.post("/api/v2/issue-sync/maps", json={**body, "scope": team}, headers=headers("ana-test"))
+    assert again.status_code == 409 and again.json()["error"]["code"] == "map_exists", again.text
 
 
 # ----------------------------------------------------------------------------- strict GraphQL answers
