@@ -1,5 +1,5 @@
 import { infiniteQueryOptions, queryOptions, useQueries, useQuery, type InfiniteData, type QueryKey } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import { ApiError, operation, type OperationInput } from '@/api/client';
 import type { NeedsYouItem, TagCreate, TagResult, TagUpdate } from '@/api/schema';
 import type {
@@ -18,10 +18,12 @@ import { keys, needsYouRead, queryClient, quietRoot, write } from '@/data';
 import { toast } from '@/kit/Toast';
 import { newId } from '@/lib';
 
-// Pipelines, tags and Flow's list have no live topic of their own: read again after the person's writes, on
-// reconnect, and when a page opens on a read older than a minute. Task lists are patched by the stream.
+// Pipelines and tags have no live topic of their own: read again after the person's writes, on reconnect, and when a
+// page opens on a read older than a minute. Task lists are patched by the stream. Flow's reads are read again after the
+// person's writes and on reconnect too, but never just for a page opening: the `needs` topic marks them stale whenever
+// the list may have moved (live/patch.ts), and useFlowCountRefresh at a snooze's end and on the backstop.
 quietRoot('pipelines');
-quietRoot('flow');
+quietRoot('flow', Infinity);
 quietRoot('tags');
 
 /* ---------------------------------------------------------------- pipelines */
@@ -1052,14 +1054,34 @@ export const flowCountQuery = queryOptions({
   select: ({ count }) => count,
 });
 
-/** One timer for the shared count and the corresponding Needs you lists. */
+/** Whether something on screen keeps Needs you's list read (For you, Tico's ask strip, a board's Dots): the `needs`
+    topic reads it again whenever it may have moved, so its count and its next snooze's end are current, and the count's
+    own read (`count=true`) is not needed beside it. Not while its read fails: the count stands in then. */
+const flowListLive = (): boolean => {
+  const list = queryClient.getQueryCache().find({ queryKey: flowQuery.queryKey, exact: true });
+  return !!list?.isActive() && list.state.status !== 'error';
+};
+const hearFlowObservers = (on: () => void) =>
+  queryClient.getQueryCache().subscribe((e) => {
+    if (e.query.queryKey.length === 1 && e.query.queryKey[0] === flowQuery.queryKey[0]) on();
+  });
+export const useFlowListLive = (): boolean => useSyncExternalStore(hearFlowObservers, flowListLive);
+
+/** The soonest a snooze's end reads Needs you again: an end the server keeps saying is now never reads in a loop. */
+const WAKE_MIN_MS = 1000;
+
+/** One timer for the shared count and the corresponding Needs you lists, armed from the list while it is live (its
+    answer says when its next snooze ends, as the count's does), else from the count, read only then. */
 export function useFlowCountRefresh(enabled: boolean) {
-  const { data, dataUpdatedAt } = useQuery({ ...flowCountStatusQuery, enabled });
-  const wakeAt = data?.wakeAt;
+  const listed = useFlowListLive();
+  const count = useQuery({ ...flowCountStatusQuery, enabled: enabled && !listed });
+  const list = useQuery({ ...flowQuery, enabled: false, select: (f) => f.nextWake ?? null });
+  const wakeAt = listed ? list.data : count.data?.wakeAt;
+  const dataUpdatedAt = listed ? list.dataUpdatedAt : count.dataUpdatedAt;
   useEffect(() => {
     if (!enabled) return;
-    // Rearm after every server count read, even when it reports the same deadline.
-    const delay = wakeAt == null ? STATUS_BACKSTOP_MS : Math.min(STATUS_BACKSTOP_MS, Math.max(0, wakeAt - performance.now()));
+    // Rearm after every read, even when it reports the same deadline.
+    const delay = wakeAt == null ? STATUS_BACKSTOP_MS : Math.min(STATUS_BACKSTOP_MS, Math.max(WAKE_MIN_MS, wakeAt - performance.now()));
     let timer: ReturnType<typeof setTimeout>;
     const refresh = () => {
       timer = setTimeout(refresh, STATUS_BACKSTOP_MS);
@@ -1141,6 +1163,9 @@ export interface Flow {
   /** For you's rows in the server's order, item by item (a task's second ask in its own place, not beside its first):
       each request's id and each item on a task (FlowItem `entries`). */
   itemOrder?: string[];
+  /** When a snooze, Confirm card or notice in it next ends, on this page's clock (needsYouRead); null when none does. Not
+      `wakeAt`: that key marks the count's read for needsYouWithout. */
+  nextWake?: number | null;
 }
 
 /** The Needs you page's own ask for Tico to sort the list when it is due (`POST /api/v2/needs-you/sort` with the ids it
@@ -1284,7 +1309,7 @@ export const flowQuery = queryOptions({
     const asks: NonNullable<Flow['asks']> = [];
     const order: string[] = [];
     const itemOrder: string[] = [];
-    const { items: needs, sorting, sortingUntil } = await needsYouRead();
+    const { items: needs, sorting, sortingUntil, nextWake } = await needsYouRead();
     for (const it of needs) {
       // whose it is, as the server's needs_actor reads it (backend/views.py): a ❓'s agent; an ask's asker, else, for an OK
       // the stage asks for, the task's owner, then who asked for the task, whichever is an agent
@@ -1338,7 +1363,7 @@ export const flowQuery = queryOptions({
       items.push(flowItemOf(it, t, wait));
       order.push(t.id);
     }
-    return { count: items.length + requests.length, items, requests, task_ids: [...named], waits, approvals: [...approvals.values()], asks, order, sorting, sortingUntil, itemIds: needs.map((it) => it.id), itemOrder, ...(taskless.length ? { taskless } : {}) };
+    return { count: items.length + requests.length, items, requests, task_ids: [...named], waits, approvals: [...approvals.values()], asks, order, sorting, sortingUntil, itemIds: needs.map((it) => it.id), itemOrder, nextWake, ...(taskless.length ? { taskless } : {}) };
   },
 });
 

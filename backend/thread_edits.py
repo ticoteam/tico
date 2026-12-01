@@ -106,7 +106,6 @@ def _revise(
         T._rewrite_copies(c, message, None)
         if reopened:
             H.recount(c, [message.get("sender_id"), message.get("recipient_id")])
-        H.notice_moved(c, message)  # a notice taken back leaves its person's Tico chat at once
     else:
         c.execute("UPDATE messages SET body=?, edited_at=?, revision=? WHERE id=?", (body, now, new, message["id"]))
         H._withdraw_queued_comment_copies(c, message["id"], redact=False)

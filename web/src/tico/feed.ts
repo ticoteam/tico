@@ -7,7 +7,7 @@ import { useEffect } from 'react';
 import { operation, type OperationAnswer } from '@/api/client';
 import { dayLabel, type ChatMessage, type FeedGroup, type FeedLine } from '@/conversation';
 import { queryClient } from '@/data';
-import { onRefetch } from '@/live';
+import { onRefetch, statusOnly, type TaskEvent } from '@/live';
 
 export type TicoFeed = OperationAnswer<'GET /api/v2/assistant/feed'>;
 type FeedDay = TicoFeed['days'][number];
@@ -30,11 +30,52 @@ export const ticoFeedQuery = queryOptions({
   queryFn: ({ signal }) => operation('GET /api/v2/assistant/feed', { query: { days: DAYS, tz: zone() } }, { signal }),
 });
 
-/* A task finishing or opening again moves a day's lines. A notice coming or going, and a hold starting or clearing (a
-   cap changed), come as the person's own `needs` row (backend/hubdb_messages.py notice_moved, backend/usage.py). Each
-   reads the feed again (refetchSoon gathers a burst into one read). */
-onRefetch<{ task?: { status?: string } | null; kind?: string }>('tasks', (e) => (e.kind === 'delete' || e.task?.status ? [ticoFeedQuery.queryKey] : []));
-onRefetch('needs', () => [ticoFeedQuery.queryKey]);
+/** A task change that may move a day's lines: one finishing, opening again from done, or edited while done (its line
+    and title), and one gone or many changed at once (`bulk`). Never one only its status line moved (a run), nor one
+    that stays open (a stage move, an edit, a comment): the feed draws finished tasks only. */
+export function taskMovesFeed(e: TaskEvent): boolean {
+  if (e.bulk || e.gone || e.kind === 'delete' || e.kinds?.includes('delete')) return true;
+  if (!e.task || statusOnly(e)) return false;
+  return e.task.status === 'done' || e.was?.status === 'done';
+}
+
+/** A `threads` event as far as the feed reads it: an `activity` event carries the room (backend/thread_views.py brief). */
+export interface RoomEvent {
+  kind?: string;
+  thread?: { kind?: string | null } | null;
+}
+
+/** A `threads` change that may move the day's notices: a notice coming or going in a notice room
+    (backend/tico_feed.py reads those). */
+export const noticeMovesFeed = (e: RoomEvent): boolean => e.kind === 'activity' && e.thread?.kind === 'notice';
+
+/** The person's own `needs` event (backend/events.py _needs_list): whole-list counts by kind and the ids that moved, or
+    the whole list. */
+export interface NeedsEvent {
+  by_kind?: Record<string, number> | null;
+  changed?: string[] | null;
+  removed?: string[] | null;
+  items?: { id: string; kind?: string }[] | null;
+}
+
+/** A Needs-you change that may move the feed's holds (a cap changed, backend/usage.py): a hold is a Needs-you `notice`
+    item, under the blocker's own id. Read again when the count of them is not the feed's, or one it draws moved; a
+    feed not read yet is read when it is drawn. */
+export function holdsMoved(e: NeedsEvent, feed: TicoFeed | undefined): boolean {
+  if (!feed) return true;
+  const held = new Set(feed.blockers.map((b) => b.id));
+  if (e.items) {
+    const now = e.items.filter((it) => it.kind === 'notice').map((it) => it.id);
+    return now.length !== held.size || now.some((id) => !held.has(id));
+  }
+  if (!e.by_kind || (e.by_kind.notice ?? 0) !== held.size || e.changed == null || e.removed == null) return true;
+  return [...e.changed, ...e.removed].some((id) => held.has(id));
+}
+
+// Each reads the feed again (refetchSoon gathers a burst into one read).
+onRefetch<TaskEvent>('tasks', (e) => (taskMovesFeed(e) ? [ticoFeedQuery.queryKey] : []));
+onRefetch<RoomEvent>('threads', (e) => (noticeMovesFeed(e) ? [ticoFeedQuery.queryKey] : []));
+onRefetch<NeedsEvent>('needs', (e) => (holdsMoved(e, queryClient.getQueryData<TicoFeed>(ticoFeedQuery.queryKey)) ? [ticoFeedQuery.queryKey] : []));
 
 /** The local date of `at`, YYYY-MM-DD, as the server names its days. */
 const localDay = (at: Date): string => `${at.getFullYear()}-${String(at.getMonth() + 1).padStart(2, '0')}-${String(at.getDate()).padStart(2, '0')}`;

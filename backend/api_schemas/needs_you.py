@@ -216,6 +216,10 @@ SCHEMAS.update(
                         "description": "When the first ask the caller snoozed for themselves comes back: read the list again "
                         "then (POST /api/v2/needs-you/snooze)",
                     },
+                    snooze_refresh_in_ms={
+                        "type": ["integer", "null"],
+                        "description": "Milliseconds from this answer until `snoozed_until`, by the server's clock, or null",
+                    },
                     sorting={
                         "type": "boolean",
                         "description": "Tico is sorting the list in the background: a `needs` event follows with its order",

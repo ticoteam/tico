@@ -5,7 +5,7 @@ import { queryClient } from '@/data/query-client';
 import { keys } from '@/data/keys';
 import { FakeEventSource, frame, message, messageFrame, opening, task, taskFrame, AT } from './fake-stream';
 import { flushFrame } from './frame';
-import { type TaskList, type Timeline, onRefetch, patchTaskList, removeMessage, taskMatches, upsertMessage } from './patch';
+import { type TaskList, type Timeline, onRefetch, patchTaskList, removeMessage, resetPatchState, taskMatches, upsertMessage } from './patch';
 import { startLive, stopLive } from './stream';
 
 beforeEach(() => {
@@ -26,6 +26,30 @@ afterEach(() => {
 
 const open = ['tasks', 'list', { status: 'open', pipeline: 'p1' }];
 const done = ['tasks', 'list', { status: 'done', pipeline: 'p1' }];
+
+it('a shelf’s count reads again only for a change that may move a task onto or off a shelf, never a stage move or an edit', () => {
+  const shelf = keys.tasks.shelfCount({ pipeline: 'p1', status: 'done', sort: 'finished', limit: 1 });
+  let seq = 900;
+  const reads = (kind: string, t: ReturnType<typeof task> | null, extra: Record<string, unknown> = {}) => {
+    resetPatchState();
+    queryClient.setQueryData(shelf, { tasks: [], counts: { total: 3 } });
+    seq++;
+    FakeEventSource.last.feed(frame(seq, 'tasks', { seq, actor: 'human:p1', at: AT, id: 't1', kind, kinds: [kind], ...(t && { task: t }), ...extra }));
+    flushFrame();
+    return !!queryClient.getQueryState(shelf)?.isInvalidated;
+  };
+  const on = (over: Record<string, unknown> = {}) => task('t1', { pipeline_id: 'p1', stage_id: 's1', ...over });
+  expect(reads('update', on({ stage_id: 's2' })), 'a stage move within open').toBe(false);
+  expect(reads('update', on({ title: 'Renamed' })), 'a title').toBe(false);
+  expect(reads('run', on()), 'its status line').toBe(false);
+  expect(reads('update', on({ status: 'done' }), { was: { owner: 'bot:b1', status: 'open' } }), 'done').toBe(true);
+  expect(reads('snooze', on()), 'snoozed or woken').toBe(true);
+  expect(reads('insert', on()), 'new').toBe(true);
+  expect(reads('delete', null, { gone: true }), 'gone').toBe(true);
+  expect(reads('tags', on({ pipeline_id: 'p2' })), 'labelled on another pipeline').toBe(false);
+  expect(reads('update', on({ pipeline_id: 'p2' }), { was: { owner: 'bot:b1', status: 'done' } }), 'moved to another pipeline: its old one may be this').toBe(true);
+  resetPatchState();
+});
 
 it('reads an agent sidebar again when it changed, and the sidebars counting tasks when a task changed', () => {
   const held = (slug: string, template: string) => {

@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from backend import personal_tokens, tico_feed, usage_limits
+from backend import events, personal_tokens, tico_feed, usage_limits
 from backend.auth import Identity
 from backend.store import H
 from backend.tests.helpers.api import get, post
@@ -80,8 +80,21 @@ def test_a_day_starts_at_midnight_where_the_person_is(api):
     assert get(api, "assistant/feed?tz=Mars/Base", "ana-test", expected=422)["error"]["code"] == "validation"
 
 
+def notice_rooms(api, person, cursor):
+    """The rooms of the `threads` activity events `person`'s stream is sent after `cursor` that are notice rooms."""
+    with api.app.state.store.read() as c:
+        sent, _, _, _ = events.read(c, api.app.state.auth, Identity(person, "human"), cursor, topics=("threads",))
+    return [
+        d["thread_id"]
+        for _, _, d in sent
+        if d.get("kind") == "activity" and (d.get("thread") or {}).get("kind") == "notice"
+    ]
+
+
 @pytest.mark.usefixtures("inside_one_half_hour")  # a day ends on a half hour: read the notices on the day they came
 def test_notices_reach_only_their_person_and_count_by_day(api):
+    with api.app.state.store.read() as c:
+        cursor = events.latest(c)
     with api.app.state.store.transaction() as c:
         for i in range(3):
             H.notice(c, H.TICO_ACTOR, ANA, f"GitHub disconnected {i}")
@@ -89,7 +102,46 @@ def test_notices_reach_only_their_person_and_count_by_day(api):
     assert day["notices"]["count"] == 3 and [n["line"] for n in day["notices"]["items"]][-1] == "GitHub disconnected 2"
     assert day["notices"]["at"] == day["notices"]["items"][-1]["at"]
     assert get(api, "assistant/feed", "cara-test")["days"] == [], "a notice is its person's alone"
-    assert needs_rows(api, ANA) == 3, "each notice tells its person's open chat to read its feed again"
+    # Her open chat hears of them on its notice room's `threads` row (web/src/tico/feed.ts), never as a `needs` row:
+    # a notice is no Needs-you item, so no list of hers is built again for one.
+    assert needs_rows(api, ANA) == 0
+    assert len(set(notice_rooms(api, ANA, cursor))) == 1 and notice_rooms(api, CARA, cursor) == []
+
+
+def test_the_whole_window_is_read_in_the_same_few_statements_however_many_days_have_rows(api):
+    """Each day's finished tasks and notices come from one read of the window and their read checks from one batch:
+    a busy fortnight costs what a quiet one does, not a few statements a day and a few more a notice."""
+    store = api.app.state.store
+
+    def busy(days):
+        for back in days:
+            at = NOW - timedelta(days=back, hours=1)
+            for i in range(5):
+                asked(api, f"Report {back}.{i}", stamp(at + timedelta(minutes=i)))
+            with store.transaction() as c:
+                for i in range(4):
+                    note = H.notice(c, H.TICO_ACTOR, ANA, f"GitHub disconnected {back}.{i}")
+                    c.execute(
+                        "UPDATE messages SET created_at=? WHERE id=?", (stamp(at + timedelta(minutes=i)), note["id"])
+                    )
+
+    def statements():
+        ran = []
+        with store.read_transaction() as c:
+            c.set_trace_callback(ran.append)
+            try:
+                answer = tico_feed.feed(c, api.app.state.auth, Identity(ANA, "human"), 14, "UTC", now=NOW)
+            finally:
+                c.set_trace_callback(None)
+        return answer, len(ran)
+
+    busy([0, 1])
+    quiet, few = statements()
+    busy(range(2, 12))
+    full, many = statements()
+    assert len(quiet["days"]) == 2 and len(full["days"]) == 12
+    assert all(d["done"]["count"] == 2 and len(d["mine"]) == 3 and d["notices"]["count"] == 4 for d in full["days"])
+    assert many <= few, f"{few} statements for two days, {many} for twelve"
 
 
 def test_only_the_person_signed_in_reads_the_feed_never_their_assistant_or_a_personal_token(api):
@@ -116,14 +168,14 @@ def test_a_notice_naming_a_task_the_person_may_not_read_is_neither_shown_nor_cou
     assert get(api, "assistant/feed", "ana-test")["days"][0]["notices"]["count"] == 1
 
 
-def test_each_days_reads_seek_their_partial_index_without_a_sort(api):
+def test_the_windows_reads_seek_their_partial_index_without_a_sort(api):
     with api.app.state.store.read() as c:
         done = c.execute(
-            f"EXPLAIN QUERY PLAN SELECT id FROM tasks WHERE {tico_feed._DONE} ORDER BY done_at, id LIMIT 3",
+            f"EXPLAIN QUERY PLAN SELECT id, done_at FROM tasks WHERE {tico_feed._DONE} ORDER BY done_at, id",
             (ANA, ANA, "dream", "a", "b"),
         ).fetchall()
         notices = c.execute(
-            f"EXPLAIN QUERY PLAN SELECT m.id {tico_feed._NOTICES} ORDER BY m.created_at DESC, m.id DESC LIMIT 9",
+            f"EXPLAIN QUERY PLAN SELECT m.id, m.created_at {tico_feed._NOTICES} ORDER BY m.created_at DESC, m.id DESC",
             (ANA, "a", "b"),
         ).fetchall()
     plan = lambda rows: " | ".join(str(r["detail"]) for r in rows)  # noqa: E731

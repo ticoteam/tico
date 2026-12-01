@@ -1905,23 +1905,28 @@ def _needs_answer(app, store, auth, who, count, ids, version, limit, cursor):
         if count:
             # Both reads treat a snooze (or a Confirm card, or a notice) as active only until its deadline. Sample
             # before either read so a deadline reached during the count still leaves time to refresh it.
-            at = H.parse_ts(H.now())
+            at = H.now()
             snooze_end = ask_snoozes.next_end(c, who)
             items = needs_items(c, auth, who, count_only=True)
-            end = H.parse_ts(needs_wake(snooze_end, items))
             return {
                 "actor": who.actor,
                 "count": len(items),
                 "flow_count": flow_count(items),
-                "snooze_refresh_in_ms": max(1, ceil((end - at).total_seconds() * 1000)) if end and at else None,
+                "snooze_refresh_in_ms": _refresh_in(needs_wake(snooze_end, items), at),
             }
+        at = H.now()  # sampled before the list, as for the count
         order = needs_order.saved(c, who)
         snooze_end = ask_snoozes.next_end(c, who)  # before the list: a snooze that ends while it is built still wakes
         items = needs_shown(c, auth, who, order=order)
         current = needs_marks(items)[1]
         # When an ask this person snoozed comes back (backend/ask_snoozes.py), a Confirm card of theirs expires or a
         # notice clears: the page reads the list again then.
-        woken: dict[str, Any] = {"snoozed_until": needs_wake(snooze_end, items), **needs_order.state(order)}
+        until = needs_wake(snooze_end, items)
+        woken: dict[str, Any] = {
+            "snoozed_until": until,
+            "snooze_refresh_in_ms": _refresh_in(until, at),
+            **needs_order.state(order),
+        }
     counts = {}  # the page counts, worked out by the first page, kept for the next ones
     held.keep(viewer, current, items, woken["snoozed_until"], began, counts)
     if version and version == current and not cursor:
@@ -1952,6 +1957,13 @@ def _needs_answer(app, store, auth, who, count, ids, version, limit, cursor):
     }
 
 
+def _refresh_in(until, at=None):
+    """Milliseconds from `at` (now when not given) until `until`, at least 1, by the server's clock: a client counts
+    down from when it reads the answer, whatever its own clock says. None when there is no `until`."""
+    end, start = H.parse_ts(until), H.parse_ts(at or H.now())
+    return max(1, ceil((end - start).total_seconds() * 1000)) if end and start else None
+
+
 def _needs_paged(who, items, current, limit, cursor, snoozed_until, counts):
     page, after, restarted = needs_page(items, current, limit, cursor)
     if not counts:  # over the whole list: once a build, however many of its pages are read
@@ -1964,6 +1976,7 @@ def _needs_paged(who, items, current, limit, cursor, snoozed_until, counts):
         "version": current,
         "next": after,
         "snoozed_until": snoozed_until,
+        "snooze_refresh_in_ms": _refresh_in(snoozed_until),
         "bots": counts["bots"],
         "stages": counts["stages"],
     }

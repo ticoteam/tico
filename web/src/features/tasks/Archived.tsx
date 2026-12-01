@@ -84,8 +84,9 @@ export function ShelfRows({ p, filters, shelf }: { p: Pipeline; filters: Filters
       // the Snoozed pill's rows swipe right to unsnooze (swipe.tsx)
       draw={(t) =>
         shelf === 'snoozed' ? (
-          // the task is read as the person reaches its row, so its Undo knows what snooze it ends (timedSnoozeShown)
-          <div key={t.id} onPointerEnter={() => readTask(t.id)} onPointerDownCapture={() => readTask(t.id)} onFocusCapture={() => readTask(t.id)}>
+          // the task is read as the person takes hold of its row (a press, or focus), never as a pointer passes over it,
+          // so its Undo knows what snooze it ends (timedSnoozeShown)
+          <div key={t.id} onPointerDownCapture={() => readTask(t.id)} onFocusCapture={() => readTask(t.id)}>
             <Swipe right={unsnoozeTaskSide(t, p)}>
               <ArchRow t={t} p={p} shelf={shelf} stage={t.stage_id ? names.get(t.stage_id) : undefined} />
             </Swipe>

@@ -178,7 +178,7 @@ it('finishes the route’s Needs you read when the shell unsubscribes', async ()
   const stop = new QueryObserver(queryClient, flowQuery).subscribe(() => {});
   stop();
   respond({ status: 200, body: { items: [] } });
-  await expect(loaded).resolves.toEqual({ count: 0, items: [], requests: [], task_ids: [], waits: {}, approvals: [], asks: [], order: [], sorting: false, sortingUntil: null, itemIds: [], itemOrder: [] });
+  await expect(loaded).resolves.toEqual({ count: 0, items: [], requests: [], task_ids: [], waits: {}, approvals: [], asks: [], order: [], sorting: false, sortingUntil: null, itemIds: [], itemOrder: [], nextWake: null });
 });
 
 it('keeps the Reconcile summary on a Needs you row that folds several items of one task', async () => {
@@ -1336,12 +1336,13 @@ describe('Needs you @s5 @s112', () => {
       let countdowns = 0;
       serve((url) => {
         const snoozed = performance.now() < expiry;
-        if (url.includes('count=true')) {
-          countdowns++;
-          return { status: 200, body: { count: +!snoozed, flow_count: +!snoozed, snooze_refresh_in_ms: snoozed ? (countdowns === 1 ? 60_000 : expiry - performance.now()) : null } };
-        }
         if (url.endsWith('/needs-you/snoozed')) return { status: 200, body: { items: snoozed ? [ask] : [], next: snoozed ? until : null } };
-        if (url.includes('/needs-you?limit=')) return { status: 200, body: { items: snoozed ? [] : [ask], snoozed_until: snoozed ? until : null } };
+        // the list on screen times the snooze's end itself (no count read beside it), by the server's clock
+        if (url.includes('/needs-you?limit=')) {
+          countdowns++;
+          const left = snoozed ? (countdowns === 1 ? 60_000 : expiry - performance.now()) : null;
+          return { status: 200, body: { items: snoozed ? [] : [ask], snoozed_until: snoozed ? until : null, snooze_refresh_in_ms: left } };
+        }
         return { status: 200, body: url.includes('/tasks?') ? { tasks: [] } : { count: +!snoozed, flow_count: +!snoozed } };
       });
       show(<MineAndSnoozed />, '/needs-you');
@@ -1888,7 +1889,8 @@ describe("a pipeline's pills", () => {
     open({ view: 'list' });
     await waitFor(() => expect(pills().find(([name]) => name === 'Closed')).toEqual(['Closed', '1']));
     totals = { snoozed: 0, done: 3, closed: 0 };
-    act(() => dispatch('tasks', [{ seq: 9, id: 'c1', kind: 'update', task: task('c1', 50, 'Reopened', 's1', { version: 3 }) }]));
+    // a status change carries what the task was (`was`), as the server sends it
+    act(() => dispatch('tasks', [{ seq: 9, id: 'c1', kind: 'update', task: task('c1', 50, 'Reopened', 's1', { version: 3 }), was: { owner: null, status: 'closed' } }]));
     await waitFor(() => expect(pills().some(([name]) => name === 'Closed')).toBe(false));
   });
 

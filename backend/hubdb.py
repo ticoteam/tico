@@ -337,7 +337,6 @@ from .hubdb_messages import (
     NOTICE_DAYS as NOTICE_DAYS,
     check_message_refs as check_message_refs,
     say as say,
-    notice_moved as notice_moved,
     _say as _say,
     _held_queue_drains as _held_queue_drains,
     _held_queue_settled_sql as _held_queue_settled_sql,

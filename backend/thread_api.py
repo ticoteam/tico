@@ -69,10 +69,44 @@ def require_message_read(c, auth, who, row):
     reads it. Task privacy first; then a native thread's readers decide (a bot removed from it loses its addressed
     messages too), while a legacy conversation keeps the sender/addressee shortcut for a bot."""
     privacy.require_message(c, who, row)
+    if _room_decides(c, who, row):
+        auth.conversation(c, who, row["conversation_id"])
+
+
+def _room_decides(c, who, row):
+    """Whether the message's room decides whether `who` reads it: always, except a legacy conversation's sender or
+    addressee who is a bot."""
     native = bool((H.conversation(c, row["conversation_id"]) or {}).get("audience"))
     party = row.get("recipient_id") == who.actor or row.get("sender_id") == who.actor
-    if not (who.role == "bot" and party and not native):
-        auth.conversation(c, who, row["conversation_id"])
+    return not (who.role == "bot" and party and not native)
+
+
+def readable_messages(c, auth, who, rows):
+    """The ids among these stored messages that `who` reads, each as require_message_read decides: the tasks, pages
+    and rooms they name read together first, and each room checked once."""
+    privacy.prime_messages(c, rows)
+    rooms = {}
+    out = set()
+    for stored in rows:
+        row = H.message(c, stored["id"])
+        if row is None:
+            continue
+        try:
+            privacy.require_message(c, who, row)
+        except Problem:
+            continue
+        room = row["conversation_id"]
+        if _room_decides(c, who, row):
+            if room not in rooms:
+                try:
+                    auth.conversation(c, who, room)
+                    rooms[room] = True
+                except Problem:
+                    rooms[room] = False
+            if not rooms[room]:
+                continue
+        out.add(row["id"])
+    return out
 
 
 # How a person's message reaches the bot across a bot's Home or a DM with it (backend/delivery.py). Optional: with none

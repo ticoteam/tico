@@ -162,7 +162,17 @@ const PAGING = new Set(['limit', 'per_stage_limit', 'sort', 'brief', 'offset', '
 /** A task sent again only for its status line (backend task_reads: a run, or what lets its agent run, moved): it
     changes no filter's answer a list read, so a row held is replaced in place and nothing is read again. */
 const STATUS_KINDS = new Set(['run', 'status']);
-const statusOnly = (e: { kind?: string; kinds?: string[] }) => (e.kinds?.length ? e.kinds : [e.kind ?? '']).every((k) => STATUS_KINDS.has(k));
+export const statusOnly = (e: { kind?: string; kinds?: string[] }) => (e.kinds?.length ? e.kinds : [e.kind ?? '']).every((k) => STATUS_KINDS.has(k));
+/** The kinds of task change that may put a task on a shelf or take it off one (besides a move of what `was` names). */
+const SHELF_KINDS = new Set(['insert', 'delete', 'snooze', 'tags']);
+/** Whether a task event may change how many tasks a shelf on `pipeline` holds: the task new, gone, snoozed or woken,
+    labelled, or its status, owner, pipeline or readers moved (`was`, sent only then; its old pipeline unknown, so on
+    any pipeline). A stage move within its status, a title, a comment or an ask leaves every shelf's count as it was. */
+const shelfMoved = (e: TaskEvent, pipeline: unknown): boolean => {
+  if (statusOnly(e)) return false;
+  if (e.gone || !e.task || e.was) return true;
+  return e.task.pipeline_id === pipeline && (e.kinds?.length ? e.kinds : [e.kind ?? '']).some((k) => SHELF_KINDS.has(k));
+};
 const isActor = (v: unknown) => typeof v === 'string' && /^(human|bot):/.test(v);
 
 /**
@@ -309,10 +319,10 @@ function patchTasks(batch: TaskEvent[]): void {
     if (unsure || (ranked && list !== data)) refetchSoon(key, ordered);
   }
   // A shelf's count (its pill's, a one-row read) is the server's total: a row patched in or out would leave it as it
-  // was, so any change to a task on its pipeline (or one gone, whose pipeline the event does not say) reads it again.
+  // was, so a change that may move a task onto or off a shelf (shelfMoved) reads it again.
   for (const [key] of queryClient.getQueriesData({ queryKey: ['tasks', 'shelf-count'] })) {
     const pipeline = (key[2] as { pipeline?: unknown } | undefined)?.pipeline;
-    if (batch.some((e) => !statusOnly(e) && (e.gone || !e.task || e.task.pipeline_id === pipeline))) refetchSoon(key, true);
+    if (batch.some((e) => shelfMoved(e, pipeline))) refetchSoon(key, true);
   }
   // Flow needs the server's claimability and page boundaries (relationship names come from their own query).
   for (const [key, data] of queryClient.getQueriesData<{ pages: TaskList[] }>({ queryKey: ['tasks', 'flow'] })) {
