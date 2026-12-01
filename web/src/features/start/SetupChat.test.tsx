@@ -185,13 +185,13 @@ describe('Setup in Tico’s chat, for a company a setup file made', () => {
     expect(within(cardUnder(/your tools/)).getAllByText('Skipped')).toHaveLength(2);
     expect(JSON.stringify(queryClient.getQueryCache().getAll().map((q) => q.state.data))).not.toContain('pat-made-up');
 
-    // one invite at a time, only people with an email; Just me ends the step
+    // one invite at a time, only people with an email; Just me (Done once someone is invited) ends the step
     const invite = cardUnder(/Invite Priya and Leo/);
     expect(within(invite).queryByText('Sam Lee')).toBeNull();
     fireEvent.click(within(invite).getAllByRole('button', { name: 'Invite' })[0]!);
     expect(await within(invite).findByText('Invited')).toBeTruthy();
     expect(sent('POST', '/api/v2/setup/company/people/priya/invite')[0]!.body).toEqual({ email: 'priya@acme.example' });
-    fireEvent.click(within(cardUnder(/Invite Priya and Leo/)).getByRole('button', { name: 'Just me' }));
+    fireEvent.click(within(cardUnder(/Invite Priya and Leo/)).getByRole('button', { name: 'Done' }));
 
     // every step settled: live on Tasks, with nothing more to press
     await waitFor(() => expect(router.state.location.pathname).toBe('/tasks'));
@@ -221,6 +221,31 @@ describe('Setup in Tico’s chat, for a company a setup file made', () => {
     expect(await log().findByRole('button', { name: 'Connect Linear' })).toBeTruthy();
     skipIn(cardUnder(/your tools/));
     expect(await within(cardUnder(/your tools/)).findByText('Constructor')).toBeTruthy();
+  });
+
+  it('Slack and GitHub, always listed for an owner, are connected only when on', async () => {
+    const tools = [
+      { id: 'slack', name: 'Slack' },
+      { id: 'github', name: 'GitHub' },
+    ];
+    const off = { status: { tone: 'idle', text: 'Off' }, requestable: false };
+    serve({ ...FROM_FILE, company_import: { ...FROM_FILE.company_import!, tools } });
+    answers['GET /api/v2/mail/google'] = { body: { ...NO_GOOGLE, status: 'connected', mailbox: 'me@acme.example' } };
+    answers['GET /api/v2/tool-index'] = {
+      body: {
+        rows: [
+          { ...hubspotRow, ...off, id: 'slack', kind: 'slack', name: 'Slack', service: 'slack', vendor: 'slack' },
+          { ...hubspotRow, ...off, id: 'github', kind: 'github', name: 'GitHub', service: 'github', vendor: 'github' },
+        ],
+        next: null,
+      },
+    };
+    show();
+    await screen.findByRole('log', { name: 'Setup with Tico' });
+    expect(await log().findByText('Slack isn’t on this server yet')).toBeTruthy();
+    skipIn(cardUnder(/your tools/));
+    expect(await within(cardUnder(/your tools/)).findByRole('button', { name: 'Open Tools' })).toBeTruthy();
+    expect(within(cardUnder(/your tools/)).queryByText('Connected')).toBeNull();
   });
 
   it('a 0.4 file shows no tool cards, and a Gmail already connected is done: no one to invite goes straight to live', async () => {

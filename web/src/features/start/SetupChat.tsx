@@ -99,9 +99,11 @@ export const liveOf = (approved: number) => (approved > 0 ? `You’re live. Your
 
 /** The connection a named tool has, once it works or waits to be checked (not one that needs a key or a sign-in). */
 function connectionOf(rows: readonly ToolRow[] | undefined, id: string): ToolRow | undefined {
-  // an agent's declaration is not a connection, and a sign-in still owed is not one yet
+  // an agent's declaration is not a connection, a sign-in still owed is not one yet, and a built-in (always listed) is
+  // one only when on
   const ours = (r: ToolRow) => (id === 'slack' ? r.kind === 'slack' : r.kind !== 'declared' && (r.service === id || r.vendor === id));
-  return rows?.find((r) => ours(r) && r.status.tone !== 'fail' && r.status.tone !== 'wait' && !r.requestable);
+  const works = (r: ToolRow) => (r.kind === 'slack' || r.kind === 'github' ? r.status.tone === 'ok' : r.status.tone !== 'fail' && r.status.tone !== 'wait');
+  return rows?.find((r) => ours(r) && works(r) && !r.requestable);
 }
 
 /** The steps skipped on this device for this setup (a file's fingerprint), read again after a reload. */
@@ -439,7 +441,7 @@ function InviteCard({ people, onSkip }: { people: FilePerson[]; onSkip: () => vo
       )}
       <div className="qchips setup-chips">
         <button type="button" className="qchip" disabled={sending} onClick={onSkip}>
-          Just me
+          {people.some((p) => p.invited_at) ? 'Done' : 'Just me'}
         </button>
       </div>
     </div>
