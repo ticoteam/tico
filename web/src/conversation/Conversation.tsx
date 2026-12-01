@@ -815,7 +815,7 @@ export function Conversation({ id, variant, title, actor, session, from, starter
             // its answers, right under the message that asks it, level with its words
             if (it.of) return <div className="ask-under">{a.node}</div>;
             if (a.again && !unfolded.has(it.key)) return <AskedAgain who={a.who} onOpen={() => unfold(it.key)} />;
-            if (a.bare) return <div className="ask-row">{a.node}</div>;
+            if (a.bare) return <div className="chat-ask">{a.node}</div>;
             // an ask no loaded message backs: a row of its own by whoever asked, as their message would be
             const m: ChatMessage = { id: it.key, sender_id: a.who ?? '', created_at: a.at ?? undefined, body: a.text ?? '' };
             return <Message m={m} variant={variant} me={myId} turn ask={a.node} onReply={aiming && canPost && a.answers ? () => replyToAsk(a) : undefined} />;

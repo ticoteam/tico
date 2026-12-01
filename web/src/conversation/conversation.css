@@ -260,21 +260,21 @@ button.head-name:focus-visible{outline:var(--focus-ring);outline-offset:var(--fo
 .msg-readall{margin-top:var(--s-1);color:var(--muted);font-size:var(--t-sm)}
 .msg-readall:hover{color:var(--ink)}
 /* R3, R4: one muted line at the avatar edge, its own mark, no name column */
-.ev{display:flex;align-items:center;gap:var(--s-2h);width:100%;min-height:24px;margin-top:var(--s-2);color:var(--muted);font-size:var(--t-sm);text-align:left}
-.ev-ico{flex:none;width:22px;text-align:center;color:var(--faint)}
-.ev-text{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-.ev-text b{font-weight:var(--w-strong);color:var(--ink-2)}
-.ev-text a{color:inherit;text-decoration:underline;text-underline-offset:2px}
-button.ev:hover .ev-text{color:var(--ink)}
-.ev-items{display:grid;gap:var(--s-1);margin:var(--s-1) 0 0;padding-left:calc(22px + var(--s-2h));color:var(--muted);font-size:var(--t-sm);list-style:none}
-.ev-items li{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-.ev-items a{color:inherit;text-decoration:underline;text-underline-offset:2px}
+.stream-ev{display:flex;align-items:center;gap:var(--s-2h);width:100%;min-height:24px;margin-top:var(--s-2);color:var(--muted);font-size:var(--t-sm);text-align:left}
+.stream-ev-ico{flex:none;width:22px;text-align:center;color:var(--faint)}
+.stream-ev-text{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.stream-ev-text b{font-weight:var(--w-strong);color:var(--ink-2)}
+.stream-ev-text a{color:inherit;text-decoration:underline;text-underline-offset:2px}
+button.stream-ev:hover .stream-ev-text{color:var(--ink)}
+.stream-ev-items{display:grid;gap:var(--s-1);margin:var(--s-1) 0 0;padding-left:calc(22px + var(--s-2h));color:var(--muted);font-size:var(--t-sm);list-style:none}
+.stream-ev-items li{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.stream-ev-items a{color:inherit;text-decoration:underline;text-underline-offset:2px}
 /* R2: its answers under the asking message, a row of its own, and the foot's way to one out of view */
 .ask-choices{display:flex;flex-wrap:wrap;gap:var(--s-1h);margin-top:var(--s-2)}
 .ask-held{margin-top:var(--s-1h);color:var(--muted);font-size:var(--t-sm)}
 .ask-held>p{margin:0}
 .ask-held>.an-err{margin-top:var(--s-1)}
-.ask-row{padding-top:var(--s-3)}
+.chat-ask{padding-top:var(--s-3)}
 .ask-under{padding-left:calc(22px + 10px)}
 .ask-under .ask-choices{margin-top:var(--s-1h)}
 .your-turn{align-self:center;padding:var(--s-1) var(--s-3);border-radius:var(--r-ctl);background:var(--well);color:var(--ink);font-size:var(--t-sm);font-weight:var(--w-strong)}
