@@ -17,7 +17,7 @@ from collections.abc import Callable
 from datetime import date, datetime, timezone
 from typing import Any, NoReturn, cast
 
-from backend import google_connect, google_tokens, google_workspace, outbound_http
+from backend import google_connect, google_mcp, google_tokens, google_workspace, outbound_http
 from backend.modules.channels.mail.mail_lib.calendar import meeting_url as _meeting_url
 from backend.store import Problem
 
@@ -104,6 +104,13 @@ def gcal_call(url: str, *, token: str, method: str = "GET", data: Json | None = 
     except (ValueError, UnicodeError):
         return 0, {}
     return (status, cast(Json, body)) if isinstance(body, dict) else (0, {})
+
+
+_ORIGINAL_GCAL_CALL = gcal_call
+
+
+def _use_mcp() -> bool:
+    return google_mcp.use_mcp("calendar", gcal_call, _ORIGINAL_GCAL_CALL)
 
 
 def _dict(value: Any) -> Json:
@@ -358,6 +365,48 @@ def events(
     `people` maps a lower-case address to {type, id, name} for the roster; `bot` keeps only the events Tico wrote for
     that bot (its private `tico_bot` property). A coworker's calendar that refuses the event list (403/404: shared
     with nobody, or with this viewer for nothing but free/busy) answers its busy blocks instead."""
+    if _use_mcp() and not bot:
+        try:
+            cap = min(LIMIT_MAX, max(1, int(limit)))
+            token = _read_token(c, as_mailbox)
+            args: Json = {
+                "calendarId": calendar_id,
+                "startTime": _iso(start_utc),
+                "endTime": _iso(end_utc),
+                "orderBy": "startTime",
+                "pageSize": min(PAGE_SIZE, cap),
+            }
+            if q:
+                args["fullText"] = q
+            mcp_out: list[Json] = []
+            mcp_seen: set[str] = set()
+            mcp_cursor: str | None = None
+            for _ in range(MAX_PAGES):
+                if mcp_cursor:
+                    args["pageToken"] = mcp_cursor
+                page = _dict(google_mcp.calendar("list_events", args, token=token, identity=as_mailbox))
+                role = str(page.get("accessRole") or "")
+                list_zone = str(page.get("timeZone") or "") or None
+                for item in _list(page.get("events")):
+                    row = normalize(
+                        item,
+                        as_mailbox,
+                        calendar_id,
+                        calendar=calendar,
+                        people=people,
+                        access_role=role,
+                        list_zone=list_zone,
+                    )
+                    if row and row["occurrence_id"] not in mcp_seen:
+                        mcp_seen.add(row["occurrence_id"])
+                        mcp_out.append(row)
+                cursor_val = page.get("nextPageToken")
+                if len(mcp_out) >= cap or not cursor_val or not isinstance(cursor_val, str):
+                    break
+                mcp_cursor = cursor_val
+            return mcp_out[:cap]
+        except google_mcp.McpFallback:
+            pass
     cap = min(LIMIT_MAX, max(1, int(limit)))
     token = _read_token(c, as_mailbox)
     query: dict[str, Any] = {
@@ -427,6 +476,23 @@ def event(
     people: dict[str, Json] | None = None,
 ) -> Json:
     """One event instance (or a series' first) as an occurrence; a cancelled one is not found."""
+    if _use_mcp():
+        try:
+            token = _read_token(c, as_mailbox)
+            raw = _dict(
+                google_mcp.calendar(
+                    "get_event", {"calendarId": calendar_id, "eventId": event_id}, token=token, identity=as_mailbox
+                )
+            )
+            own = calendar_id in ("primary", str(as_mailbox).strip().lower())
+            row = normalize(
+                raw, as_mailbox, calendar_id, calendar=calendar, people=people, access_role="owner" if own else ""
+            )
+            if row is None:
+                raise Problem("not_found", "Google Calendar could not find this calendar or event", 404)
+            return row
+        except google_mcp.McpFallback:
+            pass
     raw = _call("calendars/" + _quote(calendar_id) + "/events/" + _quote(event_id), _read_token(c, as_mailbox))
     own = calendar_id in ("primary", str(as_mailbox).strip().lower())
     row = normalize(raw, as_mailbox, calendar_id, calendar=calendar, people=people, access_role="owner" if own else "")
@@ -437,6 +503,31 @@ def event(
 
 def calendar_list(c: Conn, as_mailbox: str) -> list[Json]:
     """The viewer's own Google calendar list: [{id, name, primary, access_role, time_zone}]."""
+    if _use_mcp():
+        try:
+            token = _read_token(c, as_mailbox)
+            result = google_mcp.calendar("list_calendars", {}, token=token, identity=as_mailbox)
+            if isinstance(result, dict):
+                cals = _list(cast(Json, result).get("calendars"))
+                mcp_out: list[Json] = []
+                for raw_item in cals:
+                    cal = _dict(raw_item)
+                    if not cal.get("id"):
+                        continue
+                    mcp_out.append(
+                        {
+                            "id": str(cal["id"]),
+                            "name": str(cal.get("summary") or cal["id"])[:240],
+                            "primary": bool(cal.get("primary")),
+                            "access_role": str(cal.get("accessRole") or ""),
+                            "time_zone": cal.get("timeZone") or None,
+                        }
+                    )
+                if mcp_out:
+                    return mcp_out[:LIST_MAX]
+            raise google_mcp.McpFallback()
+        except google_mcp.McpFallback:
+            pass
     token, out = _read_token(c, as_mailbox), list[Json]()
     cursor: object = None
     for _ in range(MAX_PAGES):
@@ -751,8 +842,22 @@ def patch(c: Conn, as_mailbox: str, calendar_id: str, event_id: str, body: Json,
     return _written(raw, as_mailbox, calendar_id)
 
 
+_SEND_TO_NOTIFY: dict[str, str] = {"all": "ALL", "externalOnly": "EXTERNAL_ONLY", "none": "NONE"}
+
+
 def delete(c: Conn, as_mailbox: str, calendar_id: str, event_id: str, *, send_updates: str = "all") -> None:
     """Delete (cancel) the event; one Google already deleted (410) is done, not an error."""
+    if _use_mcp():
+        try:
+            token = _write_token(c, as_mailbox)
+            args: Json = {"calendarId": calendar_id, "eventId": event_id}
+            notify = _SEND_TO_NOTIFY.get(_send(send_updates))
+            if notify:
+                args["notificationLevel"] = notify
+            google_mcp.calendar("delete_event", args, token=token, identity=as_mailbox)
+            return
+        except google_mcp.McpFallback:
+            pass
     try:
         _call(
             "calendars/" + _quote(calendar_id) + "/events/" + _quote(event_id),
