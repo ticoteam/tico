@@ -826,6 +826,15 @@ def job_refusal(
     # it when the turn moves on (backend/task_wakes.py), so the claim does not judge a task's waits again.
     wanted = E.check_models.of(c, task_id, job["bot_id"], loads=loads)
     config = E.check_models.apply(followed, wanted)
+    if (
+        settings is not None
+        and job["bot_id"] != settings.assistant_bot
+        and E.setup_drafts.on_gateway(E.setup_drafts.no_gateway(config), wanted)
+        and E.setup_drafts.plan_owed(c)
+    ):
+        # Passed over here, not only refused when handed out (start_claimed), so held agents' work never fills a
+        # claim's picks ahead of the assistant's; the turn is read first, so only a Gateway turn reads the plan state.
+        return E.setup_drafts.NEEDS_PLAN
     if runner is not None and settings is not None:
         bot = job["bot_id"]
         choices = (

@@ -22,7 +22,7 @@ REFUSERS = {
     "queue_refusals.py": {"current": 0},
 }
 CONSTANTS = {"setup_drafts.DRAFT_WAIT": setup_drafts.DRAFT_WAIT, "holds.TASK_QUARANTINE": holds.TASK_QUARANTINE}
-CONSTANTS |= {"holds.CLAIM_HELD": holds.CLAIM_HELD}
+CONSTANTS |= {"holds.CLAIM_HELD": holds.CLAIM_HELD, "setup_drafts.NEEDS_PLAN": setup_drafts.NEEDS_PLAN}
 # Calls whose answer is no refusal code of its own: what they give is a refusal another refuser already said, or a
 # claim's other answer (its config, its job). Anything else returned is an error until listed here or in CONSTANTS.
 PASSED_ON = {"bot_claimable", "claim_refusal", "_claim_refusal", "job_refusal", "job_reason", "queued_reasons"}
