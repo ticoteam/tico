@@ -30,7 +30,9 @@ def main():
     if not (os.environ.get("TICO_GATEWAY_KEY") or os.environ.get("TYPESAFE_API_KEY")):
         raise SystemExit("Blocked: set TICO_GATEWAY_KEY or TYPESAFE_API_KEY to run live Decide/Jev replay.")
 
-    engine = J.from_env(level=args.level)
+    engine = J.from_env()
+    if engine is None:
+        raise SystemExit("Blocked: J.from_env() returned None (set TYPESAFE_API_KEY).")
     qset = J.load_set(K.QUESTION_SET)
     cases = json.loads(Path(args.bank).read_text(encoding="utf-8"))
     labels = json.loads(Path(args.labels).read_text(encoding="utf-8")) if args.labels else None
@@ -58,7 +60,7 @@ def main():
         }
         qs = K._questions(qset, [{"id": "r1", "text": rule_text}])
         t0 = time.monotonic()
-        ans = engine.ask(state, qs, label=f"{qset['label']}:ao-p0-replay")
+        ans = engine(state, qs, label=f"{qset['label']}:ao-p0-replay")
         sec = round(time.monotonic() - t0, 3)
         cost = float((ans.get("usage") or {}).get("cost_usd") or 0.0)
         spent_usd += cost
