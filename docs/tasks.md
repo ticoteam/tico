@@ -245,7 +245,7 @@ on the same person, and nobody is woken (`POST /api/v2/tasks/{id}/move` with `{"
 since. It works for whoever closed the task, within two minutes, while the close is still its newest move; otherwise
 it is a plain reopen. A stage that queues PRs is entered again instead: the close took its PRs out of the queue.
 
-Done and Closed tasks are behind the archive button on the Tasks page. Nothing closes by itself.
+Done and Closed tasks are a pipeline's Done and Closed pills (and its Archived view). Nothing closes by itself.
 
 A duplicate is closed by merging it into the task that stays ([Merge](#merge)):
 its details move there first, and it is closed with "Archiving this one as a duplicate of #N; its details were added
@@ -282,13 +282,17 @@ are the person's task with Agent Ops' question on it; the Strategy Owner's asks 
 Agent Ops asks for it while it cannot run. The question goes when the task moves on.
 
 `GET /api/v2/needs-you` returns the list. With `?count=true`, `count` is the number of Needs you items and `flow_count`
-counts each task row once, plus each request. The menu's **Tasks** row shows `flow_count`.
+counts each task row once, plus each request. The menu's **Tasks** row counts one per item, as For you draws them: For
+you's own rows once the list is read, else `count`.
 The count response gives `snooze_refresh_in_ms` for the next snoozed ask in server time, or null. The shell refreshes
 the count and any open Needs you lists at that deadline and at least every five minutes.
 
-**Needs you** is the top of **Tasks** (`/tasks`): one list in Tico's order, requests' cards and tasks' rows, each task
-with its relationship's name, and the pipelines below; on a phone the same stack. Each row shows whose turn it is or
-what it waits on. Open **Why here** for its origin. Needs you on Tasks asks Tico to sort the list
+**Tasks** (`/tasks`) is a row of pills over one list: **For you** (Needs you), **Snoozed** while you have snoozed asks,
+then one pill per pipeline, each opening it. There are no section heads: each pill counts the rows of its own list. For
+you is one list in Tico's order, requests' cards and one row for each item that waits on you, so a task with two open
+asks is two rows. A row says what it asks (what it is about, else its line), else the task's title; a ❓'s row keeps
+the task's title, as its card under it asks it. Each row carries its task's relationship's name. Open **Why here** for
+its origin. Needs you on Tasks asks Tico to sort the list
 (`POST /api/v2/needs-you/sort`); the list beside a task never does. A row opens the task at its own address, with Needs
 you as the list beside it (title only, in the same order). Once you approve and nothing else on it waits on you
 (another approval, or a ❓ to you), the next task in that order opens, whatever its pipeline; after the last, Tasks
@@ -296,10 +300,9 @@ again. Only a task opened from Needs you goes on like this: one opened from a bo
 once answered. A new order that lands while you are on a row, or have a task from the list open, moves only the rows below it.
 The order holds on a phone, with the list tucked away, and past the list's cap.
 
-A task with an open ❓ to you has its card right under its row, so you answer it without leaving the list: the agent's
-whole question (its first line and any numbered questions after it), up to three answers to tap and a reply box. It
-shows whatever item the row stands for; answered, the task's next ❓ shows, and the last takes the row out of Needs
-you at once. An approval stays a row that opens the task, where what it approves is shown and Approve opens the next
+Each open ❓ to you has its card right under its row, so you answer it without leaving the list: the agent's whole
+question (its first line and any numbered questions after it), up to three answers to tap and a reply box. Answered,
+its row leaves For you at once; the task's other items keep theirs. An approval stays a row that opens the task, where what it approves is shown and Approve opens the next
 one. Requests (access, keys, key proposals) are cards of their own. The row's title always opens the task. The ❓'s
 lines after its first come in the Needs you read as `detail` (up to 2,000 characters, whole lines, then "…"), and its
 answers as `choices`, only when the request itself may read its message (an Assistant's run included).
@@ -309,11 +312,14 @@ task, a task's own status line, Roadmap, Tags, a teammate's tasks, the Company f
 the same set (a paused agent's row names each of its tasks). A task that is your turn with nothing asked of you has no
 Dot.
 
-Needs you's head on Tasks links **All · Snoozed · Done** (`/needs-you?view=all|snoozed|done`). **All** shows your team's
-open work and public Support tasks with no assignee or an assignee who is off. **Snoozed** and **Done** show your own
-tasks; each view is one list, a task's relationship a chip on its row; Snoozed also shows asks you snoozed in Needs you.
-An ask returns when its snooze ends, or sooner if you choose Unsnooze. Plain `/needs-you` and old `/flow` links open
-Tasks (`/flow?view=all` opens All), and `/flow/<n>` the task.
+Tasks' **Snoozed** pill (`/tasks?pill=snoozed`) lists the asks you snoozed (`GET /api/v2/needs-you/snoozed`). An ask
+returns when its snooze ends, or sooner if you choose Unsnooze. Tasks has no Done pill: done work is each pipeline's
+**Done** pill, and Search's. A pipeline's pills are **All** (its stages, as the board or the list) · **For you** (your
+rows on that pipeline) · each stage that has tasks · **Snoozed** (its snoozed tasks, only while it has one) · **Done** ·
+**Closed** (only while it has one), kept in the address (`?pill=for-you|snoozed|done|closed`, `?stage=<id>`) with the
+filters. Needs you's old views still open at their addresses (`/needs-you?view=all|snoozed|done`): **All** shows your
+team's open work and public Support tasks with no assignee or an assignee who is off; **Snoozed** and **Done** show your
+own tasks. Plain `/needs-you` and old `/flow` links open Tasks (`/flow?view=all` opens All), and `/flow/<n>` the task.
 Task changes follow the usual permissions.
 
 The same All scope is available via `GET /api/v2/tasks?status=open&claimable=true`, `tico task list --status open

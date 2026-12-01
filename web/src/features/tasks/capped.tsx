@@ -22,8 +22,11 @@ export function Capped<T extends { id: string }>({
   moreRow,
   height,
   measure,
+  keyOf = (t) => t.id,
 }: {
   list: readonly T[];
+  /** Each row's own key, when two rows may share an id (For you's: two asks on one task are two rows). */
+  keyOf?: (t: T) => string;
   cap: number;
   show: number;
   /** Read the next page; only while the server has one. */
@@ -40,7 +43,7 @@ export function Capped<T extends { id: string }>({
         key={height}
         className="tk-long"
         items={list}
-        getKey={(t) => t.id}
+        getKey={keyOf}
         estimateSize={height}
         measure={measure}
         renderItem={(t) => draw(t)}

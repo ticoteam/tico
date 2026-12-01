@@ -29,7 +29,7 @@ import { PlanLock, UpdateNotice } from '@/features/notices/exports';
 import { StartScreen, useSetupOwed, useStartGate } from '@/features/start/routing';
 import { SUPPORT_CHAT, supportUnreadQuery } from '@/features/support/routing';
 import { TaskModal } from '@/features/task/exports';
-import { flowCountQuery, flowQuery, pipelinesQuery, roadmapPipeline, useFlowCountRefresh } from '@/features/tasks/routing';
+import { flowQuery, pipelinesQuery, roadmapPipeline, useFlowCountRefresh, useForYouCount } from '@/features/tasks/routing';
 import { teammateAccessQuery, validateTeamSearch, whoHref } from '@/features/team/routing';
 import { ChatSheet, MenuThreads, MessagePick } from '@/features/threads/exports';
 import { asksOf, catchUpQuery, threadListQuery, type Asks } from '@/features/threads/routing';
@@ -206,11 +206,10 @@ function useDesktopReports(signedOut: boolean, callWindow: boolean) {
   }, [on, callLive]);
   const me = useQuery({ ...meQuery, enabled: on });
   const config = useQuery({ ...configQuery, enabled: on });
-  const flow = useQuery({ ...flowCountQuery, enabled: on && me.isSuccess });
+  const needs = useForYouCount(on && me.isSuccess);
   const signedIn = me.isSuccess && config.isFetched ? true : signedOut ? false : null;
   const name = config.data?.company_name || config.data?.app_name || '';
   const email = me.data?.email ?? '';
-  const needs = flow.data;
   const files = config.data?.visual_origin;
   useEffect(() => {
     if (on) reportToDesktop({ signedIn, name, email, needs, filesOrigin: files });
@@ -512,7 +511,8 @@ function AppMenu({ note }: { note: ReactNode }) {
   const reveal = useLocation({ select: (l) => word((l.search as Record<string, unknown>).team) });
   const [access, setAccess] = useState<MenuTeam | null>(null);
   const { data: pipelines } = useQuery(pipelinesQuery);
-  const { data: flow } = useQuery(flowCountQuery);
+  // one per item, as For you draws them (its pill counts the same rows)
+  const flow = useForYouCount();
   // Needs you's tasks, read once where its Dots or its list show (Tasks, a board, Roadmap, Tags). Elsewhere the menu
   // reads only its count.
   const dotted = useLocation({ select: (l) => DOTTED.test(l.pathname) });
@@ -619,7 +619,7 @@ function AccountRows({ me, email }: { me: MenuMate; email: string }) {
    menu's tucked edge and the phone's Company icon. */
 function CompanyMark() {
   const { data: config } = useQuery(configQuery);
-  const { data: flow } = useQuery(flowCountQuery);
+  const flow = useForYouCount();
   return (
     <>
       <span className="co-mark" aria-hidden="true">

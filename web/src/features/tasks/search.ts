@@ -12,9 +12,16 @@ export const VIEW_PREF = 'tasks.view.v1';
 /** `tico-next:tasks.pipeline.v1`: the pipeline Tasks opened last. */
 export const LAST_PREF = 'tasks.pipeline.v1';
 
-/** What a pipeline's address holds: the view (when chosen) and the filters. */
+/** A pipeline's pill other than All and its stages': what waits on you there, and its snoozed, done and closed tasks. */
+export type PipelinePill = 'for-you' | 'snoozed' | 'done' | 'closed';
+const PILLS: readonly PipelinePill[] = ['for-you', 'snoozed', 'done', 'closed'];
+
+/** What a pipeline's address holds: the view (when chosen), the pill (none is All), and the filters. */
 export interface TasksSearch extends Filters {
   view?: View;
+  pill?: PipelinePill;
+  /** A stage's pill: that stage's id. */
+  stage?: string;
   /** The New task box is up (search's "New task" opens it on the pipeline). */
   new?: 1;
 }
@@ -26,10 +33,15 @@ const actor = (v: unknown) => {
 };
 const DUE: readonly Due[] = ['overdue', 'week', 'any'];
 
-/** `?view=board|list|archived&owner=bot:qa&waiting=human:1&asked=…&tag=ui&due=week&late=true&q=checkout&new=1`. */
+/** `?view=board|list|archived&pill=for-you|snoozed|done|closed&stage=<id>&owner=bot:qa&waiting=human:1&asked=…&tag=ui&due=week&late=true&q=checkout&new=1`. */
 export function validateTasksSearch(raw: Record<string, unknown>): TasksSearch {
   const out: TasksSearch = {};
   if (raw.view === 'board' || raw.view === 'list' || raw.view === 'archived') out.view = raw.view;
+  if (PILLS.includes(raw.pill as PipelinePill)) out.pill = raw.pill as PipelinePill;
+  else {
+    const stage = text(raw.stage, 120);
+    if (stage) out.stage = stage;
+  }
   const owner = actor(raw.owner);
   if (owner) out.owner = owner;
   const waiting = actor(raw.waiting);
@@ -54,7 +66,7 @@ export interface RoadmapSearch extends Filters {
 
 /** `?owner=…&late=true&requesters=<task id>`: the pipeline's filters, without its view. */
 export function validateRoadmapSearch(raw: Record<string, unknown>): RoadmapSearch {
-  const { view: _view, new: _new, ...filters } = validateTasksSearch(raw);
+  const { view: _view, new: _new, pill: _pill, stage: _stage, ...filters } = validateTasksSearch(raw);
   const task = text(raw.requesters, 100);
   return task ? { ...filters, requesters: task } : filters;
 }
