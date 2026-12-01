@@ -2700,6 +2700,11 @@ def _install_features(
 
     assistant.wire(app, onboarding)
     api_routing.include(app, assistant.router)
+    from . import tico_feed_routes
+
+    api_routing.include(
+        app, tico_feed_routes.router
+    )  # what Tico's chat draws beside its messages (backend/tico_feed.py)
     from . import librarian, librarian_setup
 
     api_routing.include(app, librarian.router)

@@ -41,7 +41,7 @@ NEEDS_ITEM = obj(
     ask={"oneOf": [ref("TaskRequirement"), {"type": "null"}]},
     task_id={"type": ["string", "null"]},
     requirement_id={"type": ["string", "null"]},
-    message_id={"type": "string", "description": "A ❓'s message"},
+    message_id={"type": "string", "description": "A ❓'s message, or a Confirm card's (`tico_ok`) in its chat"},
     mark_id={"type": "string", "description": "A ❓'s mark (POST /api/v2/questions/{mid}/give)"},
     choices={
         "type": "array",
@@ -135,6 +135,7 @@ NEEDS_ITEM = obj(
             "description": "s",
             "proposer": "s",
             "conversation_id": {"type": ["string", "null"]},
+            "message_id": {"type": ["string", "null"], "description": "The card's message in its chat"},
             "created_at": "s",
             "expires_at": "s",
             "asks": {

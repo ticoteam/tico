@@ -10,7 +10,7 @@ import { forgetPlaces } from '@/lib';
 import { arrangementFor } from '@/shell/arrangement';
 import { Frame, foldSheet } from '@/shell/Frame';
 import { Sheet } from '@/shell/Sheet';
-import { PhoneCards, type PhoneCardsProps } from './PhoneCards';
+import { PhoneCards, usePhoneCards, type PhoneCardsProps } from './PhoneCards';
 
 vi.mock('@/tico/dot', () => ({ Dot: () => null, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
 vi.mock('@/tico/power', () => ({ useTicoPower: () => undefined }));
@@ -466,6 +466,70 @@ describe('phone: the frame', () => {
     expect(await screen.findByRole('heading', { name: 'Birch Builder' })).toBeTruthy();
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(icons()).toEqual(['Search', 'Tico', 'Company', 'Agent']);
+  });
+
+  it('an agent’s page opens on its chat', async () => {
+    onPhone(
+      () => (
+        <Frame
+          arrangement="agent"
+          chatFirst
+          tico={<p>Tico</p>}
+          menu={<nav aria-label="Main" />}
+          page={<Sheet kind="chat" label="Chat with Birch Builder" />}
+          widgets={
+            <Sheet kind="page" label="Birch Builder">
+              <h1>Birch Builder</h1>
+            </Sheet>
+          }
+        />
+      ),
+      '/team/builder',
+    );
+    expect(await screen.findByRole('dialog', { name: 'Agent' })).toBeTruthy();
+    expect(current()).toEqual(['Agent']);
+  });
+
+  it('another agent’s page opens on its own chat, though the last one’s was put down', async () => {
+    function Down() {
+      const phone = usePhoneCards();
+      return (
+        <button type="button" onClick={() => phone?.tuck()}>
+          Put down
+        </button>
+      );
+    }
+    function AgentShell() {
+      const r = useRouter();
+      const path = useLocation({ select: (l) => l.pathname });
+      return (
+        <Frame
+          arrangement="agent"
+          chatFirst
+          pageKey={path}
+          tico={<p>Tico</p>}
+          menu={<nav aria-label="Main" />}
+          page={
+            <Sheet kind="chat" label={`Chat on ${path}`}>
+              <Down />
+            </Sheet>
+          }
+          widgets={
+            <Sheet kind="page" label="Agent page">
+              <button type="button" onClick={() => void r.navigate({ to: '/team/qa' as never })}>
+                To QA
+              </button>
+            </Sheet>
+          }
+        />
+      );
+    }
+    onPhone(AgentShell, '/team/builder');
+    expect(await screen.findByRole('dialog', { name: 'Agent' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Put down' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'To QA' }));
+    expect(await screen.findByRole('dialog', { name: 'Agent' })).toBeTruthy();
   });
 
   it('the company’s mark is the Company icon, as it is the menu’s tucked edge on a computer', async () => {

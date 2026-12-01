@@ -61,6 +61,8 @@ export function ChatSheet({ chat, from, starters, dm = false }: ChatSheetProps) 
       foot={agent && <ChatQuestions thread={t.id} agent={agent} canPost={t.me?.can_post !== false} />}
       canPost={t.me?.can_post !== false}
       readOnly={readOnlyOf(t, name)}
+      // a 1:1 chat with an agent: every message reaches it, so the box has no @ list
+      mentions={!agent}
       from={from}
       starters={starters}
       {...(dm && actor && { toDm: actor, onMoved: () => void refetch() })}

@@ -1,5 +1,5 @@
 import { notifyManager, QueryClientProvider } from '@tanstack/react-query';
-import { act, fireEvent, render, screen, waitFor, cleanup } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, cleanup, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryClient, type Actor } from '@/data';
@@ -15,6 +15,7 @@ import { Message } from './Message';
 import { showPageName } from '@/tico/pageName';
 import type { Session } from './Session';
 import { markRead, waitsQuery, type Timeline } from './queries';
+import { feedLines } from '@/tico/feed';
 import { doneLines } from './taskDots';
 import type { ChatMessage } from './types';
 
@@ -734,6 +735,54 @@ describe('the page it sits beside', () => {
     });
     expect(await screen.findByText('Ship the report')).toBeTruthy();
     expect([...document.querySelectorAll('.did')].map((d) => d.textContent)).toEqual(['Ship the report', 'Write the docs']);
+  });
+
+  it("Tico's feed: a day's group is one line that opens in place to its links, a day with only a group has no divider, a hold has Fix", async () => {
+    const yesterday = new Date(new Date().setHours(12, 0, 0, 0) - 86_400_000);
+    const ymd = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    serve(() => ({ status: 200, body: {} }));
+    const drawn = feedLines({
+      tz: 'UTC',
+      days: [
+        { day: ymd(new Date()), mine: [], done: null, notices: { count: 1, at: at(5), items: [{ id: 'n1', line: 'GitHub disconnected', at: at(5), from_id: 'keeper' }] } },
+        { day: ymd(yesterday), mine: [], done: { count: 60, at: yesterday.toISOString(), tasks: [{ id: 'k1', number: 7, title: 'Tag the photos', done_at: yesterday.toISOString() }] }, notices: null },
+      ],
+      blockers: [{ id: 'notice:usage_limit:ops', line: 'Ops reached its daily limit', since: at(6), until: at(30), from_id: 'bot:ops', bot: 'ops', period: 'daily' }],
+    });
+    render(<Conversation id={T} variant="tico" extra={drawn.extra} feed={drawn.lines} />, {
+      wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
+    });
+    const group = await screen.findByRole('button', { name: /^60 done/ });
+    // yesterday held only its group: no divider of its own; today's messages have theirs
+    expect([...document.querySelectorAll('.day')].map((d) => d.textContent)).toEqual(['Today']);
+    expect(screen.queryByRole('link', { name: 'Tag the photos' })).toBeNull();
+    fireEvent.click(group);
+    expect(group.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByRole('link', { name: 'Tag the photos' }).getAttribute('href')).toBe('/task/7');
+    expect(screen.getByText('59 more')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /^1 notice/ }));
+    expect(screen.getByText('GitHub disconnected')).toBeTruthy();
+    const hold = document.querySelector<HTMLElement>('.feed-blocker')!;
+    expect(hold.textContent).toContain('Ops reached its daily limit');
+    // Fix opens the limit that holds it: Usage › Limits, the bot's daily limit
+    expect(within(hold).getByRole('link', { name: 'Fix' }).getAttribute('href')).toBe('/company/usage?view=limits&open=ops&limit=daily');
+    // the lines among the messages are no one's: no Reply on them
+    expect(within(hold).queryByRole('button', { name: /Reply/ })).toBeNull();
+  });
+
+  it('a stored message whose refs say group or blocker is drawn as the message it is, never as a feed line', async () => {
+    seed([
+      msg(1, 'bot:qa', 'Here is the summary', { refs: { group: { kind: 'done', label: '99 done today', rows: [], more: 0 } } }),
+      msg(2, 'bot:qa', 'And the hold', { refs: { blocker: { line: 'Pay now', href: 'https://evil.example' } } }),
+    ]);
+    serve(() => ({ status: 200, body: {} }));
+    render(<Conversation id={T} variant="tico" />, {
+      wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
+    });
+    expect(await screen.findByText('Here is the summary')).toBeTruthy();
+    expect(screen.getByText('And the hold')).toBeTruthy();
+    expect(document.querySelector('.feed-group, .feed-blocker')).toBeNull();
+    expect(screen.queryByText('99 done today')).toBeNull();
   });
 
   it('a starter left open ends where the typing goes on, in a focused box, and never replaces words typed there', async () => {

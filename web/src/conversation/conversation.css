@@ -123,6 +123,8 @@ button.quote:hover span{color:var(--ink)}
 .head-face{display:inline-flex;flex:none}
 a.head-name{color:inherit;text-decoration:underline;text-decoration-color:transparent;text-underline-offset:3px;transition:text-decoration-color var(--dur-fast) var(--ease)}
 a.head-name:hover{text-decoration-color:var(--line-strong)}
+button.head-name{padding:0;border:0;background:none;font:inherit;color:inherit;cursor:pointer;text-align:left;min-height:44px}
+button.head-name:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
 
 /* Reply on the message under the pointer, at its top corner; a phone has the long press instead. */
 .chat-body .msg{position:relative}

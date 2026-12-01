@@ -17,6 +17,7 @@ import { usePageName } from '@/tico/pageName';
 import { ReadFault } from '@/pagekinds';
 import { AimContext, aimWords, NO_AIM, questionAsk, readAims, writeAims, type Aim, type AimChanges, type AimState } from './aim';
 import { MessageBones } from './Bones';
+import { BlockerLine, GroupLine, type FeedBlocker, type FeedGroup, type FeedLine } from './FeedLines';
 import { Composer, readDraft, writeDraft } from './Composer';
 import { dayKey, dayLabel } from './dates';
 import { Face, LiveRow, Message, ReplyLine, whoOf } from './Message';
@@ -76,6 +77,10 @@ export interface ConversationProps {
   compose?: string;
   /** Not the thread's own messages, drawn among them by time (a team's updates, through `card`): no reply, no rating. */
   extra?: ChatMessage[];
+  /** Tico's feed: lines that are not messages at all, drawn among them by time (a day's group, a hold with Fix), each
+      one quiet line in its day's place that never opens a day of its own. Typed here and nowhere read from a message,
+      so no stored message's refs can draw one. */
+  feed?: readonly FeedLine[];
   /** This thread as the shell's `?chat=` (a second chat's own address): a page a message links to opens beside it.
       Defaults to `thread:<id>`; Tico's sheet has none (it is always there). */
   chat?: string;
@@ -83,6 +88,9 @@ export interface ConversationProps {
   mentionFirst?: readonly string[];
   /** The only actor ids the box's @ list may name (a direct chat's members). */
   mentionOnly?: readonly string[];
+  /** false: the box offers no @ list. A 1:1 chat with an agent needs none: every message reaches it (paradigms P8).
+      Tico's own chat never has one, and nor does the Agent bar's (`toDm`). */
+  mentions?: boolean;
   /** A task's chat: each message is a task comment, to `to`'s session when one is named, or the answer to the ❓ `ask`
       (queries.ts Send.task). */
   task?: TaskSend;
@@ -126,6 +134,8 @@ const names = (text: string, at: string) => new RegExp(`(^|\\s)${at.replace(/[.*
 type Item =
   | { k: 'day'; key: string; label: string; isNew: boolean }
   | { k: 'did'; key: string; text: string; fault: boolean; done: boolean }
+  | { k: 'group'; key: string; group: FeedGroup }
+  | { k: 'blocker'; key: string; blocker: FeedBlocker }
   | { k: 'msg'; key: string; m: ChatMessage; cont: boolean; under?: string; ask?: StreamAsk; folded?: boolean }
   | Answering
   | { k: 'reply'; key: string; m: ChatMessage }
@@ -346,6 +356,16 @@ function withoutReported(rows: ChatMessage[], extra: ChatMessage[] | undefined, 
   return extra.filter((m) => !(m.refs?.done === true && (reported.get(String(m.refs.task)) ?? -Infinity) >= Date.parse(m.created_at ?? '')));
 }
 
+/** The feed's lines to draw among the messages by time; while older pages are left, none from before the oldest
+    message loaded. */
+function feedIn(feed: readonly FeedLine[] | undefined, rows: ChatMessage[], more: boolean): Placed[] {
+  if (!feed?.length) return [];
+  const from = more ? (rows[0]?.created_at ?? '') : '';
+  return feed
+    .filter((l) => l.at >= from)
+    .map((l) => ({ at: timeOf(l.at), item: l.kind === 'group' ? { k: 'group' as const, key: l.key, group: l.group } : { k: 'blocker' as const, key: l.key, blocker: l.blocker } }));
+}
+
 /** The thread's rows with `extra` among them by time; while older pages are left, none from before the oldest loaded. */
 function withExtra(rows: ChatMessage[], extra: ChatMessage[] | undefined, more: boolean): ChatMessage[] {
   if (!extra?.length) return rows;
@@ -360,7 +380,7 @@ function withExtra(rows: ChatMessage[], extra: ChatMessage[] | undefined, more: 
   return [...out, ...left];
 }
 
-export function Conversation({ id, variant, title, actor, session, from, starters, toDm, onMoved, foot, card, below, canPost = true, readOnly, compose, extra, chat, mentionFirst, mentionOnly, task, view, canSend = true, head, status, lines, asks, focus, pageReads = false, aim, answering: answerHooks, sendChanges }: ConversationProps) {
+export function Conversation({ id, variant, title, actor, session, from, starters, toDm, onMoved, foot, card, below, canPost = true, readOnly, compose, extra, chat, mentionFirst, mentionOnly, task, view, canSend = true, head, status, lines, feed, asks, focus, pageReads = false, mentions = true, aim, answering: answerHooks, sendChanges }: ConversationProps) {
   useFollow(variant === 'tico' ? { conversation: id } : { thread: id });
 
   const { data: me } = useQuery(meQuery);
@@ -404,7 +424,10 @@ export function Conversation({ id, variant, title, actor, session, from, starter
     if (a.message && loaded.has(a.message)) attached.set(a.message, a);
     else alone.push(a);
   }
-  const placed = lines?.length || alone.length ? placedOf(lines ?? [], alone, windowOf(own, timeline.dataUpdatedAt)) : [];
+  const placed = [
+    ...(lines?.length || alone.length ? placedOf(lines ?? [], alone, windowOf(own, timeline.dataUpdatedAt)) : []),
+    ...feedIn(feed, own, !!timeline.hasNextPage),
+  ].sort((a, b) => a.at - b.at);
   // an older ask folded to "Asked again below" that the person opened (by its message's id, or its own row's key)
   const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(() => new Set());
   const unfold = (key: string) => setUnfolded((was) => new Set(was).add(key));
@@ -781,6 +804,8 @@ export function Conversation({ id, variant, title, actor, session, from, starter
               </div>
             );
           if (it.k === 'did') return <DidLine text={it.text} fault={it.fault} done={it.done} />;
+          if (it.k === 'group') return <GroupLine group={it.group} />;
+          if (it.k === 'blocker') return <BlockerLine blocker={it.blocker} />;
           if (it.k === 'live') return <LiveRow r={it.r} variant={variant} text={it.text} />;
           if (it.k === 'stuck') return <ReplyLine key={`${it.key}:${it.code ?? ''}:${it.detail}`} bot={it.bot} name={it.name} variant={variant} why="stuck" detail={it.detail} fix={it.fix} code={it.code} until={it.until} />;
           if (it.k === 'quiet') return <ReplyLine bot={it.bot} variant={variant} why={it.why} thread={id} wake={it.wake} retry={it.retry} />;
@@ -863,7 +888,7 @@ export function Conversation({ id, variant, title, actor, session, from, starter
           {readOnly}
         </p>
       )}
-      {myId && canPost && <Composer key={boxId} id={boxId} me={myId} to={name} label={compose} fill={fill} canSend={canSend && !!timeline.data} attach={attach} needsText={variant === 'tico'} mentions={!toDm} mentionFirst={mentionFirst} mentionOnly={mentionOnly} chip={commentChip} onText={aiming ? onText : undefined} hidden={!!changesBox} onSend={(text, files) => send(text, files)} />}
+      {myId && canPost && <Composer key={boxId} id={boxId} me={myId} to={name} label={compose} fill={fill} canSend={canSend && !!timeline.data} attach={attach} needsText={variant === 'tico'} mentions={mentions && !toDm && variant !== 'tico'} mentionFirst={mentionFirst} mentionOnly={mentionOnly} chip={commentChip} onText={aiming ? onText : undefined} hidden={!!changesBox} onSend={(text, files) => send(text, files)} />}
       {/* Request changes' note: a box and a draft of its own per approval and version, over the comment's (kept, with its
           files, for after); words only */}
       {myId && canPost && changes && changesBox && <Composer key={changesBox} id={changesBox} me={myId} to={name} label={changes.label} canSend={canSend} attach={false} needsText mentions={false} chip={changesChip} onSend={(text) => sendNote(text)} />}

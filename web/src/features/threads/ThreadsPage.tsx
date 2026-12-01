@@ -51,6 +51,8 @@ function ThreadConversation({ id }: { id: string }) {
       canPost={!outside && data?.me?.can_post !== false}
       // a thread from outside has its agent's box in its foot, not a read-only line
       readOnly={outside ? null : readOnlyOf(data, title)}
+      // a 1:1 chat with an agent: every message reaches it, so the box has no @ list
+      mentions={!agent}
       foot={
         <>
           {/* the viewer's 1:1 chat with an agent only, once the thread is read */}

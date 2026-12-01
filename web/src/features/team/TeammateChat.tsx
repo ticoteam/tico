@@ -34,8 +34,9 @@ export function TeammateChat({ who }: { who: string }) {
   if (!other) return null;
   if (dm.isError) return <ReadFault what="The chat" reads={[dm]} />;
   if (!dm.data) return null;
-  // A direct chat's @ reaches only its two members (the server refuses anyone else): the list offers just them.
-  return <Conversation id={dm.data} variant="page" title={actor.name} actor={actor.id} card={approvalCard} extra={done.length ? [...approvals, ...done] : approvals} foot={agent && <ChatQuestions thread={dm.data} agent={agent} />} starters={agent ? startersFor(actor.template) : undefined} mentionOnly={[actor.id]} />;
+  // A direct chat's @ reaches only its two members (the server refuses anyone else): the list offers just them. With an
+  // agent there is none: every message reaches it.
+  return <Conversation id={dm.data} variant="page" title={actor.name} actor={actor.id} card={approvalCard} extra={done.length ? [...approvals, ...done] : approvals} foot={agent && <ChatQuestions thread={dm.data} agent={agent} />} starters={agent ? startersFor(actor.template) : undefined} mentionOnly={[actor.id]} mentions={!agent} />;
 }
 
 /** An agent's chat, by its slug. */

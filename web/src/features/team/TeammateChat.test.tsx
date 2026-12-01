@@ -8,9 +8,9 @@ import { NO_SIDEBAR_SKILL, TeammateChat } from './TeammateChat';
 vi.mock('@/conversation', async () => ({
   timelineQuery: (await import('@/conversation/queries')).timelineQuery,
   useDoneLines: () => [],
-  Conversation: ({ id, mentionOnly, starters, foot }: { id: string; mentionOnly?: readonly string[]; starters?: readonly string[]; foot?: ReactNode }) => (
+  Conversation: ({ id, mentionOnly, mentions, starters, foot }: { id: string; mentionOnly?: readonly string[]; mentions?: boolean; starters?: readonly string[]; foot?: ReactNode }) => (
     <>
-      <div data-testid="conversation" data-mention-only={mentionOnly?.join(' ')} data-starters={starters?.join('|')}>
+      <div data-testid="conversation" data-mention-only={mentionOnly?.join(' ')} data-mentions={String(mentions ?? true)} data-starters={starters?.join('|')}>
         {id}
       </div>
       {foot}
@@ -82,8 +82,8 @@ describe('TeammateChat', () => {
     const chat = await screen.findByTestId('conversation');
     expect(chat.textContent).toBe('th-1');
     expect(asked.find((u) => u.includes('/threads/dm'))).toContain('with=bot%3A0190-ana');
-    // its @ list offers the teammate alone: the server refuses an @ of anyone outside a direct chat
-    expect(chat.getAttribute('data-mention-only')).toBe('bot:0190-ana');
+    // every message reaches the agent: its box has no @ list
+    expect(chat.getAttribute('data-mentions')).toBe('false');
   });
 
   it("offers an agent's empty chat two starters", async () => {
