@@ -10,6 +10,8 @@ import { FakeEventSource, opening } from '@/live/fake-stream';
 import { PhoneCards } from '@/shell/phone';
 import { closeSearch, searchState } from '@/search/state';
 import { dotsFor, MAX_DOTS } from './AskStrip';
+import { resetIntros } from './Intro';
+import { INTROS, play } from './intros';
 import { ticoPowerQuery } from './queries';
 import { TicoSheet } from './TicoSheet';
 
@@ -209,6 +211,17 @@ describe("Tico's head", () => {
     const box = (await screen.findByLabelText('Message Tico')) as HTMLTextAreaElement;
     fireEvent.change(box, { target: { value: 'hi @' } });
     expect(screen.queryByRole('listbox')).toBeNull();
+  });
+
+  it('says a page’s first-visit intro as one of its own messages in the chat, nothing pinned over its box', async () => {
+    serve(0, false);
+    onTestFinished(() => act(() => resetIntros()));
+    const page = await show(() => <TicoSheet />, false, 'room1');
+    await screen.findByLabelText('Message Tico');
+    act(() => play('rules'));
+    const line = await screen.findByText(INTROS.rules!.line);
+    expect(line.closest('[data-target^="message:tmp:intro:rules"]')).toBeTruthy();
+    expect(page.querySelector('.chat-foot')?.textContent).not.toContain(INTROS.rules!.line);
   });
 
   it('has search beside Tico: one click opens it, the cursor already in a field @s1190', async () => {

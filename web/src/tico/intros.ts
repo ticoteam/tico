@@ -1,6 +1,8 @@
-/* Each page's first-visit intro (plan: setup walkthrough v4, Part 3): one line in Tico's chat, up to three spotlights on
-   the page's own elements, and a chip only where it is an action the app already has. It plays once per person per
-   page (preference intros.seen) and again on Tico's "Show me how this works" chip.
+import type { ChatMessage } from '@/conversation';
+
+/* Each page's first-visit intro (plan: setup walkthrough v4, Part 3): one plain message from Tico in its chat, and up to
+   three spotlights on the page's own elements. It plays once per person per page (preference intros.seen) and again on
+   Tico's "Show me how this works" chip. Words only: nothing in it is a button.
    Plain data and a small store that Intro.tsx, Tico's sheet and its chips read. */
 
 export interface Beat {
@@ -9,19 +11,10 @@ export interface Beat {
   label: string;
 }
 
-export interface IntroChip {
-  label: string;
-  action: string;
-  input: Record<string, unknown>;
-}
-
 export interface Intro {
   name: string;
   line: string;
   beats?: readonly Beat[];
-  chips?: readonly IntroChip[];
-  /** The card offers to ask the page's owner agent for one real addition: sent only on that press. */
-  owner?: boolean;
 }
 
 /* The Agent bar open beside the page, or its tucked edge when it is folded. */
@@ -36,22 +29,20 @@ export const INTROS: Readonly<Record<string, Intro>> = {
       { sel: '[data-target="tasks:new"]', label: 'Ask for something new' },
     ],
   },
-  strategy: { name: 'Strategy', line: 'The strategy is the top of everything. Change it and the work changes.', beats: [AGENT_BAR], owner: true },
+  strategy: { name: 'Strategy', line: 'The strategy is the top of everything. Change it and the work changes.', beats: [AGENT_BAR] },
   growth: {
     name: 'Growth',
     line: 'Every section is an agent and a page.',
     beats: [AGENT_BAR, { sel: '.pane.page', label: 'Or work on its page' }],
-    owner: true,
   },
-  products: { name: 'Products', line: 'What you sell, watched by an agent.', beats: [AGENT_BAR], owner: true },
-  risk: { name: 'Risk', line: 'What could stop you winning, found before it bites.', beats: [AGENT_BAR], owner: true },
-  listening: { name: 'Listening', line: 'What customers say everywhere, sorted into themes.', beats: [AGENT_BAR], owner: true },
-  contacts: { name: 'Contacts', line: 'Every customer and relationship gets its own agent that remembers everything.', beats: [AGENT_BAR], owner: true },
+  products: { name: 'Products', line: 'What you sell, watched by an agent.', beats: [AGENT_BAR] },
+  risk: { name: 'Risk', line: 'What could stop you winning, found before it bites.', beats: [AGENT_BAR] },
+  listening: { name: 'Listening', line: 'What customers say everywhere, sorted into themes.', beats: [AGENT_BAR] },
+  contacts: { name: 'Contacts', line: 'Every customer and relationship gets its own agent that remembers everything.', beats: [AGENT_BAR] },
   finance: {
     name: 'Finance',
     line: 'Bring in your books. Get a P&L, and give agents budgets.',
     beats: [{ sel: '.page-tabs a[href*="tab=budgets"]', label: 'Agents spend only what you budget' }],
-    chips: [{ label: 'Connect bank', action: 'finance.addSource', input: {} }],
   },
   // The constitution is a locked doc at the top of Rules, not a page of its own: its beat is here.
   rules: {
@@ -81,7 +72,6 @@ export const INTROS: Readonly<Record<string, Intro>> = {
     name: 'Team',
     line: 'Add owners and managers any time. Managers can be people or agents.',
     beats: [{ sel: '[data-target="org:add"]', label: 'Add owners and managers' }],
-    chips: [{ label: 'Add teammate', action: 'shell.addTeammate', input: {} }],
   },
   company: { name: 'Company', line: 'Your company at a glance. Each section has its own agent.' },
   pipeline: { name: 'the pipeline editor', line: 'Shape how work moves: its stages, and who does each.' },
@@ -146,31 +136,24 @@ export function teamWho(path: string): string | undefined {
 
 /* ---------------------------------------------------------------- what is playing */
 
-/** The intro showing now. Replaced only when it starts, moves between Tico's chat and a card, or goes: the
-    spotlight's beat is its own snapshot, so a beat moving never draws Tico's chat again. */
+/** The page whose intro plays on this visit, from when it was said until the page is left: its spotlights run, and
+    "Show me how this works" waits. */
 export interface Shown {
   key: string;
-  /** When it started: the chat message's time and id. */
+  /** When it was said: its message's time. */
   at: string;
-  replay: boolean;
-  where: Where;
 }
 
-/** Where the card shows: pinned over Tico's box while Tico's sheet (or a phone's Tico card) is open; on a phone with
-    its page up, over the page's foot, which makes room for it; else nowhere for now (it waits). */
-export type Where = 'chat' | 'float' | 'none';
+/** The sender of Tico's own lines that are the app's words, not stored messages (as the first run's are). */
+const TICO = 'bot:tico';
 
-/** The spotlight on now (-1: none). `solo`: one beat pressed again in the card, then none. */
-export interface BeatNow {
-  n: number;
-  solo: boolean;
-}
-
-const NO_BEAT: BeatNow = { n: -1, solo: false };
 let shown: Shown | null = null;
-let beat: BeatNow = NO_BEAT;
+/** The spotlight on now (-1: none). */
+let beat = -1;
 let here: string | null = null;
 let replays = 0;
+/** Every intro said on this page's life, as Tico's messages: they stay in its chat like any other. */
+let said: readonly ChatMessage[] = [];
 const heard = new Set<() => void>();
 const tell = () => {
   for (const fn of heard) fn();
@@ -184,39 +167,40 @@ export const nowShown = () => shown;
 export const nowBeat = () => beat;
 export const hereKey = () => here;
 export const replayCount = () => replays;
+export const nowSaid = () => said;
 
-export function play(key: string, replay: boolean, where: Where): void {
-  shown = { key, at: new Date().toISOString(), replay, where };
-  beat = INTROS[key]?.beats?.length && !isPhone() ? { n: 0, solo: false } : NO_BEAT;
+/** Tico says the page's line in its chat, and its spotlights start (none on a phone). */
+export function play(key: string): void {
+  const intro = INTROS[key];
+  if (!intro) return;
+  const at = new Date().toISOString();
+  shown = { key, at };
+  said = [...said, { id: `tmp:intro:${key}:${said.length}`, sender_id: TICO, body: intro.line, created_at: at }];
+  beat = intro.beats?.length && !isPhone() ? 0 : -1;
   tell();
 }
 
+/** The page is left: its spotlights end; what Tico said stays. */
 export function stop(): void {
   if (!shown) return;
   shown = null;
-  beat = NO_BEAT;
+  beat = -1;
   tell();
 }
 
-/** The card moves between Tico's chat and the page's foot as Tico's sheet (or a phone's card) opens and folds. */
-export function setWhere(where: Where): void {
-  if (!shown || shown.where === where) return;
-  shown = { ...shown, where };
+/** A fresh session: nothing said or showing. */
+export function reset(): void {
+  shown = null;
+  beat = -1;
+  here = null;
+  said = [];
   tell();
 }
 
-/** The next spotlight, or none after the last (or after a beat pressed alone). */
+/** The next spotlight, or none after the last. */
 export function nextBeat(): void {
   if (!shown) return;
-  const n = INTROS[shown.key]?.beats?.length ?? 0;
-  beat = beat.solo || beat.n + 1 >= n ? NO_BEAT : { n: beat.n + 1, solo: false };
-  tell();
-}
-
-/** One beat again, pressed in the card. */
-export function spot(n: number): void {
-  if (!shown || isPhone()) return;
-  beat = { n, solo: true };
+  beat = beat + 1 < (INTROS[shown.key]?.beats?.length ?? 0) ? beat + 1 : -1;
   tell();
 }
 
@@ -235,7 +219,7 @@ export function askReplay(): boolean {
   return true;
 }
 
-/** The phone's cards (shell Frame sets the layout on the root before the first paint): the card, no spotlights. */
+/** The phone's cards (shell Frame sets the layout on the root before the first paint): no spotlights. */
 export const isPhone = () => typeof document !== 'undefined' && document.documentElement.dataset.layout === 'cards';
 
 /** What covers the page now: a phone's card up ('phone:none|tico|menu|chat', PhoneCards `data-card`), or on a
@@ -245,8 +229,6 @@ export function sheetsNow(): string {
   return document.querySelector('[data-sheet="tico"]:not([data-shut])') ? 'open' : 'shut';
 }
 
-/** Where the card goes, from what covers the page and whether Tico's chat can show it (on, with a room). */
-export function whereFor(sheets: string, chat: boolean): Where {
-  if (sheets === 'phone:none') return 'float';
-  return (sheets === 'open' || sheets === 'phone:tico') && chat ? 'chat' : 'none';
-}
+/** Whether Tico's chat is in view to say it: its sheet open on a computer, its card up on a phone, and the chat there
+    (on, with a room). Else the intro waits; nothing is drawn over the page. */
+export const chatInView = (sheets: string, chat: boolean): boolean => chat && (sheets === 'open' || sheets === 'phone:tico');
