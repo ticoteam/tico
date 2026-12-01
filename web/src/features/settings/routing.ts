@@ -8,11 +8,17 @@ export { loadSection } from './main';
 export { providerReady } from './providerStatus';
 export { accessQuery, addSubscription, billingQuery, subscriptionsQuery, supportAccessQuery, type BillingView, type SignInKind, type SupportAccessView } from './queries';
 
+/** A bot's own spending limits, by the period each caps (PUT /api/v2/usage/limits/{bot} `<period>_usd`). */
+export const LIMIT_PERIODS = ['per_30m', 'hourly', 'daily', 'weekly', 'monthly'] as const;
+export type LimitPeriod = (typeof LIMIT_PERIODS)[number];
+
 export interface UsageSearch {
   view?: 'limits';
   range?: UsageRange;
   by?: 'model';
   open?: string;
+  /** With `open` an agent: its limit for this period, open to change (a hold's Fix, tico/feed.ts limitHref). */
+  limit?: LimitPeriod;
 }
 
 /** For the route's loader: the view's first read. Never throws. Read before, it draws from the cache at once; gone

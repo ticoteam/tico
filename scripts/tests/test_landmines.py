@@ -112,8 +112,10 @@ ROOT = Path(__file__).resolve().parents[2]
             "def f():\n    import runner_rs_bridge\n",
         ),
         ("core-imports-app", CORE, "from .mail import send\n", "from .people import roster\n"),
-        ("core-imports-app", CORE, "from .finance.reads import bills_email\n", "from .finance import actions as FA\n"),
-        ("core-imports-app", CORE, "from .finance import reads as FR\n", "from .finance.actions import run_hold\n"),
+        ("core-imports-app", CORE, "from .finance.reads import bills_email\n", "from .area_hooks import finance\n"),
+        # finance.actions is Finance like the rest of it (A-3b deleted the one bridge): Core reaches it through a hook.
+        ("core-imports-app", CORE, "from .finance import actions as FA\n", "from . import area_hooks\n"),
+        ("core-imports-app", CORE, "from .finance.actions import run_hold\n", "from .area_hooks import finance_of\n"),
         ("core-imports-app", CORE, "from .mail_lib.parse import parts\n", "from .tasks_lib import parts\n"),
         ("core-imports-app", CORE, "from backend import calls\n", "from backend import cards\n"),
         ("core-imports-app", CORE, "import backend.slack_app\n", "import backend.slack\n"),
@@ -556,6 +558,32 @@ def test_core_imports_app_reads_only_core_backend_code():
         "clients/x.py",
     ):
         assert "core-imports-app" not in hits(path, text), path
+
+
+# The Core files whose Finance calls moved onto registries Finance fills (A-3b): webhook presets and deliveries
+# (backend/webhook_hooks.py), rule actions (backend/rules.py register_event_action) and custody
+# (backend/custody_hooks.py). None imports any of Finance, finance.actions included.
+OFF_FINANCE = (
+    "backend/trigger_presets.py",
+    "backend/triggers.py",
+    "backend/hook_relay.py",
+    "backend/rules.py",
+    "backend/api_tools.py",
+    "backend/vault_rotate.py",
+    "backend/devcopy.py",
+    "backend/store.py",
+)
+
+
+@pytest.mark.parametrize("path", OFF_FINANCE)
+def test_core_files_on_finance_registries_import_nothing_of_finance(path):
+    text = (ROOT / path).read_text()
+    found = [
+        (number, target)
+        for _index, number, target in landmines.import_statements(text)
+        if landmines.resolve(path, target).split(".")[:2] == ["backend", "finance"]
+    ]
+    assert found == [], f"{path} imports Finance: {found}"
 
 
 def test_core_imports_module_counts_each_module_package_core_imports():
@@ -1174,7 +1202,7 @@ def test_only_the_composition_root_imports_an_app_area():
             continue
         if found := landmines.core_imports_app(path, file.read_text(encoding="utf-8")):
             hits[path] = len(found)
-    assert hits == {"backend/app.py": 9, "backend/store.py": 3}
+    assert hits == {"backend/app.py": 9, "backend/store.py": 2}
 
 
 # The three state-race rules: each was a bug a model checker found (docs/formal-verification.md).

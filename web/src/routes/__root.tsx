@@ -243,6 +243,9 @@ function App() {
   // a team's old address is a plain page on its way home; a teammate's page is your DM with them
   const isActor = (w: string) => !w.startsWith('team:') && (known ?? isTeammate(w, undefined, me.data?.id));
   const arrangement = arrangementFor(at.path, at.chat ? { chat: at.chat } : {}, isActor);
+  // An agent's page opens on its chat (paradigms P12), unless the address asks for a part of the page (`?tab=`).
+  const isAgent = useDirectory((d) => (who ? d.byId[who]?.kind === 'agent' : false));
+  const pagePart = useLocation({ select: (l) => !!validateTeamSearch(l.search as Record<string, unknown>).tab });
   useNotePlaces();
   const trail = useTrailParts(at.path, who);
   useRecentHere(trail, me.data?.id);
@@ -362,6 +365,8 @@ function App() {
           page={page}
           chat={chat}
           widgets={widgets}
+          chatFirst={arrangement === 'agent' && isAgent && !pagePart}
+          pageKey={arrangement === 'agent' ? `${at.path}${pagePart ? '?tab' : ''}` : undefined}
           side={side}
           panel={panel ? <PanelHost /> : undefined}
           trail={trail}
@@ -763,11 +768,21 @@ function OwnerBar({ bar, place }: { bar: OwnerBarState; place: PageAt }) {
 function TeammateSheet({ who }: { who: string }) {
   const actor = useDirectory((d) => d.byId[who] ?? d.byId[`human:${who}`]);
   const name = actor?.name ?? (who.startsWith('bot:') ? 'Agent' : 'Person');
+  // On a phone the chat is the card over their page: their name puts it down, showing their tasks, files and settings.
+  const phone = usePhoneCards();
   return (
     <Sheet kind="chat" label={`Chat with ${name}`}>
       <SheetHead
         kind="side"
-        title={name}
+        title={
+          phone ? (
+            <button type="button" className="head-name" onClick={phone.tuck}>
+              {name}
+            </button>
+          ) : (
+            name
+          )
+        }
         lead={actor ? <Avatar decorative kind={actor.kind} name={actor.name} initials={short(actor.name)} hue={actor.hue ?? 0} size={28} live={actor.working} /> : null}
         status={actor?.kind === 'agent' ? <StatusDots who={actor.id} /> : undefined}
       />

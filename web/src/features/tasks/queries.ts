@@ -1097,6 +1097,12 @@ export const flowOriginQuery = (id: string) => queryOptions({
 export type FlowRequest = NeedsYouItem & { kind: 'access' | 'key' | 'key_drop' | 'paused' };
 const REQUESTS = new Set<string>(['access', 'key', 'key_drop', 'paused']);
 const isRequest = (it: NeedsYouItem): it is FlowRequest => REQUESTS.has(it.kind);
+/** What waits on the person with no task and no request card: a ❓ an agent put to them in a chat (`question`) or a
+    Confirm card of theirs (`tico_ok`), each answered at its message (`conversation_id`, `message_id`), or a bot of
+    theirs held by its own spending limit (`notice`, lifted in Usage › Limits). Tico's dot strip lists them. */
+export type FlowTaskless = NeedsYouItem & { kind: 'question' | 'tico_ok' | 'notice' };
+const TASKLESS = new Set<string>(['question', 'tico_ok', 'notice']);
+const isTaskless = (it: NeedsYouItem): it is FlowTaskless => TASKLESS.has(it.kind) && !it.task && !it.task_id;
 
 /** A paused item's agents and the tasks it holds up (backend/views_needs.py), which the generated type leaves out;
     empty for any other kind. */
@@ -1130,6 +1136,8 @@ export interface Flow {
   sortingUntil?: string | null;
   /** Every Needs-you item's id, a task's second ask and a question with no task included. */
   itemIds?: string[];
+  /** The Confirm cards and spending holds that wait on the person (FlowTaskless), in Tico's order. */
+  taskless?: FlowTaskless[];
   /** For you's rows in the server's order, item by item (a task's second ask in its own place, not beside its first):
       each request's id and each item on a task (FlowItem `entries`). */
   itemOrder?: string[];
@@ -1272,6 +1280,7 @@ export const flowQuery = queryOptions({
     const items: FlowItem[] = [];
     const approvals = new Map<string, ApprovalItem>();
     const requests: FlowRequest[] = [];
+    const taskless: FlowTaskless[] = [];
     const asks: NonNullable<Flow['asks']> = [];
     const order: string[] = [];
     const itemOrder: string[] = [];
@@ -1292,6 +1301,10 @@ export const flowQuery = queryOptions({
         if (!id) continue;
         named.add(id);
         (waits[id] ??= []).push(wait);
+      }
+      if (isTaskless(it)) {
+        taskless.push(it);
+        continue;
       }
       // a request is a row of its own, answered in its sheet; a paused agent's tasks still carry its Dot (named above)
       if (isRequest(it)) {
@@ -1325,7 +1338,7 @@ export const flowQuery = queryOptions({
       items.push(flowItemOf(it, t, wait));
       order.push(t.id);
     }
-    return { count: items.length + requests.length, items, requests, task_ids: [...named], waits, approvals: [...approvals.values()], asks, order, sorting, sortingUntil, itemIds: needs.map((it) => it.id), itemOrder };
+    return { count: items.length + requests.length, items, requests, task_ids: [...named], waits, approvals: [...approvals.values()], asks, order, sorting, sortingUntil, itemIds: needs.map((it) => it.id), itemOrder, ...(taskless.length ? { taskless } : {}) };
   },
 });
 

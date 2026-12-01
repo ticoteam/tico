@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 
 from backend import trigger_presets as P
+from backend import webhook_hooks
 from backend.finance import actions as FA
 from backend.finance import banking, documents, stripe_post, stripe_sync, sync
 from backend.finance.context import load
@@ -1259,7 +1260,7 @@ def test_a_webhook_with_a_bad_or_stale_signature_is_refused():
         is False
     )
     assert P.verify("stripe_finance", {}, body, WEBHOOK_SECRET, now)[0] is False
-    assert "stripe_finance" in P.FINANCE
+    assert webhook_hooks.owner("stripe_finance") == "finance"  # Finance registered it (backend/webhook_hooks.py)
 
 
 def test_a_webhook_is_kept_once_for_the_one_stripe_connection_and_then_reads_the_balance(books):

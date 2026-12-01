@@ -94,6 +94,32 @@ def test_a_goal_decision_is_one_row_for_its_person_in_place_of_its_task_and_leav
     assert listed(api, "ben-test", "goal") == []
 
 
+def test_a_confirm_card_names_its_message_so_tico_can_open_it_there(api):
+    room = get(api, "assistant", "ben-test")["room_id"]
+    aid = H.new_id()
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT INTO assistant_actions(id,owner,conversation_id,summary,method,path,body,status,created_at,proposer) "
+            "VALUES(?,?,?,?,?,?,?,'pending',?,'assistant')",
+            (aid, BEN, room, "Make a change in Tico", "POST", "/api/v2/tasks", "{}", H.now()),
+        )
+        shown = H._write_message(
+            c,
+            "bot:assistant",
+            BEN,
+            "Needs your OK: Make a change in Tico",
+            H.conversation(c, room),
+            "say",
+            {"assistant": True, "action": aid},
+            None,
+            None,
+        )
+    [ok] = listed(api, "ben-test", "tico_ok")
+    assert ok["conversation_id"] == room and ok["message_id"] == shown["id"] == ok["tico_ok"]["message_id"]
+    document = get(api, "openapi.json", "ben-test")
+    assert conforms(get(api, "needs-you", "ben-test"), {"$ref": "#/components/schemas/NeedsYou"}, document) is None
+
+
 def test_a_confirm_card_is_listed_to_its_owner_within_its_day_and_never_beside_the_ask_it_settles(api):
     fresh = card(api, BEN)
     card(api, BEN, created=H.shift(H.now(), hours=-(assistant.CONFIRM_TTL_H + 1)))  # expired: never runs

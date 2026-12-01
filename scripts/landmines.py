@@ -99,15 +99,14 @@ def big_t(match):
 
 
 # Product areas outside Tico's Core. Core backend code may not import them; they may import Core and each other. Matched
-# against the first name under backend/ (a module or a package). finance.actions is the one bridge Core may import: the
-# agent budget's hold and settle on a run (execution.finance_run_hold) and Finance's setup and grants go through it.
+# against the first name under backend/ (a module or a package). finance.actions is Finance like the rest of it: Core
+# reaches Finance through backend/area_hooks.py and the registries Finance fills (webhook_hooks, rules, custody_hooks).
 # The channel names (calendar_ to gcal_) moved to backend/modules/channels/ (C-4c) and stay here, so a new file
 # under one of them at the top of backend/ is Non-Core too; Core imports of the moved ones are core-imports-module, a ban.
 NON_CORE = re.compile(
     r"finance\w*|bookkeeper|bills_address|growth\w*|market\w*|lenses|calendar_\w+|call\w*"
     r"|live_meetings|meeting\w*|mail\w*|email_\w+|letters|postal_mail|slack_\w+|granola_mcp|gcal_\w+"
 )
-CORE_BRIDGE = ("finance", "actions")
 
 
 # backend/modules/: the home of Non-Core modules (backend/modules/__init__.py). Every package under it is Non-Core, and
@@ -231,8 +230,6 @@ def imports_matching(path, text, wanted):
 
 def non_core_module(parts):
     if len(parts) < 2 or parts[0] != "backend" or not NON_CORE.fullmatch(parts[1]):
-        return None
-    if tuple(parts[1:3]) == CORE_BRIDGE:
         return None
     return parts[1]
 
@@ -1048,7 +1045,7 @@ RULES = [
         [],
         "Core imports a Non-Core module (Finance, Growth, Market, Calendar, Calls, Meetings, Mail, Letters, Slack, "
         "Granola, the company page, lenses). Core never imports Non-Core: the module registers itself with Core "
-        "(a route, a worker, an event handler) or Core calls it through finance.actions, the one bridge.",
+        "(a route, a worker, an event handler, or a hook in backend/area_hooks.py that Core calls).",
         "L37",
         find=core_imports_app,
     ),

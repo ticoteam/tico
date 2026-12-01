@@ -453,7 +453,8 @@ task once when the PR's checks finish, a review approves or asks for changes, or
 ## Conversation
 
 Every task has its own thread, and its comments are a log: a plain comment wakes and notifies nobody, not even the
-agent holding the task (it does answer your open ❓s there, below). It reaches only whom it addresses:
+agent holding the task, and answers none of your open ❓s there: a comment answers only the ❓ it names (`ask`, or a
+Reply to the ❓'s own message). It reaches only whom it addresses:
 
 - **@someone**: a person is notified; an agent is woken in its own session, and its answer shows as a reply under the
   comment.
@@ -474,9 +475,15 @@ reads the comments and its own session, never another agent's. Old messages are 
 
 The app's **Comments** tab reads the whole thread (no view): the comments and every agent's session as one
 conversation, each message through the same per-message check as any read, so one the reader may not read is a quiet
-hidden row. What waits on you shows where it was asked: a ❓ under the message that asks it (a reply box that answers
-that question alone, and its offered answers as buttons), each approval, email to send or rule's hold as a row of its
+hidden row. What waits on you shows where it was asked: a ❓ under the message that asks it (its offered answers as
+buttons; one with none is answered from the comment box), each approval, email to send or rule's hold as a row of its
 own; an older ❓ asking word for word what a newer one asks, with the same answers, folds to "Asked again below". The
+comment box shows whom it writes to as a chip, removed with ×: the newest ❓ to you with no buttons ("↩ QA: Which DSN
+should…", sent as a Reply to its message, naming it), else @ the task's owner, else its assignee, never you, else
+nothing. ↩ on a message aims the box there (answering that message's ❓ when it waits on you), and Request changes on
+an approval opens a box of its own for the note (the comment's words and files wait under it). With the chip removed
+the comment is plain and answers nothing. Where the box was aimed is kept with its draft. A ❓ answered
+elsewhere while you typed takes your words as a Reply that answers nothing (`no_answer`). The
 task's history shows as quiet lines among the messages (done, closed, reopened, a handoff, an approval given) and an
 agent's files, links and sub-tasks between two messages as one bundle that opens in place, only for the time the loaded
 messages cover. Stage moves, snoozes and edits stay silent. A link with `?ask=<id>` lands on that ask while it waits,

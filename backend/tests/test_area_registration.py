@@ -58,7 +58,6 @@ def test_the_hooks_call_each_module_as_it_is_when_they_run(monkeypatch):
     monkeypatch.setattr(
         areas, "_finance_reads", SimpleNamespace(is_set_up=lambda c: True, events_waiting=lambda c: True)
     )
-    monkeypatch.setattr(areas, "_feeds", SimpleNamespace(details_hash=lambda method, info: f"{method}:{info['n']}"))
     monkeypatch.setattr(areas, "_market", SimpleNamespace(WRITERS=["bot:x"]))
     monkeypatch.setattr(areas, "_market_briefing", briefing)
     monkeypatch.setattr(areas, "_market_watch", SimpleNamespace(tick=lambda store, at=None: ticked.append((store, at))))
@@ -69,7 +68,6 @@ def test_the_hooks_call_each_module_as_it_is_when_they_run(monkeypatch):
     assert finance.ensure_owner(None, None, None) == "owner"
     assert finance.filing(None, "bot:owner") == ("finance", "bot:owner")
     assert finance.is_set_up(None) is True and finance.events_waiting(None) is True
-    assert finance.payee_details_hash("ach", {"n": 1}) == "ach:1"
     market = area_hooks.market()
     assert market.writers() == ("bot:x",)
     assert market.post_briefing(None, "bot:x", "Title", "Body", {"run": "r"}) == "2026-W48"
@@ -275,3 +273,19 @@ def test_the_market_and_lens_hooks_the_rest_of_core_reaches_call_each_module_as_
     lens_card = {"kind": "strategy_draft", "payload": {"source": strategy.LENS, "lens": "pm"}}
     assert goal_asks._lens_name(lens_card) == "Pre-mortem"
     assert strategy.card_view(None, lens_card)["lens_name"] == "Pre-mortem"
+
+
+def test_finances_setup_at_each_start_reaches_finance_through_its_hook(monkeypatch):
+    """backend/app.py's start sets Finance up (idempotent) through area_hooks, not by importing finance.actions (A-3b):
+    the stand-in swapped in after register_modules is what it calls."""
+    from types import SimpleNamespace
+
+    from backend.modules.areas import registration as areas
+
+    api_routing.register_modules()
+    set_up: list[tuple[object, str]] = []
+    monkeypatch.setattr(
+        areas, "_finance_actions", SimpleNamespace(ensure_setup=lambda c, owner: set_up.append((c, owner)) or True)
+    )
+    assert area_hooks.finance().ensure_setup("conn", "owner@example.test") is True
+    assert set_up == [("conn", "owner@example.test")]

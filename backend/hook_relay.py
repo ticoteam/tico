@@ -50,6 +50,7 @@ from . import hubdb as H
 from . import outbound_tls
 from . import channel_hooks
 from . import tico_notices
+from . import webhook_hooks
 from .auth import validate_identity
 from .models import Contract, Empty
 from .deps import Injected
@@ -510,19 +511,30 @@ class HookRelay:
             return True
         if trigger_id == FINANCE_TRIGGER:
             # HQ's envelope for a QuickBooks or Xero call (backend/finance/books_link.py): fed only from the relay recorded
-            # for `_finance`, to the books connection it names. Anything else from that relay is acked and not kept.
-            from .finance import actions as finance
-
+            # for `_finance`, to what Finance registered for it (backend/webhook_hooks.py), which hands it to the books
+            # connection it names. Anything else from that relay is acked and not kept. Where the company runs Finance
+            # Off, the envelope is acked and recorded as "Finance is off", and nothing of it is kept.
             with self.store.transaction() as c:
                 if system_accepts(c, FINANCE_TRIGGER, relay_id):
-                    finance.books_relayed(
-                        c,
-                        body,
-                        delivery_id=str(item.get("delivery_id") or ""),
-                        received_at=received(item.get("received_at")),
-                        vault=self.vault(),
-                        auth=self.auth,
-                    )
+                    module, handlers = webhook_hooks.relay_handlers(c, trigger_id)
+                    delivery_id = str(item.get("delivery_id") or "")
+                    if handlers is None or handlers.relayed is None:
+                        H.event(
+                            c,
+                            H.TICO_ACTOR,
+                            "trigger.module_off",
+                            trigger_id,
+                            {"module": module, "delivery": delivery_id, "detail": webhook_hooks.off_words(module)},
+                        )
+                    else:
+                        handlers.relayed(
+                            c,
+                            body,
+                            delivery_id=delivery_id,
+                            received_at=received(item.get("received_at")),
+                            vault=self.vault(),
+                            auth=self.auth,
+                        )
                 save(c, cursor=seq)
             return True
         with self.store.transaction() as c:

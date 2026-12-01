@@ -52,6 +52,7 @@ textarea.composer-text::placeholder{color:var(--muted)}
 .composer input[type=file]{display:none}
 /* the files waiting to go: a picture or video as its own small tile, any other file as its name; a press removes it */
 .composer-drop{display:contents}
+.composer-drop[hidden]{display:none}
 .composer-tray{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-1h);max-width:100%}
 .composer-tray .file{margin-top:0;border:0}
 .composer-file{max-width:100%}
@@ -122,6 +123,8 @@ button.quote:hover span{color:var(--ink)}
 .head-face{display:inline-flex;flex:none}
 a.head-name{color:inherit;text-decoration:underline;text-decoration-color:transparent;text-underline-offset:3px;transition:text-decoration-color var(--dur-fast) var(--ease)}
 a.head-name:hover{text-decoration-color:var(--line-strong)}
+button.head-name{padding:0;border:0;background:none;font:inherit;color:inherit;cursor:pointer;text-align:left;min-height:44px}
+button.head-name:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
 
 /* Reply on the message under the pointer, at its top corner; a phone has the long press instead. */
 .chat-body .msg{position:relative}
@@ -274,9 +277,20 @@ button.ev:hover .ev-text{color:var(--ink)}
 .ask-row{padding-top:var(--s-3)}
 .ask-under{padding-left:calc(22px + 10px)}
 .ask-under .ask-choices{margin-top:var(--s-1h)}
-.ask-choices .askcard-reply{flex:1 1 160px;min-width:0}
 .your-turn{align-self:center;padding:var(--s-1) var(--s-3);border-radius:var(--r-ctl);background:var(--well);color:var(--ink);font-size:var(--t-sm);font-weight:var(--w-strong)}
 /* the row a jump or a deep link landed on, lit for a moment */
 .vl-item.is-lit{border-radius:var(--r-ctl);animation:lit 2.4s var(--ease)}
 @keyframes lit{from{background:var(--well-2)}to{background:transparent}}
 @media (prefers-reduced-motion:reduce){.vl-item.is-lit{animation:none;background:var(--well)}}
+
+/* whom a task's Comments box writes to: a chip at the start of the box, × takes it away (paradigms v3.2 composer token) */
+.composer-aim{flex:none;display:inline-flex;align-items:center;gap:var(--s-0);max-width:60%;height:24px;margin-right:var(--s-1h);padding:0 var(--s-0) 0 var(--s-1h);border-radius:var(--r-chip);background:var(--raised);box-shadow:inset 0 0 0 1px var(--line);color:var(--ink);font-size:var(--t-sm);white-space:nowrap}
+.composer.is-typing .composer-aim{align-self:center}
+.composer-aim-text{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.composer-aim.is-at .composer-aim-text{font-weight:var(--w-strong)}
+.composer-aim-x{flex:none;display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;padding:0;border:0;border-radius:var(--r-pill);background:none;color:var(--muted);cursor:pointer;position:relative}
+.composer-aim-x .ico{width:12px;height:12px}
+.composer-aim-x:hover{color:var(--ink)}
+:where(html[data-layout="cards"]){
+  .composer-aim-x::before{content:"";position:absolute;inset:-12px -8px}
+}

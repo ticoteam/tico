@@ -31,6 +31,11 @@ export interface FrameProps {
   panel?: ReactNode;
   /* an agent's widgets, right of its chat */
   widgets?: ReactNode;
+  /* on a phone, a teammate's own page opens on their chat, not on the page behind it (an agent's: paradigms P12) */
+  chatFirst?: boolean;
+  /* the teammate's page's own address (no task open over it): another teammate's page sets the phone's card again, as
+     its own `chatFirst` says, rather than keeping the last one's */
+  pageKey?: string;
   /* a call's chat, transcript and people */
   side?: ReactNode;
   /* the menu's mark (the company's, with its Needs you mark) on its tucked edge and the phone's Company icon; the open
@@ -361,11 +366,11 @@ function Drawn(p: FrameProps & { arr: Arrangement; win: ReturnType<typeof useWin
 
   if (cards || !stretch) {
     // the phone: no trail (each page's head has its one way back) and a call is the page (phone/notes.md). A teammate's
-    // own page: their page at the back, their chat the card over it. Theirs belongs to the page: it
-    // waits behind the Agent icon, so the page shows, unless the address asks for the chat.
+    // own page: their page at the back, their chat the card over it. An agent's opens on its chat (`chatFirst`); any
+    // other's chat waits behind the Agent icon, so the page shows, unless the address asks for the chat.
     const tucked = p.arr === 'agent';
     const bar = { faces: { company: p.marks?.menu, chat: p.marks?.chat }, onSearch: p.onSearch } as const;
-    if (p.arr === 'agent' && p.widgets) return <PhoneCards page={p.widgets} tico={p.tico} menu={p.menu} chat={p.page} tucked {...bar} />;
+    if (p.arr === 'agent' && p.widgets) return <PhoneCards page={p.widgets} tico={p.tico} menu={p.menu} chat={p.page} tucked={!p.chatFirst} chatKey={p.pageKey} {...bar} />;
     // the page's Agent bar waits behind the Agent icon with its owner's face, folded or open as the page's fold says (a
     // phone is never wide). While the window is a phone's (`mode`, held to 800 coming back from one) an ask from them
     // does not raise it: it waits on a task or their Home, and the page stays up. A computer's window here (narrow, the

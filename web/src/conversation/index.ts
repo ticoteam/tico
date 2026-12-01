@@ -3,11 +3,14 @@ import './conversation.css';
 
 export { Conversation, SideHead, type ConversationProps } from './Conversation';
 export { Composer, type ComposerProps } from './Composer';
+export { AimContext, aimWords, useAimBox, type Aim, type AimChanges } from './aim';
+export { mentionText } from './mentions';
 export { Message, LiveRow, ReplyLine, type MessageProps } from './Message';
 export { replyingRows, useReplying, type Answering, type ShownIn } from './replying';
 export { MessageBones } from './Bones';
 export { SessionLine, type Session } from './Session';
 export { StatusDots, useDoneLines } from './StatusDots';
+export { GroupLine, BlockerLine, type FeedGroup, type FeedBlocker, type FeedLine } from './FeedLines';
 export { clock, dayKey, dayLabel, stamp } from './dates';
 export { DidLine, type DidLineProps } from '@/kit/DidLine';
 export { Outline, jumpTo, onJump, type OutlineProps } from './Outline';

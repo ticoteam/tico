@@ -31,8 +31,8 @@ export interface QuestionCardProps {
   choices?: readonly string[];
   /** The agent that asks. */
   who?: string | null;
-  /** In a task's Comments, under the message that asks it (R2): no frame, its reply box and its answers alone, labels
-      only. A held reply says so in one line. */
+  /** In a task's Comments, under the message that asks it (R2): no frame and no reply box (the Comments box answers a
+      ❓, its ↩ chip naming it), its answers alone, labels only. A held reply says so in one line. */
   bare?: boolean;
 }
 
@@ -40,6 +40,9 @@ type State = { at: 'open' | 'sending' | 'sent' } | { at: 'held'; hold: string; w
 
 /** The held reply of each ❓ answered from this page, by the ❓'s id, so a card drawn again still follows its hold. */
 const heldReplies = new Map<string, { hold: string; why: string }>();
+
+/** Whether a reply to this ❓ sent from its card waits on a company rule's reviewer. */
+export const heldReply = (id: string) => heldReplies.has(id);
 
 export function QuestionCard({ id, task = '', thread, line, detail, choices = [], who, bare = false }: QuestionCardProps) {
   const [text, setText] = useState('');
@@ -172,11 +175,10 @@ export function QuestionCard({ id, task = '', thread, line, detail, choices = []
   );
 }
 
-/** A question's answers under the message that asks it: a reply box, which sends what is typed as the answer to this
-    question alone, and at most three offered answers, labels only, the agent's pick filled and last, while nothing is
-    typed; a held reply in their place, one line "Held · <why> · Withdraw" (Withdraw while its author may). */
+/** A question's answers under the message that asks it: at most three offered answers, labels only, the agent's pick
+    filled and last; a held reply in their place, one line "Held · <why> · Withdraw" (Withdraw while its author may).
+    Typed words go from the Comments box, whose ↩ chip names the ❓ they answer. */
 function Choices({ id, choices, busy, held, withdraw, withdrawing = false, error, send }: { id: string; choices: readonly string[]; busy: boolean; held?: string; withdraw?: () => Promise<void>; withdrawing?: boolean; error: string; send: (reply: string) => Promise<void> }) {
-  const [text, setText] = useState('');
   if (held)
     return (
       <div className="ask-held" data-target={`question:${id}`}>
@@ -199,27 +201,17 @@ function Choices({ id, choices, busy, held, withdraw, withdrawing = false, error
   const few = choices.slice(0, 3);
   const labels = few.map(choiceLabel);
   const [pick, ...rest] = new Set(labels).size === few.length ? labels : [...new Set(few)];
-  const typed = text.trim();
   return (
     <div className="ask-choices" data-target={`question:${id}`}>
-      <input className="askcard-reply" aria-label="Reply" placeholder="Reply…" maxLength={4000} value={text} disabled={busy} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && typed && void send(typed)} />
-      {typed ? (
-        <Button variant="primary" disabled={busy} onClick={() => send(typed)}>
-          Send
+      {rest.map((c) => (
+        <Button key={c} className="askcard-choice" disabled={busy} onClick={() => send(c)}>
+          {c}
         </Button>
-      ) : (
-        <>
-          {rest.map((c) => (
-            <Button key={c} className="askcard-choice" disabled={busy} onClick={() => send(c)}>
-              {c}
-            </Button>
-          ))}
-          {pick && (
-            <Button variant="primary" className="askcard-choice" disabled={busy} onClick={() => send(pick)}>
-              {pick}
-            </Button>
-          )}
-        </>
+      ))}
+      {pick && (
+        <Button variant="primary" className="askcard-choice" disabled={busy} onClick={() => send(pick)}>
+          {pick}
+        </Button>
       )}
       {error && (
         <p className="an-err" role="alert">
