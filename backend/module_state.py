@@ -17,7 +17,8 @@ reads as On, and reading writes nothing, so an upgrade changes nothing.
 
 A state moves one step at a time (NEXT): `on` -> `turning_off` -> `off`, and back to `on` from either. Going back to
 `on` clears who asked, who confirmed and `off_at_restart` (unless the same change sets it): a cancelled turn-off
-leaves nothing pending.
+leaves nothing pending. Going to `turning_off` clears `off_at_restart` the same way: a confirm belongs to the turn-off
+it was given for.
 
 Every start reads the states once per Store (`Store.boot_modules`, from create_app before it adds routes and from
 Store.initialize, `boot`) and keeps the mode each module runs in on the store (`store.module_boot`; backend/app.py
@@ -275,8 +276,10 @@ def update(
         if state not in NEXT[entry["state"]]:
             raise Refused(f"{module} is {entry['state']}: it can go to {' or '.join(sorted(NEXT[entry['state']]))}")
         entry["state"] = cast(State, state)
-        if state == "turning_off":
-            entry.update(requested_by=actor, requested_at=at, confirmed_by=None, confirmed_at=None)
+        if state == "turning_off":  # a new request: a confirm given for an earlier one never carries over
+            entry.update(
+                off_at_restart=False, requested_by=actor, requested_at=at, confirmed_by=None, confirmed_at=None
+            )
         elif state == "off":
             entry.update(confirmed_by=actor, confirmed_at=at)
         else:

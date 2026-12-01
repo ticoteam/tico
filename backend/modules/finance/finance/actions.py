@@ -723,10 +723,11 @@ def _close(
 
 
 def withdraw_bill_asks(ctx: Ctx, bill_id: str, keep: str, why: str) -> list[str]:
-    """End every waiting ask to pay this bill (its scheduled payment's payment_create, an earlier bill_schedule)
-    other than `keep`: its OK is withdrawn and it can never run. The ids ended."""
+    """End every waiting ask about paying this bill (its scheduled payment's payment_create, an earlier bill_schedule
+    or bill_unschedule) other than `keep`: its OK is withdrawn and it can never run, so an OK given for one schedule
+    never acts on a newer one. The ids ended."""
     out: list[str] = []
-    for row in SX.waiting(ctx.c, ("payment_create", "bill_schedule")):
+    for row in SX.waiting(ctx.c, ("payment_create", "bill_schedule", "bill_unschedule")):
         body = json.loads(str(row["payload"] or "{}"))
         mine = (
             str(body.get("obligation") or "").strip() == f"bill:{bill_id}"

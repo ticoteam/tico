@@ -480,7 +480,7 @@ def test_back_on_the_catch_up_reads_bank_and_books_through_before_the_kept_inbox
 ):
     """Review: a bank event kept from before Finance went off and one taken in while it was off both wait out the full
     bank pass and every books page; only then is the backlog handed on, the workers started and the presets
-    registered. An event older than what the sync read is skipped."""
+    registered."""
     from backend.modules.finance.finance import books_link
 
     path = books.settings.db_path
@@ -522,7 +522,9 @@ def test_back_on_the_catch_up_reads_bank_and_books_through_before_the_kept_inbox
     )
     assert ran == ["revalidate_org", "periods", "bank_sync", "books_sync", "drain", "webhooks"]
     kept = {"i-old": "retained", "i-off": "retained"}
-    done = {"i-old": "ignored", "i-off": "ignored"}  # both older than what the bank pass read
+    # Both handed back to the bank worker, which reads each event whole and takes it in by its version: none is skipped
+    # by how fresh its connection is.
+    done = {"i-old": "new", "i-off": "new"}
     assert seen == [
         ("bank", kept),
         ("books", kept),
@@ -537,7 +539,7 @@ def test_back_on_the_catch_up_reads_bank_and_books_through_before_the_kept_inbox
     store.close()
 
 
-def test_kept_finance_events_are_delivered_after_the_catch_up_even_with_no_provider_connection(books):
+def test_kept_finance_events_are_delivered_after_the_catch_up_even_with_no_provider_connection(books, monkeypatch):
     """Review: the catch-up never marks a kept `finance.*` event handled. A bill received and a budget at cutoff,
     kept while Finance was off with no bank connected, are each delivered by upkeep's drain once it is over: the
     rules hear both, and the budget's owner is told of the cutoff."""
@@ -568,7 +570,13 @@ def test_kept_finance_events_are_delivered_after_the_catch_up_even_with_no_provi
     store, _since = _back_on(books)
     told = len(notices(path))
     now = finance_tico.now()
+    heard = []
+    emit = finance_tico.emit
+    monkeypatch.setattr(
+        finance_tico, "emit", lambda c, name, subject, data: (heard.append(name), emit(c, name, subject, data))
+    )
     ran = T.catch_up(store, sync_bank=lambda: None, sync_books=lambda: None, at=lambda: now)
+    assert heard == []  # the catch-up delivers nothing itself
     assert ran[-2:] == ["drain", "webhooks"]
     with store.read() as c:
         undrained = {r[0] for r in c.execute("SELECT id FROM fin_events WHERE drained_at IS NULL").fetchall()}
@@ -576,6 +584,7 @@ def test_kept_finance_events_are_delivered_after_the_catch_up_even_with_no_provi
         assert T.catching_up(c) is False
     with store.transaction() as c:
         assert jobs.drain(c, now) >= 2
+    assert {"finance.bill.received", "finance.budget.cutoff"} <= set(heard)  # each handed to the rules
     with store.read() as c:
         assert (
             c.execute(
@@ -648,10 +657,13 @@ def test_a_catch_up_stopped_with_the_app_keeps_the_backlog_for_the_next_start(bo
 def test_finances_lifespan_runs_the_catch_up_as_a_stoppable_worker_before_the_bank_and_books_workers(monkeypatch):
     """Review: the catch-up is a job of the run's workers, stopped with them, and the bank and books workers wait for
     it; a start with nothing to catch up starts them at once."""
-    jobs_run, stops, workers = [], [], []
-    monkeypatch.setattr(
-        finance_lifespan, "catch_up", lambda store, vault, settings, halt: jobs_run.append((store, halt.is_set()))
-    )
+    jobs_run, stops, workers, halts = [], [], [], []
+
+    def catching(store, vault, settings, halt):
+        halts.append(halt)
+        jobs_run.append((store, halt.is_set()))
+
+    monkeypatch.setattr(finance_lifespan, "catch_up", catching)
     monkeypatch.setattr(T, "set_aside", lambda store: store == "was-off")
     for name in ("gateway_sync", "ad_import"):
         monkeypatch.setattr(f"backend.modules.finance.finance.{name}.start", lambda *a, **k: None)
@@ -681,27 +693,86 @@ def test_finances_lifespan_runs_the_catch_up_as_a_stoppable_worker_before_the_ba
         finance_lifespan.start(run)
     assert jobs_run == [("was-off", False)]
     assert [n for n, _ in stops] == ["finance_catch_up"]
+    stops[0][1]()  # the app stopping
+    assert halts[0].is_set()  # stops the catch-up between its steps
     assert workers == [("sync", "always-on"), ("books_sync", "always-on")]  # the catch-up starts the others itself
 
 
-def test_finances_catch_up_job_starts_the_workers_unless_the_app_is_stopping(monkeypatch):
+def test_a_catch_up_that_fails_outright_hands_its_backlog_on_and_tells_the_owner_unless_the_app_is_stopping(
+    books, monkeypatch
+):
+    """Review: a catch-up that raises never leaves Finance's events held back until another start. Its kept inbox is
+    handed on, its mark cleared and the owner told, and the bank and books workers start; one stopped with the app
+    keeps everything for the next start."""
     from backend.modules.finance.finance import books_sync, sync
 
+    path = books.settings.db_path
+    row(path, "fin_inbox", id="i-old", provider="mercury", provider_event_id="old", created_at=AT)
+    store, _since = _back_on(books)
     started = []
     monkeypatch.setattr(sync, "start", lambda store, vault, **k: started.append("sync"))
     monkeypatch.setattr(books_sync, "start", lambda store, vault, settings, **k: started.append("books"))
 
     def fails(store, **k):
+        T.set_aside(store)
         raise sqlite3.OperationalError("disk I/O error")
 
     monkeypatch.setattr(T, "catch_up", fails)
-    assert finance_lifespan.catch_up("s", None, None, threading.Event()) == []
-    assert started == ["sync", "books"]
+    told = len(notices(path))
     halt = threading.Event()
     halt.set()
-    started.clear()
-    assert finance_lifespan.catch_up("s", None, None, halt) == []
+    assert finance_lifespan.catch_up(store, None, None, halt) == []
     assert started == []
+    with store.read() as c:
+        assert c.execute("SELECT status FROM fin_inbox WHERE id='i-old'").fetchone()[0] == "retained"
+        assert T.catching_up(c) is True
+    assert len(notices(path)) == told
+
+    assert finance_lifespan.catch_up(store, None, None, threading.Event()) == []
+    assert started == ["sync", "books"]
+    with store.read() as c:
+        assert c.execute("SELECT status FROM fin_inbox WHERE id='i-old'").fetchone()[0] == "new"
+        assert T.catching_up(c) is False and T.off_since(c) is None
+    said = notices(path)[told:]
+    assert len(said) == 1 and "the catch-up failed: OperationalError" in said[0]
+    store.close()
+
+
+def test_a_books_read_still_going_at_the_page_limit_is_reported_not_called_complete(books, monkeypatch):
+    path = books.settings.db_path
+    store, _since = _back_on(books)
+    monkeypatch.setattr(T, "BOOK_PAGES", 2)
+    pages = []
+    told = len(notices(path))
+    T.catch_up(
+        store,
+        sync_bank=lambda: None,
+        sync_books=lambda: pages.append(1),
+        books_reading=lambda: True,
+        tries=1,
+        pause=0,
+    )
+    assert len(pages) == 2
+    with store.read() as c:
+        caught = c.execute("SELECT detail FROM events WHERE action='finance.caught_up'").fetchone()
+        assert json.loads(caught[0])["synced"] is False
+    said = notices(path)[told:]
+    assert len(said) == 1 and "still being read after 2 pages" in said[0]
+    store.close()
+
+
+def test_a_restart_confirm_belongs_to_the_turn_off_it_was_given_for(books):
+    """Review: a confirm stored while Finance was on (or for an earlier request) never finalizes a later turn-off that
+    was not confirmed itself."""
+    books.update_module_state("finance", OWNER, state="turning_off", off_at_restart=True)
+    books.update_module_state("finance", OWNER, state="on", off_at_restart=True)  # kept by the same change (A-5)
+    again = books.update_module_state("finance", OWNER, state="turning_off")
+    assert again["off_at_restart"] is False
+    books.close()
+    boot = Store(books.settings)
+    assert boot.boot_modules() == {"finance": "on"}  # still turning off: nothing was confirmed for this request
+    assert boot.module_state("finance")["state"] == "turning_off"
+    boot.close()
 
 
 # ------------------------------------------------------------------------------------------------ wind-down
@@ -743,6 +814,21 @@ def test_an_owner_unschedules_a_bill_while_finance_turns_off_and_it_stays_open_a
     found = readiness(books)
     assert counts(found)["bills"] == 0
     assert {w["id"]: w["count"] for w in found["warnings"]}["open_bills"] == 1
+    # An ask to unschedule that waits on an OK never acts on a schedule written after it: rescheduling (once the
+    # turn-off is cancelled) withdraws it.
+    books.update_module_state("finance", OWNER, state="on")
+    row(
+        books.settings.db_path,
+        "fin_actions",
+        id="a-unschedule",
+        kind="bill_unschedule",
+        status="needs_approval",
+        payload=json.dumps({"bill_id": bid}),
+        created_at=AT,
+    )
+    with books.transaction() as c:
+        assert act(c, OWNER, "bill_schedule", sched).status == "committed"
+        assert c.execute("SELECT status FROM fin_actions WHERE id='a-unschedule'").fetchone()[0] == "withdrawn"
 
 
 def test_cancelling_the_turn_off_issues_a_card_it_held_back(books):

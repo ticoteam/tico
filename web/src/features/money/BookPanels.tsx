@@ -41,8 +41,9 @@ const STATUS: Record<string, string> = {
   paid: 'Paid',
   void: 'Void',
 };
-// A payment on its way: the bill moves to another day only before one is (finance-docs.ts FIN_PAY_LIVE).
-const LIVE = new Set(['queued', 'sending', 'awaiting_bank_approval', 'submitted']);
+// A payment on its way, or one the bank has not answered for: the bill moves to another day or off its schedule only
+// before one is (the server's LIVE_PAYMENT).
+const LIVE = new Set(['queued', 'sending', 'awaiting_bank_approval', 'submitted', 'unknown']);
 const FROM: Record<string, string> = { payment: 'Payment', feed: 'Bank', credit: 'Credit', account: 'Account', expected: 'Expected' };
 
 function Unread({ what, reads }: { what: string; reads: readonly FailedRead[] }) {

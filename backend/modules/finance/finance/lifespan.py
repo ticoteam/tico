@@ -20,8 +20,8 @@ start, restart or sweep any of it.
   no background stop in such a run, Finance stops that worker (and only that one) itself.
 - Turning back on after Finance was off (A-6, finance/turn_off.py): before any worker starts, the inbox rows kept while
   off are set aside; then one "finance_catch_up" thread checks the org again, opens the missed periods, runs a full bank
-  and books sync, and only then drains the kept inbox and events (skipping those the sync made stale) and registers the
-  webhook presets again. Upkeep does not drain events while it runs.
+  and books sync, and only then hands the kept inbox back (each event taken in by its version) and registers the
+  webhook presets again. Upkeep does not drain events while it runs; a catch-up that fails ends it all the same.
 
 The vault each worker uses is the one this run's app was built with; what Finance seals reads the vault bound to the
 store that handed out the connection (store/tico.py `_cipher`), never one another app left behind."""
@@ -103,7 +103,7 @@ def _turn_off() -> Any:
 def catch_up(store: Any, vault: Any, settings: Any, halt: threading.Event | None = None) -> list[str]:
     """Finance's catch-up after it was off, a job of this run (turn_off.catch_up): a full bank pass and the books read
     through, then the inbox kept from before, then the bank and books workers and the webhook presets. One that fails
-    keeps the backlog for the next start; the workers start all the same, unless the app is stopping."""
+    hands the backlog on as it is, with the owner told; the workers start all the same, unless the app is stopping."""
     _gateway, sync, books_sync, _ads = _workers()
     halt = halt or threading.Event()
 
@@ -124,8 +124,10 @@ def catch_up(store: Any, vault: Any, settings: Any, halt: threading.Event | None
                 halt=halt,
             )
         )
-    except Exception:
-        log.exception("Finance's catch-up after being off failed; the next start tries again")
+    except Exception as exc:
+        log.exception("Finance's catch-up after being off failed; its backlog is handed on as it is")
+        if not halt.is_set():  # never leave Finance's events held back until another start
+            _turn_off().give_up(store, f"the catch-up failed: {type(exc).__name__}")
         return []
     finally:
         if not halt.is_set():
@@ -223,7 +225,7 @@ class Upkeep:
             sync.ensure()  # so does the bank worker
             with self.store.read() as c:
                 ready = books.is_set_up(c)
-                # Events kept from before Finance went off wait for its catch-up (turn_off.py), which skips the stale.
+                # Events kept from before Finance went off wait for its catch-up to end (turn_off.py).
                 waiting = ready and books.events_waiting(c) and not _turn_off().catching_up(c)
         except Exception as exc:  # noqa: BLE001 - the pass's failure goes on its run row, never ends the loop
             failures.append({"finance": type(exc).__name__})

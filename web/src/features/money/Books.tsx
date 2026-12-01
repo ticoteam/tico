@@ -606,7 +606,7 @@ function Payables() {
           </>
         )
       }
-      panel={open && <DocPanel kind="bill" id={open} />}
+      panel={open && <DocPanel key={open} kind="bill" id={open} />}
       more={
         // The owner or an admin sets the bills address; anyone else copies it (finance-docs.ts finDocEmailDraw).
         // The dialog sits with its menu: with no bills the page shows only its empty state.
@@ -671,7 +671,7 @@ function Receivables() {
           </>
         )
       }
-      panel={open && <DocPanel kind="invoice" id={open} />}
+      panel={open && <DocPanel key={open} kind="invoice" id={open} />}
     >
       {aging && (
         <Section name="By age">

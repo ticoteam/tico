@@ -33,9 +33,10 @@ With anything open the owner is told what reopened, and Finance starts as usual 
 The catch-up (`catch_up`, a job of Finance's lifespan when Finance starts On after being off, before its bank and books
 workers start): every inbox row not yet handled is set aside, the org chart's view grants are revalidated, any missed
 books period is opened, then every bank connection syncs in full and the books are read through. Only then is the kept
-inbox handed on, skipping a bank event whose connection has since been read fresher; then the bank and books workers
-start, and last the books' webhook triggers are made again. A sync that keeps failing hands the backlog on as it is
-after a few tries, and the owner is told. Kept `finance.*` events are never marked handled by the catch-up: until it
+inbox handed back to its worker, which reads each event again whole and takes it in by its version (one older than
+what the sync read changes nothing); then the bank and books workers start, and last the books' webhook triggers are
+made again. A sync that keeps failing, or a catch-up that fails outright (`give_up`), hands the backlog on as it is,
+and the owner is told. Kept `finance.*` events are never marked handled by the catch-up: until it
 ends Finance upkeep leaves them alone (`catching_up`), then delivers each as usual.
 
 The turn-off's own bookkeeping (the owner's acknowledgements and when Finance went off) lives in `registry_metadata`
@@ -534,6 +535,8 @@ def _full_sync(
         problems += found
         if found or halt.is_set() or not books_reading():
             break
+    else:
+        problems.append(f"the books were still being read after {BOOK_PAGES} pages")
     return problems
 
 
@@ -586,14 +589,19 @@ def catch_up(
             break
     if halt.is_set():
         return ran
+    hand_on(store, since, problems, at())
+    ran.append("drain")
+    resume()
+    books_link.ensure_triggers(store, now=at())
+    ran.append("webhooks")
+    return ran
+
+
+def hand_on(store: Any, since: str, problems: Sequence[str], at: str) -> None:
+    """The catch-up's end, in one write: every kept inbox row goes back to its worker (`new`), where each event is
+    read again whole and taken in by its version, so one older than what the sync read changes nothing; kept events
+    are left to upkeep's drain. Its mark goes, and the owner is told when the sync could not read everything."""
     with store.transaction() as c:
-        synced = at()
-        # A kept bank event of a connection read through since Finance went off is older than what that read took in.
-        stale = c.execute(
-            "UPDATE fin_inbox SET status='ignored', processed_at=? WHERE status=? AND connection_id IN "
-            "(SELECT id FROM fin_connections WHERE status!='error' AND last_ok_at IS NOT NULL AND last_ok_at>=?)",
-            (synced, RETAINED, since),
-        ).rowcount
         back = c.execute("UPDATE fin_inbox SET status='new' WHERE status=?", (RETAINED,)).rowcount
         events = _count(c, "SELECT count(*) FROM fin_events WHERE drained_at IS NULL")
         tico.audit(
@@ -604,8 +612,7 @@ def catch_up(
             {
                 "off_at": since,
                 "synced": not problems,
-                "problems": problems[:5],
-                "inbox_skipped": stale,
+                "problems": list(problems[:5]),
                 "inbox_handed_on": back,
                 "events_to_deliver": events,
             },
@@ -627,8 +634,14 @@ def catch_up(
         stored = _stored(c)  # only the catch-up's own mark: a turn-off asked for meanwhile keeps its acks
         stored.pop("off_at", None)
         _store_it(c, stored)
-    ran.append("drain")
-    resume()
-    books_link.ensure_triggers(store, now=at())
-    ran.append("webhooks")
-    return ran
+
+
+def give_up(store: Any, reason: str, at: Callable[[], str] = tico.now) -> bool:
+    """A catch-up that failed outright: its kept backlog is handed on as it is and the owner told, so Finance's events
+    are never held back until another start. Whether there was a catch-up to end."""
+    with store.read() as c:
+        since = off_since(c)
+        if since is None or turning_off(c):
+            return False
+    hand_on(store, since, [reason], at())
+    return True
