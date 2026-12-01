@@ -139,6 +139,27 @@ Keep a pause the code under test needs, with its reason: the stall test in `back
 writes that record before you wait on it: `runner_support/tests/test_threads_e2e_turns.py` first waited for a delivery
 row the server never writes for a bot that does not follow the thread.
 
+### Background work at teardown (L44)
+
+Bad: the provider test returns after checking the voiced call while voice warmup can still hold a pooled read.
+
+```python
+with_bot = start_call(meet, cid, bots=["ops"])
+assert with_bot["voice"]["bots"] == [{"slug": "ops", "state": "listening", "caption": None}]
+```
+
+Good: wait for the service's tracked work before the fixture checks for open connections.
+Keep the provider and voice assertions.
+
+```python
+with_bot = start_call(meet, cid, bots=["ops"])
+assert with_bot["voice"]["bots"] == [{"slug": "ops", "state": "listening", "caption": None}]
+assert meet.app.state.calls.settle(), "Call work still running at teardown"
+```
+
+For a lifespan test that starts real workers, let the real shutdown join them. A recorder that replaces shutdown
+can leave a worker using the store during teardown.
+
 ## Waiting in the browser
 
 Bad: a fixed wait, then a check that is also true while the page is still loading.
