@@ -3,7 +3,7 @@
     {
       "data": {
         "after": 0,
-        "seq": 140,
+        "seq": 138,
         "topics": [
           "tasks",
           "messages",
@@ -254,7 +254,7 @@
         "at": "<time>",
         "kind": "created",
         "root_id": "<id5>",
-        "seq": 15,
+        "seq": 14,
         "thread": {
           "archived_at": null,
           "audience": "participants",
@@ -301,7 +301,7 @@
         "thread_id": "<id5>"
       },
       "event": "threads",
-      "id": "15"
+      "id": "14"
     },
     {
       "data": {
@@ -350,11 +350,11 @@
         "message_seq": 2,
         "revision": 0,
         "root_id": "<id5>",
-        "seq": 16,
+        "seq": 15,
         "thread_id": "<id5>"
       },
       "event": "messages",
-      "id": "16"
+      "id": "15"
     },
     {
       "data": {
@@ -367,7 +367,7 @@
         "kind": "activity",
         "message_id": "<id6>",
         "root_id": "<id5>",
-        "seq": 17,
+        "seq": 16,
         "thread": {
           "audience": "participants",
           "dm_with": [
@@ -390,7 +390,7 @@
         "unread_count": 0
       },
       "event": "threads",
-      "id": "17"
+      "id": "16"
     },
     {
       "data": {
@@ -398,7 +398,7 @@
         "at": "<time>",
         "kind": "created",
         "root_id": "<conversation>",
-        "seq": 21,
+        "seq": 19,
         "thread": {
           "archived_at": null,
           "audience": "personal",
@@ -445,7 +445,7 @@
         "thread_id": "<conversation>"
       },
       "event": "threads",
-      "id": "21"
+      "id": "19"
     },
     {
       "data": {
@@ -496,11 +496,11 @@
         "message_seq": 3,
         "revision": 0,
         "root_id": "<conversation>",
-        "seq": 22,
+        "seq": 20,
         "thread_id": "<conversation>"
       },
       "event": "messages",
-      "id": "22"
+      "id": "20"
     },
     {
       "data": {
@@ -511,11 +511,11 @@
         "job_id": "<chat_message>",
         "message_id": "<chat_message>",
         "run_id": "<id9>",
-        "seq": 25,
+        "seq": 23,
         "state": "completed"
       },
       "event": "runs",
-      "id": "25"
+      "id": "23"
     },
     {
       "data": {
@@ -566,11 +566,11 @@
         "message_seq": 4,
         "revision": 0,
         "root_id": "<conversation>",
-        "seq": 26,
+        "seq": 24,
         "thread_id": "<conversation>"
       },
       "event": "messages",
-      "id": "26"
+      "id": "24"
     },
     {
       "data": {
@@ -581,11 +581,11 @@
         "job_id": "<reply_message>",
         "message_id": "<reply_message>",
         "run_id": null,
-        "seq": 29,
+        "seq": 27,
         "state": "queued"
       },
       "event": "runs",
-      "id": "29"
+      "id": "27"
     },
     {
       "data": {
@@ -636,11 +636,11 @@
         "message_seq": 5,
         "revision": 0,
         "root_id": "<conversation>",
-        "seq": 30,
+        "seq": 28,
         "thread_id": "<conversation>"
       },
       "event": "messages",
-      "id": "30"
+      "id": "28"
     },
     {
       "data": {
@@ -651,11 +651,11 @@
         "job_id": "<direct_message>",
         "message_id": "<direct_message>",
         "run_id": null,
-        "seq": 33,
+        "seq": 31,
         "state": "queued"
       },
       "event": "runs",
-      "id": "33"
+      "id": "31"
     },
     {
       "data": {
@@ -663,7 +663,7 @@
         "at": "<time>",
         "kind": "created",
         "root_id": "<id12>",
-        "seq": 34,
+        "seq": 32,
         "thread": {
           "archived_at": null,
           "audience": "task",
@@ -704,7 +704,7 @@
         "thread_id": "<id12>"
       },
       "event": "threads",
-      "id": "34"
+      "id": "32"
     },
     {
       "data": {
@@ -760,11 +760,11 @@
         "message_seq": 6,
         "revision": 0,
         "root_id": "<id12>",
-        "seq": 39,
+        "seq": 37,
         "thread_id": "<id12>"
       },
       "event": "messages",
-      "id": "39"
+      "id": "37"
     },
     {
       "data": {
@@ -775,11 +775,11 @@
           "last_read_seq": 6
         },
         "root_id": "<id12>",
-        "seq": 49,
+        "seq": 47,
         "thread_id": "<id12>"
       },
       "event": "threads",
-      "id": "49"
+      "id": "47"
     },
     {
       "data": {
@@ -792,7 +792,7 @@
         "kind": "activity",
         "message_id": "<id13>",
         "root_id": "<id12>",
-        "seq": 55,
+        "seq": 53,
         "thread": {
           "audience": "task",
           "id": "<id12>",
@@ -808,7 +808,7 @@
         "unread_count": 0
       },
       "event": "threads",
-      "id": "55"
+      "id": "53"
     },
     {
       "data": {
@@ -816,11 +816,11 @@
         "at": "<time>",
         "kind": "bot_status",
         "root_id": "<id12>",
-        "seq": 62,
+        "seq": 60,
         "thread_id": "<id12>"
       },
       "event": "threads",
-      "id": "62"
+      "id": "60"
     },
     {
       "data": {
@@ -831,11 +831,11 @@
         "job_id": "<id15>",
         "message_id": "<id15>",
         "run_id": null,
-        "seq": 63,
+        "seq": 61,
         "state": "canceled"
       },
       "event": "runs",
-      "id": "63"
+      "id": "61"
     },
     {
       "data": {
@@ -849,7 +849,7 @@
           "update",
           "visit"
         ],
-        "seq": 66,
+        "seq": 64,
         "task": {
           "acceptance_criteria": [],
           "assignee_id": "bot:ops",
@@ -930,7 +930,7 @@
         }
       },
       "event": "tasks",
-      "id": "66"
+      "id": "64"
     },
     {
       "data": {
@@ -938,7 +938,7 @@
         "at": "<time>",
         "kind": "created",
         "root_id": "<id16>",
-        "seq": 68,
+        "seq": 66,
         "thread": {
           "archived_at": null,
           "audience": "task",
@@ -978,7 +978,7 @@
         "thread_id": "<id16>"
       },
       "event": "threads",
-      "id": "68"
+      "id": "66"
     },
     {
       "data": {
@@ -1034,11 +1034,11 @@
         "message_seq": 7,
         "revision": 0,
         "root_id": "<id16>",
-        "seq": 73,
+        "seq": 71,
         "thread_id": "<id16>"
       },
       "event": "messages",
-      "id": "73"
+      "id": "71"
     },
     {
       "data": {
@@ -1091,11 +1091,11 @@
         "message_seq": 8,
         "revision": 0,
         "root_id": "<conversation>",
-        "seq": 87,
+        "seq": 85,
         "thread_id": "<conversation>"
       },
       "event": "messages",
-      "id": "87"
+      "id": "85"
     },
     {
       "data": {
@@ -1106,11 +1106,11 @@
           "last_read_seq": 7
         },
         "root_id": "<conversation>",
-        "seq": 89,
+        "seq": 87,
         "thread_id": "<conversation>"
       },
       "event": "threads",
-      "id": "89"
+      "id": "87"
     },
     {
       "data": {
@@ -1121,11 +1121,11 @@
           "last_read_seq": 7
         },
         "root_id": "<id16>",
-        "seq": 90,
+        "seq": 88,
         "thread_id": "<id16>"
       },
       "event": "threads",
-      "id": "90"
+      "id": "88"
     },
     {
       "data": {
@@ -1176,11 +1176,11 @@
         "message_seq": 9,
         "revision": 0,
         "root_id": "<conversation>",
-        "seq": 96,
+        "seq": 94,
         "thread_id": "<conversation>"
       },
       "event": "messages",
-      "id": "96"
+      "id": "94"
     },
     {
       "data": {
@@ -1191,11 +1191,11 @@
         "job_id": "<id21>",
         "message_id": "<id21>",
         "run_id": null,
-        "seq": 100,
+        "seq": 98,
         "state": "queued"
       },
       "event": "runs",
-      "id": "100"
+      "id": "98"
     },
     {
       "data": {
@@ -1206,11 +1206,11 @@
         "job_id": "<id23>",
         "message_id": "<id23>",
         "run_id": null,
-        "seq": 108,
+        "seq": 106,
         "state": "canceled"
       },
       "event": "runs",
-      "id": "108"
+      "id": "106"
     },
     {
       "data": {
@@ -1223,7 +1223,7 @@
         "kind": "activity",
         "message_id": "<id17>",
         "root_id": "<id16>",
-        "seq": 112,
+        "seq": 110,
         "thread": {
           "audience": "task",
           "id": "<id16>",
@@ -1239,7 +1239,7 @@
         "unread_count": 0
       },
       "event": "threads",
-      "id": "112"
+      "id": "110"
     },
     {
       "data": {
@@ -1255,7 +1255,7 @@
           "update",
           "visit"
         ],
-        "seq": 118,
+        "seq": 116,
         "task": {
           "acceptance_criteria": [],
           "assignee_id": "bot:ops",
@@ -1345,7 +1345,7 @@
         }
       },
       "event": "tasks",
-      "id": "118"
+      "id": "116"
     },
     {
       "data": {
@@ -1353,11 +1353,11 @@
         "at": "<time>",
         "kind": "bot_status",
         "root_id": "<id16>",
-        "seq": 120,
+        "seq": 118,
         "thread_id": "<id16>"
       },
       "event": "threads",
-      "id": "120"
+      "id": "118"
     },
     {
       "data": {
@@ -1368,8 +1368,22 @@
         "job_id": "<id25>",
         "message_id": "<id25>",
         "run_id": null,
-        "seq": 121,
+        "seq": 119,
         "state": "canceled"
+      },
+      "event": "runs",
+      "id": "119"
+    },
+    {
+      "data": {
+        "actor": "runner:<id26>",
+        "at": "<time>",
+        "bot_id": "ops",
+        "conversation_id": "<conversation>",
+        "job_id": "<chat_message>",
+        "run_id": "<id9>",
+        "seq": 121,
+        "state": "completed"
       },
       "event": "runs",
       "id": "121"
@@ -1381,6 +1395,7 @@
         "bot_id": "ops",
         "conversation_id": "<conversation>",
         "job_id": "<chat_message>",
+        "message_id": "<chat_message>",
         "run_id": "<id9>",
         "seq": 123,
         "state": "completed"
@@ -1392,23 +1407,8 @@
       "data": {
         "actor": "runner:<id26>",
         "at": "<time>",
-        "bot_id": "ops",
-        "conversation_id": "<conversation>",
-        "job_id": "<chat_message>",
-        "message_id": "<chat_message>",
-        "run_id": "<id9>",
-        "seq": 125,
-        "state": "completed"
-      },
-      "event": "runs",
-      "id": "125"
-    },
-    {
-      "data": {
-        "actor": "runner:<id26>",
-        "at": "<time>",
         "bot": "ops",
-        "seq": 128,
+        "seq": 126,
         "status": {
           "bot": "ops",
           "bot_state": "active",
@@ -1426,19 +1426,7 @@
         }
       },
       "event": "bots",
-      "id": "128"
-    },
-    {
-      "data": {
-        "actor": "runner:<id26>",
-        "at": "<time>",
-        "kind": "bot_status",
-        "root_id": "<conversation>",
-        "seq": 129,
-        "thread_id": "<conversation>"
-      },
-      "event": "threads",
-      "id": "129"
+      "id": "126"
     },
     {
       "data": {
@@ -1451,7 +1439,7 @@
         "kind": "activity",
         "message_id": "<id27>",
         "root_id": "<conversation>",
-        "seq": 131,
+        "seq": 129,
         "thread": {
           "audience": "personal",
           "dm_with": [
@@ -1474,7 +1462,7 @@
         "unread_count": 1
       },
       "event": "threads",
-      "id": "131"
+      "id": "129"
     },
     {
       "data": {
@@ -1482,11 +1470,11 @@
         "at": "<time>",
         "kind": "attention",
         "root_id": "<conversation>",
-        "seq": 132,
+        "seq": 130,
         "thread_id": "<conversation>"
       },
       "event": "threads",
-      "id": "132"
+      "id": "130"
     },
     {
       "data": {
@@ -1554,10 +1542,10 @@
             "task_id": "<open_task>"
           }
         ],
-        "seq": 133
+        "seq": 131
       },
       "event": "needs",
-      "id": "133"
+      "id": "131"
     },
     {
       "data": {
@@ -1615,11 +1603,23 @@
         "message_seq": 10,
         "revision": 0,
         "root_id": "<conversation>",
-        "seq": 134,
+        "seq": 132,
         "thread_id": "<conversation>"
       },
       "event": "messages",
-      "id": "134"
+      "id": "132"
+    },
+    {
+      "data": {
+        "actor": "runner:<id26>",
+        "at": "<time>",
+        "kind": "bot_status",
+        "root_id": "<conversation>",
+        "seq": 133,
+        "thread_id": "<conversation>"
+      },
+      "event": "threads",
+      "id": "133"
     },
     {
       "data": {
@@ -1628,6 +1628,33 @@
         "bot_id": "ops",
         "conversation_id": "<conversation>",
         "job_id": "<chat_message>",
+        "run_id": "<id9>",
+        "seq": 134,
+        "state": "completed"
+      },
+      "event": "runs",
+      "id": "134"
+    },
+    {
+      "data": {
+        "actor": "runner:<id26>",
+        "at": "<time>",
+        "kind": "bot_status",
+        "root_id": "<conversation>",
+        "seq": 135,
+        "thread_id": "<conversation>"
+      },
+      "event": "threads",
+      "id": "135"
+    },
+    {
+      "data": {
+        "actor": "runner:<id26>",
+        "at": "<time>",
+        "bot_id": "ops",
+        "conversation_id": "<conversation>",
+        "job_id": "<chat_message>",
+        "message_id": "<chat_message>",
         "run_id": "<id9>",
         "seq": 136,
         "state": "completed"
@@ -1639,35 +1666,8 @@
       "data": {
         "actor": "runner:<id26>",
         "at": "<time>",
-        "kind": "bot_status",
-        "root_id": "<conversation>",
-        "seq": 137,
-        "thread_id": "<conversation>"
-      },
-      "event": "threads",
-      "id": "137"
-    },
-    {
-      "data": {
-        "actor": "runner:<id26>",
-        "at": "<time>",
-        "bot_id": "ops",
-        "conversation_id": "<conversation>",
-        "job_id": "<chat_message>",
-        "message_id": "<chat_message>",
-        "run_id": "<id9>",
-        "seq": 138,
-        "state": "completed"
-      },
-      "event": "runs",
-      "id": "138"
-    },
-    {
-      "data": {
-        "actor": "runner:<id26>",
-        "at": "<time>",
         "bot": "ops",
-        "seq": 139,
+        "seq": 137,
         "status": {
           "bot": "ops",
           "bot_state": "active",
@@ -1685,17 +1685,17 @@
         }
       },
       "event": "bots",
-      "id": "139"
+      "id": "137"
     },
     {
       "data": {
         "actor": "human:ana",
         "area": "goals",
         "at": "<time>",
-        "seq": 140
+        "seq": 138
       },
       "event": "setup",
-      "id": "140"
+      "id": "138"
     }
   ],
   "request": "GET /api/v2/events?after=0",
