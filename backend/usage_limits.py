@@ -424,6 +424,69 @@ def prime_spent(c, windows, subscription, default):
         memo[("spent", *window, bool(subscription))] = amounts
 
 
+def bots_spent(c, bots, windows, subscription):
+    """{(start, end): {bot: estimate}} for only `bots`, in each [start, end) window, as by_bot reads every bot's: one
+    statement, which reads those bots' runs alone (the bot-and-start indexes of usage facts and attempts), not every
+    bot's in the widest window. A bot with no run in a window has no entry there."""
+    from .usage_records import RUNS
+
+    bots, wanted = sorted(set(bots)), list(dict.fromkeys(windows))
+    found = {window: {} for window in wanted}
+    if not bots or not wanted:
+        return found
+    sums = ", ".join("sum(coalesce(est_cost_usd, 0)) FILTER (WHERE started_at >= ? AND started_at < ?)" for _ in wanted)
+    for part in H.chunks(bots):
+        for row in c.execute(
+            f"SELECT bot, {sums} FROM {RUNS} WHERE bot IN ({','.join('?' * len(part))}) AND started_at >= ? "
+            "AND started_at < ? AND (? OR coalesce(billing, 'api') != 'subscription') GROUP BY bot",
+            (
+                *(bound for window in wanted for bound in window),
+                *part,
+                min(start for start, _ in wanted),
+                max(end for _, end in wanted),
+                1 if subscription else 0,
+            ),
+        ):
+            for window, amount in zip(wanted, row[1:], strict=True):
+                if amount is not None:
+                    found[window][row[0]] = float(amount)
+    return found
+
+
+def held_by_own(c, mine, default=None):
+    """{bot: over()'s answer} for each bot of `mine` ({bot: its own limits}, own_many) that its own limit holds now:
+    over() reads it with `scope` bot and `cap_source` bot. A bot's first limit met, in PERIODS order, holds it, as
+    state() reads it; so a default it inherits for another window, met first, holds it instead (the company's, not
+    here), and a pool or Finance budget is read only when no limit of the bot's is met, never here. Only the windows
+    those bots have a limit in are read, and only those bots' runs."""
+    default = default if default is not None else company(c)
+    at = moment(None, default)
+    when = bounds(at)
+    plans = {bot: effective(c, bot, default, caps) for bot, caps in mine.items() if any(caps.values())}
+    names = [name for name, _ in PERIODS if any(limits[name + "_usd"] for limits, _ in plans.values())]
+    amounts = bots_spent(c, plans, [when[name][1:] for name in names], default["count_subscription"])
+    out = {}
+    for bot, (limits, source) in plans.items():
+        for name in names:
+            cap = limits[name + "_usd"]
+            if not cap:
+                continue
+            amount = amounts[when[name][1:]].get(bot, 0.0)
+            if amount < cap:
+                continue
+            if source.get(name) == "bot":
+                out[bot] = {
+                    "scope": "bot",
+                    "period": name,
+                    "spent": round(amount, 6),
+                    "limit": cap,
+                    "cap_source": "bot",
+                    "until": when[name][2] + "Z",
+                }
+            break
+    return out
+
+
 def spent(c, bot, start, end, subscription, default=None):
     """The estimate for the bot's runs that started in [start, end)."""
     return by_bot(c, start, end, subscription, default).get(bot, 0.0)

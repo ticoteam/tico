@@ -584,3 +584,138 @@ def test_tasks_primed_again_in_a_snapshot_read_nothing_more_until_a_write(api):
         c.set_trace_callback(None)
         # The per-task primes run again too, not only the task rows: the write dropped the set of tasks primed.
         assert any("FROM task_relations" in s for s in seen[read:]), seen[read:]
+
+
+def held_and_asked(api, capped, asked, start=0):
+    """Ana's rows without a task, numbered on from `start`: `capped` more bots of hers with a cap of their own (daily,
+    weekly or monthly) each with an open task, under it; `asked` more decisions the Goals page filed for her (a
+    proposal on a task of hers, filed with a ❓ on it, and a Why line of one of her goals); `asked` more Confirm cards
+    of hers, each with its message in her Tico chat. The first call also adds the one bot over its own cap."""
+    from backend import usage_limits
+
+    store = api.app.state.store
+    room = api.get("/api/v2/assistant", headers=headers("ana-test")).json()["room_id"]
+    with store.transaction() as c:
+        slugs = [f"capped{n:02d}" for n in range(start, start + capped)] + (["spender"] if start == 0 else [])
+        for n, slug in enumerate(slugs, start):
+            X.bot(c, slug)
+            period = "daily_usd" if slug == "spender" else ("daily_usd", "weekly_usd", "monthly_usd")[n % 3]
+            usage_limits.save_own(c, slug, {period: 1}, ANA)
+            X.new_task(c, ANA, f"Work for {slug}", "eng", assignee=f"bot:{slug}")
+        if start == 0:  # $2 today against its $1 a day
+            c.execute(
+                "INSERT INTO usage_facts (source, run_id, bot_id, cost_nano, started_at, metered_at, created_at) "
+                "VALUES ('estimate', ?, 'spender', ?, ?, ?, ?)",
+                (H.new_id(), 2 * 10**9, H.now(), H.now(), H.now()),
+            )
+            c.execute(
+                "INSERT INTO goals (id, title, owner_id, created_at, created_by_id, updated_at) VALUES "
+                "('goal-ana', 'Grow', ?, ?, ?, ?)",
+                (ANA, H.now(), ANA, H.now()),
+            )
+            why = X.new_task(c, ANA, "Confirm the whys", "eng", assignee=ANA)
+            c.execute(
+                "INSERT INTO goal_asks (kind, ref, owner, task_id, created_at) VALUES ('why', 'goal-ana', ?, ?, ?)",
+                (ANA, why["id"], H.now()),
+            )
+        for k in range(start, start + asked):
+            row = X.new_task(c, ANA, f"Decide proposal {k}", "eng", assignee=f"bot:{BOTS[k % len(BOTS)]}")
+            said = H.task_comment(c, row["owner_id"], row["id"], f"Take proposal {k}?", wake=False)
+            Q.mark(c, row["owner_id"], said["id"], ANA)
+            for pid, kind in ((f"prop{k:02d}", "kpi_target"), (f"why{k:02d}", "goal_why")):
+                c.execute(
+                    "INSERT INTO goal_proposals (id, kind, goal_id, proposed_by, proposed_at) "
+                    "VALUES (?, ?, 'goal-ana', 'bot:strategy', ?)",
+                    (pid, kind, H.now()),
+                )
+            c.execute(
+                "INSERT INTO goal_asks (kind, ref, owner, task_id, created_at) VALUES ('proposal', ?, ?, ?, ?)",
+                (f"prop{k:02d}", ANA, row["id"], H.now()),
+            )
+            aid = H.new_id()
+            c.execute(
+                "INSERT INTO assistant_actions(id,owner,conversation_id,summary,method,path,body,status,created_at,"
+                "proposer) VALUES(?,?,?,?,'POST','/api/v2/tasks','{}','pending',?,'assistant')",
+                (aid, ANA, room, f"Make change {k}", H.now()),
+            )
+            H._write_message(
+                c,
+                "bot:assistant",
+                ANA,
+                f"Needs your OK: change {k}",
+                H.conversation(c, room),
+                "say",
+                {"assistant": True, "action": aid},
+                None,
+                None,
+            )
+
+
+def test_more_capped_bots_goal_decisions_and_confirm_cards_read_no_more_statements(api):
+    """The rows without a task (S6) cost the same whatever their number: Ana's bots with caps of their own read their
+    spend in one statement scoped to those bots, and only the one over its cap has its tasks read; her goal decisions'
+    ❓ and Why lines, and her Confirm cards' messages, are each one read for all of them. The list is the row-by-row
+    build's, and the notice is what usage_limits.over says of the bot held."""
+    from backend import usage_limits
+
+    store = company(api, pages=0, questions=0, idle=0)
+    held_and_asked(api, capped=2, asked=2)
+    few_items, few = build(api, ANA, "snapshot")
+    held_and_asked(api, capped=12, asked=10, start=2)
+    many_items, many = build(api, ANA, "snapshot")
+    kinds = [i["kind"] for i in many_items]
+    assert kinds.count("notice") == 1 and kinds.count("tico_ok") == 12, kinds
+    assert kinds.count("goal") == 12 + 1, kinds  # a proposal each, and one Why bundle
+    [notice] = [i for i in many_items if i["kind"] == "notice"]
+    with store.read() as c:
+        met = usage_limits.over(c, "spender")
+    assert notice["notice"] == {
+        "cause": "usage_limit",
+        "bot": "spender",
+        **{k: met[k] for k in ("period", "spent", "limit", "until")},
+    }
+    assert met["cap_source"] == "bot" and notice["until"] == met["until"]
+    [why] = [i for i in many_items if i["kind"] == "goal" and i["goal"]["kind"] == "why"]
+    assert why["goal"]["proposals"] == sorted(f"why{k:02d}" for k in range(12))
+    assert all(i["goal"]["mark_id"] for i in many_items if i["kind"] == "goal" and i["goal"]["kind"] == "proposal")
+    assert all(i.get("message_id") for i in many_items if i["kind"] == "tico_ok")
+    rows, _ = build(api, ANA, "rows")
+    assert json.dumps(many_items, sort_keys=True, default=str) == json.dumps(rows, sort_keys=True, default=str)
+    print(f"\n  S6 build statements: {few} with 3 capped bots, 2 decisions, 2 cards; {many} with 15, 12, 12")
+    assert many <= few + 3, (few, many)
+
+
+@pytest.mark.usefixtures("inside_one_half_hour")
+def test_a_bots_own_hold_is_read_as_over_reads_it_whatever_else_caps_it(api):
+    """held_by_own names a bot exactly when over() says its own limit holds it: not when a company default it inherits
+    for another window is met first, nor a bot under its own cap that a pool holds."""
+    from backend import usage_limits
+
+    store = api.app.state.store
+    # Each bot's own $0 for the 30 minutes caps nothing and keeps the default off it; default_first takes the default.
+    caps = {
+        "own": {"daily_usd": 1, "per_30m_usd": 0},
+        "default_first": {"daily_usd": 1},
+        "under": {"weekly_usd": 5, "per_30m_usd": 0},
+        "pooled": {"daily_usd": 5, "per_30m_usd": 0},
+    }
+    with store.transaction() as c:
+        for slug, mine in caps.items():
+            X.bot(c, slug)
+            usage_limits.save_own(c, slug, mine, ANA)
+            c.execute(
+                "INSERT INTO usage_facts (source, run_id, bot_id, cost_nano, started_at, metered_at, created_at) "
+                "VALUES ('estimate', ?, ?, ?, ?, ?, ?)",
+                (H.new_id(), slug, 2 * 10**9, H.now(), H.now(), H.now()),
+            )
+        usage_limits.save_default(c, {"per_30m_usd": 1}, True, ANA)  # the 30 minutes come before the day
+        usage_limits.save_caps(c, ("pool", usage_limits.COMPANY), {"daily_usd": 3}, ANA)
+    with store.read() as c:
+        held = usage_limits.held_by_own(c, usage_limits.own_many(c, list(caps)))
+        over = {slug: usage_limits.over(c, slug) for slug in caps}
+    assert over["default_first"]["cap_source"] == "company" and over["pooled"]["scope"] == usage_limits.COMPANY
+    assert (
+        held
+        == {slug: met for slug, met in over.items() if met and met.get("cap_source") == "bot"}
+        == {"own": over["own"]}
+    )
