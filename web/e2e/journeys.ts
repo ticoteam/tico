@@ -770,7 +770,10 @@ test('phone: a task opens full screen over its board; its list pulls up from the
   await expect(comments(over)).toBeVisible();
   await expect(over.locator('.tmd-task')).toBeHidden();
   // its fields at 16px or more: iOS zooms the page into a smaller one when it is typed in
-  const sizes = await comments(over).locator('input:not([type=file]), textarea, [contenteditable="true"]').evaluateAll((els) => els.map((e) => parseFloat(getComputedStyle(e).fontSize)));
+  const fields = comments(over).locator('input:not([type=file]), textarea, [contenteditable="true"]');
+  // Comments is picked as soon as the task arrives, and its thread loads after: wait for the editor to mount
+  await expect(fields.first()).toBeVisible();
+  const sizes = await fields.evaluateAll((els) => els.map((e) => parseFloat(getComputedStyle(e).fontSize)));
   expect(sizes.length).toBeGreaterThan(0);
   expect(Math.min(...sizes)).toBeGreaterThanOrEqual(16);
   await detailsTab.tap();
