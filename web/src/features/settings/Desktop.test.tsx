@@ -58,7 +58,7 @@ describe('Settings › the desktop app', () => {
   it("a browser shows the company's version only, and the app's actions are refused", async () => {
     show(<TicoSection version="1.2.3" />);
     expect(await screen.findByText('1.2.3')).toBeTruthy();
-    expect(screen.queryByText('Updates')).toBeNull();
+    expect(screen.queryByText('Desktop app')).toBeNull();
     expect(await run('settings.restartToUpdate', {}, { via: 'click' })).toMatchObject({ ok: false });
   });
 
@@ -69,7 +69,7 @@ describe('Settings › the desktop app', () => {
     (window as { tico?: unknown }).tico = t;
     show(<TicoSection version="9.9.9" />);
     expect(await screen.findByText('9.9.9')).toBeTruthy();
-    expect(await screen.findByText('Ready')).toBeTruthy();
+    expect(await screen.findByText('v9.9.9 · v9.9.10 ready')).toBeTruthy();
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Restart to update' })));
     expect(t.app.restartToUpdate).toHaveBeenCalledOnce();
     expect(await screen.findByText('Restart after the call ends')).toBeTruthy();
