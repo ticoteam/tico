@@ -51,8 +51,8 @@ concurrency:
 
 jobs:
   # The ceiling on full validations: at most 10 a UTC day, manual dispatches included, counted from GitHub before any
-  # RunsOn VM starts. A hard backstop: the automatic train already dispatches at most one full validation a day
-  # (scripts/release_increment.py full_within_day). Incremental runs are not counted; every job that starts a VM waits here.
+  # RunsOn VM starts. A hard backstop: the automatic train cuts at 4 PT windows a day (07:00, 11:00, 15:00, 21:00 PT)
+  # and pre-checks < 9 full runs/day UTC. Incremental runs are not counted; every job that starts a VM waits here.
   ceiling:
     runs-on: ubuntu-24.04
     permissions:

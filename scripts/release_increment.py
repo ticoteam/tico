@@ -56,6 +56,26 @@ IGNORED_JOBS = {"release-check", "test-timings"}  # a consequence of a failed pa
 # Gate parts no validation runs any more, read only in older runs: the desktop part (cargo test of app/) was retired.
 # A commit can no longer fix or select its failure, so it names nothing, and it never hides the other parts' failures.
 RETIRED_JOBS = {"desktop"}
+# Paths whose changes require a longer canary soak (RISKY_DWELL in release_train.py) before promoting to stable.
+RISKY_PATHS = (
+    "backend/migrations/",
+    "contracts/runner/",
+    "backend/runner_wire.py",
+    "runner-rs/src/wire.rs",
+)
+
+
+def risky_diff(changed_files):
+    """Whether any path in `changed_files` touches a schema migration or runner wire contract."""
+    for path in changed_files or ():
+        for entry in RISKY_PATHS:
+            if entry.endswith("/") and path.startswith(entry):
+                return True
+            if path == entry:
+                return True
+    return False
+
+
 FAILED = {"failure", "cancelled", "timed_out", "startup_failure", "action_required"}
 RUNNER = "4cpu-linux-x64"
 MATRIX_KEYS = ("name", "part", "shard", "workers", "runner", "binaries")
