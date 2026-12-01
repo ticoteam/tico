@@ -19,6 +19,13 @@ background reads. Jira is an outside system, so the audience is external; the ch
   right before the write (a transition does anyway, a comment adds one read). While the issue is withdrawn (a To Do
   status other than the payload's `ready`), gone (404) or closed in a Done status other than the payload's `done`, it
   waits PAUSED_S and tries again, not counted as a retry: it resumes by itself once the issue is back.
+- **Two-way sync.** `set_title` and `set_status` are Tico's own (backend/issue_sync.py queues them, under keys only
+  Tico may use): their dispatch is the engine's `deliver` (the issue already shows the value: done with no write, else
+  the one write through item_sources/jira.py `SYNC`, which hands it to `set_title` or `set_status` here) and their
+  reconcile its `look_up` (`read_back`). A title is one line of at most 255 characters, never cut short. A status is
+  reached through the transition Jira offers to that exact status id, never by its name; with none, or only one whose
+  screen asks for a field Tico would have to fill in, nothing is written and the row is blocked with the reason
+  (`Blocked`), for the pair's owner. Tico never invents a field's value.
 - **Answers.** 429 is a safe rejection (Retry-After, else a minute). Anything that fails before the write (the key, a
   lookup Jira did not answer or answered unreadably) is safe too: nothing was sent. Jira's 400, 401, 403 or 404 to a
   write is a certain refusal; any other answer, or none, is unknown.
@@ -41,7 +48,8 @@ if TYPE_CHECKING:
 
 H: Any = _H
 CHANNEL = "jira"
-OPERATIONS = ("transition", "comment")
+SYNC_OPERATIONS = ("set_title", "set_status")  # two-way sync's writes, Tico's own (backend/issue_sync.py)
+OPERATIONS = ("transition", "comment", *SYNC_OPERATIONS)
 # A record write to a record integration is bookkeeping, not a message to people: On its own until the company says.
 DEFAULTS = {"external": "on_their_own", "internal": "on_their_own"}
 MAX_STATUS = 100
@@ -69,8 +77,19 @@ def marker(occurrence_key: str) -> str:
 
 
 def _payload(operation: str, payload: Any) -> dict[str, str]:
-    """The payload checked for its operation: {"to"} for a transition, {"body"} for a comment. A Problem otherwise."""
+    """The payload checked for its operation: {"to"} for a transition, {"body"} for a comment, {"title"} for a sync's
+    title and {"status_id"} for its status. A Problem otherwise."""
     got = cast("dict[str, Any]", payload) if isinstance(payload, dict) else {}
+    if operation == "set_title":
+        title = got.get("title")
+        if not isinstance(title, str) or not title.strip():
+            raise Problem("validation", 'A Jira title change says the title: {"title": "..."}', 422)
+        return {"title": title}
+    if operation == "set_status":
+        status_id = got.get("status_id")
+        if not isinstance(status_id, str) or not status_id.strip() or len(status_id) > MAX_STATUS:
+            raise Problem("validation", 'A Jira status change names the status by its id: {"status_id": "10001"}', 422)
+        return {"status_id": status_id.strip()}
     if operation == "transition":
         to = got.get("to")
         if not isinstance(to, str) or not to.strip() or len(to) > MAX_STATUS:
@@ -99,6 +118,8 @@ def prepare(
     not an issue key, a connection that is not a record integration with a shared read and write key, or an actor other
     than Tico itself without Read and write on it. Run at enqueue and again before each attempt."""
     _payload(operation, payload)
+    if operation in SYNC_OPERATIONS and actor != H.TICO_ACTOR:
+        raise Problem("forbidden", "Only two-way sync sets a Jira issue's title or status", 403)
     key = JS.match_key(JS.ISSUE, destination)
     if key is None:
         raise Problem("validation", "A Jira action's destination is the issue key, e.g. PROJ-12", 422)
@@ -349,6 +370,8 @@ def dispatch(store: Any, row: Any) -> Any:
     """The one write, after asking whether its effect is already there: a receipt, a SafeRejection, Refused, or a raise
     (unknown) when the write may have landed."""
     OA = _oa()
+    if row["operation"] in SYNC_OPERATIONS:
+        return _sync_dispatch(store, row)
     raw = json.loads(row["payload"] or "{}")
     payload = _payload(str(row["operation"]), raw)
     closeout = isinstance(raw, dict) and bool(cast("dict[str, Any]", raw).get("closeout"))
@@ -415,7 +438,15 @@ def dispatch(store: Any, row: Any) -> Any:
 def reconcile(store: Any, row: Any) -> "Settled | None":
     """An unknown row settled from Jira's own record: done when its effect is there (`_found`), else None. No record of
     it proves nothing (the attempt may still land, and Jira's 404 also means the key cannot see the issue), so it waits
-    for the owner's confirm-sent. It only reads: the connection's read key will do."""
+    for the owner's confirm-sent. It only reads: the connection's read key will do. A sync write is settled by the
+    engine's `look_up` (the issue shows the value it intended)."""
+    if row["operation"] in SYNC_OPERATIONS:
+        from . import issue_sync
+
+        try:
+            return issue_sync.look_up(store, row)
+        except Exception:  # noqa: BLE001 - a read that fails proves nothing either way
+            return None
     payload = _payload(str(row["operation"]), json.loads(row["payload"] or "{}"))
     try:
         on = _connect(store, row, write=False)
@@ -423,3 +454,177 @@ def reconcile(store: Any, row: Any) -> "Settled | None":
     except (JS.Unreadable, _Answer, _Unreadable):
         return None
     return _oa().Settled("done", {**found, "reconciled": True}) if found else None
+
+
+# ----------------------------------------------------------------------------- two-way sync's writes
+
+
+class Blocked(Exception):
+    """A sync write Tico will not make as it stands: no transition reaches the status, the one that does asks for a
+    field Tico would have to fill in, or the title is too long. Nothing was written; the row is blocked with `reason`,
+    for the pair's owner."""
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
+class _Safe(Exception):
+    """A sync call that failed before anything was written: tried again after `wait` seconds."""
+
+    def __init__(self, wait: float, error: str):
+        super().__init__(error)
+        self.wait, self.error = wait, error
+
+
+def _sync_dispatch(store: Any, row: Any) -> Any:
+    """A sync write through the engine's `deliver`: a receipt, a SafeRejection, Refused, the row blocked
+    (DispatchStopped) with Jira's reason, or a raise (unknown) when the write may have landed."""
+    from . import issue_sync
+
+    OA = _oa()
+    try:
+        return issue_sync.deliver(store, row)
+    except Blocked as exc:
+        with store.transaction() as c:
+            saved = OA.settle(c, row, "blocked", error=exc.reason[:300], token=row["claim_token"])
+        return OA.DispatchStopped("blocked" if saved else "lost")
+    except _Safe as exc:
+        return OA.SafeRejection(exc.wait, exc.error)
+
+
+def _sync_on(conn: Any, *, write: bool) -> Connection:
+    """(API address, headers, query) of a sync call (item_sources/jira.py `session`): Refused when the connection no
+    longer has the key it needs, safe when the key could not be read."""
+    try:
+        return JS.session(conn.store, str(conn.connection_id), write=write)
+    except JS.Unreadable as exc:
+        raise _oa().Refused(str(exc)) from None
+    except Exception:  # noqa: BLE001 - the key could not be read: nothing was sent
+        raise _Safe(RETRY_S, "The connection's key could not be read") from None
+
+
+def _sync_get(on: Connection, path: str, query: dict[str, str]) -> dict[str, object]:
+    """A lookup before a sync write (or for its read-back): Jira's object; Refused for 400, 401 or 403; _Answer for
+    404, which the caller reads; _Safe for anything else (nothing was written)."""
+    try:
+        return _get(on, path, query)
+    except _Answer as exc:
+        if exc.reply.status in REFUSALS and exc.reply.status != 404:
+            raise _oa().Refused(f"Jira answered {exc.reply.status} before the write") from None
+        if exc.reply.status == 404:
+            raise
+        raise _Safe(exc.reply.retry_after or RETRY_S, f"Jira answered {exc.reply.status}") from None
+    except JS.Busy:
+        raise _Safe(BUSY_S, "Jira calls are busy") from None
+    except _Unreadable as exc:
+        raise _Safe(RETRY_S, str(exc)) from None
+    except Exception:  # noqa: BLE001 - a lookup Jira did not answer: nothing was written
+        raise _Safe(RETRY_S, "Jira could not be reached before the write") from None
+
+
+def _sync_write(on: Connection, method: str, path: str, body: object, what: str, *, blocked: bool = False) -> JS.Reply:
+    """The one sync write: Jira's 2xx answer, _Safe for 429 or busy, Blocked for 400 where `blocked` (Jira refused
+    what the write would need), Refused for 400, 401, 403 or 404, and a raise (unknown) for anything else."""
+    base, headers, params = on
+    try:
+        reply = JS.call(method, f"{base}{path}", headers, params, JS.TIMEOUT_S, body)
+    except JS.Busy:
+        raise _Safe(BUSY_S, "Jira calls are busy") from None
+    except Exception as exc:  # noqa: BLE001 - it may have landed: unknown, in words that never carry the key
+        late = "Timeout" in type(exc).__name__
+        raise RuntimeError("Jira could not be reached" + (" (timed out)" if late else "")) from None
+    if reply.status == 429:
+        raise _Safe(reply.retry_after or RETRY_S, "Jira answered 429")
+    if reply.status == 400 and blocked:
+        raise Blocked(f"Jira refused the {what}: {_errors(reply.body)}"[:300])
+    if reply.status in REFUSALS:
+        raise _oa().Refused(f"Jira refused the {what} ({reply.status})")
+    if not 200 <= reply.status < 300:
+        raise RuntimeError(f"Jira answered {reply.status}")  # it may have acted: unknown
+    return reply
+
+
+def _errors(body: object) -> str:
+    """Jira's own words for a 400: its error messages, and the fields it named."""
+    got = cast("dict[str, Any]", body) if isinstance(body, dict) else {}
+    messages = [str(m) for m in cast("list[object]", got.get("errorMessages") or []) if isinstance(m, str)]
+    fields = cast("dict[str, object]", got.get("errors")) if isinstance(got.get("errors"), dict) else {}
+    named = [f"{k}: {v}" for k, v in fields.items() if isinstance(v, str)]
+    return "; ".join(messages + named) or "no reason given (400)"
+
+
+def set_title(conn: Any, id: str, title: str) -> dict[str, Any]:
+    """Set the issue's summary (PUT the issue's `fields.summary`) to the title as Jira keeps it (one line). Blocked,
+    with nothing written, for an empty title or one longer than JS.MAX_TITLE: it is never cut short."""
+    text = JS.SYNC.normalize_title(title)
+    if not text:
+        raise Blocked("A Jira issue's summary cannot be empty")
+    if len(text) > JS.MAX_TITLE:
+        raise Blocked(f"Too long for Jira by {len(text) - JS.MAX_TITLE} characters: Tico never cuts a title short")
+    on = _sync_on(conn, write=True)
+    _sync_write(on, "PUT", f"/rest/api/3/issue/{quote(id)}", {"fields": {"summary": text}}, "title")
+    return {"title": text}
+
+
+def _required(transition: dict[str, Any]) -> list[str]:
+    """The fields the transition's screen requires that have no default: what moving through it would need Tico to
+    fill in."""
+    fields = transition.get("fields")
+    named = cast("dict[str, object]", fields) if isinstance(fields, dict) else {}
+    out: list[str] = []
+    for field_id, meta in named.items():
+        got = cast("dict[str, Any]", meta) if isinstance(meta, dict) else {}
+        if got.get("required") is True and got.get("hasDefaultValue") is not True:
+            out.append(str(got.get("name") or field_id))
+    return out
+
+
+def set_status(conn: Any, id: str, status_id: str) -> dict[str, Any]:
+    """Move the issue to the status whose immutable id is `status_id`, through a transition Jira offers to exactly that
+    status (never matched by name: two workflows may share one). Blocked, with nothing written, when no transition
+    reaches it, when each that does needs a field Tico would have to fill in, or when Jira refuses the transition for
+    what it needs (400)."""
+    on = _sync_on(conn, write=True)
+    path = f"/rest/api/3/issue/{quote(id)}/transitions"
+    try:
+        choices = _list(_sync_get(on, path, {"expand": "transitions.fields"}), "transitions")
+    except _Answer:  # 404: the issue is gone or the key cannot see it
+        raise _oa().Refused("Jira answered 404 before the write") from None
+    except _Unreadable as exc:
+        raise _Safe(RETRY_S, str(exc)) from None
+
+    def target(t: dict[str, Any]) -> dict[str, Any]:
+        found = t.get("to")
+        return cast("dict[str, Any]", found) if isinstance(found, dict) else {}
+
+    reaching = [t for t in choices if str(target(t).get("id") or "") == status_id and t.get("id")]
+    if not reaching:
+        names = ", ".join(sorted({str(target(t).get("name") or "") for t in choices} - {""})) or "none"
+        raise Blocked(f"Jira offers no transition to status {status_id} from the issue's status (it offers: {names})")
+    free = [t for t in reaching if not _required(t)]
+    if not free:
+        asks = ", ".join(sorted({f for t in reaching for f in _required(t)}))
+        raise Blocked(
+            f"The transition to {target(reaching[0]).get('name') or status_id} needs fields Tico never fills in: {asks}"
+        )
+    chosen = free[0]
+    _sync_write(on, "POST", path, {"transition": {"id": str(chosen["id"])}}, "transition", blocked=True)
+    return {"transition_id": str(chosen["id"]), "status_id": status_id, "status": str(target(chosen).get("name") or "")}
+
+
+def read_back(conn: Any, id: str, field: str) -> str | None:
+    """The field as Jira shows it now, read back for an unknown write and before each one: the summary as a title
+    (one line), or the status's id. None when Jira does not show the issue (404) or names no such value."""
+    on = _sync_on(conn, write=False)
+    try:
+        answer = _sync_get(on, f"/rest/api/3/issue/{quote(id)}", {"fields": "summary,status"})
+    except _Answer:
+        return None
+    fields = cast("dict[str, Any]", answer.get("fields")) if isinstance(answer.get("fields"), dict) else {}
+    if field == "title":
+        summary = fields.get("summary")
+        return JS.SYNC.normalize_title(summary) if isinstance(summary, str) else None
+    status = cast("dict[str, Any]", fields.get("status")) if isinstance(fields.get("status"), dict) else {}
+    found = status.get("id")
+    return found if isinstance(found, str) and found else None

@@ -10,8 +10,9 @@ site: the partial unique indexes of migration 20261130230036_issue_sync hold bot
 
 Consent (`POST /api/v2/tasks/{tid}/links/{lid}/sync`) is a person's, in two steps. `dry_run` shows what pairing would
 do: who reads the task in Tico and who reads the issue outside, the title and status each side starts with, whether a
-status map covers the task's pipeline, and whether release close-out owns the issue's status (a Jira issue the task was
-filed for, its primary link). Without a map, or under close-out, only the title is offered. The preview carries a
+status map covers the task's pipeline, and whether release close-out owns the issue's status (a Jira issue any task
+was filed for: some task's primary link to the same issue on the same site, `closeout_owned`, whichever link this pair
+goes through). Without a map, or under close-out, only the title is offered. The preview carries a
 `consent_hash`; the person sends it back to consent, and a preview that has changed since (a new reader, a new map, a
 new title) is refused, so they consent to what they saw. Consent creates the pair with its owner (the person), the
 time and the hash, and one row per field: `synced` where both sides start the same, `conflict` (with `needs_owner`)
@@ -99,19 +100,22 @@ def detach_connection(c: Any, connection_id: str, reason: str, actor: str | None
     return _detach(c, actor or H.TICO_ACTOR, "connection_id=?", (connection_id,), reason)
 
 
-def primary_claimed(c: Any, task_id: str, actor: str | None = None) -> bool:
-    """Call once a link of the task became its primary link (a create's claim, a merge): if the task syncs through
-    that link, release close-out owns the issue's status from now on, so the pair's status field goes off. Whether
-    it did."""
-    pair = _one(
-        c,
-        f"SELECT p.id, p.provider FROM issue_sync_pairs p JOIN task_links l ON l.id = p.link_id WHERE p.task_id=? "
-        f"AND p.{LIVE} AND l.is_primary=1",
-        (task_id,),
-    )
-    provider = P.get(str(pair["provider"])) if pair else None
-    if not pair or provider is None or not provider.closeout:
+def closeout_owned(c: Any, provider: P.Provider, tenant: str, external_id: str) -> bool:
+    """Whether release close-out owns the status of the issue (provider, tenant, external id): some task, open or done,
+    holds a primary link to it (it was filed for that issue), through any connection on that tenant. Then every pair
+    on the issue syncs its title only, whichever link (primary or not, on whichever task) it goes through."""
+    if not provider.closeout:
         return False
+    links = _rows(
+        c,
+        "SELECT url FROM task_links WHERE is_primary=1 AND source=? AND item_type=? AND item_key=?",
+        (provider.name, provider.item_type, external_id),
+    )
+    return any(provider.tenant_of(link) == tenant for link in links)
+
+
+def _closeout_off(c: Any, pair: Row, actor: str) -> bool:
+    """Turn the pair's status field off for release close-out (its map cleared); whether it was on."""
     off = c.execute(
         "UPDATE issue_sync_fields SET state='off', reason='release_closeout', needs_owner=0, updated_at=? "
         "WHERE pair_id=? AND field='status' AND NOT (state='off' AND reason='release_closeout')",
@@ -119,14 +123,29 @@ def primary_claimed(c: Any, task_id: str, actor: str | None = None) -> bool:
     ).rowcount
     c.execute("UPDATE issue_sync_pairs SET map_id=NULL WHERE id=?", (pair["id"],))
     if off:
-        H.event(
-            c,
-            actor or H.TICO_ACTOR,
-            "issue_sync.status_off",
-            task_id,
-            {"pair": pair["id"], "reason": "release_closeout"},
-        )
+        H.event(c, actor, "issue_sync.status_off", pair["task_id"], {"pair": pair["id"], "reason": "release_closeout"})
     return bool(off)
+
+
+def primary_claimed(c: Any, task_id: str, actor: str | None = None) -> bool:
+    """Call once a link of the task became its primary link (a create's claim, a merge): release close-out owns the
+    status of that issue from now on, so every live pair on the same issue (this task's, or another task's through a
+    link of its own) has its status field turned off. Whether any was."""
+    turned = False
+    for link in _rows(
+        c, "SELECT * FROM task_links WHERE task_id=? AND is_primary=1 AND source IS NOT NULL", (task_id,)
+    ):
+        provider = P.get(str(link["source"]))
+        if provider is None or not provider.closeout or link.get("item_type") != provider.item_type:
+            continue
+        tenant = provider.tenant_of(link)
+        for pair in _rows(
+            c,
+            f"SELECT * FROM issue_sync_pairs WHERE provider=? AND tenant_id=? AND external_id=? AND {LIVE}",
+            (provider.name, tenant, link["item_key"]),
+        ):
+            turned = _closeout_off(c, pair, actor or H.TICO_ACTOR) or turned
+    return turned
 
 
 def connection_changed(c: Any, connection_id: str, actor: str | None = None) -> list[str]:
@@ -418,7 +437,7 @@ def _preview(c: Any, who: Any, task: Row, link: Row, ident: Row, title_only: boo
     map_row = _map_for(c, task, ident["provider"], ident["connection_id"], scope)
     locked = (
         "release_closeout"
-        if link.get("is_primary") and provider.closeout
+        if closeout_owned(c, provider, str(ident["tenant_id"]), str(ident["external_id"]))
         else "no_status_map"
         if map_row is None
         else "title_only"
@@ -765,7 +784,8 @@ class Sync:
     """The contract a provider's `SYNC` keeps (duck-typed; this class documents it and is what a test fake extends).
 
     - `tenant(conn)`: the site or workspace the connection serves, '' for none.
-    - `resolve(conn, ref)`: the issue id a key or URL names, or None.
+    - `resolve(conn, ref)`: the issue a key, id or URL names, read now: its immutable `external_id`, its display `key`,
+      `url`, `title`, `status_id`, `scope` and `revision`; None for none.
     - `normalize_title(text)`: a title as the provider stores it (what both sides are compared as).
     - `max_title`: the longest title the provider takes. A longer one is never cut short: the field waits on its owner.
     - `read_many(conn, ids)`: {id: Remote} for the issues it could read; one missing is not read this time.
@@ -779,7 +799,7 @@ class Sync:
     def tenant(self, conn: Connection) -> str:
         raise NotImplementedError
 
-    def resolve(self, conn: Connection, ref: str) -> str | None:
+    def resolve(self, conn: Connection, ref: str) -> Row | None:
         raise NotImplementedError
 
     def normalize_title(self, text: str) -> str:
@@ -1112,7 +1132,7 @@ def permit_stale(c: Any, row: Row) -> str:
     if provider is None or not provider.writable(c, str(pair["connection_id"])):
         return STALE + "the connection is no longer a record integration"
     field = str(meta.get("field") or "")
-    if field == "status" and link.get("is_primary") and provider.closeout:
+    if field == "status" and closeout_owned(c, provider, str(pair["tenant_id"]), str(pair["external_id"])):
         return STALE + "release close-out owns this issue's status"
     if _write_level(c, provider, str(pair["connection_id"]), str(pair["owner"])) != "read_write":
         return STALE + "the sync's owner no longer holds Read and write on the connection"
@@ -1548,7 +1568,11 @@ def settle_pair(c: Any, settings: Any, pair_id: str, generation: int, remote: Re
     pair = _one(c, "SELECT * FROM issue_sync_pairs WHERE id=?", (pair_id,)) or pair  # a send may raise its generation
     moved: Row = H.task(c, pair["task_id"]) or task
     if "status" in states and states["status"]["state"] != "off":
-        if _status(c, settings, pair, moved, states["status"], remote):
+        provider = P.get(str(pair["provider"]))
+        if provider is not None and closeout_owned(c, provider, str(pair["tenant_id"]), str(pair["external_id"])):
+            # A task was filed for this issue since consent: its status is release close-out's, never sync's.
+            _closeout_off(c, pair, H.TICO_ACTOR)
+        elif _status(c, settings, pair, moved, states["status"], remote):
             return "again"
     return "settled"
 
