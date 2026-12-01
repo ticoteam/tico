@@ -94,6 +94,9 @@ EMPTY = (
     "issue_sync_cursor",
     "issue_sync_audience",
     "issue_sync_holds",
+    # Which triggers ring for a sync connection, and the pairs a webhook call marked to read again: a copy syncs nothing.
+    "issue_sync_doorbells",
+    "issue_sync_dirty",
     # Which Linear workspace a connection's key is bound to (backend/item_sources/linear.py): a copy syncs nothing.
     "linear_workspaces",
     "schedules",

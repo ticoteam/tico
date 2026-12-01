@@ -34,6 +34,10 @@ automations; only a finance admin makes one, changes, signs, replays, recovers o
 and its kept calls are Finance's, never listed here. Where the company runs Finance Off (its store bound Finance's
 handlers off), a call to it is acked and recorded as "Finance is off", and neither its body nor anything read from it is
 kept.
+
+A trigger bound to a two-way issue sync connection is a doorbell (backend/issue_sync_doorbell.py): `receive` hands its
+call to the doorbell before the signature, dedupe, storage and routing below, so its body is never kept, refused or
+not, and no rule or automation hears it. A verified call only marks the synced issues it names to be read again.
 """
 
 import asyncio
@@ -42,6 +46,7 @@ import hmac
 import json
 import re
 import secrets
+import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Mapping, Optional
 
@@ -53,6 +58,7 @@ from . import api_routing
 from . import area_hooks
 from . import hook_relay
 from . import hubdb as H
+from . import issue_sync_doorbell as doorbells
 from . import models as M
 from . import tico_notices
 from . import trigger_presets as P
@@ -618,6 +624,7 @@ def remove(c, who, trigger_id):
     ):  # what senders posted goes with it; a new trigger of this id starts clean
         c.execute(f"DELETE FROM {table} WHERE trigger_id=?", (trigger_id,))
     hook_relay.forget(c, trigger_id)  # its Tico Gateway address goes with it
+    doorbells.forget(c, trigger_id)  # and its issue sync binding, so the id made again is a plain trigger
     H.event(c, who.actor, "trigger.deleted", trigger_id, {})
     return {"id": trigger_id, "deleted": True}
 
@@ -805,6 +812,9 @@ def receive(
     if len(body) > MAX_BODY:
         return Received("refused", 413, None, f"A webhook body is at most {MAX_BODY // 1024} KB", code="too_large")
     at = received_at or H.now()
+    if (bell := doorbells.of(c, trigger_id)) is not None:
+        # An issue sync doorbell, before anything below keeps or routes the call (backend/issue_sync_doorbell.py).
+        return _doorbell(c, found, bell, body, headers, at, via, sender, vault)
     preset = effective_preset(found)
     delivery = delivery_id or sender or P.body_id(preset, body) or P.fallback_id(headers, body, at)
     if (module := _module_of(found)) is not None and WH.handlers(c, module) is None:
@@ -909,6 +919,36 @@ def receive(
     if not _acted(fired, results):
         _unheard(c, found, delivery, type_)
     return Received("accepted", 202, delivery, None, tasks=len(fired), rules=results, type=type_)
+
+
+def _doorbell(c, found, bell, body, headers, at, via, sender, vault):
+    """A call to an issue sync doorbell: checked, and the synced pairs it names marked to be read again. Neither its
+    body nor its headers nor its id in the dedupe ledger is kept, accepted or refused, and no rule or automation hears
+    it; its log row has only its size, type, outcome and how many pairs it marked. No hourly cap: it wakes no model."""
+    trigger_id = found["id"]
+    secret = None
+    if found["signing_secret"]:
+        if vault is None:
+            return Received(
+                "refused", 503, None, "This trigger's signing secret cannot be read here", code="vault_unavailable"
+            )
+        secret = vault.cipher.unseal(c, sealed_as(trigger_id), found["signing_secret"])
+    stamp = H.parse_ts(at)  # a Linear call's signed time is judged against when it came
+    now = stamp.timestamp() if stamp is not None else time.time()
+    rang = doorbells.ring(c, bell, effective_preset(found), headers, body, secret, now)
+    ident = sender or rang.delivery or H.new_id()
+    if not rang.ok:
+        hour = c.execute(
+            "SELECT count(*) FROM trigger_deliveries WHERE trigger_id=? AND outcome='refused' AND received_at>?",
+            (trigger_id, H.shift(H.now(), hours=-1)),
+        ).fetchone()[0]
+        if hour < HOURLY:
+            _log(c, trigger_id, H.new_id(), ident, body, 0, "refused", rang.reason, type=rang.type, via=via, at=at)
+        return Received("refused", rang.status, None, rang.reason, code=rang.code)
+    results = [doorbells.result(rang)]
+    _log(c, trigger_id, ident, "", body, 0, "accepted", type=rang.type, via=via, results=results, at=at)
+    # Linear counts any answer but 200 as a failed delivery, retries it and in time turns the webhook off.
+    return Received("accepted", 200, ident, None, rules=results, type=rang.type)
 
 
 def replay(c, who, auth, trigger_id, delivery):
@@ -1189,6 +1229,9 @@ def _once(request, body, fn, settings):
     return {"trigger": {**out["trigger"], "replayed": True, **shown}}
 
 
+shown_once = _once  # for another route whose answer carries a trigger's secrets (backend/issue_sync_routes.py)
+
+
 def _readers(request):
     who = request.state.identity
     if who.role not in ("human", "owner", "bot"):
@@ -1397,7 +1440,7 @@ def _answer(got):
                 "type": got.type,
                 "rules": _worked(got.rules),
             },
-            status_code=202,
+            status_code=got.status,
         )
     if got.outcome == "duplicate":
         return JSONResponse({"ok": True, "duplicate": True, "tasks": 0, "delivery": got.delivery}, status_code=200)

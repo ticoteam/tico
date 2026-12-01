@@ -10,15 +10,17 @@ its links names, its end, and the status maps between a pipeline's stages and a 
     DELETE /api/v2/issue-sync/maps/{mid}
     GET    /api/v2/tasks/{tid}/sync                                              the task's pair and each field
     POST   /api/v2/tasks/{tid}/sync/resolve       {field, choice, why?}          the owner's answer to a field
+    POST   /api/v2/issue-sync/doorbells           {provider, connection_id, secret?, name?}  a tracker's webhook doorbell
 """
 
 from typing import Any, Literal
 
 from fastapi import Request
-from pydantic import Field
+from pydantic import ConfigDict, Field
 
 from . import api_routing
 from . import issue_sync as S
+from . import issue_sync_doorbell as D
 from . import models as M
 from .api_contract import api_v2
 from .deps import Injected
@@ -65,6 +67,15 @@ class SyncResolve(Contract):
     # wait: stop asking; the field stays as it is. retry: decide again now.
     choice: Literal["move_as_me", "keep_tico", "keep_external", "wait", "retry"]
     why: str = Field(default="", max_length=2000)  # a reason, where the move needs one (a reopen, a push past)
+
+
+class Doorbell(Contract):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=False)  # the tracker signs with it exactly as typed
+    provider: str = Field(min_length=1, max_length=40)  # jira or linear
+    connection_id: str = Field(min_length=1, max_length=200)  # the record integration sync goes through
+    # The shared secret typed into the tracker's webhook (Linear shows its own once; give that). Empty makes one.
+    secret: str = Field(default="", max_length=200)
+    name: str = Field(default="", max_length=100)
 
 
 def _task_link(c: Any, auth: Any, who: Any, tid: str, lid: str) -> tuple[Row, Row]:
@@ -228,3 +239,26 @@ def resolve_sync(request: Request, tid: str, body: SyncResolve, deps: Injected) 
         return S.resolve(c, who, auth.settings, task, body.field, body.choice, body.why)
 
     return deps.mutate(request, body, work)
+
+
+@router.post(
+    "/api/v2/issue-sync/doorbells",
+    **api_v2(
+        "Tasks",
+        "createIssueSyncDoorbell",
+        "Set up a Jira or Linear webhook that tells sync at once when a synced issue changes: a webhook address bound to the record integration, and the shared secret the tracker signs with, both shown once. Its calls are checked, never kept, and only mark the synced issues they name to be read again; someone who holds Read and write on the connection's key, people only",
+    ),
+)
+def create_doorbell(request: Request, body: Doorbell, deps: Injected) -> Any:
+    """A webhook doorbell for a sync connection."""
+    from . import triggers
+
+    settings: Any = deps.settings
+    who = request.state.identity
+    vault = getattr(request.app.state, "vault", None)
+    T: Any = triggers  # its vault receipt keeps neither secret in the idempotency row
+
+    def work(c: Any) -> Any:
+        return D.make(c, who, settings, vault, body.model_dump())
+
+    return T.shown_once(request, body, work, settings)

@@ -310,6 +310,11 @@ def _write_level(c: Any, provider: P.Provider, connection_id: str, actor: str) -
     return "read" if grant["access_level"] == "read" else "read_write"
 
 
+def writes_through(c: Any, provider: P.Provider, connection_id: str, actor: str) -> bool:
+    """Whether `actor` holds Read and write on the key a write through the connection goes with."""
+    return _write_level(c, provider, connection_id, actor) == "read_write"
+
+
 def _tico_readers(c: Any, task: Row) -> Row:
     """Who reads the task in Tico: everyone in the company, or a private task's parties and named readers."""
     if not task.get("private"):
@@ -801,8 +806,11 @@ def maps(c: Any, pipeline_id: str) -> list[Row]:
 # such an adapter calls for those two operations.
 #
 # What wakes a pair: any write to its task (the trigger-fed `changes` log, so a direct SQL write too: `wake`), a write
-# the outbound gate finished (`settled`), and the sweep (`sweep`), which reads every active pair's issue a page at a
-# time every SWEEP_S, and at once after a restart or when the log was pruned past the engine's cursor.
+# the outbound gate finished (`settled`), a verified webhook call from its tracker that named its issue (`mark`, from
+# backend/issue_sync_doorbell.py; `rung`), and the sweep (`sweep`), which reads every active pair's issue a page at a
+# time every SWEEP_S, and at once after a restart or when the log was pruned past the engine's cursor. A call only
+# marks the pair: what it said is never read as the issue's state, the provider's API is. The sweep stays the repair
+# for a call that never came (a webhook dropped, its secret expired, its credential revoked).
 #
 # Each field settles on its own against its baseline (`issue_sync_fields.base`): the title as the provider normalizes
 # it, the status as the stage and the status that last agreed (`_status_base`). Both sides agree: the baseline moves
@@ -821,6 +829,7 @@ SWEEP_S = 300.0  # every active pair's issue is read at least this often
 SWEEP_PAGE = 100  # pairs read per sweep page
 WAKE_PAGE = 500  # change rows read per wake
 WAKE_S = 2.0  # how often the worker looks at the change log when nothing rings it
+RUNG_PAGE = 500  # pairs a webhook call marked, read per turn
 
 
 class Stale(Exception):
@@ -1844,6 +1853,41 @@ def settled(store: Any) -> list[str]:
         ]
 
 
+def pairs_named(c: Any, provider: P.Provider, tenant: str, connection_id: str, ids: Any) -> list[str]:
+    """The active pairs on the issue `ids` name (its id, its keys) on this tenant, every id Tico knows it by included."""
+    found = _pairs_on(c, provider, tenant, connection_id, known_ids(c, provider, connection_id, ids))
+    return sorted(str(p["id"]) for p in found if p["state"] == "active")
+
+
+def mark(c: Any, pair_ids: list[str]) -> int:
+    """Mark these pairs to be read again on the engine's next turn (a webhook call named their issues). How many."""
+    now = H.now()
+    for pair_id in pair_ids:
+        c.execute(
+            "INSERT INTO issue_sync_dirty(pair_id, rung, marked_at) VALUES (?,1,?) ON CONFLICT(pair_id) DO UPDATE "
+            "SET rung=rung+1, marked_at=excluded.marked_at",
+            (pair_id, now),
+        )
+    return len(pair_ids)
+
+
+def rung(store: Any) -> list[Row]:
+    """The marks to read now, oldest first: [{pair_id, rung}]."""
+    with store.read() as c:
+        return _rows(c, "SELECT pair_id, rung FROM issue_sync_dirty ORDER BY marked_at, pair_id LIMIT ?", (RUNG_PAGE,))
+
+
+def unmark(store: Any, marks: list[Row]) -> None:
+    """Clear the marks just read, each only if no call marked its pair again since (that one is read next turn),
+    and any mark left on a pair no longer active."""
+    with store.transaction() as c:
+        for m in marks:
+            c.execute("DELETE FROM issue_sync_dirty WHERE pair_id=? AND rung=?", (m["pair_id"], m["rung"]))
+        c.execute(
+            "DELETE FROM issue_sync_dirty WHERE pair_id NOT IN (SELECT id FROM issue_sync_pairs WHERE state='active')"
+        )
+
+
 def sweep(store: Any) -> tuple[int, bool]:
     """One page of the active pairs, read and settled, from where the last page stopped: (how many, whether the sweep
     has more pages)."""
@@ -1869,13 +1913,16 @@ _state: dict[str, Any] = {"store": None, "swept": None, "sweeping": False}
 
 
 def step(store: Any, clock: Any = None) -> int:
-    """One worker turn: the change log, the gate's finished writes, then a sweep page when one is due (every SWEEP_S,
-    and at once after a restart or a gap in the log). How many pairs settled."""
+    """One worker turn: the change log, the gate's finished writes, the pairs a webhook call marked, then a sweep page
+    when one is due (every SWEEP_S, and at once after a restart or a gap in the log). How many pairs settled."""
     import time
 
     now = float(clock() if clock is not None else time.monotonic())
     woke, due = wake(store)
-    done = reconcile(store, sorted(set(woke) | set(settled(store))))
+    marks = rung(store)
+    done = reconcile(store, sorted(set(woke) | set(settled(store)) | {str(m["pair_id"]) for m in marks}))
+    if marks:
+        unmark(store, marks)
     fresh = due or _state["swept"] is None  # after a restart or a gap: from the first pair, not where a sweep stopped
     if fresh or _state["sweeping"] or now - float(_state["swept"] or 0.0) >= SWEEP_S:
         if fresh:
