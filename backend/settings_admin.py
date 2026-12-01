@@ -2323,7 +2323,6 @@ def archive_bot(c, actor, bot, successor="", revoke_agent=True):
     from . import issue_sync, pages
 
     pages.forget_audience_member(c, actor, "bots", bot)
-    issue_sync.owner_gone(c, "bot:" + bot)  # a sync it answered for passes to someone still here
     BS.write(c, bot, declared, ts)
     c.execute(
         "UPDATE bot_config SET revision=revision+1,definition_updated_at=?,definition_updated_by=? WHERE bot=?",
@@ -2388,6 +2387,8 @@ def archive_bot(c, actor, bot, successor="", revoke_agent=True):
         asker = owner_heir if heir == H.assistant_actor(c) and H.task_private(c, task) else heir
         H._task_event(c, task["id"], actor, "requester", gone, asker, why)
         c.execute("UPDATE tasks SET requester_id=?,updated_at=? WHERE id=?", (asker, ts, task["id"]))
+    # A sync it answered for passes to someone still here: after its tasks went to the heir, so the heir comes first.
+    issue_sync.owner_gone(c, gone)
     H._recount(c, "bot:" + bot)
     H._recount(c, heir)
     # Its tasks' reconnect cards retired as they changed hands; a card for its own account on another bot's task too.

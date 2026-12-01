@@ -10,7 +10,7 @@ its links names, its end, and the status maps between a pipeline's stages and a 
     DELETE /api/v2/issue-sync/maps/{mid}
 """
 
-from typing import Any, Literal
+from typing import Any
 
 from fastapi import Request
 from pydantic import Field
@@ -47,9 +47,9 @@ class MapRow(Contract):
 
 class StatusMap(Contract):
     pipeline_id: str = Field(min_length=1, max_length=200)
-    provider: Literal["jira"]
+    provider: str = Field(min_length=1, max_length=40)  # a registered tracker (backend/issue_sync_providers.py)
     connection_id: str = Field(min_length=1, max_length=200)
-    scope: str = Field(default="", max_length=200)  # a Jira project key, or '' for the whole connection
+    scope: str = Field(default="", max_length=200)  # the tracker's scope (a Jira project key), or '' for all of it
     rows: list[MapRow] = Field(max_length=500)
 
 
@@ -137,7 +137,7 @@ def list_maps(request: Request, pipeline_id: str, deps: Injected) -> Any:
     **api_v2(
         "Tasks",
         "createIssueSyncMap",
-        "Map a pipeline's stages to a Jira connection's statuses: someone who may change the pipeline",
+        "Map a pipeline's stages to an outside tracker connection's statuses: someone who may change the pipeline",
     ),
 )
 def create_map(request: Request, body: StatusMap, deps: Injected) -> Any:

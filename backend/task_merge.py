@@ -466,6 +466,8 @@ def merge(
                 (H.new_id(), b["id"], link["kind"], link["url"], link["title"], actor, ts, *item),
             )
         conn.execute(f"UPDATE task_links SET is_primary=1 WHERE task_id=? AND {scoped}", (b["id"], *item))
+        # B may already sync through that link: release close-out owns the issue's status from now on.
+        issue_sync.primary_claimed(conn, b["id"], actor)
     # A's open subtasks go under B before A closes, so the close finds none to close.
     moved: list[str] = []
     for child in _open_children(conn, a["id"]):

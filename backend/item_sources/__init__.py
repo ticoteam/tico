@@ -251,3 +251,6 @@ def claim(conn: sqlite3.Connection, task_id: str, item: tuple[str, str, str, str
         "AND connection_id=?",
         (task_id, *item),
     )
+    from .. import issue_sync
+
+    issue_sync.primary_claimed(conn, task_id)  # release close-out owns the status of an issue it syncs through

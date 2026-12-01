@@ -70,7 +70,7 @@ def _sync(api, tid, lid, token="ben-test", **body):
 
 
 def _consent(api, tid, lid, token="ben-test", **more):
-    preview = _sync(api, tid, lid, token, dry_run=True)
+    preview = _sync(api, tid, lid, token, dry_run=True, **more)
     assert preview.status_code == 200, preview.text
     done = _sync(api, tid, lid, token, consent_hash=preview.json()["preview"]["consent_hash"], **more)
     assert done.status_code == 200, done.text
@@ -158,6 +158,7 @@ def test_a_preview_names_both_audiences_and_offers_only_the_title_without_a_stat
         "provider": "jira",
         "site": SITE,
         "scope": "HM",
+        "estimate": True,
         "who": "everyone who can see this issue's project on its site",
     }
     assert view["fields"] == ["title"] and view["status_locked"] == "no_status_map"
@@ -169,13 +170,19 @@ def test_with_a_status_map_both_fields_sync_and_a_starting_difference_waits_on_t
     made, stages = _map(api, jira)
     assert made.status_code == 200, made.text
     tid, lid = _task(api, connection=jira, pipeline="eng")
-    with _store(api).transaction() as c:
-        c.execute(
-            "INSERT INTO item_metadata(id, source, item_type, item_key, connection_id, title, fields, metadata_version, "
-            "created_at, updated_at) VALUES ('md', 'jira', 'issue', 'HM-12', ?, 'Login is broken', "
-            "'{\"status\": \"to do\"}', 1, '2026-11-30', '2026-11-30')",
-            (jira,),
-        )
+    from backend.item_sources import jira as JS
+
+    asked = []
+
+    def read(url, headers, params, seconds):  # Jira at the network edge: the issue as its read gets it
+        asked.append(params["fields"])
+        status = {"name": "To Do", "statusCategory": {"key": "new"}}
+        return 200, {
+            "fields": {"summary": "Login is broken", "status": status, "updated": "2026-11-30T10:00:00.000+0000"}
+        }
+
+    assert JS.refresh(_store(api), api.app.state.vault, sender=read) == 1
+    assert "summary" in asked[0].split(",")
     view = _sync(api, tid, lid, dry_run=True).json()["preview"]
     assert view["fields"] == ["title", "status"] and view["status_locked"] is None
     assert view["map_id"] == made.json()["map"]["id"]
@@ -198,9 +205,37 @@ def test_consent_is_to_the_preview_shown(api, jira):
     assert _pairs(api, tid) == []
 
 
-def test_title_only_keeps_the_status_off(api, jira):
-    tid, lid = _task(api, connection=jira)
+def test_a_change_to_the_status_map_rules_needs_a_new_preview(api, jira):
+    made, stages = _map(api, jira)
+    tid, lid = _task(api, connection=jira, pipeline="eng")
+    shown = _sync(api, tid, lid, dry_run=True).json()["preview"]
+    assert [r["status_id"] for r in shown["map_rules"]] == ["1"]
+    rows = [
+        {"stage_id": stages[0], "status_id": "1", "status_name": "To Do", "outbound": True},  # Build still sends To Do
+        {"stage_id": stages[1], "status_id": "1", "status_name": "To Do", "inbound": True},  # To Do now moves to Review
+    ]
+    mid = made.json()["map"]["id"]
+    assert (
+        api.put(f"/api/v2/issue-sync/maps/{mid}", json={"rows": rows}, headers=headers("ana-test")).status_code == 200
+    )
+    now = _sync(api, tid, lid, dry_run=True).json()["preview"]
+    assert now["map_id"] == shown["map_id"] and now["start"] == shown["start"]  # what is shown at the start is the same
+    r = _sync(api, tid, lid, consent_hash=shown["consent_hash"])
+    assert r.status_code == 409 and r.json()["error"]["code"] == "preview_changed"
+
+
+def test_title_only_is_its_own_preview_and_keeps_the_status_off(api, jira):
+    _map(api, jira)
+    tid, lid = _task(api, connection=jira, pipeline="eng")
+    both = _sync(api, tid, lid, dry_run=True).json()["preview"]
+    title = _sync(api, tid, lid, dry_run=True, title_only=True).json()["preview"]
+    assert both["fields"] == ["title", "status"] and title["fields"] == ["title"]
+    assert title["status_locked"] == "title_only" and title["consent_hash"] != both["consent_hash"]
+    for shown, title_only in ((both["consent_hash"], True), (title["consent_hash"], False)):  # a preview of the other
+        r = _sync(api, tid, lid, consent_hash=shown, title_only=title_only)
+        assert r.status_code == 409 and r.json()["error"]["code"] == "preview_changed"
     pair = _consent(api, tid, lid, title_only=True)
+    assert pair["map_id"] is None
     fields = {f["field"]: f for f in pair["fields"]}
     assert fields["title"]["state"] == "pending" and fields["status"] == {
         "field": "status",
@@ -222,10 +257,14 @@ def test_release_closeout_owns_the_status_of_the_issue_a_task_was_filed_for(api,
 
 def test_a_detached_pair_lets_the_task_consent_again_with_the_next_generation(api, jira):
     tid, lid = _task(api, connection=jira)
-    first = _consent(api, tid, lid)
+    shown = _sync(api, tid, lid, dry_run=True).json()["preview"]
+    assert shown["generation"] == 1
+    first = _sync(api, tid, lid, consent_hash=shown["consent_hash"]).json()["pair"]
     stopped = api.delete(f"/api/v2/tasks/{tid}/links/{lid}/sync", headers=headers("ben-test"))
     assert stopped.status_code == 200, stopped.text
     assert stopped.json()["pair"]["state"] == "detached" and stopped.json()["pair"]["detached_reason"] == "stopped"
+    again = _sync(api, tid, lid, consent_hash=shown["consent_hash"])  # the stop ended that consent too
+    assert again.status_code == 409 and again.json()["error"]["code"] == "preview_changed"
     second = _consent(api, tid, lid)
     assert [p["generation"] for p in _pairs(api, tid)] == [2, 3] and second["id"] != first["id"]
     other, other_link = _task(api, title="Another task on it", connection=jira, url=f"https://{SITE}/browse/HM-12?x=1")
@@ -381,6 +420,31 @@ def test_a_merge_detaches_the_merged_away_task_and_the_kept_task_inherits_no_con
     assert _sync(api, kept, copied[0], dry_run=True).status_code == 200  # the kept task may ask for its own consent
 
 
+def test_a_merge_that_hands_the_kept_task_the_issue_it_was_filed_for_turns_its_status_sync_off(api, jira):
+    _map(api, jira)
+    kept, kept_link = _task(api, connection=jira, pipeline="eng")
+    pair = _consent(api, kept, kept_link)
+    assert {f["field"]: f["state"] for f in pair["fields"]}["status"] != "off"
+    gone = post(
+        api,
+        "tasks",
+        {"owner": "ops", "title": "Filed from HM-12", "body": "Jira.", "pipeline": "eng"},
+        token="ben-test",
+    )
+    links = post(api, f"tasks/{gone['id']}/links", {"url": ISSUE, "connection_id": jira}, token="ben-test")["links"]
+    with _store(api).transaction() as c:  # the issue the merged-away task was filed for
+        c.execute("UPDATE task_links SET is_primary=1 WHERE id=?", (links[0]["id"],))
+    r = api.post(f"/api/v2/tasks/{gone['id']}/merge", json={"into": kept}, headers=headers("ben-test"))
+    assert r.status_code == 200, r.text
+    with _store(api).read() as c:
+        assert c.execute("SELECT is_primary FROM task_links WHERE id=?", (kept_link,)).fetchone()[0] == 1
+        status = dict(
+            c.execute("SELECT * FROM issue_sync_fields WHERE pair_id=? AND field='status'", (pair["id"],)).fetchone()
+        )
+    assert (status["state"], status["reason"]) == ("off", "release_closeout")
+    assert _detached(api, pair["id"])["state"] == "active"  # the title still syncs
+
+
 def test_a_counsel_scrub_detaches_in_its_own_transaction(api, jira):
     tid, lid = _task(api, connection=jira)
     pair = _consent(api, tid, lid)
@@ -434,6 +498,36 @@ def test_a_removed_connection_detaches_its_pairs(api, jira):
 # ----------------------------------------------------------------------------- the owner
 
 
+@pytest.mark.parametrize("change", ["record_owner", "only_listed", "key_read_only", "key_deleted"])
+def test_a_connection_that_stops_being_a_record_integration_detaches_its_pairs(api, jira, change):
+    tid, lid = _task(api, connection=jira)
+    pair = _consent(api, tid, lid)
+    tool = f"/api/v2/api-tools/{jira}"
+    with _store(api).read() as c:
+        key = c.execute("SELECT id FROM credentials WHERE tool_id=?", (jira,)).fetchone()[0]
+    r = {
+        "record_owner": lambda: api.patch(tool, json={"record_owner": ""}, headers=headers("ana-test")),
+        "only_listed": lambda: api.patch(
+            tool, json={"audience": {"everyone": False, "people": ["ana"]}}, headers=headers("ana-test")
+        ),
+        "key_read_only": lambda: api.patch(
+            f"{tool}/keys/{key}", json={"access_level": "read"}, headers=headers("ana-test")
+        ),
+        "key_deleted": lambda: api.delete(f"{tool}/keys/{key}", headers=headers("ana-test")),
+    }[change]()
+    assert r.status_code == 200, r.text
+    gone = _detached(api, pair["id"])
+    assert gone["state"] == "detached" and gone["detached_reason"] == "not_a_record_integration"
+
+
+def test_renaming_a_connection_keeps_its_pairs(api, jira):
+    tid, lid = _task(api, connection=jira)
+    pair = _consent(api, tid, lid)
+    r = api.patch(f"/api/v2/api-tools/{jira}", json={"name": "Jira Acme HQ"}, headers=headers("ana-test"))
+    assert r.status_code == 200, r.text
+    assert _detached(api, pair["id"])["state"] == "active"
+
+
 def test_a_gone_owner_passes_the_pair_to_the_task_owner_then_the_requester_then_an_admin(api, jira):
     tid, lid = _task(api, connection=jira)
     pair = _consent(api, tid, lid)
@@ -454,6 +548,19 @@ def test_a_gone_owner_passes_the_pair_to_the_task_owner_then_the_requester_then_
     assert _detached(api, pair["id"])["state"] == "paused"
 
 
+@pytest.mark.parametrize("how", [("humans/ben", {"left": True}), ("access/humans/ben", {"sign_in": False})])
+def test_a_person_who_leaves_passes_the_pair_on_and_is_never_its_heir(api, jira, how):
+    tid, lid = _task(api, connection=jira, owner="cara")  # Cara owns the task, Ben asked for it and consents
+    pair = _consent(api, tid, lid)
+    left = api.post("/api/v2/humans/cara", json={"left": True}, headers=headers("ana-test"))
+    assert left.status_code == 200, left.text
+    assert _detached(api, pair["id"])["owner"] == "human:ben"  # still Ben's: Cara left, but not the pair
+    gone = api.post(f"/api/v2/{how[0]}", json=how[1], headers=headers("ana-test"))
+    assert gone.status_code == 200, gone.text
+    # Not Cara, the task's owner still on the roster after she left: Ana, the company owner.
+    assert _detached(api, pair["id"])["owner"] == "human:ana"
+
+
 def test_archiving_the_owning_bot_passes_the_pair_on(api, jira):
     tid, lid = _task(api, connection=jira)
     pair = _consent(api, tid, lid)
@@ -463,6 +570,19 @@ def test_archiving_the_owning_bot_passes_the_pair_on(api, jira):
 
     post(api, "bots/cpo/archive", {"expected_revision": revision(api, "cpo")})
     assert _detached(api, pair["id"])["owner"] == "bot:ops"
+
+
+def test_archiving_the_owning_bot_passes_the_pair_to_the_heir_of_its_task_before_the_requester(api, jira):
+    tid, lid = _task(api, connection=jira, owner="cpo")  # Ben asked; the bot owns the task and the pair
+    pair = _consent(api, tid, lid)
+    with _store(api).transaction() as c:
+        c.execute("UPDATE issue_sync_pairs SET owner='bot:cpo' WHERE id=?", (pair["id"],))
+    from backend.tests.helpers.shared_bots import revision
+
+    post(api, "bots/cpo/archive", {"expected_revision": revision(api, "cpo"), "successor": "ops"})
+    with _store(api).read() as c:
+        assert c.execute("SELECT owner_id FROM tasks WHERE id=?", (tid,)).fetchone()[0] == "bot:ops"
+    assert _detached(api, pair["id"])["owner"] == "bot:ops"  # the task's new owner, not Ben
 
 
 # ----------------------------------------------------------------------------- status maps
@@ -494,3 +614,78 @@ def test_status_maps_are_for_who_may_change_the_pipeline_and_keep_its_stages(api
     assert used.status_code == 409 and used.json()["error"]["code"] == "map_in_use"
     api.delete(f"/api/v2/tasks/{tid}/links/{lid}/sync", headers=headers("ben-test"))
     assert api.delete(f"/api/v2/issue-sync/maps/{mid}", headers=headers("ana-test")).json() == {"deleted": mid}
+
+
+# ----------------------------------------------------------------------------- any tracker
+
+
+@pytest.fixture
+def tracker(api, jira, monkeypatch):
+    """A second tracker the engine has never heard of, registered as an adapter would register Linear: its issues are
+    links of source `acme_tracker` on workspace `acme-hq`. Its record integration is the Jira fixture's tool (`jira`),
+    whose shared key decides who may write. `allowed` is what it accepts as a record integration."""
+    from backend import issue_sync_providers as P
+
+    allowed = {jira}
+    fake = P.Provider(
+        name="acme_tracker",
+        label="Acme Tracker",
+        item_type="issue",
+        writable=lambda c, cid: cid in allowed,
+        tenant=lambda c, cid: "acme-hq" if cid in allowed else "",
+        tenant_of=lambda link: str(link["url"]).split("/")[3],
+        write_key=P.JIRA.write_key,
+        scope=lambda key: key.partition("-")[0],
+        audience="everyone in the Acme Tracker workspace",
+    )
+    monkeypatch.setitem(P._REGISTRY, fake.name, fake)
+    return {"connection": jira, "allowed": allowed}
+
+
+def _tracked(api, tracker, key="ENG-7", workspace="acme-hq", **more):
+    url = f"https://tracker.acme.example/{workspace}/issue/{key}"
+    tid, lid = _task(api, url=url, **more)
+    with _store(api).transaction() as c:  # what its item source would store for the link
+        c.execute(
+            "UPDATE task_links SET source='acme_tracker', item_type='issue', item_key=?, connection_id=? WHERE id=?",
+            (key, tracker["connection"], lid),
+        )
+    return tid, lid
+
+
+def test_any_registered_tracker_pairs_with_no_change_to_the_engine(api, tracker):
+    _map(api, tracker["connection"])  # Jira's map: another tracker's status needs its own
+    tid, lid = _tracked(api, tracker, pipeline="eng")
+    view = _sync(api, tid, lid, dry_run=True).json()["preview"]
+    assert (view["provider"], view["tenant_id"], view["external_id"]) == ("acme_tracker", "acme-hq", "ENG-7")
+    assert view["readers"]["outside"]["who"] == "everyone in the Acme Tracker workspace"
+    assert view["readers"]["outside"]["scope"] == "ENG" and view["status_locked"] == "no_status_map"
+    body = {
+        "pipeline_id": "eng",
+        "provider": "acme_tracker",
+        "connection_id": tracker["connection"],
+        "rows": [
+            {"stage_id": "eng-build", "status_id": "s1", "status_name": "Doing", "inbound": True, "outbound": True}
+        ],
+    }
+    made = api.post("/api/v2/issue-sync/maps", json=body, headers=headers("ana-test"))
+    assert made.status_code == 200, made.text
+    with _store(api).transaction() as c:  # a primary link: close-out owns only Jira's status, not this tracker's
+        c.execute("UPDATE task_links SET is_primary=1 WHERE id=?", (lid,))
+    pair = _consent(api, tid, lid)
+    assert pair["provider"] == "acme_tracker" and pair["map_id"] == made.json()["map"]["id"]
+    assert {f["field"] for f in pair["fields"] if f["state"] != "off"} == {"title", "status"}
+    other, other_link = _tracked(api, tracker, title="Same issue again")
+    assert _sync(api, other, other_link, dry_run=True).json()["error"]["code"] == "issue_already_paired"
+    elsewhere, elsewhere_link = _tracked(api, tracker, key="ENG-8", workspace="globex", title="Another workspace")
+    assert _sync(api, elsewhere, elsewhere_link, dry_run=True).json()["error"]["code"] == "tenant_mismatch"
+    tracker["allowed"].clear()  # no longer a record integration it accepts: the next change to the connection ends it
+    r = api.patch(f"/api/v2/api-tools/{tracker['connection']}", json={"name": "Renamed"}, headers=headers("ana-test"))
+    assert r.status_code == 200, r.text
+    assert _detached(api, pair["id"])["detached_reason"] == "not_a_record_integration"
+
+
+def test_a_status_map_names_a_registered_tracker(api, jira):
+    body = {"pipeline_id": "eng", "provider": "nowhere", "connection_id": jira, "rows": []}
+    r = api.post("/api/v2/issue-sync/maps", json=body, headers=headers("ana-test"))
+    assert r.status_code == 422 and r.json()["error"]["code"] == "provider"
