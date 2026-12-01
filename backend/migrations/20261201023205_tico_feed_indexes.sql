@@ -4,4 +4,4 @@
 CREATE INDEX IF NOT EXISTS messages_live_notices ON messages(recipient_id, created_at, id)
   WHERE kind='notice' AND deleted_at IS NULL AND hidden_at IS NULL AND superseded_at IS NULL;
 CREATE INDEX IF NOT EXISTS tasks_requested_done ON tasks(requester_id, done_at, id)
-  WHERE status='done' AND routine=0;
+  WHERE status='done';
