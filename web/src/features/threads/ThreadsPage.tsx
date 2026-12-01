@@ -3,7 +3,7 @@ import { Conversation, useDoneLines } from '@/conversation';
 import { callCard } from '@/features/calls/exports';
 import { approvalCard, ChatQuestions, useApprovalCards } from '@/features/task/exports';
 import { AgentBox } from './AgentBox';
-import { agentOf, dmAgentOf, outsideOf, tasksAgentOf, teamOf } from './model';
+import { agentOf, dmAgentOf, outsideOf, readOnlyOf, tasksAgentOf, teamOf } from './model';
 import { useMe, useTitle } from './people';
 import { threadQuery } from './queries';
 import { TeamThread } from './TeamThread';
@@ -49,6 +49,8 @@ function ThreadConversation({ id }: { id: string }) {
       card={(m) => approvalCard(m) ?? callCard(m)}
       extra={done.length ? [...approvals, ...done] : approvals}
       canPost={!outside && data?.me?.can_post !== false}
+      // a thread from outside has its agent's box in its foot, not a read-only line
+      readOnly={outside ? null : readOnlyOf(data, title)}
       foot={
         <>
           {/* the viewer's 1:1 chat with an agent only, once the thread is read */}

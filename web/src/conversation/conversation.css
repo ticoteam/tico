@@ -230,6 +230,12 @@ a.head-name:hover{text-decoration-color:var(--line-strong)}
 .jump-n{position:absolute;right:calc(var(--s-1) * -1);top:calc(var(--s-1) * -1);min-width:16px;height:16px;line-height:16px;padding:0 var(--s-1);border-radius:var(--r-pill);
   background:var(--well-2);color:var(--ink);font-style:normal;font-size:var(--t-micro);font-weight:var(--w-strong);font-variant-numeric:tabular-nums;text-align:center;
   box-shadow:0 0 0 2px var(--raised);pointer-events:none}
+/* In the box's place where the person may read but not write: one muted line that says why. */
+.chat-ro{margin:0;padding:var(--s-2) var(--s-1);color:var(--muted);font-size:var(--t-sm);text-align:center}
+
+/* A run that stopped before replying: one muted line with its Retry, and a refusal of the Retry under it. */
+.reply-stopped .did-words{overflow:visible;white-space:pre-wrap}
+.reply-err{margin:var(--s-1) 0 0 calc(22px + 10px);color:var(--ink);font-size:var(--t-sm)}
 /* A line that says why an agent can't reply, with its one fix (and Wait, for a usage limit) under the words. */
 .reply-fix{display:flex;flex-wrap:wrap;gap:var(--s-2);margin:var(--s-2) 0 0 calc(22px + var(--s-3))}
 
@@ -263,6 +269,8 @@ button.ev:hover .ev-text{color:var(--ink)}
 /* R2: its answers under the asking message, a row of its own, and the foot's way to one out of view */
 .ask-choices{display:flex;flex-wrap:wrap;gap:var(--s-1h);margin-top:var(--s-2)}
 .ask-held{margin-top:var(--s-1h);color:var(--muted);font-size:var(--t-sm)}
+.ask-held>p{margin:0}
+.ask-held>.an-err{margin-top:var(--s-1)}
 .ask-row{padding-top:var(--s-3)}
 .ask-under{padding-left:calc(22px + 10px)}
 .ask-under .ask-choices{margin-top:var(--s-1h)}

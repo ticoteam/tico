@@ -7,6 +7,7 @@ import { createContext, use, useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent, MouseEvent, ReactNode } from 'react';
 import { DockSlot } from '@/kit/Dock';
 import { Icon } from '@/kit/Icon';
+import { setOfflineSlot } from '@/kit/OfflineBar';
 import { coldOf, openOf, stuckToBottom, watchKeyboard, type Keys } from '@/lib';
 import { Dot } from '@/tico/dot';
 import { TICO_MARK } from '@/shell/layout';
@@ -102,6 +103,13 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
   const [card, setCard] = useState<PhoneCard>(() => (comesUp() ? 'chat' : 'none'));
   const root = useRef<HTMLDivElement>(null);
   const [dock, setDock] = useState<HTMLElement | null>(null);
+  // the app's one offline bar stands right above the bar of icons unless a box is being typed in
+  const [offSlot, setOffSlot] = useState<HTMLElement | null>(null);
+  useEffect(() => {
+    if (!offSlot) return;
+    setOfflineSlot('bar', offSlot);
+    return () => setOfflineSlot('bar', null, offSlot);
+  }, [offSlot]);
 
   const [seen, setSeen] = useState(second);
   const [wasTucked, setWasTucked] = useState(tucked);
@@ -265,6 +273,7 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
           {/* what holds the bottom (a task's decision, kit Dock): above the bar, outside the page and the cards, so it is
               in reach with the chat up */}
           <div className="ph-dock" data-slot="dock" ref={setDock} />
+          <div className="ph-offline offbar-slot" ref={setOffSlot} />
           <nav className="tabbar" aria-label="Bar">
             <Tab name="search" label="Search" onClick={() => onSearch?.()}>
               <Icon name="search" />

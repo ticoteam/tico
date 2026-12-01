@@ -475,6 +475,14 @@ describe('read-again topics', () => {
     expect([all, mine].map((key) => queryClient.getQueryState(key)?.isInvalidated)).toEqual([true, false]);
   });
 
+  it("reads the holds on screen again on a `needs` frame, so a held reply follows its hold's decision without polling", () => {
+    const held = ['rules', 'holds', 'one', 'h1'];
+    queryClient.setQueryData(held, { id: 'h1', state: 'held' });
+    FakeEventSource.last.feed(frame(901, 'needs', { seq: 901, actor: 'human:p1', at: AT, count: 0, changed: [], removed: [] }));
+    flushFrame();
+    expect(queryClient.getQueryState(held)?.isInvalidated).toBe(true);
+  });
+
   it('keeps a read-after-the-one-in-flight ask that comes while a read already waits for its gap', async () => {
     queryClient.setQueryData(['needs'], { items: [] });
     // a plain read of the same key, after the stream's own (which reads after the read in flight)

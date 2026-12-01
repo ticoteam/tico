@@ -1,9 +1,10 @@
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { ApiError } from '@/api/client';
+import { NeedsConnection } from '@/data';
 import { Button } from '@/kit/Button';
 import { AskCard, useAnswering } from './AskCard';
-import { holdQuery } from './holds';
+import { holdQuery, withdrawHold } from './holds';
 import { answerInChat, answerQuestion } from './queries';
 import { choiceLabel, questionLine } from './waits';
 
@@ -11,9 +12,10 @@ import { choiceLabel, questionLine } from './waits';
    answers the agent offers as buttons, and a reply box. A tap sends that answer as the person's reply on the task's
    chat, to the agent that asked; the server sends it only while the ❓ is open, so a second tap sends nothing. A ❓
    with no answers offered (a free-text one, or one from before) is the same card with the reply box alone. A reply a
-   company rule held is not sent: the card stays, marked Held, with the reason, until its reviewer decides; kept
-   blocked, the card's answers and reply box are back. A card drawn again (the Chat tab left and come back to) keeps its
-   hold; after a reload it is open again, and Send anyway of the held reply then sends nothing once it was answered. */
+   company rule held is not sent: the card stays, "Held · <reason> · Withdraw", until its reviewer decides (the `needs`
+   push reads its hold again; nothing polls) or the person withdraws it; kept blocked or withdrawn, the card's answers
+   and reply box are back. A card drawn again (the Chat tab left and come back to) keeps its hold; after a reload it is
+   open again, and Send anyway of the held reply then sends nothing once it was answered. */
 
 export interface QuestionCardProps {
   /** The ❓'s id as a wait or a Needs-you item names it (`qmark:<id>`). */
@@ -38,10 +40,6 @@ type State = { at: 'open' | 'sending' | 'sent' } | { at: 'held'; hold: string; w
 
 /** The held reply of each ❓ answered from this page, by the ❓'s id, so a card drawn again still follows its hold. */
 const heldReplies = new Map<string, { hold: string; why: string }>();
-
-/** How often a held reply's hold is read again while it waits on its reviewer: no push carries its decision yet, so
-    this is the five-minute backstop the app polls at, never faster. */
-export const HELD_EVERY_MS = 5 * 60_000;
 
 export function QuestionCard({ id, task = '', thread, line, detail, choices = [], who, bare = false }: QuestionCardProps) {
   const [text, setText] = useState('');
@@ -73,21 +71,61 @@ export function QuestionCard({ id, task = '', thread, line, detail, choices = []
     }
   };
   const held = state.at === 'held' ? state : null;
-  const hold = useQuery({ ...holdQuery(held?.hold ?? ''), enabled: !!held?.hold, refetchInterval: HELD_EVERY_MS }).data;
-  // The reviewer decided: sent, the reply went (the ❓ clears and the card goes with it); kept, it was never sent.
-  if (held && hold && hold.id === held.hold && hold.state !== 'held') {
+  // read when held, and again on each live `needs` frame (live/patch.ts): a hold's decision moves its people's Needs you
+  const hold = useQuery({ ...holdQuery(held?.hold ?? ''), enabled: !!held?.hold }).data;
+  // Withdraw, per hold: busy from the press until the server answers. Taken, the hold comes back kept with nothing said;
+  // refused (decided meanwhile), its words stay with the answers the decision brings back.
+  const [withdrawal, setWithdrawal] = useState<{ hold: string; at: 'pending' | 'done' | 'refused'; why?: string } | null>(null);
+  const mine = withdrawal && held && withdrawal.hold === held.hold ? withdrawal : null;
+  const withdrawing = mine?.at === 'pending';
+  const withdraw =
+    held?.hold && hold?.can_withdraw !== false
+      ? async () => {
+          if (withdrawing) return;
+          const id = held.hold;
+          setWithdrawal({ hold: id, at: 'pending' });
+          setError('');
+          try {
+            await withdrawHold(id);
+            setWithdrawal({ hold: id, at: 'done' });
+          } catch (e) {
+            const why = e instanceof NeedsConnection ? 'Needs a connection' : e instanceof ApiError ? e.message : 'Not withdrawn. Try again.';
+            setWithdrawal({ hold: id, at: 'refused', why });
+            setError(why);
+          }
+        }
+      : undefined;
+  // Decided: sent, the reply went (the ❓ clears and the card goes with it); kept, it was never sent: by the person's own
+  // Withdraw (nothing more said), or by its reviewer ("Kept blocked", or the refused Withdraw's words). Not while a
+  // Withdraw waits for its answer, which says which it was.
+  if (held && hold && hold.id === held.hold && hold.state !== 'held' && !withdrawing) {
     if (hold.state === 'sent') setState({ at: 'sent' });
     else {
       setState({ at: 'open' });
-      setError('Kept blocked: not sent');
+      setError(mine?.at === 'done' ? '' : mine?.at === 'refused' ? (mine.why ?? '') : 'Kept blocked: not sent');
     }
   }
   if (state.at === 'sent') return null;
   const name = questionLine(line);
-  if (bare) return <Choices id={id} choices={choices} busy={busy} held={held?.why} error={error} send={send} />;
+  if (bare) return <Choices id={id} choices={choices} busy={busy} held={held?.why} withdraw={withdraw} withdrawing={withdrawing} error={error} send={send} />;
   if (held) {
     return (
-      <AskCard name={name} note="Held" label="Question" who={who} target={`question:${id}`} whole>
+      <AskCard
+        name={name}
+        note="Held"
+        label="Question"
+        who={who}
+        target={`question:${id}`}
+        whole
+        error={error}
+        actions={
+          withdraw && (
+            <Button busy={withdrawing} onClick={withdraw}>
+              Withdraw
+            </Button>
+          )
+        }
+      >
         <p className="askcard-what">{held.why}</p>
       </AskCard>
     );
@@ -136,14 +174,26 @@ export function QuestionCard({ id, task = '', thread, line, detail, choices = []
 
 /** A question's answers under the message that asks it: a reply box, which sends what is typed as the answer to this
     question alone, and at most three offered answers, labels only, the agent's pick filled and last, while nothing is
-    typed; a held reply in their place, "Held · <why>". */
-function Choices({ id, choices, busy, held, error, send }: { id: string; choices: readonly string[]; busy: boolean; held?: string; error: string; send: (reply: string) => Promise<void> }) {
+    typed; a held reply in their place, one line "Held · <why> · Withdraw" (Withdraw while its author may). */
+function Choices({ id, choices, busy, held, withdraw, withdrawing = false, error, send }: { id: string; choices: readonly string[]; busy: boolean; held?: string; withdraw?: () => Promise<void>; withdrawing?: boolean; error: string; send: (reply: string) => Promise<void> }) {
   const [text, setText] = useState('');
   if (held)
     return (
-      <p className="ask-held" data-target={`question:${id}`}>
-        Held · {held}
-      </p>
+      <div className="ask-held" data-target={`question:${id}`}>
+        <p>
+          {withdraw ? `Held · ${held} · ` : `Held · ${held}`}
+          {withdraw && (
+            <button type="button" className="line-act" disabled={withdrawing} aria-busy={withdrawing || undefined} onClick={() => void withdraw()}>
+              Withdraw
+            </button>
+          )}
+        </p>
+        {error && (
+          <p className="an-err" role="alert">
+            {error}
+          </p>
+        )}
+      </div>
     );
   // labels only when they tell every answer apart, as the card's (QuestionCard)
   const few = choices.slice(0, 3);

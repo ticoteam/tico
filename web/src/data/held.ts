@@ -151,7 +151,7 @@ const subscribe = (fn: () => void) => {
   return () => void listeners.delete(fn);
 };
 
-/** How many changes are held: the offline line says "Offline. 2 changes are held and will send." */
+/** How many changes are held: the offline bar says "Offline · reconnecting · 2 changes to send" (kit/OfflineBar). */
 export function useHeldCount(): HeldCount {
   return useSyncExternalStore(subscribe, heldCount, heldCount);
 }

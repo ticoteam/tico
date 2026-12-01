@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { asksOf, byDay, conversationsOf, letterRows, outsideOf, senderName, titleOf, toPage, type Letter, type Thread } from './model';
+import { asksOf, byDay, conversationsOf, letterRows, outsideOf, readOnlyOf, senderName, titleOf, toPage, type Letter, type Thread } from './model';
 
 const at = (min: number) => new Date(Date.UTC(2026, 0, 1, 12, min)).toISOString();
 const row = (id: string, min: number, extra: Partial<Thread> = {}): Thread => ({
@@ -111,5 +111,16 @@ describe('Team and Threads', () => {
     expect(outsideOf(row('s2', 1, members(['human:me', 'slack:C1'])))).toEqual({ handler: undefined });
     expect(outsideOf(row('s3', 1, { ...members(['slack:C1', 'bot:gm']), audience: 'home', home: { actor: 'group:g1' } }))).toBeUndefined();
     expect(outsideOf(row('s4', 1, members(['human:me', 'bot:fin'])))).toBeUndefined();
+  });
+});
+
+describe('read only', () => {
+  it('says why the box is gone: archived, an agent only its manager directs, or plainly read only; nothing when one may post', () => {
+    expect(readOnlyOf(row('a', 1, { me: { can_post: true } }))).toBeNull();
+    expect(readOnlyOf(row('a', 1))).toBeNull();
+    expect(readOnlyOf(undefined)).toBeNull();
+    expect(readOnlyOf(row('a', 1, { me: { can_post: false }, archived_at: at(2) }))).toBe('Archived · read only');
+    expect(readOnlyOf(row('h', 1, { audience: 'home', home: { actor: 'bot:build' }, me: { can_post: false } }), 'Builder')).toBe('Only its manager can direct Builder');
+    expect(readOnlyOf(row('m', 1, { audience: 'meeting', me: { can_post: false } }))).toBe('Read only');
   });
 });

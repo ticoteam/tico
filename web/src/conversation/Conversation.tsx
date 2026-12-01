@@ -23,7 +23,7 @@ import { jumpTo, onJump } from './Outline';
 import { ChatPlace } from './Rich';
 import { quoteFrom, quoteOf, Replying } from './Quote';
 import { SessionLine, type Session } from './Session';
-import { installConversationLive, isDmChanged, markRead, postableQuery, rowsOf, sendMessage, timelineQuery, type TaskSend } from './queries';
+import { installConversationLive, isDmChanged, markRead, postableQuery, rowsOf, sendMessage, timelineQuery, useUnsent, withUnsent, type TaskSend } from './queries';
 import { useReplying, type Answering, type ShownIn } from './replying';
 import { ReplyBox } from './ReplyBox';
 import { AskedAgain, StreamLineRow, YourTurn } from './Stream';
@@ -69,6 +69,8 @@ export interface ConversationProps {
   below?: (m: ChatMessage) => ReactNode;
   /** false: the person may read but not write here (an archived, closed or meeting thread): no box. */
   canPost?: boolean;
+  /** While `canPost` is false, the one muted line in the box's place that says why ("Archived · read only"). */
+  readOnly?: string | null;
   /** The box's own words in place of "Message …": a person's own task, which they write on, not to themself. */
   compose?: string;
   /** Not the thread's own messages, drawn among them by time (a team's updates, through `card`): no reply, no rating. */
@@ -343,7 +345,7 @@ function withExtra(rows: ChatMessage[], extra: ChatMessage[] | undefined, more: 
   return [...out, ...left];
 }
 
-export function Conversation({ id, variant, title, actor, session, from, starters, toDm, onMoved, foot, card, below, canPost = true, compose, extra, chat, mentionFirst, mentionOnly, task, view, canSend = true, head, status, lines, asks, focus, pageReads = false }: ConversationProps) {
+export function Conversation({ id, variant, title, actor, session, from, starters, toDm, onMoved, foot, card, below, canPost = true, readOnly, compose, extra, chat, mentionFirst, mentionOnly, task, view, canSend = true, head, status, lines, asks, focus, pageReads = false }: ConversationProps) {
   useFollow(variant === 'tico' ? { conversation: id } : { thread: id });
 
   const { data: me } = useQuery(meQuery);
@@ -351,7 +353,8 @@ export function Conversation({ id, variant, title, actor, session, from, starter
   const timeline = useInfiniteQuery(timelineQuery(id, view));
   const comments = !!view && 'comments' in view;
   // the Agent bar's rows that failed when its DM changed under them, kept by its agent, for Retry here
-  const own = rowsOf(timeline.data);
+  // a send that failed stays, with its words, files and Retry, even where a read of the timeline again no longer holds it
+  const own = withUnsent(rowsOf(timeline.data), useUnsent(id, view));
   // Every agent answering, the same row in every chat: a session shows its own agent's, and every run of its here; the
   // comments, each agent's answer to a comment shown here (its work for anything else is in its session).
   const answering = useReplying(id, shownIn(view, own), view && 'session' in view ? view.session : undefined);
@@ -682,7 +685,7 @@ export function Conversation({ id, variant, title, actor, session, from, starter
           if (it.k === 'did') return <DidLine text={it.text} fault={it.fault} done={it.done} />;
           if (it.k === 'live') return <LiveRow r={it.r} variant={variant} text={it.text} />;
           if (it.k === 'stuck') return <ReplyLine key={`${it.key}:${it.code ?? ''}:${it.detail}`} bot={it.bot} name={it.name} variant={variant} why="stuck" detail={it.detail} fix={it.fix} code={it.code} until={it.until} />;
-          if (it.k === 'quiet') return <ReplyLine bot={it.bot} variant={variant} why={it.why} />;
+          if (it.k === 'quiet') return <ReplyLine bot={it.bot} variant={variant} why={it.why} thread={id} wake={it.wake} retry={it.retry} />;
           if (it.k === 'line') return <StreamLineRow line={it.line} />;
           if (it.k === 'ask') {
             const a = it.a;
@@ -707,7 +710,8 @@ export function Conversation({ id, variant, title, actor, session, from, starter
               variant={variant}
               me={myId}
               cont={it.cont}
-              onRetry={(m) => send(m.body ?? '', m.files ?? [], m)}
+              // Retry only where the box would send: a thread that went read-only keeps the failed words, without Retry
+              onRetry={canPost ? (m) => send(m.body ?? '', m.files ?? [], m) : undefined}
               card={card}
               below={below}
               onReply={canReply && !extraIds.has(it.m.id) && (!comments || someones(it.m)) && mayReply(it.m) ? startReply : undefined}
@@ -756,6 +760,11 @@ export function Conversation({ id, variant, title, actor, session, from, starter
       )}
       {/* no files where the box writes to an agent's session (`attach`; sendMessage drops any); Tico's upload route takes
           files only with words (backend/models.py AssistantUpload) */}
+      {!canPost && readOnly && (
+        <p className="chat-ro" role="note">
+          {readOnly}
+        </p>
+      )}
       {myId && canPost && <Composer key={boxId} id={boxId} me={myId} to={name} label={compose} fill={fill} canSend={canSend && !!timeline.data} attach={attach} needsText={variant === 'tico'} mentions={!toDm} mentionFirst={mentionFirst} mentionOnly={mentionOnly} onSend={(text, files) => send(text, files)} />}
     </footer>
   );

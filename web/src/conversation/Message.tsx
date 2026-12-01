@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { lazy, Suspense, useLayoutEffect, useState, type MouseEvent, type ReactElement, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useState, type MouseEvent, type ReactElement, type ReactNode } from 'react';
 import { useAction } from '@/actions';
 import { meQuery, useActor } from '@/data';
 import { Avatar, type AvatarKind, type AvatarSize } from '@/kit/Avatar';
@@ -27,9 +27,10 @@ import { faultHides, ReadFault } from '@/pagekinds';
 import { agentWords, Quote } from './Quote';
 import { isPicture, linkRender, ownFile, richText, Shelf } from './Rich';
 import { unwarned, useRuleBreaks } from './RuleBreaks';
-import { fromSlack, proposalQuery, slackPlaceOf, slackThreadQuery, type SlackPlace } from './queries';
+import { fromSlack, proposalQuery, retryWake, slackPlaceOf, slackThreadQuery, type SlackPlace } from './queries';
+import type { WakeRetry } from './replying';
 import type { BotFix, ChatMessage, LiveRun, ReplyQuote, Variant } from './types';
-import { api, type ApiPath } from '@/api/client';
+import { api, ApiError, type ApiPath } from '@/api/client';
 
 export interface Who {
   name: string;
@@ -448,7 +449,7 @@ export function Message({ m, variant, me, cont, onRetry, card, below, onReply, q
     return (
       <>
         <Held text={words} reply={reply} read={read}>
-          <div className={['msg', 'is-mine', cont && 'is-cont', failed && 'is-failed'].filter(Boolean).join(' ')} data-target={`message:${m.id}`}>
+          <div className={['msg', 'is-mine', cont && 'is-cont', failed && 'is-failed', m.pending === 'sending' && 'is-sending'].filter(Boolean).join(' ')} data-target={`message:${m.id}`}>
             <Acts reply={acts} read={read} />
             <div className="mine-col" onClick={pics.onClick}>
               {!cont && (
@@ -470,12 +471,13 @@ export function Message({ m, variant, me, cont, onRetry, card, below, onReply, q
                 ))}
               {ask}
               <Shelf m={m} onPicture={pics.openAt} />
+              {/* one muted line under the bubble: "Not sent · Retry" (Retry sends it again, under its first key), or
+                  "Held for a check" for a send a company rule holds */}
               {failed && (
-                <div className="msg-fail">
-                  <Icon name="alert" />
-                  <span>{m.pending === 'held' ? 'Held' : 'Not sent'}</span>
+                <div className="msg-fail" role="status">
+                  <span>{m.pending === 'held' ? 'Held for a check' : onRetry ? 'Not sent · ' : 'Not sent'}</span>
                   {m.pending === 'failed' && onRetry && (
-                    <button type="button" onClick={() => onRetry(m)}>
+                    <button type="button" className="line-act" onClick={() => onRetry(m)}>
                       Retry
                     </button>
                   )}
@@ -533,17 +535,37 @@ export function Message({ m, variant, me, cont, onRetry, card, below, onReply, q
   );
 }
 
+/** A run counts its time on its line only once it has gone this long (P17: "Working… 3 min"). */
+const SHOW_MINUTES_MS = 2 * 60_000;
+
 /** What a reply being written with no words yet says it is doing: that it got the message (and what it finishes
-    first), its tool step, or thinking. */
-function doingWords(r: LiveRun): string {
+    first), its tool step, or "Working…", with its minutes once it has gone two (`now`). */
+function doingWords(r: LiveRun, now: number): string {
   if (r.doing === 'wait') return r.label ? `Got it · ${r.label}` : 'Got it';
-  return r.doing === 'work' ? r.label || 'Working' : 'Thinking';
+  if (r.doing === 'work' && r.label && r.label !== 'Working') return r.label;
+  const gone = r.since ? now - Date.parse(r.since) : NaN;
+  return gone >= SHOW_MINUTES_MS ? `Working… ${Math.floor(gone / 60_000)} min` : 'Working…';
 }
 
 /** A reply being written: its text so far, or what it is doing, with the typing dots; from the moment the agent got
-    the message (`doing: 'wait'`). Heard once, when posted; a screen reader is told only that the agent got it. */
+    the message (`doing: 'wait'`). The streaming words are drawn only: a screen reader is told that the agent got the
+    message, or, while it works with no words yet, what it is doing and for how long ("QA: Working… 3 min"). */
 export function LiveRow({ r, variant, text }: { r: LiveRun; variant: Variant; text: string }) {
+  // a new start counts from a fresh now
+  return <Live key={r.since ?? ''} r={r} variant={variant} text={text} />;
+}
+
+function Live({ r, variant, text }: { r: LiveRun; variant: Variant; text: string }) {
   const who = whoOf({ sender_id: r.bot }, variant, undefined, useActor(r.bot)?.name);
+  // now, again each half minute while its minutes count
+  const [now, setNow] = useState(() => Date.now());
+  const counts = r.doing !== 'wait' && !!r.since && !text;
+  useEffect(() => {
+    if (!counts) return;
+    const t = setInterval(() => setNow(Date.now()), 30_000);
+    return () => clearInterval(t);
+  }, [counts]);
+  const doing = text ? '' : doingWords(r, now);
   const dots = (
     <span className="typing">
       <i />
@@ -559,11 +581,11 @@ export function LiveRow({ r, variant, text }: { r: LiveRun; variant: Variant; te
           <div className="msg-meta">
             <b>{who.name}</b>
           </div>
-          {text ? <Markdown text={text} compact streaming tail={r.ended ? null : dots} /> : <p>{doingWords(r)}{dots}</p>}
+          {text ? <Markdown text={text} compact streaming tail={r.ended ? null : dots} /> : <p>{doing}{dots}</p>}
         </div>
       </div>
       <span className="sr-only" role="status">
-        {r.doing === 'wait' && !text ? `${who.name} got your message` : ''}
+        {text ? '' : r.doing === 'wait' ? `${who.name} got your message` : `${who.name}: ${doing}`}
       </span>
     </>
   );
@@ -572,9 +594,61 @@ export function LiveRow({ r, variant, text }: { r: LiveRun; variant: Variant; te
 /** The waits a person may sit out (a plan's usage limit): the line offers Wait beside its fix. */
 const USAGE_LIMIT_CODES = new Set(['payer_wait', 'cooling_off']);
 
+/** A Retry refusal that says only that the wake moved on (retried, superseded, answered, its task ended): the status
+    read again says what it is now, so nothing more is said. */
+const MOVED_ON = new Set(['moved_on', 'superseded', 'answered', 'ended', 'not_stopped']);
+
+/**
+ * "Stopped before replying", with Retry while the server says this reader may retry it (`retry`). Busy from the press
+ * until the status moves on (the row goes when its wake is queued again); a refusal is said under the line, except one
+ * that says the wake already moved on, which the status read again shows. The line is one per wake (its key): a
+ * refusal stays while the status read again offers no Retry (a paused agent), and goes when another run of the wake can
+ * be retried.
+ */
+function Stopped({ who, thread, retry }: { who: Who; thread?: string; retry?: WakeRetry }) {
+  const [busy, setBusy] = useState<string | null>(null);
+  const [refused, setRefused] = useState<{ run: string; text: string } | null>(null);
+  const can = !!retry && !!thread;
+  const pressed = busy !== null && busy === retry?.run;
+  const error = refused && (!retry || retry.run === refused.run) ? refused.text : '';
+  const go = async () => {
+    if (!can || pressed) return;
+    setBusy(retry.run);
+    setRefused(null);
+    try {
+      await retryWake(thread, retry.wake, retry.run);
+    } catch (e) {
+      setBusy(null);
+      if (e instanceof ApiError && MOVED_ON.has(e.code)) return;
+      setRefused({ run: retry.run, text: e instanceof ApiError ? e.message : 'Not retried. Try again.' });
+    }
+  };
+  return (
+    <div className="reply-stopped">
+      <div className="did">
+        <Face who={who} size={22} />
+        <span className="did-words">
+          <span role="status">{can ? 'Stopped before replying · ' : 'Stopped before replying'}</span>
+          {can && (
+            <button type="button" className="line-act" disabled={pressed} aria-busy={pressed || undefined} onClick={() => void go()}>
+              Retry
+            </button>
+          )}
+        </span>
+      </div>
+      {error && (
+        <p className="reply-err" role="alert">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
 /** Where a reply ends without being one: something stops the agent (`stuck`, what), or its run ended with no reply
-    ('none': it finished; 'failed': it stopped). One line, so the person is never left waiting on nothing. */
-export function ReplyLine({ bot, name, variant, why, detail, fix, code, until }: { bot: string; name?: string; variant: Variant; why: 'none' | 'failed' | 'stuck'; detail?: string; fix?: BotFix | null; code?: string | null; until?: string | null }) {
+    ('none': it finished; 'failed': it stopped, its `wake`, with Retry while `retry` names the stopped run of `thread`).
+    One line, so the person is never left waiting on nothing. */
+export function ReplyLine({ bot, name, variant, why, detail, fix, code, until, thread, wake, retry }: { bot: string; name?: string; variant: Variant; why: 'none' | 'failed' | 'stuck'; detail?: string; fix?: BotFix | null; code?: string | null; until?: string | null; thread?: string; wake?: string; retry?: WakeRetry }) {
   // the server's name for it, where this page has not read the agent
   const who = whoOf({ sender_id: bot }, variant, undefined, useActor(bot)?.name ?? (name || undefined));
   const [waiting, setWaiting] = useState(false);
@@ -619,6 +693,6 @@ export function ReplyLine({ bot, name, variant, why, detail, fix, code, until }:
       </div>
     );
   }
-  if (why === 'failed') return <DidLine text={`${who.name} stopped before replying`} fault status />;
+  if (why === 'failed') return <Stopped key={wake ?? retry?.wake ?? ''} who={who} thread={thread} retry={retry} />;
   return <DidLine text={`${who.name} finished without replying`} face={<Face who={who} size={22} />} status />;
 }

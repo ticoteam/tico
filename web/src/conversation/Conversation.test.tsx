@@ -67,10 +67,16 @@ function seed(messages: ChatMessage[]) {
 
 type Reply = { status: number; body: unknown } | Promise<{ status: number; body: unknown }>;
 let posts: { url: string; body: unknown }[] = [];
+// each post's Idempotency-Key, by the post
+const keyOf = new WeakMap<object, string | null>();
 const sends = () => posts.filter((p) => p.url.endsWith('/messages'));
 function serve(reply: (url: string) => Reply) {
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
-    if (init?.method === 'POST') posts.push({ url, body: typeof init.body === 'string' ? JSON.parse(init.body) : init.body });
+    if (init?.method === 'POST') {
+      const post = { url, body: typeof init.body === 'string' ? JSON.parse(init.body) : init.body };
+      keyOf.set(post, new Headers(init.headers).get('Idempotency-Key'));
+      posts.push(post);
+    }
     const r = await reply(url);
     return new Response(JSON.stringify(r.body), { status: r.status, headers: { 'Content-Type': 'application/json' } });
   });
@@ -133,6 +139,8 @@ beforeEach(() => {
 });
 afterEach(() => {
   ran.mockClear();
+  // sends left unsent go with the session, as at a sign-out
+  connectionChanged('signed-out');
   queryClient.clear();
   vi.unstubAllGlobals();
   vi.useRealTimers();
@@ -166,7 +174,7 @@ describe('Conversation', () => {
     await waitFor(() => expect(posts).toHaveLength(1));
     expect(posts[0]).toEqual({ url: '/api/v2/tasks/t1/comments', body: { text: 'Use the new label', to: 'bot:qa' } });
     emit('messages', [{ id: real.id, conversation_id: T, message: real }]);
-    await waitFor(() => expect(screen.queryByText('Not sent')).toBeNull());
+    await waitFor(() => expect(screen.queryByText(/^Not sent/)).toBeNull());
     expect(screen.getAllByText('Use the new label')).toHaveLength(1);
   });
 
@@ -176,7 +184,7 @@ describe('Conversation', () => {
     // the server's bot status names the run: its row
     emit('threads', [{ kind: 'bot_status', thread_id: T, bots: [{ actor: 'bot:qa', name: 'QA', state: 'working', detail: 'Thinking', since: at(3), run_id: 'r1', fix: null, message_id: 'm2' }] }]);
     const row = document.querySelector('.msg.is-live');
-    expect(row?.textContent).toContain('Thinking');
+    expect(row?.textContent).toContain('Working…');
 
     emit('runs', [{ run_id: 'r1', conversation_id: T, output: { kind: 'delta', payload: { text: 'Checking the' } } }]);
     emit('runs', [{ run_id: 'r1', conversation_id: T, output: { kind: 'delta', payload: { text: ' label service' } } }]);
@@ -210,14 +218,94 @@ describe('Conversation', () => {
     serve(() => (fail ? { status: 500, body: { error: { code: 'boom', detail: 'Broke' } } } : { status: 200, body: msg(3, ME, 'Ship it') }));
     show();
     type('Ship it');
-    expect(await screen.findByText('Not sent')).toBeTruthy();
+    expect(await screen.findByText(/^Not sent/)).toBeTruthy();
     expect(screen.getByText('Ship it')).toBeTruthy();
 
     fail = false;
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-    await waitFor(() => expect(screen.queryByText('Not sent')).toBeNull());
+    await waitFor(() => expect(screen.queryByText(/^Not sent/)).toBeNull());
     expect(screen.getAllByText('Ship it')).toHaveLength(1);
     expect(sends()).toHaveLength(2);
+    // the server may have written the first before its answer was lost: Retry sends it under the same key, so it lands once
+    expect(keyOf.get(sends()[1]!)).toBe(keyOf.get(sends()[0]!));
+  });
+
+  it('draws one muted line in the box\'s place where the person may read but not write', () => {
+    seed([msg(1, 'bot:qa', 'Old news')]);
+    render(<Conversation id={T} variant="side" title="Ana" actor="bot:qa" from={FROM} canPost={false} readOnly="Archived · read only" />, {
+      wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
+    });
+    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(screen.getByRole('note').textContent).toBe('Archived · read only');
+  });
+
+  it('keeps the first key once a send may have landed, even when a later try is refused (an archived thread), so it never lands twice', async () => {
+    let reply: Reply = { status: 500, body: { error: { code: 'boom', detail: 'Broke' } } };
+    serve(() => reply);
+    show();
+    type('Ship it');
+    expect(await screen.findByText(/^Not sent/)).toBeTruthy();
+    // archived meanwhile: the replay of the first is refused, which says nothing of whether it landed
+    reply = { status: 422, body: { error: { code: 'archived', detail: 'This thread is archived' } } };
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(sends()).toHaveLength(2));
+    expect(await screen.findByText(/^Not sent/)).toBeTruthy();
+    // open again: the retry is the first send's, under its key
+    reply = { status: 200, body: msg(3, ME, 'Ship it') };
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(sends()).toHaveLength(3));
+    expect(new Set(sends().map((p) => keyOf.get(p))).size).toBe(1);
+  });
+
+  it('keeps a failed send, its files and its Retry when a 409 reads the timeline again without it', async () => {
+    let fail = true;
+    serve((url) =>
+      url.includes('/timeline')
+        ? { status: 200, body: { messages: [msg(1, 'bot:qa', 'Morning')], next_cursor: null, read_marks: {} } }
+        : fail
+          ? { status: 409, body: { error: { code: 'conflict', detail: 'Changed' } } }
+          : { status: 200, body: msg(3, ME, 'Ship it') },
+    );
+    show();
+    const box = screen.getByRole('textbox', { name: 'Message Ana' });
+    fireEvent.change(box, { target: { value: 'Ship it' } });
+    fireEvent.keyDown(box, { key: 'Enter' });
+    expect(await screen.findByText(/^Not sent/)).toBeTruthy();
+    // the 409's read of the timeline has landed: the server's page holds no such row, and the words are still here
+    await waitFor(() => expect(screen.getByText('Morning')).toBeTruthy());
+    await waitFor(() => expect(queryClient.getQueryData<{ pages: { messages: ChatMessage[] }[] }>(key)?.pages[0]?.messages.some((m) => m.id.startsWith('tmp:'))).toBe(false));
+    expect(screen.getByText('Ship it')).toBeTruthy();
+    fail = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(screen.queryByText(/^Not sent/)).toBeNull());
+    expect(screen.getAllByText('Ship it')).toHaveLength(1);
+  });
+
+  it('keeps a failed send where the thread went read-only, without Retry, and offers Retry once it may post again', async () => {
+    serve(() => ({ status: 500, body: { error: { code: 'boom', detail: 'Broke' } } }));
+    const at = (canPost: boolean) => <Conversation id={T} variant="side" title="Ana" actor="bot:qa" from={FROM} canPost={canPost} readOnly="Archived · read only" />;
+    const view = render(at(true), { wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider> });
+    type('Ship it');
+    expect(await screen.findByText(/^Not sent/)).toBeTruthy();
+    view.rerender(at(false));
+    expect(screen.getByText('Ship it')).toBeTruthy();
+    expect(screen.getByText(/^Not sent/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+    expect(screen.getByRole('note').textContent).toBe('Archived · read only');
+    view.rerender(at(true));
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+  });
+
+  it('retries a send the server refused under a new key, so the retry is not answered with the saved refusal', async () => {
+    let fail = true;
+    serve(() => (fail ? { status: 422, body: { error: { code: 'invalid', detail: 'Too long' } } } : { status: 200, body: msg(3, ME, 'Ship it') }));
+    show();
+    type('Ship it');
+    expect(await screen.findByText(/^Not sent/)).toBeTruthy();
+    fail = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(sends()).toHaveLength(2));
+    expect(keyOf.get(sends()[1]!)).not.toBe(keyOf.get(sends()[0]!));
   });
 
   it("sends the Agent bar's words to the sender's DM with that agent, found by the server, not the thread id it holds @4857", async () => {
@@ -253,7 +341,7 @@ describe('Conversation', () => {
     type('Ship it');
     await waitFor(() => expect(onMoved).toHaveBeenCalledWith(''));
     // no failed row: the words are back in the box
-    expect(screen.queryByText('Not sent')).toBeNull();
+    expect(screen.queryByText(/^Not sent/)).toBeNull();
     await waitFor(() => expect(box().value).toBe('Ship it'));
     // the bar reads its DM again and shows another thread: the words are still in its box (kept by the agent)
     queryClient.setQueryData(['thread', 'T2', 'timeline'], { pages: [{ messages: [], next_cursor: null, read_marks: {} }], pageParams: [null] });
@@ -319,7 +407,7 @@ describe('Conversation', () => {
     serve(() => (fail ? { status: 500, body: { error: { code: 'boom', detail: 'Broke' } } } : { status: 200, body: msg(3, ME, 'Ship it') }));
     const view = show();
     type('Ship it');
-    expect(await screen.findByText('Not sent')).toBeTruthy();
+    expect(await screen.findByText(/^Not sent/)).toBeTruthy();
     view.rerender(<Conversation id={T} variant="side" title="Ana" actor="bot:qa" from={{ page: 'docs', label: 'Docs' }} />);
     fail = false;
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
@@ -908,7 +996,7 @@ describe('an agent answering', () => {
     starts();
     waiting(wait('working', ask.id, { run_id: 'r1', detail: 'Thinking' }));
     expect(document.querySelectorAll('.msg.is-live')).toHaveLength(1);
-    expect(live()).toContain('Thinking');
+    expect(live()).toContain('Working…');
     words('The page loads an old stylesheet');
     expect(live()).toContain('The page loads an old stylesheet');
 
@@ -935,7 +1023,7 @@ describe('an agent answering', () => {
     // the agent posts about something else: the server still says it works on m2
     const other = msg(3, 'bot:qa', 'Unrelated: the nightly report is out.');
     emit('messages', [{ id: other.id, conversation_id: T, message: other }]);
-    expect(live()).toContain('Thinking');
+    expect(live()).toContain('Working…');
 
     waiting(wait('no_reply', 'm2'));
     expect(live()).toBeNull();
@@ -952,14 +1040,117 @@ describe('an agent answering', () => {
     show();
     starts();
     waiting(wait('working', 'm2', { run_id: 'r1' }));
-    waiting(wait('stopped', 'm2'));
+    waiting(wait('stopped', 'm2', { wake_id: 'w1', retryable: false, retry_id: null }));
     expect(live()).toBeNull();
-    expect(screen.getByText('QA Owner stopped before replying')).toBeTruthy();
+    expect(screen.getByText('Stopped before replying')).toBeTruthy();
+    // not retryable for this reader: no Retry
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
 
     starts('r2');
     waiting(wait('working', 'm2', { run_id: 'r2', detail: 'Thinking' }), wait('stopped', 'm2'));
-    expect(screen.queryByText('QA Owner stopped before replying')).toBeNull();
-    expect(live()).toContain('Thinking');
+    expect(screen.queryByText(/Stopped before replying/)).toBeNull();
+    expect(live()).toContain('Working…');
+  });
+
+  it('retries a stopped wake once with its stopped run, busy until the status moves on', async () => {
+    // the status read after the Retry answers only when let go: the push of the new status comes first
+    let readAgain!: () => void;
+    const reread = new Promise<{ status: number; body: unknown }>((done) => (readAgain = () => done({ status: 200, body: { bots: [wait('up_next', 'm2', { wake_id: 'w1' })] } })));
+    serve((url) => (url.includes('/retry') ? { status: 200, body: { wake_id: 'w1', retry_id: 'run1', job_id: 'j1', state: 'queued', at: at(4) } } : reread));
+    show();
+    waiting(wait('stopped', 'm2', { wake_id: 'w1', retryable: true, retry_id: 'run1' }));
+    expect(screen.getByText('Stopped before replying ·')).toBeTruthy();
+    const retry = screen.getByRole('button', { name: 'Retry' });
+    fireEvent.click(retry);
+    fireEvent.click(retry);
+    expect(retry.getAttribute('aria-busy')).toBe('true');
+    await waitFor(() => expect(posts.filter((p) => p.url.includes('/retry'))).toHaveLength(1));
+    expect(posts.find((p) => p.url.includes('/retry'))).toMatchObject({ url: '/api/v2/wakes/w1/retry', body: { retry_id: 'run1' } });
+    expect(keyOf.get(posts.find((p) => p.url.includes('/retry'))!)).toBeTruthy();
+    // still busy until the status says what became of it: queued again, the agent got it
+    expect(screen.getByRole('button', { name: 'Retry' }).getAttribute('aria-busy')).toBe('true');
+    waiting(wait('up_next', 'm2', { wake_id: 'w1' }));
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+    expect(live()).toContain('Got it');
+    await act(async () => readAgain());
+  });
+
+  it('keeps a refused Retry said while the status read again offers no Retry, and drops it for a new run of the wake', async () => {
+    serve((url) => (url.includes('/retry') ? { status: 409, body: { error: { code: 'paused', detail: 'QA Owner is paused' } } } : new Promise(() => {})));
+    show();
+    waiting(wait('stopped', 'm2', { wake_id: 'w1', retryable: true, retry_id: 'run1' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect((await screen.findByRole('alert')).textContent).toBe('QA Owner is paused');
+    // paused: the same wake, no Retry now; the refusal says why
+    waiting(wait('stopped', 'm2', { wake_id: 'w1', retryable: false, retry_id: null }));
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+    expect(screen.getByRole('alert').textContent).toBe('QA Owner is paused');
+    // a new run of it stopped too, and may be retried: the old refusal is not its
+    waiting(wait('stopped', 'm2', { wake_id: 'w1', retryable: true, retry_id: 'run2' }));
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('says nothing when a Retry finds the wake answered already', async () => {
+    serve((url) => (url.includes('/retry') ? { status: 409, body: { error: { code: 'answered', detail: 'It replied already' } } } : new Promise(() => {})));
+    show();
+    waiting(wait('stopped', 'm2', { wake_id: 'w1', retryable: true, retry_id: 'run1' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(posts.filter((p) => p.url.includes('/retry'))).toHaveLength(1));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Retry' }).getAttribute('aria-busy')).toBeNull());
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it("draws a sub-thread's stopped agent from its root's status, as the stream sends it, and a Retry reads the root's again", async () => {
+    const SUB = 'sub1';
+    const reads: string[] = [];
+    serve((url) => {
+      reads.push(url);
+      if (url.includes(`/threads/${SUB}/timeline`)) return { status: 200, body: { messages: [msg(5, ME, 'In the sub-thread', { thread_id: SUB, conversation_id: SUB })], next_cursor: null, read_marks: {}, thread: { root_id: T }, bot_status: [] } };
+      if (url.includes('/retry')) return { status: 200, body: { wake_id: 'w1', retry_id: 'run1', job_id: 'j1', state: 'queued', at: at(6) } };
+      return { status: 200, body: { bots: [] } };
+    });
+    queryClient.setQueryData(['me'], { id: ME, email: '', role: 'person', slug: null });
+    render(chat(SUB), { wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider> });
+    expect(await screen.findByText('In the sub-thread')).toBeTruthy();
+    // the stream names the root
+    emit('threads', [{ kind: 'bot_status', thread_id: T, root_id: T, bots: [wait('stopped', 'm5', { wake_id: 'w1', retryable: true, retry_id: 'run1' })] }]);
+    expect(screen.getByText('Stopped before replying ·')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(reads.some((u) => u.endsWith(`/threads/${T}/bot-status`))).toBe(true));
+    expect(reads.some((u) => u.includes(`/threads/${SUB}/bot-status`))).toBe(false);
+  });
+
+  it("says a refused Retry under the line and offers it again, but says nothing when the wake already moved on", async () => {
+    let refusal = { code: 'paused', detail: 'QA Owner is paused' };
+    serve((url) => (url.includes('/retry') ? { status: 409, body: { error: refusal } } : { status: 200, body: { bots: [wait('stopped', 'm2', { wake_id: 'w1', retryable: true, retry_id: 'run1' })], version: 0 } }));
+    show();
+    waiting(wait('stopped', 'm2', { wake_id: 'w1', retryable: true, retry_id: 'run1' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect((await screen.findByRole('alert')).textContent).toBe('QA Owner is paused');
+    expect(screen.getByRole('button', { name: 'Retry' }).getAttribute('aria-busy')).toBeNull();
+
+    refusal = { code: 'superseded', detail: 'A newer message superseded it' };
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(posts.filter((p) => p.url.includes('/retry'))).toHaveLength(2));
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+  });
+
+  it('counts the minutes on a working line once it has gone two', () => {
+    show();
+    starts();
+    const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
+    waiting(wait('working', 'm2', { run_id: 'r1', detail: 'Thinking', since: ago(1) }));
+    expect(live()).toContain('Working…');
+    expect(live()).not.toMatch(/min/);
+    waiting(wait('working', 'm2', { run_id: 'r1', detail: 'Thinking', since: ago(3) }));
+    expect(live()).toContain('Working… 3 min');
+    // a screen reader hears what it does and for how long; never its streaming words
+    const heard = () => [...document.querySelectorAll('.sr-only[role="status"]')].map((e) => e.textContent).join('|');
+    expect(heard()).toContain('QA Owner: Working… 3 min');
+    words('Half way there');
+    expect(heard()).not.toContain('Half way');
+    expect(heard()).not.toContain('Working');
   });
 
   it("draws nothing for a run the server lists no row for, and says what stops an agent that can't reply", () => {

@@ -108,6 +108,8 @@ export interface SessionRun {
   attempt_id?: string | null;
   text?: string;
   parts?: { kind: string; text: string }[];
+  /** When its run started, while one is under way: its working line counts the minutes from it. */
+  started_at?: string | null;
 }
 export const sessionRunQuery = (task: string, agent: string) =>
   queryOptions({

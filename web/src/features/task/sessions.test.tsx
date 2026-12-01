@@ -3,7 +3,7 @@ import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } fr
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useState, type ReactNode } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { liveText, stepRun } from '@/conversation/queries';
+import { liveText, seedRun, stepRun } from '@/conversation/queries';
 import { keys, queryClient } from '@/data';
 import { CardsContext } from '@/kit/Popover';
 // eslint-disable-next-line no-restricted-imports -- the test hands the page stream frames, as the shell's startLive does
@@ -319,6 +319,22 @@ describe("an agent's run over its session box", () => {
     expect(snapshotRun({ state: 'running', label: 'Working', bot_id: 'r2', attempt_id: 'a9', parts: [{ kind: 'tool', text: 'Reading Finance' }] }, 'bot:r2')).toEqual(
       expect.objectContaining({ parts: [], typing: null, doing: 'work', label: 'Reading Finance' }),
     );
+  });
+
+  it('counts a run from its start, from its snapshot or its `running` change, a run the stream already drew included', () => {
+    const started = '2026-11-30T10:00:00.000Z';
+    expect(snapshotRun({ state: 'running', label: 'Working', bot_id: 'r2', attempt_id: 'a9', started_at: started }, 'bot:r2').since).toBe(started);
+    // the stream's own `running` change: its time is the start
+    const drawn = stepRun([], { run_id: 'a9', bot_id: 'r2', state: 'running', at: started });
+    expect(drawn[0]?.since).toBe(started);
+    // a run the stream drew from a `leased` change has no start yet; its `running` change gives it one
+    const leased = stepRun([], { run_id: 'a9', bot_id: 'r2', state: 'leased', at: '2026-11-30T09:59:00.000Z' });
+    expect(leased[0]?.since).toBeUndefined();
+    expect(stepRun(leased, { run_id: 'a9', state: 'running', at: started })[0]?.since).toBe(started);
+    // seeded after the stream drew it: the stream's row stays and takes the snapshot's start
+    queryClient.setQueryData(['thread', 'c9', 'live'], leased);
+    seedRun('c9', snapshotRun({ state: 'running', label: 'Working', bot_id: 'r2', attempt_id: 'a9', started_at: started }, 'bot:r2'));
+    expect(queryClient.getQueryData<{ since?: string }[]>(['thread', 'c9', 'live'])?.map((r) => r.since)).toEqual([started]);
   });
 
   it('never brings back a run that ended while its session was closed', async () => {

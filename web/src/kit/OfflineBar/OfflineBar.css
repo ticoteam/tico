@@ -1,4 +1,4 @@
-/* The note at the foot of the menu (pages/15-start/start.css .nav-note): the offline bar, or one notice (NavNote). */
+/* The note at the foot of the menu (pages/15-start/start.css .nav-note): one notice for the app (NavNote). */
 .nav-note{flex:none;display:flex;align-items:flex-start;gap:var(--s-2h);margin:0 var(--s-2) var(--s-2);padding:calc(var(--s-2) + 1px) var(--s-2h);border-radius:var(--r-ctl);
   background:var(--well);color:var(--ink);font-size:var(--t-sm);line-height:1.4}
 .nav-note>.ico{margin-top:calc(var(--s-0) / 2);stroke-width:2}
@@ -7,3 +7,13 @@
 /* A note the person may put away: its close mark at the top right; an action under the title. */
 .nav-note>.ib{margin:calc(-1 * var(--s-1)) calc(-1 * var(--s-1)) 0 auto}
 .nav-note .btn{margin-top:var(--s-2)}
+
+/* The one offline bar: a slim line, the same wherever it stands (the menu's foot, above the phone's bar of icons, or
+   right above the box being typed in). */
+.offbar{flex:none;display:flex;align-items:center;justify-content:center;gap:var(--s-1h);min-height:28px;padding:var(--s-1) var(--s-2h);
+  border-radius:var(--r-ctl);background:var(--well);color:var(--ink);font-size:var(--t-sm);line-height:1.3;text-align:center}
+.offbar>.ico{flex:none;width:14px;height:14px;stroke-width:2}
+.offbar-menu{flex:none;margin:0 var(--s-2) var(--s-2)}
+/* a slot names where the bar goes; empty, it takes no room */
+.offbar-slot:empty{display:none}
+.offbar-slot>.offbar{margin-bottom:var(--s-1h)}
