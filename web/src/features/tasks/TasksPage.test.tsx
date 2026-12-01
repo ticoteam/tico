@@ -1840,8 +1840,9 @@ describe("a pipeline's pills", () => {
   // each shelf's total, as its one-row read answers it
   let totals: Record<'snoozed' | 'done' | 'closed', number>;
   let asked: string[];
+  // the page is titled by its pipeline, so its pill row is named for it
   const pills = () =>
-    within(screen.getByRole('navigation', { name: 'Tasks pages' }))
+    within(screen.getByRole('navigation', { name: 'Engineering pages' }))
       .getAllByRole('link')
       .map((a) => [a.querySelector('[data-t]')?.textContent, a.querySelector('.count')?.textContent ?? '']);
   const open = (search: Parameters<typeof TasksPage>[0]['search']) => {
@@ -1919,12 +1920,18 @@ describe("a pipeline's pills", () => {
     open({ view: 'list', pill: 'done' });
     expect(await screen.findByTitle('done 2')).toBeTruthy();
     await waitFor(() => expect(pills().find(([name]) => name === 'Done')).toEqual(['Done', '3']));
-    expect(screen.getByRole('button', { name: 'Filter' })).toBeTruthy();
+    // Search and Filter are in "⋯"
+    fireEvent.click(screen.getByRole('button', { name: 'More' }));
+    expect(await screen.findByRole('menuitem', { name: 'Filter' })).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: 'Search' })).toBeTruthy();
     cleanup();
     queryClient.setQueryData(keys.tasks.list(listParams('eng', { owner: 'bot:qa' })), { tasks: [], cursor: 'c1' });
     open({ view: 'list', pill: 'for-you', owner: 'bot:qa' });
     await waitFor(() => expect(document.querySelectorAll('.ny-list .flow-item')).toHaveLength(2));
-    expect(screen.queryByRole('button', { name: 'Filter' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'More' }));
+    expect(await screen.findByRole('menuitem', { name: 'Archived' })).toBeTruthy();
+    expect(screen.queryByRole('menuitem', { name: 'Filter' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: 'Search' })).toBeNull();
     expect(screen.queryByRole('searchbox')).toBeNull();
     expect(screen.queryByLabelText('Search tasks')).toBeNull();
   });
