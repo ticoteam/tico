@@ -217,6 +217,7 @@ describe('Setup in Tico’s chat, for a company a setup file made', () => {
     answers['GET /api/v2/mail/google'] = { body: { ...NO_GOOGLE, status: 'connected', mailbox: 'me@acme.example' } };
     answers['GET /api/v2/tool-index'] = { body: { rows: [{ ...hubspotRow, id: 'declared:linear', kind: 'declared', service: 'linear', vendor: 'linear', status: { tone: 'ok', text: 'Ready' } }], next: null } };
     show();
+    await screen.findByRole('log', { name: 'Setup with Tico' });
     expect(await log().findByRole('button', { name: 'Connect Linear' })).toBeTruthy();
     skipIn(cardUnder(/your tools/));
     expect(await within(cardUnder(/your tools/)).findByText('Constructor')).toBeTruthy();
