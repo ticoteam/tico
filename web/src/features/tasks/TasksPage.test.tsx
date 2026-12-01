@@ -626,7 +626,7 @@ describe('Tasks: more of the page @s0 @s9 @s10', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'New task in Doing' }));
     const dialog = await screen.findByRole('dialog');
     fireEvent.change(within(dialog).getByLabelText('Title'), { target: { value: 'Check the copy' } });
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Create' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Add' }));
     await waitFor(() => expect(posts.map((x) => x.url)).toEqual(['/api/v2/tasks', '/api/v2/tasks/n1/move']));
     expect(posts[1]?.body).toEqual({ to: 's2', version: 1 });
     await waitFor(() => expect(stageOf('n1')).toBe('s2'));

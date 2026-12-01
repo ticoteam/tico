@@ -109,6 +109,8 @@ export const setView = defineAction({
 });
 
 const clearable = <T extends z.core.SomeType>(sch: T) => z.optional(z.nullable(sch));
+/** A new task's first message, what it is about (the API's `message`). */
+const message = clearable(z.string().check(z.minLength(1), z.maxLength(200_000), z.describe('what the task is about: its first message')));
 
 /** Sets or clears filters on the pipeline on screen, or on the list beside a task open under it; null clears one.
     Filters replace the address, they do not push. */
@@ -178,6 +180,7 @@ export const create = defineAction({
     pipeline,
     owner: clearable(actor),
     stage: clearable(z.string().check(z.minLength(1), z.maxLength(100), z.describe('a stage id'))),
+    message,
     once,
   }),
   run: async (_ctx, { once, ...input }) => {
@@ -513,7 +516,7 @@ export const newTaggedTask = defineAction({
   id: 'tags.newTask',
   title: 'New task with a tag on it',
   kind: 'change',
-  input: z.strictObject({ tag: tagId, key: z.string().check(z.minLength(1), z.maxLength(120), z.describe("the tag's key")), title: z.string().check(z.minLength(1), z.maxLength(300)), pipeline, owner: clearable(actor), once }),
+  input: z.strictObject({ tag: tagId, key: z.string().check(z.minLength(1), z.maxLength(120), z.describe("the tag's key")), title: z.string().check(z.minLength(1), z.maxLength(300)), pipeline, owner: clearable(actor), message, once }),
   run: (_ctx, { tag, key, once, ...input }) => said(() => createTaggedTask(tag, key, input, once), "Couldn't create the task"),
   did: (_input, out) => (out?.number ? `Filed #${out.number}` : 'Filed a task'),
   target: (_input, out) => (out ? { kind: 'task', id: out.number ?? out.id } : null),

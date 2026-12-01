@@ -16,7 +16,7 @@ import { usePref } from '@/prefs';
 import { fmtDate } from '@/lib';
 import { Capped, LIST_CAP, LIST_SHOW, RowMore, ROW_H } from './capped';
 import { FilterItems, FilterMenu } from './FilterMenu';
-import { NewTask } from './NewTask';
+import { landsIn, NewTask } from './NewTask';
 import { useNeedsYou } from './needs';
 import { Face, isPending, taskHref, waitsOnMe } from './parts';
 import { isFiltered, loadMore, loadMoreOf, pipelinesQuery, pipelineTasksQuery, shelfParams, shelfQuery, shelfTotal, type Filters, type Pipeline, type TaskItem } from './queries';
@@ -89,7 +89,9 @@ function Roadmap({ p, pipes, search }: { p: Pipeline; pipes: readonly Pipeline[]
           <Horizons p={p} rows={rows} done={done} needs={needs} folds={folds} fold={fold} cut={!!open.next_after} shippedCut={!!shipped.next_after} shippedCount={shelfTotal(shipped)} filters={filters} />
         }
       />
-      {adding && <NewTask open onOpenChange={(o) => !o && setAdding(false)} pipelines={pipes} pipeline={p.id} owner={filters.owner ?? null} />}
+      {adding && (
+        <NewTask open onOpenChange={(o) => !o && setAdding(false)} pipelines={pipes} pipeline={p.id} owner={filters.owner ?? null} shows={(f) => landsIn(p.id, filters, f)} />
+      )}
       {search.requesters && (
         <RequestersDialog
           task={search.requesters}

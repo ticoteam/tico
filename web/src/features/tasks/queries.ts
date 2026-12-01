@@ -397,6 +397,8 @@ export interface NewTask {
   owner?: string | null;
   /** A stage other than the first ("+" in a stage's head): the task is filed, then moved there. */
   stage?: string | null;
+  /** What it is about: its first message, posted as yours (a task has no description of its own). */
+  message?: string | null;
 }
 
 export interface Created {
@@ -444,7 +446,7 @@ export async function createTask(input: NewTask, lists: QueryKey[], key?: string
       const made = filed(
         await operation(
           'POST /api/v2/tasks',
-          { body: { title: input.title, pipeline: input.pipeline, ...(input.owner ? { owner: input.owner } : {}) } },
+          { body: { title: input.title, pipeline: input.pipeline, ...(input.owner ? { owner: input.owner } : {}), ...(input.message ? { message: input.message } : {}) } },
           { idempotencyKey },
         ),
       );
@@ -1385,7 +1387,15 @@ export async function createTaggedTask(id: string, key: string, input: NewTask, 
       filed(
         await operation(
           'POST /api/v2/tasks',
-          { body: { title: input.title, pipeline: input.pipeline, labels: [key], ...(input.owner ? { owner: input.owner } : {}) } },
+          {
+            body: {
+              title: input.title,
+              pipeline: input.pipeline,
+              labels: [key],
+              ...(input.owner ? { owner: input.owner } : {}),
+              ...(input.message ? { message: input.message } : {}),
+            },
+          },
           { idempotencyKey: sendKey },
         ),
       ),

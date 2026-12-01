@@ -28,7 +28,7 @@ import { FilterItems, FilterMenu } from './FilterMenu';
 import { SelectBar, StageMenu } from './many';
 import { forYouCount, useNeedsYou, yoursFirst } from './needs';
 import { NeedsYouList } from './NeedsYouList';
-import { NewTask } from './NewTask';
+import { landsIn, NewTask } from './NewTask';
 import { Blocks, Face, isPending, markOf, Movable, StoppedMark, taskHref, waitsOnMe } from './parts';
 import {
   flowQuery,
@@ -187,6 +187,7 @@ function OpenPage({ pipeline, p, pipes, search, view, head }: PageProps & { view
           pipeline={pipeline}
           stage={composing.stage}
           owner={filters.owner ?? null}
+          shows={(f) => landsIn(pipeline, filters, f)}
         />
       )}
     </>

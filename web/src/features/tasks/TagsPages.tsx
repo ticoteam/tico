@@ -258,6 +258,8 @@ export function TagPage({ tag }: { tag: string }) {
           pipeline={pipes[0]!.id}
           owner={narrow.owner || null}
           tag={{ id: tag, key: t.key }}
+          // the tag's page lists its tasks from every pipeline, narrowed here as `tasks` above is
+          shows={(f) => (!words || f.title.toLowerCase().includes(words)) && (!narrow.owner || f.owner === narrow.owner) && !narrow.late}
         />
       )}
     </>

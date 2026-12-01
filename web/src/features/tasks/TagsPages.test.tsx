@@ -211,7 +211,7 @@ describe('A tag @s4', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'New task' }));
     const dialog = await screen.findByRole('dialog', { name: 'New task' });
     fireEvent.change(within(dialog).getByLabelText('Title'), { target: { value: 'Check the refund' } });
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Create' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Add' }));
     expect(await screen.findByTitle('Check the refund')).toBeTruthy();
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'New task' })).toBeNull());
     await waitFor(() => expect(posted('/api/v2/tasks')?.body).toEqual({ title: 'Check the refund', pipeline: 'eng', labels: ['bug'] }));
