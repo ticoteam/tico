@@ -76,7 +76,7 @@ test('sign in; old and /next links still work; the Tasks title fits when Search 
   // A link from when the app lived at /next drops the prefix and keeps its query.
   await page.goto(`${hub.url}/next/tasks/launch?view=list`);
   await expect(page).toHaveURL(`${hub.url}/tasks/launch?view=list`);
-  await expect(page.locator('.pk-head h1')).toHaveText('Tasks');
+  await expect(page.locator('.pk-head h1')).toHaveText('Launch');
   await expect(page.getByText(draft!.title)).toBeVisible();
 
   // At 1080 both side panels stay open, leaving less room for the title and search.
@@ -85,7 +85,7 @@ test('sign in; old and /next links still work; the Tasks title fits when Search 
   for (const width of [1000, 1080, 1280, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     await page.goto(`${hub.url}/tasks/launch?view=list`);
-    await expect(head.getByRole('heading', { level: 1 })).toHaveText('Tasks');
+    await expect(head.getByRole('heading', { level: 1 })).toHaveText('Launch');
     await expect(search).toHaveCount(0);
     await head.getByRole('button', { name: 'More', exact: true }).click();
     await page.getByRole('menuitem', { name: 'Search', exact: true }).click();

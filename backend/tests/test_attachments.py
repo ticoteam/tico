@@ -225,6 +225,7 @@ def test_a_tasks_file_list_reads_its_attachments_together_however_many_it_has(ap
         added = n
         for path in (f"/api/v2/tasks/{task['id']}/files", f"/api/v2/tasks/{task['id']}/files?all=1"):
             api.app.state.store.roster_rows.clear()
+            api.app.state.store.row_cache.values.clear()
             body, counts[(n, path)] = page(api, monkeypatch, path)
             assert len(body["files"]) == n + 1  # the photos and the upload the task was made with
     for path in {path for _, path in counts}:
