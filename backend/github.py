@@ -1081,7 +1081,7 @@ def _own_comment(c, task, payload, key, detail):
     author = author or str(detail.get("author_login") or "").lower()
     head_login = str(detail.get("head_login") or "").lower()
     app = c.execute("SELECT slug FROM github_app LIMIT 1").fetchone()
-    config = c.execute(BS.ONE_SQL, (H.actor_id(task["owner_id"]),)).fetchone()
+    config = BS.one(c, H.actor_id(task["owner_id"]))
     bot_login = (H._json(config[0], {}) or {}).get("github_login", "") if config else ""
     via_app = (payload.get(key) or {}).get("performed_via_github_app") or {}
     return (

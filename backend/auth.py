@@ -1322,12 +1322,7 @@ class Auth:
 
         # Pages ask this once per bot, so it reads the snapshot's roster, entries and archived bots as they are (people
         # `manages` only reads them): copying them per call was most of a non-admin's time on the people pages.
-        archived = read_cache.value(
-            c,
-            ("archived_bots",),
-            lambda: frozenset(row["id"] for row in H.bots(c) if row.get("state") == "archived"),
-            shared=True,
-        )
+        archived = H.archived_bots(c)
         roster, entries = views.roster(c, shared=True), views.entries(c, shared=True)
         return P.manages(H.actor_id(who.actor), kind, ident, roster, entries, archived, True)
 
@@ -1458,7 +1453,7 @@ class Auth:
         slug = H.actor_id(actor)
         if Auth.bot_contact(c, who, slug, conversation_id, task_id, kind):
             return
-        row = c.execute(BS.ONE_SQL, (slug,)).fetchone()
+        row = BS.one(c, slug)
         declared = json.loads(row["config"]) if row and row["config"] else {}
         if declared.get("bot_contact") == "tasks":
             raise Problem(

@@ -418,7 +418,7 @@ def mark_delivery(c, messages):
             if not row["live"]:
                 continue
             if row["bot_id"] not in configs:
-                config = c.execute(BS.ONE_SQL, (row["bot_id"],)).fetchone()
+                config = BS.one(c, row["bot_id"])
                 configs[row["bot_id"]] = json.loads(config[0]) if config else {}
             config = configs[row["bot_id"]]
             mode = (

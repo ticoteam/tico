@@ -906,7 +906,7 @@ def own_sign_in(c: Any, bot: Any, settings: Any = None) -> str:
     check and the model picker use), or '' when its computer is signed in or it waits on something else."""
     from .readiness import can_run, own_harness  # pyright: ignore[reportUnknownVariableType] - readiness is partly untyped: can_run, own_harness
 
-    config = c.execute(BS.ONE_SQL, (bot,)).fetchone()
+    config = BS.one(c, bot)
     runtime = cast("str | None", providers.bot_choice(c, settings, json.loads(config[0] or "{}") if config else {})[0])  # pyright: ignore[reportUnknownMemberType] - untyped providers.bot_choice
     verdict: dict[str, Any] = (
         cast("dict[str, Any]", can_run(c, bot, runtime, harness=own_harness(c, bot, runtime))) if runtime else {}
@@ -1014,7 +1014,7 @@ def queued_label(
         # Whether the running turn takes it (`steer`) or it waits for the next one; chat offers Stop and redirect.
         from .harnesses import steers  # pyright: ignore[reportUnknownVariableType] - harnesses is partly untyped: steers
 
-        config = c.execute(BS.ONE_SQL, (bot,)).fetchone()
+        config = BS.one(c, bot)
         config = json.loads(config[0]) if config else cast("dict[str, Any]", {})
         label = (
             "Saved — steering this turn"

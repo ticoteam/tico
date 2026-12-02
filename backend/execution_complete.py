@@ -905,7 +905,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
     if retryable and body.subscription_unavailable:
         from .repositories import save_metadata  # pyright: ignore[reportUnknownVariableType] - untyped repositories.save_metadata
 
-        config = c.execute(E.BS.ONE_SQL, (row['bot_id'],)).fetchone()
+        config = E.BS.one(c, row['bot_id'])
         config = json.loads(config[0]) if config else {}  # pyright: ignore[reportUnknownVariableType] - json.loads or a bare {} literal, no declared key type
         primary_runtime = E.providers.bot_choice(c, self.store.settings, config)[0]  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType, reportUnknownVariableType] - untyped providers.bot_choice and Store.settings
         save_metadata(
@@ -939,7 +939,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
     if reset_wait:
         # Do not try this empty fallback again in the same primary hold window.
         hold = E.own_login_hold(c, self.store.settings, row['bot_id'])  # pyright: ignore[reportUnknownMemberType] - untyped Store.settings
-        config_row = c.execute(E.BS.ONE_SQL, (row['bot_id'],)).fetchone()
+        config_row = E.BS.one(c, row['bot_id'])
         hold.setdefault('failed_fallback', {})[row['bot_id']] = E.fallback_mark(json.loads(config_row[0] or '{}'))
         E.login_holds._save(c, hold)  # pyright: ignore[reportPrivateUsage, reportUnknownMemberType] - private, untyped login_holds._save, called as before the move
     timeout_cut = E.run_limit_minutes(c, aid)
@@ -1128,7 +1128,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
     else:
         checkpoint_task = E.H.task(c, turn_task_id) if turn_task_id else None
     if checkpoint_task:
-        bot_config = c.execute(E.BS.ONE_SQL, (row["bot_id"],)).fetchone()
+        bot_config = E.BS.one(c, row["bot_id"])
         # The followed config, as the turn's runner keyed it (a branch's session keys come from its original).
         from .shared_bots import follow  # pyright: ignore[reportUnknownVariableType] - untyped shared_bots.follow
 
@@ -1175,7 +1175,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
         )
     E.usage_limits.after_run(c, row["bot_id"], self.store.settings.owner_email)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped usage_limits.after_run and Store.settings.owner_email
     E.finance_run_ended(c, row["job_id"], aid)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped execution.finance_run_ended
-    config = c.execute(E.BS.ONE_SQL, (row["bot_id"],)).fetchone()
+    config = E.BS.one(c, row["bot_id"])
     runtime, model = E.providers.bot_choice(c, self.store.settings, json.loads(config[0]) if config else {})  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType, reportUnknownVariableType] - untyped providers.bot_choice and Store.settings
     # A turn on the bot's task model ran on that model (backend/task_models.py): its usage and limit are that login's.
     ran = None if check else E.task_models.handed_out(c, aid)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType] - untyped check_models.handed_out result and task_models.handed_out

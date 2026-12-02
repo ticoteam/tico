@@ -48,7 +48,7 @@ BUNDLED_TITLES = (
 
 
 def _org(conn):
-    archived = {row["id"] for row in H.bots(conn) if row.get("state") == "archived"}
+    archived = H.archived_bots(conn)
     return views.roster(conn), views.entries(conn), archived, True
 
 

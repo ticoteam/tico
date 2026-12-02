@@ -84,7 +84,7 @@ def ensure(c: Any, settings: Any, row: Any, bot: str) -> bool:
     capabilities: list[str] = json.loads(runner[0] or "[]") if runner else []
     if CAPABILITY not in capabilities:
         return False
-    raw = c.execute(BS.ONE_SQL, (bot,)).fetchone()
+    raw = BS.one(c, bot)
     spec = (
         model_spec(providers.bot_choice(c, settings, shared_bots.follow(c, bot, json.loads(raw[0])))[1])
         if raw

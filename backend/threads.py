@@ -1163,7 +1163,7 @@ def readable_sql(
     strategy = _strategy_sql(r, owner)
     # A legacy root (no stored audience) reads as _legacy_denial: by scope, with shared rooms' members read live. A task
     # room is read before its scope: in a CASE, so its participants (a JSON array per room) are never parsed for it.
-    shared = sorted(v.shared_slugs(c, [b["id"] for b in H.bots(c)])) if person and legacies else []
+    shared = sorted(v.shared_slugs(c, [b["id"] for b in H.bot_roster(c)])) if person and legacies else []
     first_human = _FIRST_HUMAN.format(r=r)
     legacy = (
         f"(CASE WHEN {r}.kind='task' AND {r}.task_id IS NOT NULL THEN 1 ELSE "

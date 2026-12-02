@@ -1768,7 +1768,7 @@ def assignments(c, settings=None, *, who=None, auth=None):
                 members = owners[runtime].get(owner, [])
                 payments = []
                 for p in picks:
-                    row = c.execute(BS.ONE_SQL, (p["bot"],)).fetchone()
+                    row = BS.one(c, p["bot"])
                     config = providers.fill(record, follow(c, p["bot"], H._json(row[0], {}) or {})) if row else {}
                     payments.append(
                         agent_subscriptions.resolve(
@@ -2663,7 +2663,7 @@ def bot_runtimes(c, settings, bot):
     from . import providers
     from .shared_bots import follow
 
-    found = c.execute(BS.ONE_SQL, (bot,)).fetchone()
+    found = BS.one(c, bot)
     config = json.loads(found["config"] or "{}") if found else {}
     return _runtimes_of(providers.fill(providers.load(c, settings), follow(c, bot, config)))
 

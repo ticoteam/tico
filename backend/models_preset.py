@@ -183,7 +183,7 @@ def gateway_line(c, bot, ready, settings=None, config=None):
         return ""
     record = load(c, settings)
     if config is None:
-        row = c.execute(BS.ONE_SQL, (bot,)).fetchone()
+        row = BS.one(c, bot)
         config = fill(record, json.loads(row[0] or "{}") if row else {})
     if not waiting(record, ready, config):
         return ""

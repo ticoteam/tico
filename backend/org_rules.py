@@ -932,7 +932,7 @@ def settings_for(c, bot, ctx=None):
                     }
                 )
 
-    config = c.execute(BS.ONE_SQL, (bot,)).fetchone()
+    config = BS.one(c, bot)
     declared = turn_budgets._declared(config["config"] if config else None)
     own = turn_budgets.own(declared)
     shared = turn_budgets.limits(c, declared)

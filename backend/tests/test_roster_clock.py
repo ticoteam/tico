@@ -33,7 +33,8 @@ def test_later_snapshots_share_the_rows_until_a_roster_table_changes(api):
     changed, ran = snapshot_rows(store)
     assert ran == 1 and changed[0]["reports_to"] == "human:ben"
     bots, ran = snapshot_rows(store, "SELECT * FROM bots ORDER BY slug")
-    assert ran == 1 and snapshot_rows(store, "SELECT * FROM bots ORDER BY slug") == (bots, 1)  # never shared
+    # Shared too, under its own count, which `last_turn_at` moves (row_clock.bots).
+    assert ran == 1 and snapshot_rows(store, "SELECT * FROM bots ORDER BY slug") == (bots, 0)
     assert snapshot_rows(store) == (changed, 0)
     with store.transaction() as c:
         c.execute("UPDATE bots SET display_name='Renamed' WHERE slug=?", (bots[0]["slug"],))

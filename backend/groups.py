@@ -170,7 +170,7 @@ def _save(c, roster, people=None):
 
 
 def _set_bot(c, slug, gid):
-    declared = json.loads(c.execute(BS.ONE_SQL, (slug,)).fetchone()[0] or "{}")
+    declared = json.loads(BS.one(c, slug)[0] or "{}")
     if declared.get("team") and declared["team"] != gid:
         task_caps.forget(c, "bot:" + slug)  # its caps were its old group's (CONTRACT §3)
     was, declared["team"] = declared.get("team") or "", gid

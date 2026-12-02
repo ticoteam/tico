@@ -775,7 +775,7 @@ def _status_moved(c, key):
 
 
 def _config_of(c, bot):
-    found = c.execute(BS.ONE_SQL, (bot,)).fetchone()
+    found = BS.one(c, bot)
     try:
         config = json.loads(found["config"] or "{}") if found else {}
     except ValueError:

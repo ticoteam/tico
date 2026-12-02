@@ -186,7 +186,7 @@ def may_manage(c, auth, who, row):
     if auth is None:
         from . import people, teammate_access, views
 
-        archived = {bot["id"] for bot in H.bots(c) if bot.get("state") == "archived"}
+        archived = H.archived_bots(c)
         return teammate_access.is_admin(c, who) or people.manages(
             H.actor_id(who.actor), "bot", row["bot_id"], views.roster(c), views.entries(c), archived, True
         )

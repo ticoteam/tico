@@ -396,7 +396,7 @@ def sweep(c, at=None, listening_since=None):
 
 def max_run_minutes(c, bot):
     """The bot's own limit, read as the runner reads it (runner-rs execute.rs): a number or a numeric text."""
-    row = c.execute(BS.ONE_SQL, (bot,)).fetchone()
+    row = BS.one(c, bot)
     try:
         return float(H._json(row[0], {}).get('max_run_minutes') or MAX_RUN_MINUTES) if row else MAX_RUN_MINUTES
     except (TypeError, ValueError):

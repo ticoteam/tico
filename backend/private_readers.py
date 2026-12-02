@@ -42,7 +42,7 @@ def _managers(conn: "sqlite3.Connection", named: list[str], skip: set[str]) -> l
     rights: Any = task_rights
     people: Any = views
     roster: Row = people.roster(conn, shared=True)
-    candidates: list[str] = [f"bot:{b['id']}" for b in H.bots(conn) if b.get("state") != "archived"]
+    candidates: list[str] = [f"bot:{b['id']}" for b in H.bot_roster(conn) if b.get("state") != "archived"]
     candidates += [f"human:{p['id']}" for p in roster.get("people", []) if p.get("id") and not p.get("hidden")]
     found: list[tuple[int, str]] = []
     for actor in candidates:

@@ -317,7 +317,7 @@ def seat_parents(c, settings, auth, who):
     from . import strategy_bot
 
     r, configs = roster(c), entries(c)
-    archived = {row["id"] for row in H.bots(c) if row.get("state") == "archived"}
+    archived = H.archived_bots(c)
     chart = strategy_bot.chart_entries(c, settings, r, configs, archived, hidden=strategy_bot.hidden_for(c, who))
     access = auth.bot_accesses(c, who)
     return {
@@ -454,7 +454,7 @@ def clear_chat_session(c, settings, actor, bot, conversation_id, detail=None):
         (conversation_id, H.now()),
     )
     # Drop the provider pointer so the next turn tries a fresh thread instead of resuming the cleared session.
-    config = c.execute(BS.ONE_SQL, (bot,)).fetchone()
+    config = BS.one(c, bot)
     cfg = json.loads(config[0] or "{}") if config else {}
     if config:
         c.execute(
@@ -1103,7 +1103,7 @@ def people(request: Request, deps: Injected):
         r, configs = roster(c), entries(c)
         from . import people_photos
 
-        archived = {row["id"] for row in H.bots(c) if row.get("state") == "archived"}
+        archived = H.archived_bots(c)
         bare = True  # a bot's bare person id in reports_to is that person (backend/people.py)
         view = P.org_view(r, configs, archived, bare_people=bare)
         # The Strategy Owner switch hangs the Heads' groups under it on the chart (backend/strategy_bot.py).
@@ -1748,7 +1748,7 @@ def bot_files(request: Request, bot: str, deps: Injected):
         if not H.bot(c, bot):
             raise Problem("not_found", "Bot not found", 404)
         auth.require_read(c, who, bot)
-        row = c.execute(BS.ONE_SQL, (bot,)).fetchone()
+        row = BS.one(c, bot)
         config = json.loads(row[0]) if row else {}
         safe = {k: v for k, v in config.items() if k not in ("cwd", "env", "token", "secrets", "secrets_file")}
         instruction = c.execute("SELECT content FROM bot_agent_instructions WHERE bot=?", (bot,)).fetchone()
@@ -1784,7 +1784,7 @@ def bot_session(request: Request, bot: str, deps: Injected):
             attempt = c.execute("SELECT final_text FROM attempts WHERE id=?", (turn["id"],)).fetchone()
             if attempt and attempt[0]:
                 turns.append({"role": "assistant", "text": attempt[0], "ts": turn["finished_at"] or turn["started_at"]})
-        config = c.execute(BS.ONE_SQL, (bot,)).fetchone()
+        config = BS.one(c, bot)
         cfg = json.loads(config[0]) if config else {}
         runtime, model = providers.bot_choice(c, auth.settings, cfg)
         runtime = runtime or "local"

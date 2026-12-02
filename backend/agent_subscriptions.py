@@ -262,43 +262,40 @@ def prime(c: Connection, bots: list[str], *, legacy: bool = False) -> None:
 
 
 def read(c: Connection, bots: list[str], job: str | None = None) -> Inputs:
-    """Read the selected agents, providers and their usage together for one claim snapshot."""
-    result = Inputs({bot: {} for bot in bots}, {})
-    from .subscription_refresh import PLAN_PREFIX
+    """Read the selected agents, providers and their usage together for one claim snapshot.
 
+    Each provider is read once however many agents pick it: a person's pool is picked by most of a team's agents, and
+    joining the providers to every (agent, pool member) pair read each wide provider row once per agent (181 agents on
+    one pool took 0.6 s a read). Each candidate is its own dict, the provider's columns beside the pick's."""
+    result = Inputs({bot: {} for bot in bots}, {})
     for batch in H.chunks(bots):
         marks = ",".join("?" for _ in batch)
         for row in c.execute(f"SELECT * FROM agent_subscriptions WHERE bot IN ({marks})", batch):
             result.picks[row["bot"]][row["runtime"]] = dict(row)
-        if not any(result.picks[bot] for bot in batch):
-            continue
-        for row in c.execute(
-            "WITH chosen AS MATERIALIZED ("
-            "SELECT p.bot,p.runtime,p.parent_grant,p.subscription_id AS provider_id FROM agent_subscriptions p "
-            f"WHERE p.bot IN ({marks}) AND p.kind<>'pool' UNION ALL "
-            "SELECT p.bot,p.runtime,p.parent_grant,s.id FROM agent_subscriptions p "
-            "CROSS JOIN model_subscriptions s INDEXED BY model_subscriptions_plan_pool ON s.owner_id=p.person "
-            f"WHERE p.bot IN ({marks}) AND p.kind='pool' AND s.kind IN ({POOL_KINDS_SQL})), "
-            # Drive the count from live attempts across the team, including legacy delivery and excluding shell sign-ins.
-            "live AS MATERIALIZED (SELECT s.subscription_id,count(*) AS turns "
-            "FROM attempts a INDEXED BY attempts_live_lease CROSS JOIN attempt_subscriptions s ON s.attempt_id=a.id "
-            "WHERE a.state IN ('leased','running') AND s.delivery<>'shell' "
-            "AND coalesce(a.handed_runtime,s.runtime)=s.runtime GROUP BY s.subscription_id) "
-            "SELECT choice.bot,choice.runtime,choice.parent_grant AS payer_parent,s.*,m.value AS payer_usage,"
-            "coalesce(live.turns,0) AS live_turns "
-            f"FROM chosen choice CROSS JOIN {MS.SUBS} s ON s.id=choice.provider_id "
-            "LEFT JOIN live ON live.subscription_id=s.id "
-            "LEFT JOIN credentials v ON v.id=s.credential_id "
-            "LEFT JOIN registry_metadata m ON m.key=?||s.id "
-            "LEFT JOIN credential_grants parent ON parent.id=choice.parent_grant "
-            "LEFT JOIN bot_config bc ON bc.bot=choice.bot "
-            "WHERE (v.source IS NULL OR v.source NOT LIKE 'computer:%') "
-            "AND (choice.parent_grant IS NULL OR (parent.id IS NOT NULL AND parent.revoked_at IS NULL "
-            "AND parent.credential_id=s.credential_id AND parent.subject='human:'||bc.owner_id)) "
-            "AND ((s.credential_id IS NULL AND s.sealed<>'') OR v.ciphertext IS NOT NULL)",
-            (*batch, *batch, PLAN_PREFIX),
-        ):
-            result.candidates.setdefault((row["bot"], row["runtime"]), []).append(dict(row))
+    chosen = [pick for bot in bots for pick in result.picks[bot].values()]
+    if not chosen:
+        return result
+    members = _pool_members(c, {p["person"] for p in chosen if p["kind"] == "pool" and p["person"] is not None})
+    wanted = {p["subscription_id"] for p in chosen if p["kind"] != "pool" and p["subscription_id"] is not None}
+    wanted.update(sid for ids in members.values() for sid in ids)
+    subs = _providers(c, sorted(wanted))
+    grants = _grants(c, [p for p in chosen if p["parent_grant"] is not None])
+    for pick in chosen:
+        ids = members.get(pick["person"], []) if pick["kind"] == "pool" else [pick["subscription_id"]]
+        parent = pick["parent_grant"]
+        for sid in ids:
+            sub = subs.get(sid)
+            if sub is None:
+                continue
+            # The delegated grant must still stand, for this provider's credential and the agent's owner.
+            if parent is not None and (
+                sub["credential_id"] is None or grants.get((pick["bot"], pick["runtime"])) != sub["credential_id"]
+            ):
+                continue
+            candidate: Row = {"bot": pick["bot"], "runtime": pick["runtime"], "payer_parent": parent}
+            candidate.update(sub)
+            result.candidates.setdefault((pick["bot"], pick["runtime"]), []).append(candidate)
+    for batch in H.chunks(bots):
         if any(
             row["kind"] == "claude_login" for bot in batch for row in result.candidates.get((bot, "claude"), [])
         ) or (
@@ -311,6 +308,68 @@ def read(c: Connection, bots: list[str], job: str | None = None) -> Inputs:
         ):
             result.parked.update(claude_login.paid_parks(c, batch, job))
     return result
+
+
+def _pool_members(c: Connection, people: set[str]) -> dict[str, list[str]]:
+    """{person: their pool's provider ids}, in the model_subscriptions_plan_pool index's order."""
+    found: dict[str, list[str]] = {}
+    for batch in H.chunks(sorted(people)):
+        for owner, sid in c.execute(
+            "SELECT owner_id,id FROM model_subscriptions INDEXED BY model_subscriptions_plan_pool "
+            f"WHERE owner_id IN ({','.join('?' * len(batch))}) AND kind IN ({POOL_KINDS_SQL}) ORDER BY owner_id,kind,id",
+            batch,
+        ):
+            found.setdefault(owner, []).append(sid)
+    return found
+
+
+def _providers(c: Connection, ids: list[str]) -> dict[str, Row]:
+    """{id: provider} for the payable providers among `ids`: not a computer's own key, and with a value to hand out.
+    Each carries its plan usage (`payer_usage`) and its live turns across the team (`live_turns`)."""
+    from .subscription_refresh import PLAN_PREFIX
+
+    found: dict[str, Row] = {}
+    for batch in H.chunks(ids):
+        marks = ",".join("?" * len(batch))
+        live = {
+            sid: turns
+            for sid, turns in c.execute(
+                # Live attempts across the team, including legacy delivery and excluding shell sign-ins.
+                "SELECT s.subscription_id,count(*) FROM attempts a INDEXED BY attempts_live_lease "
+                "CROSS JOIN attempt_subscriptions s ON s.attempt_id=a.id "
+                "WHERE a.state IN ('leased','running') AND s.delivery<>'shell' "
+                f"AND coalesce(a.handed_runtime,s.runtime)=s.runtime AND s.subscription_id IN ({marks}) "
+                "GROUP BY s.subscription_id",
+                batch,
+            )
+        }
+        for row in c.execute(
+            f"SELECT s.*,m.value AS payer_usage FROM {MS.SUBS} s "
+            "LEFT JOIN credentials v ON v.id=s.credential_id LEFT JOIN registry_metadata m ON m.key=?||s.id "
+            f"WHERE s.id IN ({marks}) AND (v.source IS NULL OR v.source NOT LIKE 'computer:%') "
+            "AND ((s.credential_id IS NULL AND s.sealed<>'') OR v.ciphertext IS NOT NULL)",
+            (PLAN_PREFIX, *batch),
+        ):
+            sub = dict(row)
+            sub["live_turns"] = live.get(sub["id"], 0)
+            found[sub["id"]] = sub
+    return found
+
+
+def _grants(c: Connection, picks: list[Row]) -> dict[tuple[str, str], str]:
+    """{(bot, runtime): the credential its delegated grant gives} for each pick whose grant stands: not revoked, and
+    given to the agent's owner."""
+    found: dict[tuple[str, str], str] = {}
+    for batch in H.chunks(sorted({p["bot"] for p in picks})):
+        for bot, runtime, credential in c.execute(
+            "SELECT p.bot,p.runtime,parent.credential_id FROM agent_subscriptions p "
+            "JOIN credential_grants parent ON parent.id=p.parent_grant LEFT JOIN bot_config bc ON bc.bot=p.bot "
+            f"WHERE p.bot IN ({','.join('?' * len(batch))}) AND parent.revoked_at IS NULL "
+            "AND parent.subject='human:'||bc.owner_id",
+            batch,
+        ):
+            found[(bot, runtime)] = credential
+    return found
 
 
 def _matches_model(label: str, model: str) -> bool:
@@ -354,6 +413,9 @@ def resolve(
 ) -> Payment | None:
     """None means unset. A choice without a payable subscription must wait."""
     snapshot = inputs if inputs is not None else (loads.payers if loads is not None else None)
+    if snapshot is None and job is None and (values := RC.cache(c)) is not None:
+        # A page primed every bot's inputs in this snapshot (prime); parked sign-ins are read per job, so only without one.
+        snapshot = values.get(("agent_subscriptions.inputs", bot))
     if snapshot is None or bot not in snapshot.picks:
         snapshot = read(c, [bot], job)
     pick = snapshot.picks[bot].get(runtime)

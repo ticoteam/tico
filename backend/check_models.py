@@ -57,7 +57,7 @@ def authors_of(c, settings, task_id, reviewer=None):
     turns = [row["id"] for row in rows if row["bot_id"] != besides]
     makers = {s["family"] for made in ran_on(c, turns).values() for s in made["segments"] if s["family"]}
     if H.is_bot(task["owner_id"]) and not (besides and H.actor_id(task["owner_id"]) == besides):
-        row = c.execute(BS.ONE_SQL, (H.actor_id(task["owner_id"]),)).fetchone()
+        row = BS.one(c, H.actor_id(task["owner_id"]))
         config = follow(c, H.actor_id(task["owner_id"]), H._json(row["config"], {}) or {}) if row else {}
         makers.add(providers.author_provider(providers.bot_choice(c, settings, config)[1]))
     return makers - {""}
@@ -375,7 +375,7 @@ def review_default(c, settings, owner, parent_id):
     parent = H.task(c, parent_id) if parent_id else None
     if not parent or not H.is_bot(owner) or parent["owner_id"] == owner:
         return None, None
-    row = c.execute(BS.ONE_SQL, (H.actor_id(owner),)).fetchone()
+    row = BS.one(c, H.actor_id(owner))
     config = follow(c, H.actor_id(owner), H._json(row["config"], {}) or {}) if row else {}
     if config.get("review_model") != "check":
         return None, None

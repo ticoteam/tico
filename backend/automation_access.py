@@ -70,7 +70,7 @@ class Chart:
 
         self.c = c
         self.roster, self.employees = cast(Any, views).roster(c), cast(Any, views).entries(c)
-        self.archived = {row["id"] for row in AU.H.bots(c) if row.get("state") == "archived"}
+        self.archived = AU.H.archived_bots(c)
         self.groups = self.roster.get("org_groups") or cast("dict[Any, Any]", {})
         self.bare = True  # a bare person id in reports_to (backend/people.py org_parent)
 

@@ -386,7 +386,7 @@ def empty_claim(self: Any, c: Any, runner: Any, bot: Any):
     if bot and E.agent_subscriptions.picks(c, bot):
         from .shared_bots import follow  # pyright: ignore[reportUnknownVariableType] - untyped module
 
-        row = c.execute(E.BS.ONE_SQL, (bot,)).fetchone()
+        row = E.BS.one(c, bot)
         if row:
             config = follow(c, bot, E.H._json(row[0], {}) or {})
             for _, payment in E.waiting_payers(c, self.store.settings, runner, bot, config):
