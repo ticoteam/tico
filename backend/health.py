@@ -1131,7 +1131,8 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
     found = {}
     for part in H.chunks(sorted({row['job'] for row in queued})):
         for job in c.execute(
-            "SELECT j.id AS job_id, j.bot_id AS job_bot, m.* FROM jobs j JOIN messages m ON m.id=j.message_id "
+            # The message's id alone: readable_messages checks each stored message by it, not the copy given.
+            "SELECT j.id AS job_id, j.bot_id AS job_bot, m.id FROM jobs j JOIN messages m ON m.id=j.message_id "
             f"WHERE j.id IN ({','.join('?' * len(part))}) AND j.state='queued' AND j.held=0",
             part,
         ):

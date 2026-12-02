@@ -57,3 +57,19 @@ def test_job_queues_checks_privacy_for_every_message_in_one_batch(api, monkeypat
         queues = bot_rows.job_queues(c, who, ["ops"])
     assert queues["ops"]["queued"] == 8
     assert calls.count(8) == 1
+
+
+def test_queue_rows_carry_no_message_text(api):
+    """The queue counts poll every bot's queued jobs: each row was the whole message (`m.*`, its body and refs) when
+    only its id is checked, by the stored row, for privacy. The counts stay the same."""
+    r = runner(api)
+    assign(api, r, "ops")
+    ready(api, r, ["ops"])
+    for i in range(3):
+        post(api, "chat/ops", {"text": f"A long request {i} " + "words " * 400})
+    who = api.app.state.store.settings.test_identities["ana-test"]
+    with api.app.state.store.read_transaction() as c:
+        rows = bot_rows.queue_job_rows(c, ["ops"])
+        queues = bot_rows.job_queues(c, who, ["ops"])
+    assert len(rows) == 3 and not {"body", "refs", "sender_id"} & set(rows[0].keys()), rows[0].keys()
+    assert queues["ops"]["queued"] == 3

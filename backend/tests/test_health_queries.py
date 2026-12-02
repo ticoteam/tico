@@ -113,6 +113,15 @@ def test_health_takes_the_same_statements_however_many_refused_queues_it_shows(a
         values = {f"busy-{k}": Q.current(c, store.settings, f"busy-{k}") for k in range(40)}
     refusable = sorted(slug for slug, value in values.items() if value and value["reason"] != "lane_held")
     assert len(refusable) >= 12, len(refusable)
+    from backend import task_privacy
+
+    given, readable = [], task_privacy.readable_messages
+
+    def checked(c, actor, messages):
+        given.extend(dict(m) for m in messages)
+        return readable(c, actor, messages)
+
+    monkeypatch.setattr(task_privacy, "readable_messages", checked)
     statements, done = {}, 0
     for count in (0, 4, 12):
         with store.transaction() as c:
@@ -128,6 +137,8 @@ def test_health_takes_the_same_statements_however_many_refused_queues_it_shows(a
         body, statements[count] = counted(api, monkeypatch, "/api/v2/health")
         shown = next((row for row in body["checks"] if row["id"] == "queue_refused"), {}).get("items", [])
         assert len(shown) == count, (count, len(shown))
+    # Each refused queue's oldest message is checked by its stored row: the read takes its id, not its text.
+    assert given and all("body" not in m for m in given), given[:1]
     assert statements[12] == statements[4], (
         f"GET /api/v2/health takes {statements[12]} statements with 12 refused queues against {statements[4]} with 4: a "
         "refused queue reads its bot's access, job or message on its own again instead of once for the page."
