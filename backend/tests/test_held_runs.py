@@ -870,3 +870,35 @@ def test_a_saved_choice_closes_the_operators_review_of_a_private_held_run(api):
     assert statuses() == ['done']
     with api.app.state.store.read() as c:
         assert c.execute("SELECT status FROM tasks WHERE id=?", (own['id'],)).fetchone()[0] == 'open'
+
+
+def test_health_reads_no_held_run_of_a_bot_the_reader_may_not_read(api):
+    """Health's stopped runs: a bot the reader may not read is left out before any of its runs' messages are read, and
+    the rest are read by id, never as whole rows beside each job."""
+    from types import SimpleNamespace
+
+    from backend import health
+
+    _, message, attempt = held(api)
+    stopped_two_hours(api, attempt['id'])
+    who = Identity('human:ana', 'human')
+    store = api.app.state.store
+
+    def stopped(may_read):
+        auth = SimpleNamespace(
+            FULL={'see': True, 'read': True, 'write': True},
+            bot_accesses=lambda c, who, slugs: {slug: {'see': True, 'read': may_read} for slug in slugs},
+        )
+        seen = []
+        with store.read_transaction() as c:
+            c.set_trace_callback(seen.append)
+            check = health._unreviewed_runs(c, who, auth)
+            c.set_trace_callback(None)
+        return check, seen
+
+    hidden, seen = stopped(False)
+    assert hidden is None
+    assert not [sql for sql in seen if message['id'] in sql], seen
+    shown, seen = stopped(True)
+    assert [item['text'] for item in shown['items']] == ['ops: 1 stopped run waiting 2 h']
+    assert not [sql for sql in seen if "j.state='uncertain'" in sql and 'm.*' in sql]

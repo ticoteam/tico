@@ -796,3 +796,21 @@ def test_ask_snoozes_seeks_the_askers_messages_by_conversation_and_sender(api):
         line.startswith("SEARCH m USING COVERING INDEX messages_conv_sender_created (conversation_id=? AND sender_id=?")
         for line in plan
     ), plan
+
+
+def test_a_build_reads_its_candidates_without_their_bodies(api):
+    """Every open task is a candidate before the list knows which it shows: their waits are worked out from the slim
+    rows, with each entry's number and title beside them, never the whole row (body, acceptance, checkpoint)."""
+    from backend import waiting_on as W
+
+    store = company(api, pages=3, questions=2, idle=2)
+    seen = []
+    with store.read_transaction() as c:
+        c.set_trace_callback(seen.append)
+        plates = W.needs_by_person(c)
+        c.set_trace_callback(None)
+    with store.read() as c:
+        alone = W.needs_by_person(c)
+    assert json.dumps(plates, sort_keys=True, default=str) == json.dumps(alone, sort_keys=True, default=str)
+    assert any(item.get("title") for items in plates.values() for item in items)
+    assert not [sql for sql in seen if sql.startswith("SELECT * FROM tasks WHERE id IN (SELECT value FROM json_each")]

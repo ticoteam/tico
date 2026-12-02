@@ -687,9 +687,9 @@ def _waiting(
         )
     }
     assigned = {
-        r["bot"]: (r["runner_id"], r["label"], r["readiness"])
+        r["bot"]: (r["runner_id"], r["label"])
         for r in c.execute(
-            "SELECT a.bot, a.runner_id, r.label, r.readiness FROM assignments a JOIN runners_with_state r ON r.id=a.runner_id "
+            "SELECT a.bot, a.runner_id, r.label FROM assignments a JOIN runners_with_state r ON r.id=a.runner_id "
             "WHERE r.revoked_at IS NULL"
         )
     }
@@ -737,16 +737,12 @@ def _waiting(
         r["id"]
         for r in c.execute("SELECT id FROM runners_with_state WHERE restart_since IS NOT NULL AND revoked_at IS NULL")
     }
-    documents: dict[
-        Any, Any
-    ] = {}  # one parse per computer, and only for bots with queued work: Health is polled by every tab
 
     def report_for(slug: Any, where: Any) -> Any:
         if not where:
             return cast("dict[Any, Any]", {})
-        if where[0] not in documents:
-            documents[where[0]] = HE.readiness_document(where[2])
-        document = documents[where[0]]
+        # One read and parse per computer a snapshot, and only for bots with queued work: Health is polled by every tab.
+        document = HE.runner_document(c, where[0])
         report = (document.get("bots") or cast("dict[Any, Any]", {})).get(slug)
         if not isinstance(report, dict):
             return cast("dict[Any, Any]", {})

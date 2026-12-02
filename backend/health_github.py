@@ -101,12 +101,10 @@ def missing_repositories(c: Any, online_ids: Any):
     HE = _HE()
     out: list[Any] = []
     for r in c.execute(
-        "SELECT a.bot,r.id,r.label,r.readiness FROM assignments a JOIN runners_with_state r ON r.id=a.runner_id "
+        "SELECT a.bot,r.id,r.label FROM assignments a JOIN runners_with_state r ON r.id=a.runner_id "
         "JOIN bots b ON b.id=a.bot WHERE b.state='active' AND r.revoked_at IS NULL ORDER BY a.bot"
     ):
-        report = (HE.read_cache.readiness(c, r["id"], r["readiness"]).get("bots") or cast("dict[Any, Any]", {})).get(
-            r["bot"]
-        )
+        report = (HE.runner_document(c, r["id"]).get("bots") or cast("dict[Any, Any]", {})).get(r["bot"])
         if r["id"] in online_ids and isinstance(report, dict) and cast(Any, report).get("repository_present") is False:
             why = next(
                 (p for p in cast(Any, report).get("problems") or cast("list[Any]", []) if "repositor" in p.lower()),
@@ -164,12 +162,10 @@ def repository_fix(c: Any, bot: Any, label: Any, github_owner: Any = "", why: An
     app = c.execute("SELECT org FROM github_app WHERE id='app'").fetchone()
     address = cast(Any, repo_url)(repo, (app["org"] if app else "") or github_owner) or config.get("repo_url") or repo
     repository = str(address).rstrip("/").removesuffix(".git").removeprefix("https://github.com/")
-    row = c.execute(
-        "SELECT r.readiness FROM assignments a JOIN runners_with_state r ON r.id=a.runner_id WHERE a.bot=?", (bot,)
-    ).fetchone()
+    row = c.execute("SELECT runner_id FROM assignments WHERE bot=?", (bot,)).fetchone()
     report = (
         (
-            (HE.readiness_document(row[0]).get("bots") or cast("dict[Any, Any]", {})).get(bot)
+            (HE.runner_document(c, row[0]).get("bots") or cast("dict[Any, Any]", {})).get(bot)
             or cast("dict[Any, Any]", {})
         )
         if row

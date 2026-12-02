@@ -233,8 +233,9 @@ def test_every_persons_needs_you_comes_from_one_pass_over_the_tasks(c, general, 
     paused = X.new_task(c, ANA, "Check the facts", assignee="bot:reviewer")["id"]
     c.execute("UPDATE bots SET state='paused' WHERE id='reviewer'")
     reads: list[str] = []
-    task = E.task
+    task, slim = E.task, W._engine_task
     monkeypatch.setattr(E, "task", lambda conn, task_id, *a, **k: reads.append(task_id) or task(conn, task_id, *a, **k))
+    monkeypatch.setattr(W, "_engine_task", lambda conn, raw: reads.append(str(raw["id"])) or slim(conn, raw))
     every = W.needs_by_person(c)
     assert sorted(reads) == sorted({his, hers, asked["id"], paused})  # each open task once
     assert set(every) == {ANA, ben}

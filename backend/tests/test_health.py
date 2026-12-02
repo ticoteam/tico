@@ -2268,3 +2268,54 @@ def test_token_use_names_a_deleted_bot_deleted_bot_never_its_id(environment):
         segment(c, "t1", input_tokens=1100)
     summary = health_of(api)[1]["tokens"]["summary"]
     assert summary.startswith("Deleted bot: 1,100 uncached input tokens") and gone not in summary
+
+
+def test_a_computers_readiness_is_read_and_parsed_once_however_many_of_its_bots_health_asks_about(
+    environment, monkeypatch
+):
+    """Health asks about each bot a computer hosts: its readiness document is read once a computer, never beside each
+    assignment (a 100 KiB document times 181 bots was 17.7 MiB of copies a pass), and parsed once for the claim's
+    reasons too."""
+    from backend import execution, store as S
+
+    api = environment()
+    runner = enrolled(api)
+    heartbeat(api, runner)
+    bots = ("ops", "dev", "qa")
+    for bot in bots:
+        add_bot(api, bot)
+    with api.app.state.store.transaction() as c:
+        for bot in bots:
+            c.execute(
+                "INSERT INTO assignments(bot,runner_id,generation,updated_at,updated_by) VALUES(?,?,1,?,'t')",
+                (bot, runner, H.now()),
+            )
+        claimable(c, runner, *bots)
+        owner = "human:" + c.execute("SELECT id FROM humans ORDER BY id LIMIT 1").fetchone()[0]
+        for bot in bots:
+            chat = H.open_conversation(c, owner, [owner, "bot:" + bot], kind="chat")
+            H._write_message(c, owner, "bot:" + bot, "hello?", chat, "say", {}, None, None)
+        c.execute("UPDATE jobs SET created_at=?", (H.shift(H.now(), minutes=-30),))
+    parsed, real = [], S.readiness_document
+
+    def counted(value):
+        if isinstance(value, (str, bytes)):  # a document already parsed is passed through as it is
+            parsed.append(value)
+        return real(value)
+
+    monkeypatch.setattr(S, "readiness_document", counted)
+    monkeypatch.setattr(execution, "readiness_document", counted)
+    monkeypatch.setattr(health, "readiness_document", counted, raising=False)
+    seen = []
+    with api.app.state.store.read_transaction() as c:
+        online = {r["id"] for r in runner_online.online_rows(c)}
+        c.set_trace_callback(seen.append)
+        slow = health._waiting(c, online)[1]
+        health._missing_tool_credentials(c, online)
+        health.missing_repositories(c, online)
+        c.set_trace_callback(None)
+    assert sorted(row["bot"] for row in slow) == sorted(bots)
+    # Once for Health and the claim's reasons, and once by the login holds' own lookup of the computer's sign-ins
+    # (login_holds.canonical); each bot's own parse made nine.
+    assert len(parsed) <= 2, len(parsed)
+    assert not [sql for sql in seen if "readiness FROM assignments" in " ".join(sql.split())]
