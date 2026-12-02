@@ -241,6 +241,37 @@ def feed_row(c: sqlite3.Connection, money_account_id: str, provider_id: str) -> 
 # What a feed row is judged by when a read only decides whether it shows (tab.private_feed, a line's standing feed row):
 # never `raw`, the provider's whole record, which a read of thousands of rows would hold in memory for nothing.
 FEED_KEYS = "id, money_account_id, card_id, entry_id, request_id"
+# Every fin_feed_txns column but `raw`: what a read of many rows that shows, sums or settles them by their fields holds.
+FEED_SLIM_COLUMNS = (
+    "id",
+    "money_account_id",
+    "provider_id",
+    "txn_date",
+    "amount",
+    "currency",
+    "counterparty",
+    "description",
+    "status",
+    "entry_id",
+    "commitment_id",
+    "created_at",
+    "created_by",
+    "updated_at",
+    "pending",
+    "provider_status",
+    "posted_at",
+    "kind",
+    "card_id",
+    "hold_id",
+    "reconciliation_id",
+    "version",
+    "request_id",
+    "entry_line_id",
+    "refund_of",
+    "vendor_key",
+    "upload_id",
+)
+FEED_SLIM = ", ".join(FEED_SLIM_COLUMNS)
 _IDS_PER_READ = 900  # under SQLite's bound-variable limit, however many ids a read names
 
 
@@ -336,7 +367,7 @@ def feed_page(
         return []
     order = "ORDER BY txn_date DESC, id DESC LIMIT ?"
     arms = [
-        f"SELECT * FROM (SELECT * FROM fin_feed_txns WHERE {' AND '.join([pick, *where])} {order})"
+        f"SELECT * FROM (SELECT {FEED_SLIM} FROM fin_feed_txns WHERE {' AND '.join([pick, *where])} {order})"
         for pick, _ in scopes
     ]
     # UNION, not UNION ALL: a card row on a money account the viewer also sees is one row.
@@ -384,9 +415,11 @@ def waiting_credits(c: sqlite3.Connection, money_account_id: str) -> list[Any]:
 
 
 def unposted_rows(c: sqlite3.Connection, money_account_id: str) -> list[Any]:
-    """A money account's settled rows that no entry holds, whatever their status (new, covered, ignored), in date order."""
+    """A money account's settled rows that no entry holds, whatever their status (new, covered, ignored), in date order,
+    without `raw`: a row is read again whole before it settles."""
     return c.execute(
-        "SELECT * FROM fin_feed_txns WHERE money_account_id=? AND entry_id IS NULL AND pending=0 ORDER BY txn_date, id",
+        f"SELECT {FEED_SLIM} FROM fin_feed_txns WHERE money_account_id=? AND entry_id IS NULL AND pending=0 "
+        "ORDER BY txn_date, id",
         (money_account_id,),
     ).fetchall()
 
@@ -422,9 +455,9 @@ def rows_of_entry(c: sqlite3.Connection, entry_id: str) -> list[Any]:
 def feed_window(c: sqlite3.Connection, money_account_id: str, through: str) -> list[Any]:
     """Settled rows on or before `through` that are in the books (posted or matched to an entry) and that no done
     reconciliation cleared yet. A `new` row is not in the books, so it can't be cleared: it stays outstanding. A covered
-    row (spec §4.1) is history the raw totals carry, so it counts without an entry."""
+    row (spec §4.1) is history the raw totals carry, so it counts without an entry. Without `raw`."""
     return c.execute(
-        "SELECT * FROM fin_feed_txns WHERE money_account_id=? AND txn_date<=? AND pending=0 AND "
+        f"SELECT {FEED_SLIM} FROM fin_feed_txns WHERE money_account_id=? AND txn_date<=? AND pending=0 AND "
         "status NOT IN ('ignored','new') AND (entry_id IS NOT NULL OR status='covered') AND "
         "reconciliation_id IS NULL ORDER BY txn_date, id",
         (money_account_id, through),
@@ -432,9 +465,11 @@ def feed_window(c: sqlite3.Connection, money_account_id: str, through: str) -> l
 
 
 def open_feed_rows(c: sqlite3.Connection, book_id: str) -> list[Any]:
-    """A book's settled rows that no entry holds (new or covered): what a raw-totals month can cover or uncover."""
+    """A book's settled rows that no entry holds (new or covered): what a raw-totals month can cover or uncover. Without
+    `raw`: a row that settles is read again whole."""
     return c.execute(
-        "SELECT f.* FROM fin_feed_txns f JOIN fin_money_accounts m ON m.id=f.money_account_id WHERE "
+        f"SELECT {', '.join('f.' + k for k in FEED_SLIM_COLUMNS)} FROM fin_feed_txns f "
+        "JOIN fin_money_accounts m ON m.id=f.money_account_id WHERE "
         "m.book_id=? AND f.status IN ('new','covered') AND f.pending=0 AND f.entry_id IS NULL "
         "ORDER BY f.txn_date, f.id",
         (book_id,),
@@ -914,11 +949,23 @@ def direct_payment(c: sqlite3.Connection, transaction_id: str) -> Any:
 
 def payments_by_txn(c: sqlite3.Connection, feed_ids: Sequence[str]) -> list[Any]:
     """Payments whose bank row is one of these (provider_txn_id: set when it settled, by request or by its note)."""
-    if not feed_ids:
-        return []
-    return c.execute(
-        f"SELECT * FROM fin_payments WHERE provider_txn_id IN ({_marks(feed_ids)})", tuple(feed_ids)
-    ).fetchall()
+    return [
+        r
+        for part in _chunks(list(dict.fromkeys(feed_ids)))
+        for r in c.execute(f"SELECT * FROM fin_payments WHERE provider_txn_id IN ({_marks(part)})", part)
+    ]
+
+
+def payments_by_requests(c: sqlite3.Connection, request_ids: Sequence[str]) -> dict[str, Any]:
+    """{provider request id: its payment} for these requests: payment_by_request for many, a read per 900 ids, the first
+    payment stored when two share a request, as payment_by_request's scan finds it."""
+    out: dict[str, Any] = {}
+    for part in _chunks([x for x in dict.fromkeys(request_ids) if x]):
+        for r in c.execute(
+            f"SELECT * FROM fin_payments WHERE provider_request_id IN ({_marks(part)}) ORDER BY rowid", part
+        ):
+            out.setdefault(str(r["provider_request_id"]), r)
+    return out
 
 
 def payment_debit(c: sqlite3.Connection, money_account_id: str, request_id: str) -> Any:

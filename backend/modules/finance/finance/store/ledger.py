@@ -543,6 +543,41 @@ def rollup_rows(
     return c.execute(sql, args).fetchall()
 
 
+ROLLUP_KEYS = frozenset({"day", "account_id", "team", "teammate", "vendor"})  # what rollup_totals may group by
+
+
+def rollup_totals(
+    c: sqlite3.Connection,
+    book_id: str,
+    start: str,
+    end: str,
+    account_ids: Iterable[str] | None = None,
+    *,
+    by: Sequence[str],
+    unattributed: bool = False,
+) -> list[Any]:
+    """The rollup rows in the window (on `account_ids` when given) summed in SQL per the `by` columns (ROLLUP_KEYS): a
+    row per group with those columns, `amount` and `line_count`. With `unattributed`, only rows with no teammate. For a
+    read that only adds rollup rows up: tens of thousands of rows stay in SQLite instead of each becoming a Python row."""
+    if not by or not set(by) <= ROLLUP_KEYS:
+        raise ValueError(f"rollup_totals groups by {sorted(ROLLUP_KEYS)}, not {list(by)}")
+    cols = ", ".join(by)
+    sql = (
+        f"SELECT {cols}, SUM(amount) AS amount, SUM(line_count) AS line_count FROM fin_rollups "
+        "WHERE book_id=? AND day>=? AND day<=?"
+    )
+    args: list[object] = [book_id, start, end]
+    if account_ids is not None:
+        ids = sorted(account_ids)
+        if not ids:
+            return []
+        sql += f" AND account_id IN ({','.join('?' * len(ids))})"
+        args += ids
+    if unattributed:
+        sql += " AND teammate=''"
+    return c.execute(f"{sql} GROUP BY {cols}", args).fetchall()
+
+
 def rollup_sum(
     c: sqlite3.Connection,
     book_id: str,

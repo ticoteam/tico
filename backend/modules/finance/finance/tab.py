@@ -7,6 +7,7 @@ import json
 import sqlite3
 from collections.abc import Callable, Mapping, Sequence
 from datetime import date
+from types import MappingProxyType
 from typing import Any, cast
 
 from . import closing as CL
@@ -325,12 +326,13 @@ def private_feed(ctx: Ctx, view: VW.View, rows: Sequence[Any]) -> set[str]:
     by_feed, by_entry = SAP.bills_settled(
         ctx.c, [str(r["id"]) for r in left], [str(r["entry_id"]) for r in left if r["entry_id"]]
     )
+    requested = SK.payments_by_requests(ctx.c, [str(r["request_id"]) for r in left if r["request_id"]])
     for r in rows:
         fid = str(r["id"])
         if fid in out:
             continue
         mine = list(pays.get(fid, []))
-        by_request = SK.payment_by_request(ctx.c, str(r["request_id"])) if r["request_id"] else None
+        by_request = requested.get(str(r["request_id"])) if r["request_id"] else None
         if by_request is not None:
             mine.append(by_request)
         for pay in mine:
@@ -494,6 +496,24 @@ def _key_of(r: Any) -> tuple[str, str]:
     return (str(r["txn_date"]), str(r["id"])) if "txn_date" in r.keys() else (str(r["entry_date"]), str(r["line_id"]))
 
 
+def _feed_scope(ctx: Ctx, view: VW.View, viewer: str) -> tuple[Mapping[str, Any], frozenset[str], frozenset[str]]:
+    """The book's money accounts by id, and the ids of those and of the cards (up to 5000) this viewer sees: kept in
+    `ctx.memo`, so paging through transactions on one ctx reads them once."""
+    key = f"tab.feed_scope:{viewer}"
+    got = ctx.memo.get(key)
+    if got is None:
+        money = {str(r["id"]): r for r in SK.money_accounts(ctx.c, ctx.book.id)}
+        seen_money = frozenset(i for i, r in money.items() if sees_money_account(ctx, view, r))
+        budget_accounts = _card_accounts(ctx)
+        seen_cards = frozenset(
+            str(r["id"])
+            for r in SK.cards(ctx.c, most=5000)
+            if sees_card(ctx, view, r, budget_accounts.get(str(r["budget_id"] or ""), ""))
+        )
+        got = ctx.memo[key] = (MappingProxyType(money), seen_money, seen_cards)
+    return got
+
+
 def transactions(
     c: sqlite3.Connection,
     viewer: str,
@@ -509,14 +529,16 @@ def transactions(
     limit: int = 50,
     at: str | None = None,
     org: Callable[[str, str], bool] | None = None,
+    ctx: Ctx | None = None,
 ) -> Row:
     """Feed rows and entries as plain rows, newest first. A feed row shows to whoever sees its money account or
     follows its card (with the lines of its posted entry they see); an entry shows as the P&L lines the viewer sees,
     unless a feed row they see stands for it. A feed row standing for a private line the viewer has no full detail for
     is left out whole (`private_feed`). Filter by money account, status (feed rows; "failed" is a row the bank ended,
     left out of the rest), line, dates, a search and `org` (keeps a line's team and teammate); `next` is the cursor for
-    the following page."""
-    ctx = load(c, at)
+    the following page. A caller reading page after page passes one `ctx` (reads._charges): the books, the money
+    accounts and cards the viewer sees are then read once, not per page (_feed_scope)."""
+    ctx = ctx if ctx is not None else load(c, at)
     from . import vendors as VN
     from .tab_ap import sees_contact_kind, vendor_labels
 
@@ -532,16 +554,9 @@ def transactions(
     marks = decode_cursor(cursor) + [""] * 6
     marks_f = (marks[0], marks[1]) if marks[0] else None
     marks_l = (marks[2], marks[3]) if marks[2] else None
-    money = {str(r["id"]): r for r in SK.money_accounts(c, ctx.book.id)}
+    money, seen_money, seen_cards = _feed_scope(ctx, view, viewer)
     if money_account_id and money_account_id not in money:
         raise FinanceError(NOT_FOUND, "no such money account")
-    seen_money = {i for i, r in money.items() if sees_money_account(ctx, view, r)}
-    budget_accounts = _card_accounts(ctx)
-    seen_cards = {
-        str(r["id"])
-        for r in SK.cards(c, most=5000)
-        if sees_card(ctx, view, r, budget_accounts.get(str(r["budget_id"] or ""), ""))
-    }
     wanted: set[str] = set()
     if account_id:
         root = ctx.accounts.get(account_id)
