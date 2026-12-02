@@ -417,10 +417,22 @@ def test_a_malformed_record_never_fails_the_gate_and_the_live_loop_says_what_it_
     monkeypatch.setattr(check.ProbeWatch, "poll", poll)
     check.watch(probe, Stop())
     printed = capsys.readouterr().out.splitlines()
-    assert printed[0] == "pytest-probe: worker gw0 down (gone); it left no record"
+    assert printed[0] == "pytest-probe: worker gw0 down (gone); its record is unreadable"
     assert printed[-1] == "pytest-probe: record unreadable (OSError: disk gone)"
     assert check.probe_summary(probe, 10) == [
-        "pytest-probe at collect: worker gw0 down (gone); it left no record",
+        "pytest-probe at collect: worker gw0 down (gone); its record is unreadable",
+        "pytest-probe at collect: gw1 (pid 2) idle 10s, before any test",
+    ]
+    # A record whose times are not numbers is skipped on its own: the loss and the good record are still said.
+    (probe / "gw9-9.json").write_text(json.dumps({"worker": "gw9", "pid": 9, "state": "running", "since": "bad"}))
+    (probe / "gw8-8.json").write_text(json.dumps({"worker": "gw8", "pid": 8, "state": "idle", "updated_at": "x"}))
+    (probe / "events-2.jsonl").write_text(
+        json.dumps({"event": "down", "worker": "gw7", "error": "lost", "at": "x", "state": {"pid": 7, "since": "y"}})
+        + "\n"
+    )
+    assert check.probe_summary(probe, 10) == [
+        "pytest-probe at collect: worker gw0 down (gone); its record is unreadable",
+        "pytest-probe at collect: worker gw7 down (lost); its record is unreadable",
         "pytest-probe at collect: gw1 (pid 2) idle 10s, before any test",
     ]
 
@@ -450,6 +462,9 @@ def test_the_probe_never_holds_or_stops_the_gate(tmp_path, monkeypatch, capsys):
     (probe / "gw4-2.json").write_text(json.dumps({"controller_pid": os.getpid(), "updated_at": "x", "pid": 2}))
     newest = {"controller_pid": os.getpid(), "updated_at": 1.0, "pid": 5}
     (probe / "gw4-5.json").write_text(json.dumps(newest))
+    # A record too big to be the probe's is skipped unread, though it is newer.
+    huge = {"controller_pid": os.getpid(), "updated_at": 2.0, "pid": 6, "pad": "x" * plugin.RECORD_LIMIT}
+    (probe / "gw4-6.json").write_text(json.dumps(huge))
     os.mkfifo(probe / "gw4-3.json")
     found = []
     reader = threading.Thread(target=lambda: found.append(plugin.Controller(probe).last_state("gw4")), daemon=True)

@@ -32,6 +32,7 @@ WATCH_SECONDS = 15
 SUMMARY_RECORDS = 40
 RECORD_BYTES = 64 * 1024  # a probe state file is well under 2 KiB
 EVENT_BYTES = 1024**2  # read per poll from one events file
+PROBE_FILES = 400  # record files and events files read per poll: the probe writes at most 200 (FILE_LIMIT)
 
 
 def require(ok, reason):
@@ -166,15 +167,28 @@ def read_regular(path, offset=0, limit=RECORD_BYTES):
         return stream.read(limit)
 
 
+def probe_files(directory, pattern):
+    return sorted(directory.glob(pattern))[:PROBE_FILES] if directory.is_dir() else []
+
+
+def number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def usable(record):
+    """A state record whose times can be reckoned with; any other is skipped alone, never the whole poll."""
+    return isinstance(record, dict) and all(number(record.get(name, 0)) for name in ("since", "updated_at"))
+
+
 def probe_records(directory):
     records = []
-    for path in sorted(directory.glob("*.json")) if directory.is_dir() else ():
+    for path in probe_files(directory, "*.json"):
         data = read_regular(path)
         try:
             record = json.loads(data) if data else None
         except ValueError:
             continue
-        if isinstance(record, dict) and "worker" in record:
+        if isinstance(record, dict) and usable(record) and "worker" in record:
             records.append(record)
     return records
 
@@ -208,7 +222,7 @@ class ProbeWatch:
         self.down = {}  # pid of a worker xdist reported down: its reason
 
     def events(self):
-        for path in sorted(self.directory.glob("events-*.jsonl")) if self.directory.is_dir() else ():
+        for path in probe_files(self.directory, "events-*.jsonl"):
             data = read_regular(path, self.read.get(path, 0), EVENT_BYTES)
             if not data:
                 continue
@@ -226,8 +240,11 @@ class ProbeWatch:
         lines = []
         for event in self.events():
             if event.get("event") == "down" and event.get("error"):
-                state = event.get("state") if isinstance(event.get("state"), dict) else None
-                found = where(state, event.get("at", now)) if state else "it left no record"
+                state = event.get("state") if usable(event.get("state")) else None
+                at = event.get("at") if number(event.get("at")) else now
+                found = where(state, at) if state else "it left no record"
+                if event.get("state") is not None and state is None:
+                    found = "its record is unreadable"
                 lines.append(f"pytest-probe: worker {event.get('worker')} down ({event['error']}); {found}")
                 if state:
                     self.down[state.get("pid")] = event["error"]
@@ -472,7 +489,7 @@ def main():
             code = process.wait()
         stop.set()
         if watcher is not None:
-            watcher.join()  # its last lines come before the gate's verdict
+            watcher.join(60)  # its last lines come before the gate's verdict; a stuck read never holds the verdict
         receipt["gate_exit"] = code
         receipt["gate_state"] = "finished"
         receipt["source_tree_after"] = source(root, sha)

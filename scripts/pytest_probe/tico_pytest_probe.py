@@ -20,6 +20,7 @@ controller in this environment and its own workers do.
 import json
 import os
 from pathlib import Path
+import stat
 import time
 
 DIRECTORY = "TICO_PYTEST_PROBE_DIR"
@@ -27,6 +28,7 @@ OWNER = "TICO_PYTEST_PROBE_OWNER"  # the pid of the pytest controller this recor
 TEXT_LIMIT = 400
 EVENT_LIMIT = 500
 FILE_LIMIT = 200
+RECORD_LIMIT = 64 * 1024  # bytes of a worker record read back; the probe's own are well under 2 KiB
 
 _active = None  # the one Probe of this process
 
@@ -110,6 +112,17 @@ class Probe:
         self.save()
 
 
+def read_record(path):
+    """A worker record's bytes, or None: never through a link, never a FIFO or device a test left here (opened without
+    blocking, then refused), never more than RECORD_LIMIT."""
+    descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    with os.fdopen(descriptor, "rb") as stream:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            return None
+        data = stream.read(RECORD_LIMIT + 1)
+    return None if len(data) > RECORD_LIMIT else data
+
+
 class Controller:
     """xdist's controller: which workers came up and which went down, and why."""
 
@@ -131,10 +144,9 @@ class Controller:
         """The worker's own newest record: the test it was in when it went down, or the last one it finished."""
         records = []
         for path in self.directory.glob(f"{worker}-*.json"):
-            if path.is_symlink() or not path.is_file():
-                continue  # a FIFO or a link a test left here is never opened
             try:
-                record = json.loads(path.read_text())
+                data = read_record(path)
+                record = json.loads(data) if data else None
             except (OSError, ValueError):
                 continue
             if isinstance(record, dict) and record.get("controller_pid") == os.getpid():
