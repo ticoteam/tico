@@ -109,4 +109,62 @@ describe('Frame', () => {
     expect(screen.getByRole('button', { name: 'Open the menu' })).toBeTruthy();
     expect(screen.queryByRole('separator', { name: 'Resize the menu' })).toBeNull();
   });
+
+  it('clears body.is-dragging when unmounting mid-drag', () => {
+    resize(1440);
+    const { unmount } = render(<Frame {...slots} arrangement="page" />);
+    const h = handle('Tico');
+    h.setPointerCapture = vi.fn();
+    fireEvent.pointerDown(h, { button: 0, clientX: 300, pointerId: 1 });
+    expect(document.body.classList.contains('is-dragging')).toBe(true);
+    unmount();
+    expect(document.body.classList.contains('is-dragging')).toBe(false);
+  });
+
+  it('clears body.is-dragging when switching to cards mid-drag', () => {
+    resize(1440);
+    render(<Frame {...slots} arrangement="page" />);
+    const h = handle('Tico');
+    h.setPointerCapture = vi.fn();
+    fireEvent.pointerDown(h, { button: 0, clientX: 300, pointerId: 1 });
+    expect(document.body.classList.contains('is-dragging')).toBe(true);
+    resize(390);
+    expect(document.body.classList.contains('is-dragging')).toBe(false);
+  });
+
+  it('ignores shortcuts while any dialog or alertdialog is open and skips defaultPrevented Escape', () => {
+    resize(1280);
+    render(<Frame {...slots} arrangement="chat" chat={<Sheet kind="chat" label="Chat with Maya" />} />);
+    const place = (id: string) => document.querySelector<HTMLElement>(`[data-sheet="${id}"]`)!;
+    // Open the tucked page so Escape would otherwise collapse it
+    fireEvent.click(screen.getByRole('button', { name: 'Open the page' }));
+    expect(place('page').dataset.shut).toBeUndefined();
+
+    // A dialog open over the frame blocks Escape, [, and Cmd+J (inside dialog or on document.body)
+    const dlg = document.body.appendChild(document.createElement('div'));
+    dlg.setAttribute('role', 'dialog');
+    const inside = dlg.appendChild(document.createElement('button'));
+    fireEvent.keyDown(inside, { key: 'Escape' });
+    expect(place('page').dataset.shut).toBeUndefined();
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(place('page').dataset.shut).toBeUndefined();
+    fireEvent.keyDown(inside, { key: '[' });
+    expect(localStorage.getItem(KEY)).toBeNull();
+    fireEvent.keyDown(inside, { key: 'j', metaKey: true });
+    expect(place('tico').dataset.shut).toBe('true');
+    dlg.remove();
+
+    // An alertdialog also blocks shortcuts
+    const alert = document.body.appendChild(document.createElement('div'));
+    alert.setAttribute('role', 'alertdialog');
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(place('page').dataset.shut).toBeUndefined();
+    alert.remove();
+
+    // A defaultPrevented Escape (already handled inside a sheet) does not collapse the peeked sheet
+    const ev = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    ev.preventDefault();
+    document.body.dispatchEvent(ev);
+    expect(place('page').dataset.shut).toBeUndefined();
+  });
 });

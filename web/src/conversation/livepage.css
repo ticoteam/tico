@@ -1,6 +1,7 @@
 /* An agent's page running in the chat (LivePage.tsx): the page card's frame and foot (conversation.css .pcard), the
    page at its own height between 120 and 480 px, a fade where a taller one is cut, and Expand to a large view. */
 .pcard.lpage{width:min(100%,560px)}
+/* stylelint-disable-next-line declaration-property-value-disallowed-list -- live-page iframe resizes smoothly on postMessage */
 .lpage-view{position:relative;display:block;overflow:hidden;background:var(--sheet);border-bottom:1px solid var(--line);transition:height var(--dur-fast) var(--ease)}
 .lpage.is-loading .lpage-view{background:var(--well)}
 .lpage-view iframe{display:block;width:100%;height:100%;border:0;background:transparent}

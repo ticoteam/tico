@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'rea
 import { IconButton } from '@/kit/IconButton';
 import { toast } from '@/kit/Toast';
 import { Viewer } from '@/kit/Viewer';
+import { copyText } from '@/lib/clipboard';
 import { parseDiff } from './diff';
 import type { Piece } from './highlight';
 
@@ -26,9 +27,8 @@ export function useSeen(ref: RefObject<Element | null>, on: boolean) {
 const wrapsFirst = () => typeof document !== 'undefined' && document.documentElement.dataset.layout === 'cards';
 
 function copy(text: string) {
-  return (navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject(new Error('no clipboard'))).then(
-    () => toast({ text: 'Copied' }),
-    () => toast({ text: "Couldn't copy", kind: 'failed' }),
+  return copyText(text).then((ok) =>
+    ok ? toast({ text: 'Copied' }) : toast({ text: "Couldn't copy", kind: 'failed' }),
   );
 }
 

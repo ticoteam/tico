@@ -356,14 +356,22 @@ function withoutReported(rows: ChatMessage[], extra: ChatMessage[] | undefined, 
   return extra.filter((m) => !(m.refs?.done === true && (reported.get(String(m.refs.task)) ?? -Infinity) >= Date.parse(m.created_at ?? '')));
 }
 
-/** The feed's lines to draw among the messages by time; while older pages are left, none from before the oldest
-    message loaded. */
+/** The feed's lines to draw among the messages by time; while older pages are left, groups from before the oldest
+    message loaded wait, while active blockers stay visible at the live end of the timeline. */
 function feedIn(feed: readonly FeedLine[] | undefined, rows: ChatMessage[], more: boolean): Placed[] {
   if (!feed?.length) return [];
   const from = more ? (rows[0]?.created_at ?? '') : '';
+  const finiteTime = (iso: string | null | undefined) => {
+    const t = Date.parse(iso ?? '');
+    return Number.isNaN(t) ? 0 : t;
+  };
+  const liveEnd = Math.max(0, ...rows.map((m) => finiteTime(m.created_at)), ...feed.map((l) => finiteTime(l.at))) + 1;
   return feed
-    .filter((l) => l.at >= from)
-    .map((l) => ({ at: timeOf(l.at), item: l.kind === 'group' ? { k: 'group' as const, key: l.key, group: l.group } : { k: 'blocker' as const, key: l.key, blocker: l.blocker } }));
+    .filter((l) => l.kind === 'blocker' || l.at >= from)
+    .map((l) => ({
+      at: l.kind === 'blocker' ? liveEnd : timeOf(l.at),
+      item: l.kind === 'group' ? { k: 'group' as const, key: l.key, group: l.group } : { k: 'blocker' as const, key: l.key, blocker: l.blocker },
+    }));
 }
 
 /** The thread's rows with `extra` among them by time; while older pages are left, none from before the oldest loaded. */

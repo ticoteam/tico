@@ -2,6 +2,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { flight, freeze, now, onBurst, seek, setMotionChoice, type BurstReport } from '@/motion';
 import { resolveLevel } from './level';
 
+const fs = (await import(/* @vite-ignore */ 'node:' + 'fs')) as { readFileSync(file: URL, encoding: 'utf8'): string };
+const here = import.meta.url; // not inline: Vite would turn `new URL('…', import.meta.url)` into an asset import
+
 const realAnimate = Element.prototype.animate;
 
 // jsdom has no Web Animations: a stand-in that can be paused and cancelled.
@@ -138,5 +141,40 @@ describe('Motion off', () => {
     flight(from, rows[0]!, { kind: 'ask' });
     seek(1000);
     expect(launches).toEqual([]);
+  });
+});
+
+describe('visibility pause and compositor CSS rules (C2, C4)', () => {
+  afterEach(() => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+
+  it('toggles data-hidden on documentElement on visibilitychange', () => {
+    expect(document.documentElement.hasAttribute('data-hidden')).toBe(false);
+
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(document.documentElement.getAttribute('data-hidden')).toBe('');
+
+    Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(document.documentElement.hasAttribute('data-hidden')).toBe(false);
+  });
+
+  it('uses compositor-only transform rotation and --loop play state on avatar.css (C2)', () => {
+    const avatarCss = fs.readFileSync(new URL('../styles/avatar.css', here), 'utf8');
+    expect(avatarCss).not.toMatch(/@property\s+--ang/);
+    expect(avatarCss).toMatch(/@keyframes\s+work\s*\{[^}]*transform\s*:\s*rotate\(360deg\)/);
+    expect(avatarCss).toMatch(/\.av\.is-live::after\s*\{[^}]*animation-play-state\s*:\s*var\(--loop\s*,\s*running\)/);
+  });
+
+  it('pauses animations inside shut sheets and honors --loop and data-hidden (C4)', () => {
+    const frameCss = fs.readFileSync(new URL('../shell/Frame.css', here), 'utf8');
+    const partsCss = fs.readFileSync(new URL('../styles/parts.css', here), 'utf8');
+    expect(frameCss).toMatch(/\.shell-place\[data-shut\]\s+\*[^{]*\{[^}]*animation-play-state\s*:\s*paused/);
+    expect(partsCss).toMatch(/\.typing\s+i\s*\{[^}]*animation-play-state\s*:\s*var\(--loop\s*,\s*running\)/);
+    expect(partsCss).toMatch(/\.sk\s*\{[^}]*animation-play-state\s*:\s*var\(--loop\s*,\s*running\)/);
+    expect(partsCss).toMatch(/html\[data-hidden\]\s*\{[^}]*--loop\s*:\s*paused/);
   });
 });

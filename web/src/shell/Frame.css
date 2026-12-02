@@ -26,6 +26,7 @@
 /* and nothing in it shows on its own: a child that sets visibility:visible (the chat's Jump to latest) would else float
    over the edge */
 .shell-place[data-shut] :is(.pane,.pk-panel-host) *{visibility:hidden}
+.shell-place[data-shut] *,.shell-place[data-shut] *::before,.shell-place[data-shut] *::after{animation-play-state:paused!important}
 .shell-edge{position:absolute;top:calc(var(--frame-top) + var(--depth,0) * var(--tuck-step));bottom:calc(var(--gap-pane) + var(--depth,0) * var(--tuck-step));width:var(--tuck-edge);
   display:flex;flex-direction:column;align-items:center;gap:var(--s-3);padding:var(--s-3h) 0 0;border:0;border-radius:var(--r-pane);border-top-left-radius:0;border-bottom-left-radius:0;background:none;color:var(--ink-2);cursor:pointer;
   transition:background var(--dur-fast) var(--ease)}

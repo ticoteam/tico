@@ -221,7 +221,7 @@ html:not([data-layout="cards"]) .modal.sk-edit{width:var(--measure)}
 .modal .connect-guide{display:grid;gap:var(--s-2);margin:0;padding:0;list-style:none;counter-reset:guide;font-size:var(--t-xs);color:var(--muted)}
 .modal .connect-guide li{counter-increment:guide}
 .modal .connect-guide li::before{content:counter(guide) ". ";font-weight:var(--w-strong);color:var(--ink)}
-.modal .connect-guide a{color:var(--link);text-decoration:underline;text-underline-offset:2px}
+.modal .connect-guide a{color:var(--ink);text-decoration:underline;text-underline-offset:2px}
 
 /* ---------- tools: the list, the open tool beside it ---------- */
 .lib .held{display:grid;place-items:center;flex:none;color:var(--muted)}

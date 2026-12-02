@@ -508,6 +508,30 @@ describe('tasks', () => {
     flushFrame();
     expect(queryClient.getQueryState(open)?.isInvalidated).toBe(true);
   });
+
+  it('invalidates instead of resetting paged lists on live insert so cached rows stay visible while refetching', () => {
+    const paged = ['tasks', 'list', { status: 'open', pipeline: 'p1', sort: 'newest' }];
+    const initial = { tasks: [task('t1'), task('t2')], cursor: '900.x', next_after: 'k' };
+    queryClient.setQueryData<TaskList>(paged, initial);
+    FakeEventSource.last.feed(taskFrame(901, task('t9', { status: 'open', pipeline_id: 'p1' }), 'create'));
+    flushFrame();
+    // Cached rows must remain (not cleared to undefined by resetQueries), and query must be invalidated
+    expect(queryClient.getQueryData<TaskList>(paged)?.tasks.map((t) => t.id)).toEqual(['t1', 't2']);
+    expect(queryClient.getQueryState(paged)?.isInvalidated).toBe(true);
+  });
+
+  it('invalidates task sub-queries when a files event is followed by another event for the same task in one batch', () => {
+    const detail = ['tasks', 'detail', 't1'];
+    const filesKey = ['tasks', 'detail', 't1', 'files'];
+    queryClient.setQueryData(detail, task('t1', { version: 1 }));
+    queryClient.setQueryData(filesKey, { files: [] });
+    FakeEventSource.last.feed(
+      taskFrame(901, task('t1', { version: 2 }), 'files') +
+      taskFrame(902, task('t1', { version: 3, title: 'Edited' }), 'update'),
+    );
+    flushFrame();
+    expect(queryClient.getQueryState(filesKey)?.isInvalidated).toBe(true);
+  });
 });
 
 describe('read-again topics', () => {
@@ -641,6 +665,23 @@ describe('read-again topics', () => {
       flushFrame();
       expect(stale()).toBe(false); // an unmarked thread's activity is patched in place, no read
     });
+
+    it('removes the thread view and marks catch-up stale on members gone, and marks the list stale on ranked', async () => {
+      queryClient.setQueryData(keys.threads.list(), list([{ ...brief, me: { unread: 1 } }]));
+      queryClient.setQueryData(keys.threads.view('k1'), { ...brief });
+      queryClient.setQueryData(keys.threads.catchUp(), { count: 1 });
+      FakeEventSource.last.feed(frame(901, 'threads', { seq: 901, actor: 'human:p1', at: AT, thread_id: 'k1', kind: 'members', gone: true }));
+      flushFrame();
+      expect(queryClient.getQueryData(keys.threads.view('k1'))).toBeUndefined();
+      expect(queryClient.getQueryState(keys.threads.catchUp())?.isInvalidated).toBe(true);
+      await vi.runAllTimersAsync();
+
+      queryClient.setQueryData(keys.threads.list(), list([{ ...brief, me: { unread: 0 } }]));
+      send(902, { kind: 'ranked' });
+      flushFrame();
+      expect(stale()).toBe(true);
+      await vi.runAllTimersAsync();
+    });
   });
 
   it('mark a call and the live and ringing lists stale on a call change in the threads topic', () => {
@@ -704,5 +745,26 @@ describe('messages', () => {
     );
     flushFrame();
     expect(queryClient.getQueryData<Timeline>(key)?.messages[0]?.deleted).toBe(true);
+  });
+
+  it('applies a delete tombstone to an edited message even when the delete event omits revision', () => {
+    queryClient.setQueryData<Timeline>(key, { messages: [{ ...message('m1', 'th1', 4400), revision: 2, body: 'Edited body' }] });
+    FakeEventSource.last.feed(
+      frame(901, 'messages', {
+        seq: 901,
+        actor: 'human:p1',
+        at: AT,
+        id: 'm1',
+        conversation_id: 'th1',
+        thread_id: 'th1',
+        root_id: 'th1',
+        message_seq: 4400,
+        deleted: true,
+      }),
+    );
+    flushFrame();
+    const row = queryClient.getQueryData<Timeline>(key)?.messages[0];
+    expect(row?.deleted).toBe(true);
+    expect(row?.body).toBeNull();
   });
 });

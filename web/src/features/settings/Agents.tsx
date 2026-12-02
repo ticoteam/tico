@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { refusal, run } from '@/actions';
 import { configQuery, meQuery } from '@/data';
+import { copyText } from '@/lib/clipboard';
 import { Button } from '@/kit/Button';
 import { Dialog } from '@/kit/Dialog';
 import { Empty } from '@/kit/Empty';
@@ -45,7 +46,7 @@ function CommandLine({ c }: { c: Command }) {
           label="Copy"
           size="sm"
           quiet
-          onClick={() => navigator.clipboard?.writeText(c.line).then(() => toast({ text: 'Copied', kind: 'done' }))}
+          onClick={() => void copyText(c.line).then((ok) => ok && toast({ text: 'Copied', kind: 'done' }))}
         />
       </div>
     </div>

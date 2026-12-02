@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
 import { fmtDate } from '@/lib';
+import { copyText } from '@/lib/clipboard';
 import { meQuery, useActor, useActors } from '@/data';
 import { Button } from '@/kit/Button';
 import { Checkbox } from '@/kit/Checkbox';
@@ -493,7 +494,6 @@ export function ImportDialog({ onOpenChange }: { onOpenChange: Open }) {
 
 /** Says a copied address landed. */
 export const copied = (v: string) =>
-  void navigator.clipboard?.writeText(v).then(
-    () => toast({ text: 'Copied' }),
-    () => toast({ text: "Couldn't copy", kind: 'failed' }),
+  void copyText(v).then((ok) =>
+    ok ? toast({ text: 'Copied' }) : toast({ text: "Couldn't copy", kind: 'failed' }),
   );

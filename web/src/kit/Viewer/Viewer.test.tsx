@@ -117,4 +117,60 @@ describe('Viewer', () => {
     render(<Viewer open={false} onClose={() => {}} title="Shot" />);
     expect(screen.queryByRole('dialog')).toBeNull();
   });
+
+  it('snaps back without closing on pointerCancel or lostPointerCapture, ignores other pointers, and preserves offset on dismiss until closed', async () => {
+    const onClose = vi.fn();
+    const { rerender } = render(<Viewer open onClose={onClose} title="Shot" />);
+    const dialog = await screen.findByRole('dialog');
+    const bar = dialog.querySelector('.vw-bar')!;
+
+    // pointerCancel past threshold snaps back without closing
+    fireEvent.pointerDown(bar, { pointerType: 'touch', clientY: 100, pointerId: 1 });
+    fireEvent.pointerMove(bar, { pointerType: 'touch', clientY: 260, pointerId: 1 });
+    expect(dialog.style.transform).toBe('translateY(160px)');
+    fireEvent.pointerCancel(bar, { pointerType: 'touch', clientY: 260, pointerId: 1 });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(dialog.style.transform).toBe('');
+
+    // lostPointerCapture past threshold snaps back without closing
+    fireEvent.pointerDown(bar, { pointerType: 'touch', clientY: 100, pointerId: 2 });
+    fireEvent.pointerMove(bar, { pointerType: 'touch', clientY: 260, pointerId: 2 });
+    expect(dialog.style.transform).toBe('translateY(160px)');
+    fireEvent(bar, new Event('lostpointercapture', { bubbles: true }));
+    expect(onClose).not.toHaveBeenCalled();
+    expect(dialog.style.transform).toBe('');
+
+    // Dragging past threshold then back above it before pointerUp does NOT close; another pointer is ignored
+    fireEvent.pointerDown(bar, { pointerType: 'touch', clientY: 100, pointerId: 3 });
+    fireEvent.pointerMove(bar, { pointerType: 'touch', clientY: 260, pointerId: 3 });
+    fireEvent.pointerUp(bar, { pointerType: 'touch', clientY: 260, pointerId: 99 }); // wrong pointerId
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.pointerUp(bar, { pointerType: 'touch', clientY: 120, pointerId: 3 });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(dialog.style.transform).toBe('');
+
+    // Dismissing via pointerUp keeps the pulled offset (no upward snap-back mid-fade) and resets after close completes
+    fireEvent.pointerDown(bar, { pointerType: 'touch', clientY: 100, pointerId: 4 });
+    fireEvent.pointerMove(bar, { pointerType: 'touch', clientY: 260, pointerId: 4 });
+    fireEvent.pointerUp(bar, { pointerType: 'touch', clientY: 260, pointerId: 4 });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(dialog.style.transform).toBe('translateY(160px)');
+    // lostPointerCapture immediately after pointerUp must not clear the preserved offset
+    fireEvent(bar, new Event('lostpointercapture', { bubbles: true }));
+    expect(dialog.style.transform).toBe('translateY(160px)');
+
+    rerender(<Viewer open={false} onClose={onClose} title="Shot" />);
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    rerender(<Viewer open onClose={onClose} title="Shot" />);
+    const reopened = await screen.findByRole('dialog');
+    expect(reopened.style.transform).toBe('');
+  });
+
+  it('layers mobile bottom sheets and their dim above dialogs in CSS', () => {
+    const popoverCss = fs.readFileSync(new URL('../Popover/Popover.css', here), 'utf8');
+    const dialogCss = fs.readFileSync(new URL('../Dialog/Dialog.css', here), 'utf8');
+    expect(popoverCss).toMatch(/\.kit-sheet\{[^}]*z-index:var\(--z-menu\)/);
+    expect(popoverCss).toMatch(/\.kit-dim[^{]*\{[^}]*z-index:calc\(var\(--z-menu\) - 1\)/);
+    expect(dialogCss).toMatch(/\.kit-viewport[^{]*\{[^}]*z-index:var\(--z-dialog\)/);
+  });
 });

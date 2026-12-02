@@ -126,6 +126,18 @@ describe('the phone’s bar', () => {
     expect(up()).toBe('none');
   });
 
+  it('tucks an active card when opening Search from the bar so Search does not stack over it', () => {
+    const search = vi.fn();
+    render(cards({ onSearch: search }));
+    fireEvent.click(icon('Tico'));
+    expect(up()).toBe('tico');
+    expect(screen.getByRole('dialog', { name: 'Tico' })).toBeTruthy();
+    fireEvent.click(icon('Search'));
+    expect(search).toHaveBeenCalledOnce();
+    expect(up()).toBe('none');
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
   it('Tico comes up at its latest message with the cursor already in its box (iOS raises the keyboard only then)', () => {
     const tico = (
       <>
@@ -538,5 +550,27 @@ describe('phone: the frame', () => {
       '/company/finance',
     );
     expect(within(await screen.findByRole('button', { name: 'Company' })).getByText('F')).toBeTruthy();
+  });
+
+  it('syncs useCards() with html[data-layout="cards"] during cramped narrow-desktop fallback', () => {
+    width(820);
+    delete document.documentElement.dataset.layout;
+    const seen: boolean[] = [];
+    const Page = () => {
+      seen.push(useCards());
+      return <h1>Tasks</h1>;
+    };
+    render(
+      <Frame
+        arrangement="chat"
+        tico={<p>Tico</p>}
+        menu={<p>Menu</p>}
+        page={<Page />}
+        chat={<p>Owner chat</p>}
+        bar={{ page: 'tasks', address: '/tasks/eng', name: 'QA Owner', face: <i />, fold: false, ask: false, onFold: () => {} }}
+      />,
+    );
+    expect(document.documentElement.dataset.layout).toBe('cards');
+    expect(seen.at(-1)).toBe(true);
   });
 });

@@ -1,7 +1,7 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider, useSearch } from '@tanstack/react-router';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { run } from '@/actions';
 // eslint-disable-next-line no-restricted-imports -- the test lends its router to dispatch, as the shell's ActionsRoot does
@@ -821,5 +821,78 @@ describe("Connect Claude Code from the helper's old link", () => {
     expect(await screen.findByRole('heading', { name: 'Skills' })).toBeTruthy();
     expect(screen.queryByRole('dialog', { name: 'Connect Claude Code' })).toBeNull();
     expect(sessionStorage.getItem('tico.skillsHelper')).toBeNull();
+  });
+
+  it('resets local dialog state when switching between skills or proposals', async () => {
+    owner();
+    serve();
+    const skillData = (name: string) => ({
+      skill: { id: `s-${name}`, name, description: '', latest: { number: 1, approved_at: '2026-11-01T00:00:00Z', approved_by_id: null } },
+      installs: [],
+      versions: [{ number: 1, approved_at: '2026-11-01T00:00:00Z', approved_by_id: null }],
+    });
+    const textData = (body: string) => ({ files: [{ path: 'SKILL.md', content: body }] });
+    queryClient.setQueryData(skillsQuery.queryKey, []);
+    queryClient.setQueryData(proposalsQuery.queryKey, []);
+    queryClient.setQueryData(skillUsageQuery.queryKey, []);
+    queryClient.setQueryData(skillQuery('alpha').queryKey, skillData('alpha') as never);
+    queryClient.setQueryData(skillQuery('beta').queryKey, skillData('beta') as never);
+    queryClient.setQueryData(skillTextQuery('alpha', 1).queryKey, textData('Alpha body') as never);
+    queryClient.setQueryData(skillTextQuery('beta', 1).queryKey, textData('Beta body') as never);
+
+    function SwitchSkill() {
+      const [skill, setSkill] = useState('alpha');
+      return (
+        <>
+          <button type="button" onClick={() => setSkill('beta')}>
+            Switch skill
+          </button>
+          <SkillsPage search={{ skill }} />
+        </>
+      );
+    }
+    at('/library/skills?skill=alpha', <SwitchSkill />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    expect(await screen.findByRole('dialog', { name: 'Edit alpha' })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Switch skill', hidden: true }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    cleanup();
+
+    const propData = (id: string, name: string) => ({
+      proposal: {
+        id,
+        name,
+        description: '',
+        status: 'pending',
+        base_version: 1,
+        proposed_by: { type: 'Human', id: 'p1' },
+        created_at: '2026-11-01T00:00:00Z',
+        screen_status: 'screened',
+      },
+      diff: '+hello',
+      files: [{ path: 'SKILL.md', content: 'hello' }],
+      stale: false,
+    });
+    queryClient.setQueryData(proposalQuery('p1').queryKey, propData('p1', 'alpha') as never);
+    queryClient.setQueryData(proposalQuery('p2').queryKey, propData('p2', 'beta') as never);
+
+    function SwitchProposal() {
+      const [proposal, setProposal] = useState('p1');
+      return (
+        <>
+          <button type="button" onClick={() => setProposal('p2')}>
+            Switch proposal
+          </button>
+          <SkillsPage search={{ proposal }} />
+        </>
+      );
+    }
+    at('/library/skills?proposal=p1', <SwitchProposal />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Send back' }));
+    expect(await screen.findByRole('dialog', { name: 'Send back' })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Switch proposal', hidden: true }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
 });

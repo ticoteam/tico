@@ -205,6 +205,16 @@ describe('safeFrame links and mutations', () => {
     expect(new DOMParser().parseFromString(mutating, 'text/html').querySelector('a[href]')).toBeNull();
     expect(safeFrame(mutating)).toBeNull();
   });
+
+  it('strips href from MathML and all other non-HTML elements', () => {
+    const html = '<math href="https://evil.example/root"><mtext href="https://evil.example/text">Click</mtext></math><svg><a href="https://evil.example/svg">S</a></svg>';
+    const out = safeFrame(html);
+    expect(out).not.toBeNull();
+    const doc = new DOMParser().parseFromString(out!, 'text/html');
+    expect(doc.querySelector('math')?.hasAttribute('href')).toBe(false);
+    expect(doc.querySelector('mtext')?.hasAttribute('href')).toBe(false);
+    expect(doc.querySelector('svg a')?.hasAttribute('href')).toBe(false);
+  });
 });
 
 describe('calendar invites', () => {

@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Link, useRouter } from '@tanstack/react-router';
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { ApiError } from '@/api/client';
+import { copyText } from '@/lib/clipboard';
 import type { Call } from '@/api/schema';
 import { ticoRoomQuery } from '@/conversation';
 import { desktop } from '@/desktop';
@@ -152,9 +153,8 @@ function useJoinInSmallWindow(small: boolean, room: string, c: Call | undefined,
 
 /** The address without `?window=1` and the like: the call's own page, for anyone it is sent to. */
 function copyLink() {
-  void navigator.clipboard?.writeText(location.origin + location.pathname).then(
-    () => toast({ text: 'Link copied' }),
-    () => toast({ text: "Couldn't copy", kind: 'failed' }),
+  void copyText(location.origin + location.pathname).then((ok) =>
+    ok ? toast({ text: 'Link copied' }) : toast({ text: "Couldn't copy", kind: 'failed' }),
   );
 }
 

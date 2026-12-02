@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { reasonIn, refusal, run } from '@/actions';
 import type { MailboxDetail } from '@/api/schema';
+import { copyText } from '@/lib/clipboard';
 import { useActors } from '@/data';
 import { Button } from '@/kit/Button';
 import { Checkbox } from '@/kit/Checkbox';
@@ -225,7 +226,7 @@ function Copyable({ label, value, shown = false }: { label: string; value: strin
         icon="copy"
         label={`Copy ${label.toLowerCase()}`}
         size="sm"
-        onClick={() => void navigator.clipboard?.writeText(value).then(() => toast({ text: 'Copied', kind: 'done' }))}
+        onClick={() => void copyText(value).then((ok) => ok && toast({ text: 'Copied', kind: 'done' }))}
       />
     </div>
   );

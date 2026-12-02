@@ -143,6 +143,8 @@ export function feedLines(feed: TicoFeed | undefined, now = new Date()): FeedDra
 }
 
 const NONE: FeedDrawn = { extra: [], lines: [] };
+/** Maximum 32-bit signed delay accepted by setTimeout (~24.85 days); longer waits re-arm in hops. */
+const MAX_TIMEOUT = 2_147_483_647;
 
 /** Tico's feed as chat lines for `on` (the person's own chat, while it shows); read again when a hold clears by itself. */
 export function useFeedLines(on: boolean): FeedDrawn {
@@ -155,13 +157,19 @@ export function useFeedLines(on: boolean): FeedDrawn {
     : undefined;
   useEffect(() => {
     if (until === undefined) return;
-    const timer = setTimeout(
-      () =>
-        void queryClient.invalidateQueries({
-          queryKey: ticoFeedQuery.queryKey,
-        }),
-      Math.max(0, until - Date.now()) + 1000,
-    );
+    const target = until + 1000;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const fire = () => {
+      const left = target - Date.now();
+      if (left > 0) {
+        timer = setTimeout(fire, Math.min(left, MAX_TIMEOUT));
+        return;
+      }
+      void queryClient.invalidateQueries({
+        queryKey: ticoFeedQuery.queryKey,
+      });
+    };
+    timer = setTimeout(fire, Math.min(Math.max(0, until - Date.now()) + 1000, MAX_TIMEOUT));
     return () => clearTimeout(timer);
   }, [until]);
   return on ? feedLines(feed.data) : NONE;

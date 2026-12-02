@@ -93,6 +93,8 @@ let stream: MediaStream | null = null;
 let joinedOnServer: string | null = null;
 /** Bumped by every prime and leave, so a join that was overtaken stops at its next step. */
 let gen = 0;
+/** Generation currently being joined or active, so duplicate join() calls for the same start return early. */
+let joinGen = -1;
 let sink: HTMLElement | null = null;
 /** The shared screen coming in (one at a time: the stage shows the newest). */
 let screenTrack: RemoteTrack | null = null;
@@ -167,6 +169,8 @@ export function claim(callId: string): void {
 /** After prime(): the server's token, the room, my microphone in it. */
 export async function join(callId: string): Promise<void> {
   const g = gen;
+  if (joinGen === g || (state.callId === callId && (state.phase === 'live' || state.phase === 'reconnecting'))) return;
+  joinGen = g;
   const m = mic;
   const r = ready ? await ready : null;
   if (g !== gen) return;
@@ -213,8 +217,11 @@ export async function join(callId: string): Promise<void> {
     void devices();
   } catch {
     if (g !== gen) return;
+    const serverId = joinedOnServer;
+    joinedOnServer = null;
     set({ phase: 'lost' });
     teardown();
+    if (serverId) void leaveCall(serverId).catch(() => undefined);
   }
 }
 
@@ -231,9 +238,12 @@ export async function leave(): Promise<void> {
 /** Back to nothing: a page that showed an ended call is gone. */
 export function forget(): void {
   if (isActive(state)) return;
+  const serverId = joinedOnServer;
+  joinedOnServer = null;
   gen += 1;
   teardown();
   set(IDLE);
+  if (serverId) void leaveCall(serverId).catch(() => undefined);
 }
 
 /** The phone's lip and the bar: the other of what it is now. */
@@ -447,6 +457,7 @@ if (typeof window !== 'undefined')
 /** Tests: start clean. */
 export function resetCall(): void {
   joinedOnServer = null;
+  joinGen = -1;
   gen += 1;
   teardown();
   state = IDLE;

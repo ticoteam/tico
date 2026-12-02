@@ -97,12 +97,12 @@ export function TaskHead({ t, view, onView, onClose, compact = false, tabs = tru
   return (
     <header className="th">
       <div className="th-top">
-        <StageCrumb t={t} />
+        <StageCrumb key={`stage:${t.id}`} t={t} />
         <span className="grow" />
-        <MoreMenu t={t} />
+        <MoreMenu key={t.id} t={t} />
         {close}
       </div>
-      <Title t={t} />
+      <Title key={t.id} t={t} />
       {tabs && <ViewTabs view={view} onView={onView} />}
     </header>
   );

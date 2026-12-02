@@ -13,6 +13,9 @@ import { SettingsPage } from './SettingsPage';
 vi.mock('@/search', () => ({ SearchDialog: () => null }));
 vi.mock('@/tico/dot', () => ({ Dot: () => null, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
 
+const fs = (await import(/* @vite-ignore */ 'node:' + 'fs')) as { readFileSync(file: URL, encoding: 'utf8'): string };
+const here = import.meta.url;
+
 type Reply = { status: number; body: unknown };
 let sent: { url: string; method: string; body: unknown }[] = [];
 let read: string[] = [];
@@ -270,14 +273,15 @@ describe('Settings › People › Directory sync', () => {
   });
 
   it('Sync now previews first, and a first sync applies only once the list is checked @s812', async () => {
+    const pullSync = { ...SYNC, source: 'google' as const, credentials: { ...SYNC.credentials, google: { configured: true, hint: 'admin@example.test' } } };
     const plan = { hash: 'h1', adds: [{ email: 'new@example.test' }], updates: [], restores: [], leaves: [], protected: [], skipped: [] };
     serve((url) => {
       if (url === '/api/v2/directory/preview') return { status: 200, body: { plan, needs_confirmation: { first: true }, mass_leave_limit: 10 } };
       if (url === '/api/v2/directory/sync') return { status: 200, body: { plan, needs_confirmation: {}, mass_leave_limit: 10, applied: true } };
-      return { status: 200, body: SYNC };
+      return { status: 200, body: pullSync };
     });
     queryClient.setQueryData(accessQuery.queryKey, ACCESS);
-    queryClient.setQueryData(directorySyncQuery.queryKey, SYNC);
+    queryClient.setQueryData(directorySyncQuery.queryKey, pullSync);
     show(<SettingsPage section="people" />, '/settings/people');
     fireEvent.click(await screen.findByRole('button', { name: 'Sync now' }));
     const apply = await screen.findByRole('button', { name: 'Apply' });
@@ -290,7 +294,7 @@ describe('Settings › People › Directory sync', () => {
 
 describe('Settings › Billing @s1081', () => {
   const BILL = {
-    state: 'ok',
+    state: 'active',
     month: '2026-11',
     months: ['2026-11', '2026-10'],
     balance_micros: 0,
@@ -338,7 +342,7 @@ describe('Settings › Billing @s1081', () => {
   it('Billing shows the balance, the credit left and where the plan changes', async () => {
     serve();
     queryClient.setQueryData(billingQuery.queryKey, {
-      state: 'ok',
+      state: 'active',
       month: '2026-11',
       balance_micros: 12_000_000,
       min_balance_micros: 0,
@@ -352,5 +356,26 @@ describe('Settings › Billing @s1081', () => {
     expect(await screen.findByTitle('Welcome credit')).toBeTruthy();
     expect(screen.getByText('Team')).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Change plan' }).getAttribute('href')).toBe('https://billing.example.test');
+  });
+
+  it('rejects non-https billing_url for Change plan link', async () => {
+    serve();
+    queryClient.setQueryData(billingQuery.queryKey, {
+      ...BILL,
+      cloud: { plan: 'Team', access: 'open', billing_url: 'javascript:alert(1)' },
+      booking_url: null,
+    } as never);
+    show(<SettingsPage section="billing" />, '/settings/billing');
+    expect(await screen.findByText('$7.00')).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Change plan' })).toBeNull();
+  });
+
+  it('settings.css hides middle token/credit columns on mobile without doubled combinators', () => {
+    const css = fs.readFileSync(new URL('./settings.css', here), 'utf8');
+    expect(css).not.toContain('>:nth-child(n+3)>:nth-child(n+3)');
+    expect(css).toContain('html[data-layout="cards"] .g-tok>:nth-child(2)');
+    expect(css).toContain('html[data-layout="cards"] .g-tok>:nth-child(3)');
+    expect(css).toContain('html[data-layout="cards"] .g-cred>:nth-child(2)');
+    expect(css).toContain('html[data-layout="cards"] .g-cred>:nth-child(4)');
   });
 });

@@ -222,7 +222,7 @@ def _people_for(conn: "sqlite3.Connection", row: Row) -> Iterator[str]:
         yield fallback
     # Only a private task gets this far (person_for skips who cannot read it): whoever asked for it reads it.
     if R.active_person(conn, row.get("requester_id")):
-        yield row["requester_id"]
+        yield str(row["requester_id"])
 
 
 def person_above(conn: "sqlite3.Connection", bot: object) -> str | None:

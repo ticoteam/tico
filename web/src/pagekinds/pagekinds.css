@@ -198,7 +198,7 @@
 .pk-sk-event{height:var(--s-10);border-radius:var(--r-chip)}
 
 /* ---------- centered card (pages/15-start/start.css) ---------- */
-.q{height:100vh;padding:var(--gap-pane);display:flex;flex-direction:column}
+.q{height:100dvh;padding:var(--gap-pane);display:flex;flex-direction:column}
 .q-sheet{--surface:var(--sheet-mid);flex:1;box-shadow:var(--lift-1);align-items:center}
 .q-col{width:344px;max-width:calc(100% - 48px);margin-top:calc(clamp(var(--s-18) + var(--s-6),23.5vh,212px));display:flex;flex-direction:column;align-items:center;text-align:center}
 .q-col.is-wide{width:620px}

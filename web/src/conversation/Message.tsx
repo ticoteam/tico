@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { lazy, Suspense, useEffect, useLayoutEffect, useState, type MouseEvent, type ReactElement, type ReactNode } from 'react';
 import { useAction } from '@/actions';
 import { meQuery, useActor } from '@/data';
+import { copyText } from '@/lib/clipboard';
 import { Avatar, type AvatarKind, type AvatarSize } from '@/kit/Avatar';
 import { Button } from '@/kit/Button';
 import { ConfirmCard } from '@/kit/ConfirmCard';
@@ -349,9 +350,8 @@ export interface MessageProps {
 }
 
 const copy = (text: string) =>
-  void (navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject(new Error('no clipboard'))).then(
-    () => toast({ text: 'Copied' }),
-    () => toast({ text: "Couldn't copy", kind: 'failed' }),
+  void copyText(text).then((ok) =>
+    ok ? toast({ text: 'Copied' }) : toast({ text: "Couldn't copy", kind: 'failed' }),
   );
 
 /**

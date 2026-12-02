@@ -770,6 +770,29 @@ describe('the page it sits beside', () => {
     expect(within(hold).queryByRole('button', { name: /Reply/ })).toBeNull();
   });
 
+  it('keeps an active blocker visible at the live end even when its since predates older unloaded pages', async () => {
+    const oldSince = new Date(Date.now() - 20 * 86_400_000).toISOString();
+    queryClient.setQueryData(key, {
+      pages: [{ messages: [msg(1, ME, 'Older loaded message'), msg(2, 'bot:qa', 'Newest loaded message')], next_cursor: 'cursor-older' }],
+      pageParams: [null],
+    });
+    serve(() => ({ status: 200, body: {} }));
+    const drawn = feedLines({
+      tz: 'UTC',
+      days: [],
+      blockers: [{ id: 'notice:usage_limit:ops', line: 'Ops hit its monthly limit', since: oldSince, until: at(60), from_id: 'bot:ops', bot: 'ops', period: 'monthly' }],
+    });
+    render(<Conversation id={T} variant="tico" extra={drawn.extra} feed={drawn.lines} />, {
+      wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
+    });
+    const newest = await screen.findByText('Newest loaded message');
+    const hold = document.querySelector<HTMLElement>('.feed-blocker');
+    expect(hold).not.toBeNull();
+    expect(hold?.textContent).toContain('Ops hit its monthly limit');
+    // The active blocker must appear at the live end (after the newest message), not buried above scrollback
+    expect(newest.compareDocumentPosition(hold!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   it('a stored message whose refs say group or blocker is drawn as the message it is, never as a feed line', async () => {
     seed([
       msg(1, 'bot:qa', 'Here is the summary', { refs: { group: { kind: 'done', label: '99 done today', rows: [], more: 0 } } }),

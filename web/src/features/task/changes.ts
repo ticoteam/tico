@@ -227,7 +227,22 @@ export function markChanges(older: Document, newer: Document): number {
 /* ---------------------------------------------------------------- the frame's document */
 
 /** Nothing from outside, no script but the frame's own stepping. */
-const policy = (nonce: string) => `default-src 'none'; img-src data:; media-src data:; style-src 'unsafe-inline' data:; font-src data:; script-src 'nonce-${nonce}'`;
+const policy = (nonce?: string) =>
+  `default-src 'none'; base-uri 'none'; form-action 'none'; img-src data:; media-src data:; style-src 'unsafe-inline' data:; font-src data:; script-src ${nonce ? `'nonce-${nonce}'` : "'none'"}`;
+
+function randomNonce(): string {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+const safeHref = (raw: string): boolean => {
+  const cleaned = [...raw].filter((c) => c.charCodeAt(0) > 0x20).join('');
+  if (!cleaned) return false;
+  if (cleaned.startsWith('#')) return true;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(cleaned)) return /^(?:https?|mailto|tel):/i.test(cleaned);
+  return true;
+};
 
 /** What a page with no styles of its own is drawn with; each rule of no weight, so the page's own wins. */
 const BASE =
@@ -250,20 +265,30 @@ const STEP =
 
 /** The page as a frame draws it: links open a new tab, no refresh, the policy and base styles first. */
 export function frameDoc(doc: Document, marked = false): string {
-  for (const m of doc.querySelectorAll('meta[http-equiv]')) if (/^\s*refresh\s*$/i.test(m.getAttribute('http-equiv') ?? '')) m.remove();
+  for (const el of doc.querySelectorAll('script, base, link, meta[http-equiv], iframe, frame, object, embed')) el.remove();
+  for (const el of doc.querySelectorAll('svg, svg *')) {
+    el.removeAttribute('href');
+    el.removeAttribute('xlink:href');
+    el.removeAttributeNS('http://www.w3.org/1999/xlink', 'href');
+  }
   for (const a of doc.querySelectorAll('a, area')) {
+    const href = a.getAttribute('href');
+    if (href != null && !safeHref(href)) {
+      a.removeAttribute('href');
+      a.removeAttribute('target');
+      continue;
+    }
     a.setAttribute('target', '_blank');
     a.setAttribute('rel', 'noopener noreferrer');
   }
-  for (const f of doc.querySelectorAll('iframe, frame, object, embed')) f.remove();
-  const nonce = Math.random().toString(36).slice(2);
+  const nonce = marked ? randomNonce() : undefined;
   const meta = doc.createElement('meta');
   meta.httpEquiv = 'Content-Security-Policy';
   meta.content = policy(nonce);
   const base = doc.createElement('style');
   base.textContent = BASE;
   doc.head.prepend(meta, base);
-  if (marked) {
+  if (marked && nonce) {
     const marks = doc.createElement('style');
     marks.textContent = MARKS;
     doc.head.append(marks);
