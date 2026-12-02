@@ -8,7 +8,9 @@ export function pressRow(go: () => Promise<void>, list = ''): Promise<void> {
   box.dataset.list = list;
   const row = document.createElement('a');
   let went: Promise<void> = Promise.resolve();
-  row.addEventListener('click', () => (went = go()));
+  row.addEventListener('click', () => {
+    went = go();
+  });
   box.append(row);
   document.body.append(box);
   row.click();

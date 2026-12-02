@@ -587,3 +587,30 @@ def test_a_bisect_out_of_time_gives_no_verdict():
 
     assert found["verdict"] == "inconclusive" and "budget" in found["reason"]
     assert len(found["steps"]) == 1
+
+
+def test_web_journeys_failures_list_playwright_titles_without_entering_pytest_bisect(two_runs):
+    root, green, red = two_runs
+    pw_log = (
+        "  1) ui-health.ts:36:1 › ui-health: desktop light/dark, mobile a11y\n"
+        "  2) [chromium] › journeys.ts:90:1 › Dana makes a task\n"
+    )
+    assert mr.playwright_failures(pw_log) == [
+        "ui-health.ts:36:1 › ui-health: desktop light/dark, mobile a11y",
+        "journeys.ts:90:1 › Dana makes a task",
+    ]
+    red_run = run_of("failure", red, "2026-11-06T16:30:34Z", run_id=2)
+    api = FakeApi(
+        runs=[red_run, run_of("success", green, "2026-11-06T15:00:00Z", run_id=1)],
+        jobs=[{"id": 22, "name": "web-journeys", "conclusion": "failure", "html_url": "https://example.test/job/22"}],
+        logs={22: pw_log},
+    )
+
+    result = mr.red(api, red_run, api.runs, mr.Git(root), root, dry_run=False)
+
+    assert result["tests"] == {}
+    assert result["suspects"] == []
+    assert len(api.issue_bodies) == 1
+    body = api.issue_bodies[0]
+    assert "- web-journeys: ui-health.ts:36:1 › ui-health: desktop light/dark, mobile a11y" in body
+    assert "no test named in the log" not in body
