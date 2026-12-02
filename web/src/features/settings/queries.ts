@@ -337,8 +337,11 @@ export const setAssistantOks = (on: boolean) =>
 
 // ---------------------------------------------------------------- billing (owners and admins; money in micro-dollars)
 
+export const BILLING_LIVE_STATES = ['active', 'low', 'paused', 'grace'] as const;
+export type BillingState = (typeof BILLING_LIVE_STATES)[number] | 'no_gateway' | 'unreachable' | 'no_account' | 'refused';
+
 export interface BillingView {
-  state: string;
+  state: BillingState;
   month: string;
   balance_micros: number;
   min_balance_micros: number;

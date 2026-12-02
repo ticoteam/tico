@@ -22,6 +22,26 @@ const ban = (...rules) => ({
 
 const NO = (area, why) => [`^@/${area}(/|$)`, why];
 
+// Shared UI/data guardrails spread into every block that sets no-restricted-syntax/properties (flat config replaces per block).
+const SHARED_SYNTAX = [
+  {
+    selector:
+      "LogicalExpression[operator='&&'] > JSXElement[openingElement.name.name=/^(Dialog|Popover|Menu)$/]:has(> JSXOpeningElement > JSXAttribute[name.name='open']):not(:has(> JSXOpeningElement > JSXAttribute[name.name='trigger']))",
+    message: 'Pass `open={cond}` to Dialog/Popover/Menu instead of conditional unmount (`cond && <Dialog open .../>`) so exit transitions and focus restore work',
+  },
+  {
+    selector: "CallExpression[callee.property.name='resetQueries'][arguments.length=0]",
+    message: 'Do not call argument-less queryClient.resetQueries() (wipes the entire cache); invalidate specific keys or pass { queryKey, exact: true }',
+  },
+];
+const SHARED_PROPS = [
+  {
+    object: 'navigator',
+    property: 'clipboard',
+    message: 'Use copyText from @/lib/clipboard so unavailable or refused clipboard writes never throw',
+  },
+];
+
 export default defineConfig(
   { ignores: ['node_modules/', 'dist/', '.tanstack/', 'src/routeTree.gen.ts', 'src/api/schema.d.ts'] },
   js.configs.recommended,
@@ -35,7 +55,6 @@ export default defineConfig(
       ...ban(),
     },
   },
-
   // Type-aware async and runtime bug rules on production TypeScript.
   {
     files: ['src/**/*.{ts,tsx}'],
@@ -56,6 +75,14 @@ export default defineConfig(
       '@typescript-eslint/return-await': ['error', 'error-handling-correctness-only'],
     },
   },
+  {
+    files: ['src/**/*.{ts,tsx}'],
+    ignores: ['**/*.test.*'],
+    rules: {
+      'no-restricted-properties': ['error', ...SHARED_PROPS],
+      'no-restricted-syntax': ['error', ...SHARED_SYNTAX],
+    },
+  },
   { files: ['scripts/**', 'vite.config.ts', '*.config.js', 'e2e/**', 'parity/**'], languageOptions: { globals: globals.node } },
   { files: ['public/boot.js'], languageOptions: { sourceType: 'script' } },
   { files: ['public/sw.js'], languageOptions: { sourceType: 'script', globals: globals.serviceworker } },
@@ -63,16 +90,18 @@ export default defineConfig(
   // No fetch and no inline query outside the server files.
   {
     files: ['src/**/*.{ts,tsx}'],
-    ignores: SERVER_FILES,
+    ignores: [...SERVER_FILES, '**/*.test.*'],
     rules: {
       'no-restricted-globals': ['error', { name: 'fetch', message: 'Call the server from src/api or a feature’s queries.ts' }],
       'no-restricted-properties': [
         'error',
+        ...SHARED_PROPS,
         { object: 'window', property: 'fetch', message: 'Call the server from src/api or a feature’s queries.ts' },
         { object: 'globalThis', property: 'fetch', message: 'Call the server from src/api or a feature’s queries.ts' },
       ],
       'no-restricted-syntax': [
         'error',
+        ...SHARED_SYNTAX,
         {
           selector:
             'CallExpression[callee.name=/^use(Suspense)?(Infinite)?Query$/] > ObjectExpression.arguments:first-child > Property[key.name=/^query(Key|Fn)$/]',

@@ -20,7 +20,7 @@
     "gen:screen-actions": "node scripts/gen-screen-actions.ts",
     "parity": "node scripts/parity.ts",
     "typecheck": "npm run gen:routes && npm run gen:api && tsc -p tsconfig.json && tsc -p tsconfig.node.json",
-    "lint": "eslint . && stylelint \"src/**/*.css\" && node scripts/check-jade.ts && node scripts/check-copy.ts",
+    "lint": "eslint . && stylelint \"src/**/*.css\" && node scripts/check-jade.ts && node scripts/check-copy.ts && node scripts/check-css.ts",
     "test": "vitest run",
     "e2e": "vite build && playwright test -c e2e/playwright.config.ts",
     "e2e:repeat": "vite build && playwright test -c e2e/playwright.config.ts --repeat-each=3"
