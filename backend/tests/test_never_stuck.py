@@ -1103,6 +1103,35 @@ def test_a_pass_with_many_tasks_to_write_takes_the_lock_a_few_tasks_at_a_time(ap
     assert noted == busy
 
 
+def test_a_step_that_asks_to_write_runs_alone_under_the_lock_without_the_tasks(api, monkeypatch):
+    """A step after the tasks (here the timer rules) that has a write is run again under the lock on its own: the
+    tasks, which wrote nothing, are not run there again."""
+    store = api.app.state.store
+    with store.transaction() as c:
+        X.bot(c, "builder")
+        X.pipeline(c)
+        task_id = X.new_task(c, ANA, "Write the launch note", assignee=BUILDER)["id"]
+    holds, ran = [], []
+    monkeypatch.setattr(NS, "_one", lambda conn, tid, *rest: ran.append((len(holds), tid)))
+
+    def sweep(conn, at):
+        conn.execute("UPDATE tasks SET note='swept' WHERE id=?", (task_id,))
+        return {}
+
+    monkeypatch.setattr(NS.stage_rule_timers, "sweep", sweep)
+
+    @contextlib.contextmanager
+    def locked():
+        holds.append(1)
+        with store.transaction() as c:
+            yield c
+
+    assert NS.check_read_first(store, locked, H.now(), []) is not None
+    assert holds == [1] and [tid for held, tid in ran if held] == []
+    with store.read() as c:
+        assert c.execute("SELECT note FROM tasks WHERE id=?", (task_id,)).fetchone()[0] == "swept"
+
+
 def test_a_private_rows_failure_keeps_its_id_and_words_out_of_service_health(c):
     """service_health is readable by everyone (sql.py). Work on a task (its id may be a private task's, its error may
     quote the title) records the error type only, under a digest of the row; the row clears it when it next works."""
