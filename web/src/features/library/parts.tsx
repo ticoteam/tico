@@ -84,7 +84,7 @@ export function Foot({ onClose, label, busy, ready, onGo }: { onClose: () => voi
   );
 }
 
-/** Runs one action; closes on success. */
+/** Runs one action; closes on success, and says whether it succeeded. */
 export function useGo(onClose: () => void) {
   const [busy, setBusy] = useState(false);
   const go = async (id: string, input: unknown, failed = 'Not added') => {
@@ -92,6 +92,7 @@ export function useGo(onClose: () => void) {
     const ok = await press(id, input, failed);
     setBusy(false);
     if (ok) onClose();
+    return ok;
   };
   return [busy, go] as const;
 }

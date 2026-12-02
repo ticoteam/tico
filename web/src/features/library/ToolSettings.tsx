@@ -130,6 +130,7 @@ export function useGoogle() {
         Check
       </Button>
     ) : null;
+  // An app saved here with no sign-in yet reads as ready, so a save is never taken for one that did not work.
   const account = meOn
     ? (MY_STATE[me.status] ?? me.status)
     : covered
@@ -137,7 +138,9 @@ export function useGoogle() {
       : me?.status === 'failed'
         ? me.message || MY_STATE.failed
         : me?.configured
-          ? MY_STATE.none
+          ? g.oauth?.source === 'settings'
+            ? 'Ready to sign in'
+            : MY_STATE.none
           : key && ownDomain === key.domain
             ? 'Covered once Workspace connects'
             : oauthEditable
@@ -187,7 +190,7 @@ export function useGoogle() {
       </Menu>
       {dialog === 'setup' && <SetupDialog domain={key?.domain ?? ownDomain} onClose={() => setDialog(null)} />}
       {dialog === 'key' && <KeyDialog domain={key?.domain ?? ownDomain} onClose={() => setDialog(null)} />}
-      {dialog === 'oauth' && g.oauth && <OAuthAppDialog app={g.oauth} onClose={() => setDialog(null)} />}
+      {dialog === 'oauth' && g.oauth && <OAuthAppDialog app={g.oauth} signedIn={meOn} onClose={() => setDialog(null)} />}
       {dialog === 'disconnect' && key && (
         <Confirm
           title={`Disconnect ${key.domain}?`}
@@ -394,8 +397,9 @@ function KeyDialog({ domain: was, onClose }: { domain: string; onClose: () => vo
 }
 
 /** The Google OAuth app people sign in with when no Workspace key covers their mail: its client ID and secret (the
-    secret typed here only, sealed on the server), and the redirect address to give it in Google Cloud. */
-export function OAuthAppDialog({ app, onClose }: { app: GoogleOAuthApp; onClose: () => void }) {
+    secret typed here only, sealed on the server), and the redirect address to give it in Google Cloud. A save says so,
+    with the next step when the person has not signed in with Google yet. */
+export function OAuthAppDialog({ app, signedIn = false, onClose }: { app: GoogleOAuthApp; signedIn?: boolean; onClose: () => void }) {
   const [id, setId] = useState(app.client_id ?? '');
   const [secret, setSecret] = useState('');
   const [busy, go] = useGo(onClose);
@@ -418,7 +422,11 @@ export function OAuthAppDialog({ app, onClose }: { app: GoogleOAuthApp; onClose:
             label="Save"
             busy={busy}
             ready={!!id.trim() && !!secret.trim()}
-            onGo={() => void go('tools.setGoogleOAuthApp', { client_id: id.trim(), client_secret: secret.trim() }, 'Not saved')}
+            onGo={() =>
+              void go('tools.setGoogleOAuthApp', { client_id: id.trim(), client_secret: secret.trim() }, 'Not saved').then(
+                (ok) => ok && toast({ text: signedIn ? 'Google OAuth app saved' : 'Google OAuth app saved. Connect Google to sign in.', kind: 'done' }),
+              )
+            }
           />
         </>
       }

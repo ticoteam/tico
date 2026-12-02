@@ -91,7 +91,7 @@ class TestUnpack:
             google_mcp.unpack(response)
 
     def test_is_error_tool_result_raises(self):
-        response = {"result": {"isError": True, "content": [{"type": "text", "text": "not found"}]}}
+        response = {"result": {"isError": True, "content": [{"type": "text", "text": "something broke"}]}}
         with pytest.raises(Problem, match="tool returned an error"):
             google_mcp.unpack(response)
 
@@ -214,7 +214,7 @@ class TestToolCall:
         monkeypatch.setattr(google_mcp, "mcp_call", fail)
         with pytest.raises(google_mcp.McpFallback):
             google_mcp.gmail("list_labels", {}, token="t", identity="u")
-        assert google_mcp._cached_fallback("gmail", "u")
+        assert not google_mcp._cached_fallback("gmail", "u")
 
     def test_on_mode_surfaces_error(self, monkeypatch):
         monkeypatch.setenv("TICO_GOOGLE_MCP", "on")
@@ -908,8 +908,10 @@ class TestMcpCallHttpErrors:
             headers = {}
 
         monkeypatch.setattr(outbound_http, "send", lambda *a, **kw: FakeReply())
-        with pytest.raises(Problem, match="quota"):
-            google_mcp.mcp_call("https://test.example/mcp", token="t", body={"id": "1"})
+        with pytest.raises(Problem, match="quota") as exc:
+            google_mcp.gmail("list_labels", {}, token="t", identity="u")
+        assert (exc.value.status, exc.value.retryable) == (503, True)
+        assert not google_mcp._cached_fallback("gmail", "u")
 
     def test_answer_error_raises_problem(self, monkeypatch):
         from backend import outbound_http
@@ -1088,9 +1090,11 @@ class TestMcpCallTransport:
             headers = {}
 
         monkeypatch.setattr(outbound_http, "send", lambda *a, **kw: Reply500())
+        monkeypatch.setenv("TICO_GOOGLE_MCP", "on")
         with pytest.raises(Problem, match="did not answer") as exc:
-            google_mcp.mcp_call("https://test.example/mcp", token="t", body={"id": "1"})
+            google_mcp.gmail("list_labels", {}, token="t", identity="u")
         assert exc.value.status == 502
+        assert exc.value.retryable
 
     def test_answer_error_raises_problem(self, monkeypatch):
         from backend import outbound_http
@@ -1150,12 +1154,10 @@ class TestToolCallHttpErrors:
             google_mcp.gmail("list_labels", {}, token="t", identity="u")
 
     def test_non_fallback_http_error_raises_502(self, monkeypatch):
-        monkeypatch.setenv("TICO_GOOGLE_MCP", "on")
+        def raise_400(*a, **kw):
+            raise google_mcp._McpHttpError(400, is_auth=False, is_fallback=False)
 
-        def raise_500(*a, **kw):
-            raise google_mcp._McpHttpError(500, is_auth=False, is_fallback=False)
-
-        monkeypatch.setattr(google_mcp, "mcp_call", raise_500)
+        monkeypatch.setattr(google_mcp, "mcp_call", raise_400)
         with pytest.raises(Problem, match="returned an error") as exc:
             google_mcp.gmail("list_labels", {}, token="t", identity="u")
         assert exc.value.status == 502
@@ -1552,14 +1554,31 @@ class TestGmailDraftGetFallbacks:
         monkeypatch.setattr(google_mcp, "gmail", query_error)
         assert G.draft_get(None, BOX, "r-missing") is None
 
-    def test_draft_get_mcp_google_mcp_error_returns_none(self, monkeypatch, minted):
+    def test_draft_get_mcp_refused_draft_id_returns_none(self, monkeypatch, minted):
+        """A message id Google refuses as a draft id (INVALID_ARGUMENT) is no draft."""
         monkeypatch.setenv("TICO_GOOGLE_MCP", "on")
+        monkeypatch.setattr(
+            google_mcp,
+            "mcp_call",
+            lambda *a, **kw: {"result": {"isError": True, "content": [{"type": "text", "text": "Invalid argument"}]}},
+        )
+        assert G.draft_get(None, BOX, "m-not-a-draft") is None
 
-        def mcp_error(tool, args, **kw):
-            raise Problem("google_mcp_error", "tool error", 502)
-
-        monkeypatch.setattr(google_mcp, "gmail", mcp_error)
+    def test_draft_get_mcp_not_found_returns_none(self, monkeypatch, minted):
+        monkeypatch.setenv("TICO_GOOGLE_MCP", "on")
+        meta = {"google.com/error": {"code": 404, "status": "NOT_FOUND"}}
+        monkeypatch.setattr(google_mcp, "mcp_call", lambda *a, **kw: {"result": {"isError": True, "_meta": meta}})
         assert G.draft_get(None, BOX, "r-missing") is None
+
+    def test_draft_get_mcp_unknown_tool_error_raises(self, monkeypatch, minted):
+        """An unrecognized tool error is not evidence the draft is gone."""
+        monkeypatch.setenv("TICO_GOOGLE_MCP", "on")
+        monkeypatch.setattr(
+            google_mcp, "mcp_call", lambda *a, **kw: {"result": {"isError": True, "content": [{"type": "text"}]}}
+        )
+        with pytest.raises(Problem) as exc:
+            G.draft_get(None, BOX, "r-1")
+        assert exc.value.code == "google_mcp_error"
 
     def test_draft_get_mcp_other_problem_re_raised(self, monkeypatch, minted):
         monkeypatch.setenv("TICO_GOOGLE_MCP", "on")
@@ -1889,3 +1908,341 @@ class TestGoogleWorkspaceClearCache:
         assert google_mcp._cached_fallback("gmail", "user@acme.example")
         google_mcp.clear_cache()
         assert not google_mcp._cached_fallback("gmail", "user@acme.example")
+
+
+# ---------------------------------------------------------------- structured error classification
+
+# Provider text, a mailbox, a message id and a token: none of it may reach a Problem or a log line.
+SECRET_TEXT = "PRIVATE-PROVIDER-TEXT for ana@acme.example on msg-18c0ffee with tok-abc123"
+SECRET_PARTS = ("PRIVATE-PROVIDER-TEXT", "ana@acme.example", "msg-18c0ffee", "tok-abc123")
+
+
+def _error_info(reason):
+    return {"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": reason, "domain": "googleapis.com"}
+
+
+def _tool_error(text=SECRET_TEXT, meta=None):
+    result = {"isError": True, "resultType": "complete", "content": [{"type": "text", "text": text}]}
+    if meta is not None:
+        result["_meta"] = {"google.com/error": meta}
+    return {"jsonrpc": "2.0", "id": "1", "result": result}
+
+
+def _answer(monkeypatch, response):
+    monkeypatch.setattr(google_mcp, "mcp_call", lambda *a, **kw: response)
+
+
+def _http(monkeypatch, status, body):
+    from backend import outbound_http
+
+    content = json.dumps(body).encode() if body is not None else b""
+
+    class Reply:
+        ok = False
+        headers = {"content-type": "application/json"}
+
+    reply = Reply()
+    reply.status, reply.content, reply.text = status, content, content.decode()
+    monkeypatch.setattr(outbound_http, "send", lambda *a, **kw: reply)
+
+
+def _no_secrets(problem):
+    shown = problem.detail + json.dumps(problem.extra)
+    assert not any(part in shown for part in SECRET_PARTS)
+
+
+def _call(tool="get_message", **kw):
+    return google_mcp.gmail(tool, {"messageId": "msg-18c0ffee"}, token="tok-abc123", identity="ana@acme.example", **kw)
+
+
+class TestHttpErrorClassification:
+    def test_nested_service_disabled_falls_back_and_caches(self, monkeypatch):
+        body = {"error": {"code": 403, "status": "PERMISSION_DENIED", "message": SECRET_TEXT}}
+        body["error"]["details"] = [_error_info("SERVICE_DISABLED")]
+        _http(monkeypatch, 403, body)
+        with pytest.raises(google_mcp.McpFallback):
+            _call()
+        assert google_mcp._cached_fallback("gmail", "ana@acme.example")
+
+    def test_nested_admin_policy_block_is_terminal(self, monkeypatch):
+        body = {"error": {"code": 403, "status": "PERMISSION_DENIED", "message": SECRET_TEXT}}
+        body["error"]["details"] = [{"@type": "type.googleapis.com/google.rpc.Help"}, _error_info("AdminPolicyBlock")]
+        _http(monkeypatch, 403, body)
+        with pytest.raises(Problem) as exc:
+            _call()
+        assert (exc.value.code, exc.value.status) == ("google_mcp_policy_blocked", 403)
+        assert exc.value.extra["mcp_reason"] == "AdminPolicyBlock"
+        assert exc.value.extra["mcp_status"] == "PERMISSION_DENIED"
+        assert not google_mcp._cached_fallback("gmail", "ana@acme.example")
+        _no_secrets(exc.value)
+
+    def test_user_denied_action_needs_approval_without_cache(self, monkeypatch):
+        _http(monkeypatch, 403, {"error": {"code": 403, "details": [_error_info("UserDeniedAction")]}})
+        with pytest.raises(Problem) as exc:
+            _call()
+        assert exc.value.code == "google_mcp_approval_required"
+        assert not google_mcp._cached_fallback("gmail", "ana@acme.example")
+
+    def test_plain_403_on_mode_is_disabled(self, monkeypatch):
+        monkeypatch.setenv("TICO_GOOGLE_MCP", "on")
+        _http(monkeypatch, 403, {"error": {"code": 403, "status": "PERMISSION_DENIED"}})
+        with pytest.raises(Problem) as exc:
+            _call()
+        assert exc.value.code == "google_mcp_disabled"
+        assert google_mcp._cached_fallback("gmail", "ana@acme.example")
+
+    def test_endpoint_404_falls_back_and_caches(self, monkeypatch):
+        _http(monkeypatch, 404, None)
+        with pytest.raises(google_mcp.McpFallback):
+            _call()
+        assert google_mcp._cached_fallback("gmail", "ana@acme.example")
+
+    def test_403_quota_does_not_poison_cache(self, monkeypatch):
+        _http(monkeypatch, 403, {"error": {"code": 403, "status": "RESOURCE_EXHAUSTED", "message": SECRET_TEXT}})
+        with pytest.raises(Problem) as exc:
+            _call()
+        assert (exc.value.code, exc.value.status, exc.value.retryable) == ("gmail_unavailable", 503, True)
+        assert exc.value.extra["mcp_status"] == "RESOURCE_EXHAUSTED"
+        assert not google_mcp._cached_fallback("gmail", "ana@acme.example")
+
+    def test_5xx_falls_back_for_this_call_only(self, monkeypatch):
+        _http(monkeypatch, 503, {"error": {"code": 503, "status": "UNAVAILABLE"}})
+        with pytest.raises(google_mcp.McpFallback):
+            _call()
+        assert not google_mcp._cached_fallback("gmail", "ana@acme.example")
+
+    def test_5xx_without_transport_fallback_is_unavailable(self, monkeypatch):
+        _http(monkeypatch, 502, None)
+        with pytest.raises(Problem) as exc:
+            _call("send_message", fallback_on_transport_error=False)
+        assert (exc.value.code, exc.value.retryable) == ("google_mcp_unavailable", True)
+        assert not google_mcp._cached_fallback("gmail", "ana@acme.example")
+
+    def test_400_google_error_body_names_only_its_status(self, monkeypatch):
+        _http(monkeypatch, 400, {"error": {"code": 400, "status": "INVALID_ARGUMENT", "message": SECRET_TEXT}})
+        with pytest.raises(Problem) as exc:
+            _call()
+        assert exc.value.code == "google_mcp_error"
+        assert "(INVALID_ARGUMENT)" in exc.value.detail
+        assert not google_mcp._cached_fallback("gmail", "ana@acme.example")
+        _no_secrets(exc.value)
+
+    def test_auth_falls_back_without_cache(self, monkeypatch):
+        _http(monkeypatch, 401, {"error": {"code": 401, "status": "UNAUTHENTICATED"}})
+        with pytest.raises(google_mcp.McpFallback):
+            _call()
+        assert not google_mcp._cached_fallback("gmail", "ana@acme.example")
+
+
+class TestRpcClassification:
+    def test_input_required_is_never_a_payload(self, monkeypatch):
+        result = {"resultType": "input_required", "structuredContent": {"id": "msg-18c0ffee"}, "inputRequests": {}}
+        _answer(monkeypatch, {"jsonrpc": "2.0", "id": "1", "result": result})
+        with pytest.raises(Problem) as exc:
+            _call()
+        assert (exc.value.code, exc.value.status) == ("google_mcp_approval_required", 403)
+        assert exc.value.extra == {"mcp_tool": "get_message", "mcp_classification": "input_required"}
+        assert not google_mcp._cached_fallback("gmail", "ana@acme.example")
+
+    def test_unpack_refuses_input_required(self):
+        with pytest.raises(Problem, match="interactive approval"):
+            google_mcp.unpack({"result": {"resultType": "input_required", "content": [{"type": "text", "text": "{}"}]}})
+
+    def test_missing_client_capability_rpc_error(self, monkeypatch):
+        _answer(monkeypatch, {"jsonrpc": "2.0", "id": "1", "error": {"code": -32021, "message": SECRET_TEXT}})
+        with pytest.raises(Problem) as exc:
+            _call()
+        assert exc.value.code == "google_mcp_approval_required"
+        assert not google_mcp._cached_fallback("gmail", "ana@acme.example")
+        _no_secrets(exc.value)
+
+    def test_rpc_error_with_google_metadata(self, monkeypatch):
+        data = {"google.com/error": {"code": 7, "details": [_error_info("AdminPolicyBlock")]}}
+        _answer(monkeypatch, {"error": {"code": -32000, "message": SECRET_TEXT, "data": data}})
+        with pytest.raises(Problem) as exc:
+            _call()
+        assert exc.value.code == "google_mcp_policy_blocked"
+        assert exc.value.extra["mcp_status"] == "PERMISSION_DENIED"
+
+    def test_rpc_error_not_found_is_not_a_missing_item(self, monkeypatch):
+        """A method-level not found says nothing about the message; only a tool result can."""
+        _answer(monkeypatch, {"error": {"code": -32601, "message": "Method not found"}})
+        with pytest.raises(Problem) as exc:
+            _call()
+        assert (exc.value.code, exc.value.status) == ("google_mcp_error", 502)
+
+    def test_structured_admin_policy_block_in_tool_result(self, monkeypatch):
+        """The live v0.6.444 shape: an isError result whose text says permission denied. It must not fall back."""
+        meta = {"code": 403, "status": "PERMISSION_DENIED", "details": [_error_info("AdminPolicyBlock")]}
+        _answer(monkeypatch, _tool_error("Permission denied: " + SECRET_TEXT, meta))
+        with pytest.raises(Problem) as exc:
+            _call()
+        assert exc.value.code == "google_mcp_policy_blocked"
+        assert exc.value.detail.startswith("Google Workspace policy blocked this MCP request (AdminPolicyBlock)")
+        assert not google_mcp._cached_fallback("gmail", "ana@acme.example")
+        _no_secrets(exc.value)
+
+    def test_permission_denied_text_is_terminal_not_fallback(self, monkeypatch):
+        _answer(monkeypatch, _tool_error("Permission denied. " + SECRET_TEXT))
+        with pytest.raises(Problem) as exc:
+            _call()
+        assert (exc.value.code, exc.value.status) == ("google_mcp_error", 502)
+        assert exc.value.detail == "Google MCP tool returned an error (PERMISSION_DENIED); try again"
+        assert exc.value.extra["mcp_status"] == "PERMISSION_DENIED"
+        assert not google_mcp._cached_fallback("gmail", "ana@acme.example")
+        _no_secrets(exc.value)
+
+    def test_service_disabled_reason_beats_permission_denied(self, monkeypatch):
+        meta = {"status": "PERMISSION_DENIED", "details": [_error_info("SERVICE_DISABLED")]}
+        _answer(monkeypatch, _tool_error(SECRET_TEXT, meta))
+        with pytest.raises(google_mcp.McpFallback):
+            _call()
+        assert google_mcp._cached_fallback("gmail", "ana@acme.example")
+
+    @pytest.mark.parametrize(
+        "text",
+        ["Gmail API has not been used in project 123 before or it is disabled", "Client is not an AI-powered agent"],
+    )
+    def test_service_wide_text_falls_back_and_caches(self, monkeypatch, text):
+        _answer(monkeypatch, _tool_error(text))
+        with pytest.raises(google_mcp.McpFallback):
+            _call()
+        assert google_mcp._cached_fallback("gmail", "ana@acme.example")
+
+    def test_not_found_metadata_is_404(self, monkeypatch):
+        _answer(monkeypatch, _tool_error(SECRET_TEXT, {"code": 404, "status": "NOT_FOUND"}))
+        with pytest.raises(Problem) as exc:
+            _call()
+        assert (exc.value.code, exc.value.status) == ("not_found", 404)
+        assert exc.value.extra["mcp_status"] == "NOT_FOUND"
+        _no_secrets(exc.value)
+
+    def test_not_found_text_is_404(self, monkeypatch):
+        _answer(monkeypatch, _tool_error("Requested entity was not found."))
+        with pytest.raises(Problem) as exc:
+            _call()
+        assert exc.value.status == 404
+
+    def test_resource_exhausted_is_retryable_quota(self, monkeypatch):
+        _answer(monkeypatch, _tool_error(SECRET_TEXT, {"code": 8}))
+        with pytest.raises(Problem) as exc:
+            _call()
+        assert (exc.value.code, exc.value.status, exc.value.retryable) == ("gmail_unavailable", 503, True)
+        assert not google_mcp._cached_fallback("gmail", "ana@acme.example")
+
+    def test_unavailable_tool_result_falls_back_once(self, monkeypatch):
+        _answer(monkeypatch, _tool_error(SECRET_TEXT, {"status": "UNAVAILABLE"}))
+        with pytest.raises(google_mcp.McpFallback):
+            _call()
+        assert not google_mcp._cached_fallback("gmail", "ana@acme.example")
+
+    def test_failed_precondition_from_code(self, monkeypatch):
+        _answer(monkeypatch, _tool_error(SECRET_TEXT, {"code": 9}))
+        with pytest.raises(Problem) as exc:
+            _call()
+        assert exc.value.detail == "Google MCP tool returned an error (FAILED_PRECONDITION); try again"
+        assert exc.value.extra["mcp_classification"] == "tool_error"
+
+    def test_unknown_tool_error_has_no_tag(self, monkeypatch):
+        monkeypatch.setenv("TICO_GOOGLE_MCP", "on")
+        _answer(monkeypatch, _tool_error(SECRET_TEXT))
+        with pytest.raises(Problem) as exc:
+            _call()
+        assert exc.value.detail == "Google MCP tool returned an error; try again"
+        assert exc.value.extra == {"mcp_tool": "get_message", "mcp_classification": "unknown_tool_error"}
+        assert not google_mcp._cached_fallback("gmail", "ana@acme.example")
+
+    def test_unlisted_status_word_is_dropped(self, monkeypatch):
+        _answer(monkeypatch, _tool_error("", {"status": SECRET_TEXT, "details": [{"reason": SECRET_TEXT}]}))
+        with pytest.raises(Problem) as exc:
+            _call()
+        assert exc.value.extra["mcp_classification"] == "unknown_tool_error"
+        _no_secrets(exc.value)
+
+    def test_transport_failure_probe_is_unknown(self, monkeypatch):
+        def fail(*a, **kw):
+            raise Problem("google_mcp_unavailable", "Google MCP did not answer; try again", 502, retryable=True)
+
+        monkeypatch.setattr(google_mcp, "mcp_call", fail)
+        assert google_mcp.probe("gmail", "tok") == "unknown"
+        assert not google_mcp._cached_fallback("gmail", "_probe")
+
+
+class TestFailureDiagnostics:
+    def test_one_safe_warning_per_failure(self, monkeypatch, caplog):
+        meta = {"code": 403, "status": "PERMISSION_DENIED", "details": [_error_info("AdminPolicyBlock")]}
+        _answer(monkeypatch, _tool_error(SECRET_TEXT, meta))
+        with caplog.at_level("WARNING", logger="tico.google_mcp"), pytest.raises(Problem):
+            _call()
+        records = [r for r in caplog.records if r.name == "tico.google_mcp"]
+        assert len(records) == 1
+        line = records[0].getMessage()
+        for field in (
+            "service=gmail",
+            "tool=get_message",
+            "http_status=None",
+            "result_type=complete",
+            "google_status=PERMISSION_DENIED",
+            "google_reason=AdminPolicyBlock",
+            "classification=policy_blocked",
+            "duration_ms=",
+        ):
+            assert field in line
+        assert not any(part in line for part in SECRET_PARTS)
+
+    def test_http_failure_logs_status(self, monkeypatch, caplog):
+        _http(monkeypatch, 429, {"error": {"code": 429, "message": SECRET_TEXT}})
+        with caplog.at_level("WARNING", logger="tico.google_mcp"), pytest.raises(Problem):
+            _call()
+        line = next(r.getMessage() for r in caplog.records if r.name == "tico.google_mcp")
+        assert "http_status=429" in line and "classification=quota" in line
+        assert not any(part in line for part in SECRET_PARTS)
+
+    def test_rpc_failure_logs_code(self, monkeypatch, caplog):
+        _answer(monkeypatch, {"error": {"code": -32021, "message": SECRET_TEXT}})
+        with caplog.at_level("WARNING", logger="tico.google_mcp"), pytest.raises(Problem):
+            _call()
+        line = next(r.getMessage() for r in caplog.records if r.name == "tico.google_mcp")
+        assert "rpc_code=-32021" in line and "classification=approval_required" in line
+
+    def test_success_logs_nothing(self, monkeypatch, caplog):
+        _answer(monkeypatch, {"result": {"structuredContent": {"labels": []}}})
+        with caplog.at_level("WARNING", logger="tico.google_mcp"):
+            _call("list_labels")
+        assert not [r for r in caplog.records if r.name == "tico.google_mcp"]
+
+
+class TestGmailLiveTerminalErrors:
+    """A refusal MCP classifies as terminal surfaces as-is: no REST read of the same body."""
+
+    def test_message_input_required_does_not_read_rest(self, monkeypatch, minted, gmail_http):
+        monkeypatch.setenv("TICO_GOOGLE_MCP", "on")
+        _answer(monkeypatch, {"result": {"resultType": "input_required", "structuredContent": {"id": "m1"}}})
+        with pytest.raises(Problem) as exc:
+            G.message(None, BOX, "m1")
+        assert exc.value.code == "google_mcp_approval_required"
+        assert gmail_http["calls"] == []
+
+    def test_thread_policy_block_does_not_read_rest(self, monkeypatch, minted, gmail_http):
+        monkeypatch.setenv("TICO_GOOGLE_MCP", "on")
+        _answer(monkeypatch, _tool_error(SECRET_TEXT, {"details": [_error_info("AdminPolicyBlock")]}))
+        with pytest.raises(Problem) as exc:
+            G.thread(None, BOX, "t1")
+        assert exc.value.code == "google_mcp_policy_blocked"
+        assert gmail_http["calls"] == []
+
+    def test_raw_message_not_found_is_404(self, monkeypatch, minted, gmail_http):
+        monkeypatch.setenv("TICO_GOOGLE_MCP", "on")
+        _answer(monkeypatch, _tool_error(SECRET_TEXT, {"status": "NOT_FOUND"}))
+        with pytest.raises(Problem) as exc:
+            G.raw_message(None, BOX, "m1")
+        assert (exc.value.code, exc.value.status) == ("not_found", 404)
+        assert gmail_http["calls"] == []
+
+    def test_message_generic_tool_error_is_not_a_deletion(self, monkeypatch, minted, gmail_http):
+        monkeypatch.setenv("TICO_GOOGLE_MCP", "on")
+        _answer(monkeypatch, _tool_error(SECRET_TEXT))
+        with pytest.raises(Problem) as exc:
+            G.message(None, BOX, "m1")
+        assert exc.value.status == 502
+        assert gmail_http["calls"] == []

@@ -5,18 +5,25 @@ Mode (``TICO_GOOGLE_MCP`` env var, default ``"auto"``):
 
 - ``"off"``:  never use MCP, always REST.
 - ``"on"``:   always use MCP; surface a clear Problem on refusal.
-- ``"auto"``: try MCP first with the same Bearer token from google_tokens.  On a not-enabled /
-  unflagged-client error, record a 10-minute per-(service, identity) fallback and raise
-  ``McpFallback`` so callers transparently fall back to REST.
+- ``"auto"``: try MCP first with the same Bearer token from google_tokens.  On a confirmed service-wide refusal (the
+  API is not enabled, the client is not flagged as an AI agent, the endpoint is missing), record a 10-minute
+  per-(service, identity) fallback and raise ``McpFallback`` so callers fall back to REST.  A transport failure or
+  5xx falls back for that one call only.
+
+Every other failure ends the call with its own Problem and no REST retry: a Workspace policy block, an approval the
+client cannot give, a missing item, quota, or another tool error.  Each failure is logged once on
+``tico.google_mcp`` in fixed words only; provider text is mapped onto an allowlist in memory and never kept.
 
 ``mcp_call`` is the patchable transport hook (like ``gmail_call`` / ``gcal_call``).
 """
 
 import base64
 import json
+import logging
 import os
 import threading
 import time
+from dataclasses import dataclass
 from typing import Any
 
 from . import mcp_client, outbound_http
@@ -37,6 +44,10 @@ def _str(value: object, default: str = "") -> str:
     return str(value) if value is not None else default
 
 
+def _int(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
 GMAIL_MCP = "https://gmailmcp.googleapis.com/mcp/v1"
 CALENDAR_MCP = "https://calendarmcp.googleapis.com/mcp/v1"
 
@@ -44,15 +55,94 @@ TIMEOUT = 30.0
 MAX_BYTES = 8 * 1024 * 1024
 _FALLBACK_TTL = 600  # 10 minutes
 
-_FALLBACK_SIGNALS = (
-    "service_disabled",
-    "api has not been used",
-    "not enabled",
-    "has not been used in project",
-    "is not available",
-    "permission denied",
-    "access not configured",
+log = logging.getLogger("tico.google_mcp")
+
+# The only Google words a failure is ever reported with: provider text maps onto these in memory and is then dropped.
+_STATUSES = frozenset(
+    (
+        "PERMISSION_DENIED",
+        "FAILED_PRECONDITION",
+        "INVALID_ARGUMENT",
+        "UNAUTHENTICATED",
+        "NOT_FOUND",
+        "RESOURCE_EXHAUSTED",
+        "UNAVAILABLE",
+        "UNIMPLEMENTED",
+        "INTERNAL",
+    )
 )
+_REASONS = frozenset(
+    (
+        "SERVICE_DISABLED",
+        "ACCESS_NOT_CONFIGURED",
+        "AdminPolicyBlock",
+        "MissingRequiredClientCapability",
+        "UserDeniedAction",
+    )
+)
+_SERVICE_REASONS = frozenset(("SERVICE_DISABLED", "ACCESS_NOT_CONFIGURED"))
+_APPROVAL_REASONS = frozenset(("MissingRequiredClientCapability", "UserDeniedAction"))
+_RESULT_TYPES = frozenset(("complete", "input_required"))
+_MISSING_CLIENT_CAPABILITY = -32021
+
+# A numeric code in a Google error: gRPC codes (0-16) and the HTTP statuses Google maps them to.
+_STATUS_BY_CODE = {
+    3: "INVALID_ARGUMENT",
+    5: "NOT_FOUND",
+    7: "PERMISSION_DENIED",
+    8: "RESOURCE_EXHAUSTED",
+    9: "FAILED_PRECONDITION",
+    12: "UNIMPLEMENTED",
+    13: "INTERNAL",
+    14: "UNAVAILABLE",
+    16: "UNAUTHENTICATED",
+    400: "INVALID_ARGUMENT",
+    401: "UNAUTHENTICATED",
+    403: "PERMISSION_DENIED",
+    404: "NOT_FOUND",
+    429: "RESOURCE_EXHAUSTED",
+    500: "INTERNAL",
+    501: "UNIMPLEMENTED",
+    503: "UNAVAILABLE",
+}
+
+# Phrases in provider text, lowercased, and the fixed word each stands for; earlier entries win.
+_REASON_TEXT = (
+    ("adminpolicyblock", "AdminPolicyBlock"),
+    ("admin policy", "AdminPolicyBlock"),
+    ("blocked by your administrator", "AdminPolicyBlock"),
+    ("missingrequiredclientcapability", "MissingRequiredClientCapability"),
+    ("userdeniedaction", "UserDeniedAction"),
+    ("service_disabled", "SERVICE_DISABLED"),
+    ("api has not been used", "SERVICE_DISABLED"),
+    ("has not been used in project", "SERVICE_DISABLED"),
+    ("access_not_configured", "ACCESS_NOT_CONFIGURED"),
+    ("access not configured", "ACCESS_NOT_CONFIGURED"),
+)
+# Service-wide refusals Google words without a reason: the API is off, or the client is not flagged as an AI agent.
+_SERVICE_TEXT = ("not enabled", "not been enabled", "ai-powered agent")
+_STATUS_TEXT = (
+    ("permission_denied", "PERMISSION_DENIED"),
+    ("permission denied", "PERMISSION_DENIED"),
+    ("failed_precondition", "FAILED_PRECONDITION"),
+    ("failed precondition", "FAILED_PRECONDITION"),
+    ("precondition check failed", "FAILED_PRECONDITION"),
+    ("invalid_argument", "INVALID_ARGUMENT"),
+    ("invalid argument", "INVALID_ARGUMENT"),
+    ("unauthenticated", "UNAUTHENTICATED"),
+    ("resource_exhausted", "RESOURCE_EXHAUSTED"),
+    ("resource exhausted", "RESOURCE_EXHAUSTED"),
+    ("quota exceeded", "RESOURCE_EXHAUSTED"),
+    ("rate limit", "RESOURCE_EXHAUSTED"),
+    ("not_found", "NOT_FOUND"),
+    ("not found", "NOT_FOUND"),
+    ("unimplemented", "UNIMPLEMENTED"),
+    ("not implemented", "UNIMPLEMENTED"),
+    ("unavailable", "UNAVAILABLE"),
+    ("internal error", "INTERNAL"),
+)
+_TEXT_ITEMS = 8  # content items a failure's text is read from
+_TEXT_CHARS = 2048  # characters read from each
 
 
 class McpFallback(Exception):
@@ -60,13 +150,36 @@ class McpFallback(Exception):
 
 
 class _McpHttpError(Exception):
-    """An HTTP-level error from the MCP endpoint (401/403/404), before JSON-RPC parsing."""
+    """An HTTP-level error from the MCP endpoint, before JSON-RPC parsing, with the Google status and reason its body
+    named (fixed words only). ``is_fallback`` marks a service-wide refusal: MCP is off for this identity."""
 
-    def __init__(self, status: int, *, is_auth: bool, is_fallback: bool) -> None:
+    def __init__(
+        self,
+        status: int,
+        *,
+        is_auth: bool = False,
+        is_fallback: bool = False,
+        google_status: str | None = None,
+        google_reason: str | None = None,
+    ) -> None:
         super().__init__(f"HTTP {status}")
         self.status = status
         self.is_auth = is_auth
         self.is_fallback = is_fallback
+        self.google_status = google_status
+        self.google_reason = google_reason
+
+
+@dataclass(frozen=True)
+class _Failure:
+    """One failed MCP call in fixed words only, for the diagnostic line and the caller's Problem."""
+
+    classification: str
+    http_status: int | None = None
+    rpc_code: int | None = None
+    result_type: str | None = None
+    google_status: str | None = None
+    google_reason: str | None = None
 
 
 # ---------------------------------------------------------------- fallback cache
@@ -119,6 +232,55 @@ def use_mcp(service: str, hook_ref: object, original_ref: object) -> bool:
     return hook_ref is original_ref
 
 
+# ---------------------------------------------------------------- error words
+
+
+def _allowed(value: object, words: frozenset[str]) -> str | None:
+    return value if isinstance(value, str) and value in words else None
+
+
+def _structured(error: Json) -> tuple[str | None, str | None]:
+    """The allowlisted (status, reason) a Google error object names: its ``status`` or numeric ``code``, and the
+    ``reason`` of a ``google.rpc.ErrorInfo`` in ``details``."""
+    status = _allowed(error.get("status"), _STATUSES)
+    code = _int(error.get("code"))
+    if status is None and code is not None:
+        status = _STATUS_BY_CODE.get(code)
+    reason = _allowed(error.get("reason"), _REASONS)
+    for item in _list(error.get("details"))[:16]:
+        reason = reason or _allowed(_dict(item).get("reason"), _REASONS)
+    return status, reason
+
+
+def _from_text(texts: list[str]) -> tuple[str | None, str | None, bool]:
+    """(status, reason, service-wide) that bounded provider text stands for; the text itself goes no further."""
+    text = " ".join(t[:_TEXT_CHARS] for t in texts[:_TEXT_ITEMS]).lower()
+    reason = next((word for phrase, word in _REASON_TEXT if phrase in text), None)
+    status = next((word for phrase, word in _STATUS_TEXT if phrase in text), None)
+    return status, reason, any(phrase in text for phrase in _SERVICE_TEXT)
+
+
+def _words(objects: list[Json], texts: list[str]) -> tuple[str | None, str | None, bool]:
+    """The first structured status and reason among ``objects``, filled in from ``texts`` where they name none."""
+    status: str | None = None
+    reason: str | None = None
+    for obj in objects:
+        found_status, found_reason = _structured(obj)
+        status, reason = status or found_status, reason or found_reason
+    text_status, text_reason, service = _from_text(texts)
+    return status or text_status, reason or text_reason, service
+
+
+def _http_words(content: bytes) -> tuple[str | None, str | None, bool]:
+    """The words of a Google HTTP error body: ``{"error": {code, status, message, details}}`` or flat ``{message}``."""
+    try:
+        body = _dict(json.loads(content[: 64 * 1024])) if content else {}
+    except (ValueError, UnicodeError):
+        return None, None, False
+    nested = _dict(body.get("error"))
+    return _words([nested, body], [_str(nested.get("message")), _str(body.get("message"))])
+
+
 # ---------------------------------------------------------------- transport
 
 
@@ -134,25 +296,18 @@ def mcp_call(url: str, *, token: str, body: Json, timeout: float = TIMEOUT, max_
     except outbound_http.Failed:
         raise Problem("google_mcp_unavailable", "Google MCP did not answer; try again", 502, retryable=True) from None
     status = reply.status
-    if status in (401, 403, 404):
-        is_auth = status == 401
-        is_fallback_http = status in (403, 404)
-        error_json: Json = {}
-        try:
-            if reply.content:
-                error_json = _dict(json.loads(reply.content[: 64 * 1024]))
-        except (ValueError, UnicodeError):
-            pass
-        msg = _str(error_json.get("message", "")).lower() if error_json else ""
-        if is_auth or any(signal in msg for signal in _FALLBACK_SIGNALS):
-            raise _McpHttpError(status, is_auth=is_auth, is_fallback=True)
-        if is_fallback_http:
-            raise _McpHttpError(status, is_auth=False, is_fallback=True)
-        raise _McpHttpError(status, is_auth=is_auth, is_fallback=False)
-    if status == 429:
-        raise Problem("gmail_unavailable", "Google MCP quota was reached; try again shortly", 503, retryable=True)
-    if status >= 500:
-        raise Problem("google_mcp_unavailable", "Google MCP did not answer; try again", 502, retryable=True)
+    if status in (401, 403, 404, 429) or status >= 500:
+        google_status, google_reason, _service = _http_words(reply.content)
+        # A 403 or 404 means MCP is off for this identity, unless the body names a policy, approval or quota refusal.
+        refused = status in (403, 404) and google_status != "RESOURCE_EXHAUSTED"
+        policy = google_reason == "AdminPolicyBlock" or google_reason in _APPROVAL_REASONS
+        raise _McpHttpError(
+            status,
+            is_auth=status == 401,
+            is_fallback=status == 401 or (refused and not policy),
+            google_status=google_status,
+            google_reason=google_reason,
+        )
     try:
         return mcp_client.message(
             reply.text if reply.content else None, reply.headers.get("content-type"), body.get("id")
@@ -161,38 +316,92 @@ def mcp_call(url: str, *, token: str, body: Json, timeout: float = TIMEOUT, max_
         raise Problem("google_mcp_unavailable", "Google MCP did not answer; try again", 502, retryable=True) from None
 
 
-# ---------------------------------------------------------------- response unpacking
+# ---------------------------------------------------------------- response classification
+
+
+def _http_failure(err: _McpHttpError) -> _Failure:
+    reason = err.google_reason
+    if err.is_auth:
+        kind = "auth"
+    elif reason == "AdminPolicyBlock":
+        kind = "policy_blocked"
+    elif reason in _APPROVAL_REASONS:
+        kind = "approval_required"
+    elif err.is_fallback:
+        kind = "service_disabled"
+    elif err.status == 429 or err.google_status == "RESOURCE_EXHAUSTED":
+        kind = "quota"
+    elif err.status >= 500:
+        kind = "unavailable"
+    else:
+        kind = "http_error"
+    return _Failure(kind, http_status=err.status, google_status=err.google_status, google_reason=reason)
+
+
+def _classify(response: Json) -> _Failure | None:
+    """The failure a ``tools/call`` answer carries, or None when it is a result to unpack.
+
+    ``input_required`` is never a result; a JSON-RPC ``error`` and an ``isError`` result are read for their Google
+    ``google.com/error`` metadata first and their text second."""
+    result = _dict(response.get("result"))
+    result_type = _allowed(result.get("resultType"), _RESULT_TYPES)
+    if result_type == "input_required":
+        return _Failure("input_required", result_type=result_type)
+    if "error" in response:
+        error = _dict(response.get("error"))
+        data = _dict(error.get("data"))
+        rpc_code = _int(error.get("code"))
+        status, reason, service = _words(
+            [_dict(data.get("google.com/error")), data, error], [_str(error.get("message")), _str(data.get("message"))]
+        )
+        kind = _kind(status, reason, service, rpc_code=rpc_code, is_rpc=True)
+        return _Failure(kind, rpc_code=rpc_code, result_type=result_type, google_status=status, google_reason=reason)
+    if result.get("isError"):
+        meta = _dict(_dict(result.get("_meta")).get("google.com/error"))
+        texts = [_str(_dict(item).get("text")) for item in _list(result.get("content"))[:_TEXT_ITEMS]]
+        status, reason, service = _words([meta], texts)
+        kind = _kind(status, reason, service, rpc_code=None, is_rpc=False)
+        return _Failure(kind, result_type=result_type, google_status=status, google_reason=reason)
+    return None
+
+
+def _kind(status: str | None, reason: str | None, service: bool, *, rpc_code: int | None, is_rpc: bool) -> str:
+    if reason == "AdminPolicyBlock":
+        return "policy_blocked"
+    if reason in _APPROVAL_REASONS or rpc_code == _MISSING_CLIENT_CAPABILITY:
+        return "approval_required"
+    if reason in _SERVICE_REASONS or service:
+        return "service_disabled"
+    if is_rpc and rpc_code in (403, 404):
+        return "service_disabled"
+    if status == "NOT_FOUND" and not is_rpc:
+        return "not_found"
+    if status == "RESOURCE_EXHAUSTED" or rpc_code == 429:
+        return "quota"
+    if status == "UNAVAILABLE":
+        return "unavailable"
+    if is_rpc:
+        return "rpc_error"
+    return "tool_error" if status or reason else "unknown_tool_error"
 
 
 def _is_fallback_error(response: Json) -> bool:
-    """Whether the JSON-RPC response signals MCP-not-enabled / unflagged client."""
-    error: Json = _dict(response.get("error"))
-    if error:
-        msg = _str(error.get("message", "")).lower()
-        code: object = error.get("code")
-        if isinstance(code, int) and code in (403, 404):
-            return True
-        if any(signal in msg for signal in _FALLBACK_SIGNALS):
-            return True
-    result: Json = _dict(response.get("result"))
-    if result.get("isError"):
-        items = _list(result.get("content", []))
-        text = " ".join(_str(_dict(item).get("text", "")).lower() for item in items)
-        if any(signal in text for signal in _FALLBACK_SIGNALS):
-            return True
-    return False
+    """Whether the JSON-RPC response is a confirmed service-wide refusal: MCP not enabled or an unflagged client."""
+    failure = _classify(response)
+    return failure is not None and failure.classification == "service_disabled"
 
 
-def unpack(response: Json) -> Any:
-    """Extract the useful payload from an MCP ``tools/call`` response.
+def unpack(response: Json, tool: str = "") -> Any:
+    """Extract the useful payload from an MCP ``tools/call`` response; a failure raises its Problem."""
+    failure = _classify(response)
+    if failure is not None:
+        raise _problem(failure, tool)
+    return _payload(response)
 
-    Prefer ``result["structuredContent"]`` when it is a dict; else parse JSON from the first
-    ``text`` content item."""
-    if "error" in response:
-        raise Problem("google_mcp_error", "Google MCP returned an error; try again", 502)
+
+def _payload(response: Json) -> Any:
+    """Prefer ``result["structuredContent"]`` when it is a dict; else parse JSON from the first ``text`` content item."""
     result: Json = _dict(response.get("result", {}))
-    if result.get("isError"):
-        raise Problem("google_mcp_error", "Google MCP tool returned an error; try again", 502)
     if isinstance(result.get("structuredContent"), dict):
         return result["structuredContent"]
     items = _list(result.get("content", []))
@@ -206,6 +415,64 @@ def unpack(response: Json) -> Any:
             if payload.__class__ in (dict, list):
                 return payload
     return result
+
+
+def _extra(failure: _Failure, tool: str) -> Json:
+    found: Json = {"mcp_tool": tool, "mcp_classification": failure.classification}
+    if failure.google_status:
+        found["mcp_status"] = failure.google_status
+    if failure.google_reason:
+        found["mcp_reason"] = failure.google_reason
+    return found
+
+
+def _problem(failure: _Failure, tool: str) -> Problem:
+    """The Problem a failure ends its call with when there is no REST fallback. Only fixed words reach it."""
+    kind, extra = failure.classification, _extra(failure, tool)
+    if kind == "policy_blocked":
+        detail = (
+            "Google Workspace policy blocked this MCP request (AdminPolicyBlock); check Workspace Admin agent settings"
+        )
+        return Problem("google_mcp_policy_blocked", detail, 403, extra=extra)
+    if kind in ("approval_required", "input_required"):
+        detail = "Google MCP requires interactive approval for this action"
+        return Problem("google_mcp_approval_required", detail, 403, extra=extra)
+    if kind == "service_disabled":
+        return Problem("google_mcp_disabled", "Google MCP API is not enabled for this account", 403, extra=extra)
+    if kind == "auth":
+        return Problem("gmail_refused", "Google refused access; check the connection", 403)
+    if kind == "not_found":
+        return Problem("not_found", "Google could not find that item", 404, extra=extra)
+    if kind == "quota":
+        extra["mcp_status"] = "RESOURCE_EXHAUSTED"
+        return Problem(
+            "gmail_unavailable", "Google MCP quota was reached; try again shortly", 503, retryable=True, extra=extra
+        )
+    if kind == "unavailable":
+        return Problem("google_mcp_unavailable", "Google MCP did not answer; try again", 502, retryable=True)
+    tag = failure.google_reason or failure.google_status
+    if kind in ("tool_error", "unknown_tool_error"):
+        what = "Google MCP tool returned an error"
+    else:
+        what = "Google MCP returned an error"
+    detail = f"{what} ({tag}); try again" if tag else f"{what}; try again"
+    return Problem("google_mcp_error", detail, 502, extra=extra)
+
+
+def _report(failure: _Failure, service: str, tool: str, started: float) -> None:
+    log.warning(
+        "Google MCP call failed: service=%s tool=%s http_status=%s rpc_code=%s result_type=%s google_status=%s "
+        "google_reason=%s classification=%s duration_ms=%d",
+        service,
+        tool,
+        failure.http_status,
+        failure.rpc_code,
+        failure.result_type,
+        failure.google_status,
+        failure.google_reason,
+        failure.classification,
+        int((time.monotonic() - started) * 1000),
+    )
 
 
 # ---------------------------------------------------------------- tool calls
@@ -224,38 +491,37 @@ def _tool_call(
 ) -> Any:
     """Call an MCP tool and return the unpacked result, handling mode and fallback logic.
 
-    ``fallback_on_transport_error=False`` prevents falling back to REST on transport/5xx errors
-    (for write operations like send_message where a retry could double-send)."""
+    Only a confirmed service-wide refusal is cached. ``fallback_on_transport_error=False`` keeps a transport failure or
+    5xx from falling back to REST (for writes like send_message, where a retry could double-send)."""
     m = mode()
     if m == "off":
         raise McpFallback()
     if m == "auto" and _cached_fallback(service, identity):
         raise McpFallback()
     body = mcp_client.rpc("tools/call", {"name": tool, "arguments": args})
+    started = time.monotonic()
+    transport: Problem | None = None
     try:
         response = mcp_call(endpoint, token=token, body=body, timeout=timeout)
     except _McpHttpError as http_err:
-        if http_err.is_auth:
-            if m == "auto":
-                raise McpFallback() from None
-            raise Problem("gmail_refused", "Google refused access; check the connection", 403) from None
-        if http_err.is_fallback:
-            _record_fallback(service, identity)
-            if m == "auto":
-                raise McpFallback() from None
-            raise Problem("google_mcp_disabled", "Google MCP API is not enabled for this account", 403) from None
-        raise Problem("google_mcp_error", "Google MCP returned an error; try again", 502) from None
-    except Problem:
-        if m == "auto" and fallback_on_transport_error:
-            _record_fallback(service, identity)
-            raise McpFallback() from None
-        raise
-    if _is_fallback_error(response):
+        failure = _http_failure(http_err)
+    except Problem as problem:
+        failure, transport = _Failure("unavailable"), problem
+    else:
+        failure = _classify(response)
+        if failure is None:
+            return _payload(response)
+    _report(failure, service, tool, started)
+    kind = failure.classification
+    if kind == "service_disabled":
         _record_fallback(service, identity)
-        if m == "auto":
-            raise McpFallback()
-        raise Problem("google_mcp_disabled", "Google MCP API is not enabled for this account", 403)
-    return unpack(response)
+    if m == "auto" and (
+        kind in ("service_disabled", "auth") or (kind == "unavailable" and fallback_on_transport_error)
+    ):
+        raise McpFallback()
+    if transport is not None:
+        raise transport
+    raise _problem(failure, tool)
 
 
 def gmail(
@@ -289,12 +555,13 @@ def calendar(tool: str, args: Json, *, token: str, identity: str, timeout: float
 
 
 def probe(service: str, token: str) -> str:
-    """``"enabled"``, ``"disabled"`` or ``"unknown"``: whether the MCP API is reachable."""
+    """``"enabled"``, ``"disabled"`` or ``"unknown"``: whether the MCP API is reachable. A transport failure is
+    unknown, not disabled."""
+    endpoint, tool = (GMAIL_MCP, "list_labels") if service == "gmail" else (CALENDAR_MCP, "list_calendars")
     try:
-        if service == "gmail":
-            gmail("list_labels", {}, token=token, identity="_probe")
-        else:
-            calendar("list_calendars", {}, token=token, identity="_probe")
+        _tool_call(
+            endpoint, tool, {}, token=token, identity="_probe", service=service, fallback_on_transport_error=False
+        )
         return "enabled"
     except McpFallback:
         return "disabled"
