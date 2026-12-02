@@ -21,7 +21,7 @@ import { ActorItems } from './Head';
 import { failedToast, reasonOf } from './model';
 import { Face, Go, isActor, NameOf } from './parts';
 import { fixHref } from './StatusLine';
-import { taskFilesQuery, taskGoalQuery, taskMeetingsQuery, visibleOf, type TaskData, type TaskFacts, type Visible } from './queries';
+import { taskGoalQuery, taskMeetingsQuery, visibleOf, type TaskData, type TaskFacts, type Visible } from './queries';
 import { questionLine } from './waits';
 
 /* The facts the old task window had (ui/app/task-props.ts) that Details draws as rows (more.js dKv): Size,
@@ -371,10 +371,7 @@ export function PublicFacts({ t }: { t: TaskData }) {
 
 /** The meetings the task was in (more.js dMeet), folded with the record. One that would not load says so. */
 export function Meetings({ t }: { t: TaskData }) {
-  // Its rows say whether the section is drawn at all, so the read cannot wait for it to open: it waits for the task's
-  // files (read as the task opens), off the critical path of a click.
-  const files = useQuery(taskFilesQuery(t.id));
-  const meetings = useQuery({ ...taskMeetingsQuery(t.id), enabled: !files.isPending });
+  const meetings = useQuery(taskMeetingsQuery(t.id));
   if (meetings.isError)
     return (
       <Section name="Meetings" defaultOpen={false}>

@@ -1448,13 +1448,16 @@ def task_file_versions(c, actor, file_ids, *, limit, current_only=False):
     return out
 
 
-def task_listing_query(task_id, all_pages):
+def task_listing_query(task_id, all_pages, file_id=None):
     from . import page_links
 
     membership, params = "f.task_id=?", (task_id,)
     if all_pages:
         membership = "f.id IN (" + page_links.TASK_FILE_IDS + ")"
         params += ("task:" + task_id,) * 2
+    if file_id is not None:
+        membership += " AND f.id=?"
+        params += (file_id,)
     return (
         "SELECT f.*,p.file_id AS page_id,p.archived AS page_archived FROM bot_files f "
         "LEFT JOIN pages p ON p.file_id=f.id AND p.deleted_at IS NULL "
@@ -2102,13 +2105,14 @@ class Files:
                     (*[media[key] for key in FIELDS], fid, number),
                 )
 
-    def task_listing(self, c, who, task_id, *, all_pages=False, latest=False):
-        """`latest`: each file with its current version alone, for a task's first read; its versions list reads all."""
+    def task_listing(self, c, who, task_id, *, all_pages=False, latest=False, file_id=None):
+        """`latest`: each file with its current version alone, for a task's first read. `file_id`: that one file of the
+        task's alone, as an open file reads its versions."""
         self.auth.task(c, who, task_id)
         from . import page_links
 
         limit = 200
-        sql, params = task_listing_query(task_id, all_pages)
+        sql, params = task_listing_query(task_id, all_pages, file_id)
         candidates = visible_rows(c, self.auth, who, sql, params)
         rows = list(islice(candidates, limit) if all_pages else candidates)
         actor = privacy.actor(who)

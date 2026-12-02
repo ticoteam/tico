@@ -145,14 +145,15 @@ function ListFace({ id }: { id: string | null | undefined }) {
 /** How long the pointer (or focus) rests on a row before its task is read: a sweep across the list reads none. */
 const HOVER_READ_MS = 60;
 
-/** Read a row's task as the pointer rests on it (loadTask: the task, its chat, its files), so its click draws at once. */
+/** Read a row's task ahead as the pointer rests on it (loadTask: the task, its chat, its files), so its click draws at
+    once; the page still reads the task again as it opens, since access or waits may change between the two. */
 function useHoverRead(n: string, on: boolean) {
   const client = useQueryClient();
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   useEffect(() => () => clearTimeout(timer.current), []);
   const start = () => {
     clearTimeout(timer.current);
-    if (!on) timer.current = setTimeout(() => void loadTask(client, n), HOVER_READ_MS);
+    if (!on) timer.current = setTimeout(() => void loadTask(client, n, undefined, undefined, { ahead: true }), HOVER_READ_MS);
   };
   const stop = () => clearTimeout(timer.current);
   return { onPointerEnter: start, onPointerLeave: stop, onFocus: start, onBlur: stop };

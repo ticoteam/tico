@@ -59,9 +59,10 @@ export interface TaskPageProps {
 
 /** The address's task, read once and kept current by the stream while it is open. `opens`: the task's page, which
     reads it afresh as it opens: what changed while it was closed (a ❓ cleared, say) reaches no copy off screen, and a
-    later row merged into that copy would make it look fresh. A read that landed a moment ago, started after the page
-    last closed and after any stream event about the task, is that fresh read (the one that resolved the address, or a
-    hover's), so a click reads the task once. The chat beside it shares that read. */
+    later row merged into that copy would make it look fresh. The read that resolved this opening (loadTask's), landed a
+    moment ago and started after the page last closed and after any stream event about the task, is that fresh read, so
+    a click reads the task once. A read ahead (a hover's) shows at once while the page reads the task again behind it.
+    The chat beside it shares that read. */
 function useTask(param: string, opens = false) {
   const ref = useQuery(taskRefQuery(param));
   // On this screen only, the task reads itself again every few minutes: the stream sends its status line as it changes,
@@ -71,7 +72,7 @@ function useTask(param: string, opens = false) {
   const detail = useQuery({
     ...taskDetailQuery(ref.data),
     refetchInterval: (q) => (faultHides({ isError: q.state.status === 'error', error: q.state.error, data: q.state.data }) ? false : STATUS_BACKSTOP_MS),
-    // a read a moment ago (the address's, or a hover's) is the fresh read: the page does not read it a second time
+    // the read that resolved this opening is the fresh read: the page does not read it a second time
     ...(opens && { refetchOnMount: () => (readJustNow(ref.data) ? true : ('always' as const)) }),
   });
   // a page closing (or moving to another task) ends that read's claim: the next open reads afresh

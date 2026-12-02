@@ -44,6 +44,8 @@ export type TaskData = TaskDetail['task'] & {
   /** Whether its chat is its own thread (else its owner's main chat): the chat opens on it without reading the
       thread first. Undefined on a copy made before the read said. */
   own_thread?: boolean;
+  /** The conversation `own_thread` was said of: the read's own. A copy whose conversation moved since holds no word. */
+  own_thread_of?: string | null;
 };
 
 /** An agent on the task with its session view; `last_seq`, the newest message that view shows (null before one). */
@@ -66,8 +68,15 @@ function flat(d: TaskDetail): TaskData {
     stopped_agent: d.stopped_agent ?? null,
     events: d.events ?? [],
     own_thread: d.own_thread,
+    own_thread_of: d.task.conversation_id ?? null,
   };
 }
+
+/** The task read's word on whether its conversation is its own thread, while it still names the conversation that
+    word was said of; undefined otherwise (a copy made before the read said, or a task moved to another room since).
+    A hint until the thread's own read lands, which then says. */
+export const ownThreadHint = (t: Pick<TaskData, 'conversation_id' | 'own_thread' | 'own_thread_of'> | undefined): boolean | undefined =>
+  t?.conversation_id && typeof t.own_thread === 'boolean' && t.own_thread_of === t.conversation_id ? t.own_thread : undefined;
 
 /** What a person types in the address: a task's number (412) or its id. The server reads `#412` as a number. */
 export const refOf = (param: string): string => (/^\d+$/.test(param) ? `#${param}` : param);
@@ -77,7 +86,7 @@ export const refOf = (param: string): string => (/^\d+$/.test(param) ? `#${param
 async function readTask(ref: string, signal?: AbortSignal): Promise<TaskData> {
   const n = readStarts();
   const t = flat(await operation('GET /api/v2/tasks/{tid}', { path: { tid: ref }, query: { view: 'detail' } }, { signal }));
-  readLanded(t.id, n);
+  readLanded(t.id, n, ref);
   return t;
 }
 
@@ -135,12 +144,13 @@ export const taskFilesQuery = (id: string) =>
     queryFn: async ({ signal }) => (await operation('GET /api/v2/tasks/{tid}/files', { path: { tid: id }, query: { all: true, versions: 'latest' } }, { signal })).files,
   });
 
-/** The task's files with their versions (GET /api/v2/tasks/{tid}/files): an open file's version list. Under the
-    files key, so whatever re-reads the task's files re-reads this too. */
-export const taskFileVersionsQuery = (id: string) =>
+/** One of the task's files with its versions (GET /api/v2/tasks/{tid}/files?file=): an open file's version list. Under
+    the files key, so whatever re-reads the task's files re-reads this too. Undefined when the task no longer holds it. */
+export const taskFileVersionsQuery = (id: string, file: string) =>
   queryOptions({
-    queryKey: [...keys.tasks.detail(id), 'files', 'versions'] as const,
-    queryFn: async ({ signal }) => (await operation('GET /api/v2/tasks/{tid}/files', { path: { tid: id }, query: { all: true } }, { signal })).files,
+    queryKey: [...keys.tasks.detail(id), 'files', 'versions', file] as const,
+    queryFn: async ({ signal }) =>
+      (await operation('GET /api/v2/tasks/{tid}/files', { path: { tid: id }, query: { all: true, file } }, { signal })).files.find((f) => f.id === file) ?? null,
   });
 
 /** One version of a file's name, size and type, without its bytes (GET /api/v2/files/{fid}/meta?v=<n>): a version

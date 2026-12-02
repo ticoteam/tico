@@ -9,6 +9,7 @@ import { changeWords, forgetPlaces, openOf, openTasksOver } from '@/lib';
 import { PageTabs } from '@/pagekinds/_parts/PageTabs';
 import type { TaskData } from './queries';
 import { taskRefQuery } from './queries';
+import { loadTask } from './routing';
 import { forgetRecentViews, noteView, readRecentViews, setRecentHere, useOpenTask } from '@/data/recentViews';
 import { renderHook } from '@testing-library/react';
 import { TaskModal } from './TaskModal';
@@ -476,6 +477,18 @@ describe('a click on a task', () => {
     await screen.findByRole('dialog', { name: 'Ship the order' });
     await waitFor(() => expect(reads.some((u) => u.includes('/files'))).toBe(true));
     expect(reads.filter((u) => taskRead.test(u))).toEqual([expect.stringContaining('/api/v2/tasks/%2312?view=detail')]);
+  });
+
+  it('a task read ahead (a hover) draws at once, and its page reads it again behind it', async () => {
+    await loadTask(queryClient, '12', undefined, undefined, { ahead: true });
+    reads = [];
+    let letGo = () => {};
+    held = new Promise((done) => (letGo = done));
+    show('/tasks?task=12');
+    // drawn from the read ahead while the page's own read is still out
+    await screen.findByRole('dialog', { name: 'Ship the order' });
+    await waitFor(() => expect(reads.filter((u) => taskRead.test(u))).toEqual([expect.stringContaining('/api/v2/tasks/t1?view=detail')]));
+    letGo();
   });
 
   it('reads its chat beside the thread, when the task read says the thread is its own', async () => {

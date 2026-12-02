@@ -6,7 +6,8 @@ import { pipelinesQuery } from '@/features/tasks/routing';
 import { threadQuery } from '@/features/threads/routing';
 import { coldOf, coldPage, messageOfHash, openOf, type TaskWords } from '@/lib';
 import { decisionOf, isPage, tabsOf, targetOf } from './model';
-import { pageShownQuery, taskDetailQuery, taskFilesQuery, taskRefQuery } from './queries';
+import { openingStarts, openingTook } from '@/data';
+import { ownThreadHint, pageShownQuery, refOf, taskDetailQuery, taskFilesQuery, taskRefQuery } from './queries';
 import { waitsOnYou } from './waits';
 
 // What the routes use before a task's code loads: its first read, its address and the address check. No components
@@ -16,20 +17,25 @@ export { tabAddress as taskAddress, CHAT as CHAT_TAB } from './model';
 
 /** Warm what an opening task reads first (TaskModal): the task, its chat (Comments, its whole thread, or the agent's
     session the address names, `?session=`), its files, and the page its tab shows. Nothing waits on it: the task's page picks
-    its own tab from what it reads. A refused read leaves the page to show the error. */
-export async function loadTask(client: QueryClient, param: string, tab?: string, session?: unknown): Promise<void> {
+    its own tab from what it reads. A refused read leaves the page to show the error. `ahead`: a read ahead of a click
+    (a row's hover), which the page reads again as it opens. */
+export async function loadTask(client: QueryClient, param: string, tab?: string, session?: unknown, { ahead = false } = {}): Promise<void> {
+  // An opening (not a read ahead): the read that resolves it is the page's fresh read (data/taskReads.ts).
+  if (!ahead) openingStarts(refOf(param));
   try {
     const id = await client.ensureQueryData(taskRefQuery(param));
+    if (!ahead) openingTook(refOf(param), id);
     const t = await client.ensureQueryData(taskDetailQuery(id));
     if (t.conversation_id) {
       // the task's own thread shows all of it (Comments), or the agent's session the address names; a task in its
       // owner's main chat, that chat
       const cid = t.conversation_id;
       const view = typeof session === 'string' && session.startsWith('bot:') ? { session } : null;
-      if (typeof t.own_thread === 'boolean') {
+      const own = ownThreadHint(t);
+      if (own !== undefined) {
         // the task read says whether the thread is its own: its timeline is read beside the thread, not after it
         void client.prefetchQuery(threadQuery(cid));
-        void client.prefetchInfiniteQuery(timelineQuery(cid, t.own_thread ? view : null));
+        void client.prefetchInfiniteQuery(timelineQuery(cid, own ? view : null));
       } else {
         void client
           .fetchQuery(threadQuery(cid))

@@ -1,6 +1,6 @@
 import { notifyManager, QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { useState, type ReactNode } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { liveText, seedRun, stepRun } from '@/conversation/queries';
@@ -9,7 +9,7 @@ import { CardsContext } from '@/kit/Popover';
 // eslint-disable-next-line no-restricted-imports -- the test hands the page stream frames, as the shell's startLive does
 import { dispatch, installPatchers } from '@/live/patch';
 import { sessionRunQuery, type TaskData } from './queries';
-import { Sessions, SessionRun, snapshotRun, useTaskLive, useTaskReadMark } from './sessions';
+import { Sessions, SessionRun, snapshotRun, useTaskLive, useTaskReadMark, useThreadRead } from './sessions';
 
 /* The Sessions list on a task's Details, the read mark it counts new from, and an agent's run over its session box. */
 
@@ -220,6 +220,23 @@ const Page = ({ t }: { t: TaskData }) => (
     <Sessions t={t} />
   </>
 );
+
+describe('whether a task’s chat is its own thread', () => {
+  const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
+
+  it('takes the thread’s own read over the task read’s word once it lands: a task since moved into its own room', async () => {
+    room = { id: 'c2', task_id: 't1' };
+    const { result } = renderHook(() => useThreadRead({ id: 't1', conversation_id: 'c2', own_thread: false, own_thread_of: 'c2' }), { wrapper });
+    expect(result.current.own).toBe(false);
+    await waitFor(() => expect(result.current.own).toBe(true));
+  });
+
+  it('holds no word from a task read said of another conversation: it waits for the thread', async () => {
+    const { result } = renderHook(() => useThreadRead({ id: 't1', conversation_id: 'c2', own_thread: false, own_thread_of: 'c1' }), { wrapper });
+    expect(result.current.own).toBeUndefined();
+    await waitFor(() => expect(result.current.own).toBe(true));
+  });
+});
 
 describe('one read mark per task', () => {
   it('marks the task read up to its newest message, a comment’s or a session’s, once it kept the mark it opened with', async () => {

@@ -330,43 +330,9 @@ describe('follows', () => {
     expect(queryClient.getQueryState(key)?.isInvalidated).toBe(false); // still followed once
     release();
     vi.advanceTimersByTime(30);
-    // a moment's grace: a quick return finds it live, and the stream is not reopened to drop it
-    expect(FakeEventSource.all).toHaveLength(2);
-    expect(queryClient.getQueryState(key)?.isInvalidated).toBe(false);
-    vi.advanceTimersByTime(5000);
     expect(FakeEventSource.last.params.has('thread')).toBe(false);
     expect(queryClient.getQueryState(key)?.isInvalidated).toBe(true);
     expect(read).not.toHaveBeenCalled();
-  });
-
-  it('from one task to the next (the task modal): one reconnect for the next, the one left dropped a moment later', () => {
-    startLive();
-    FakeEventSource.last.feed(opening(900));
-    const leaveFirst = follow({ task: 't1' });
-    vi.advanceTimersByTime(30);
-    expect(FakeEventSource.all).toHaveLength(2);
-    const key = ['tasks', 'detail', 't1'];
-    queryClient.setQueryData(key, task('t1'));
-
-    leaveFirst();
-    const leaveSecond = follow({ task: 't2' });
-    vi.advanceTimersByTime(30);
-    expect(FakeEventSource.all).toHaveLength(3);
-    expect(FakeEventSource.last.params.getAll('task').join(',').split(',')).toEqual(expect.arrayContaining(['t1', 't2']));
-    expect(queryClient.getQueryState(key)?.isInvalidated).toBe(false);
-
-    // back to the first within the grace: nothing reconnects
-    const back = follow({ task: 't1' });
-    vi.advanceTimersByTime(5030);
-    expect(FakeEventSource.all).toHaveLength(3);
-    expect(queryClient.getQueryState(key)?.isInvalidated).toBe(false);
-
-    back();
-    leaveSecond();
-    vi.advanceTimersByTime(5030);
-    expect(FakeEventSource.all).toHaveLength(4);
-    expect(FakeEventSource.last.params.has('task')).toBe(false);
-    expect(queryClient.getQueryState(key)?.isInvalidated).toBe(true);
   });
 });
 

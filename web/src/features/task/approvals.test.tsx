@@ -50,7 +50,8 @@ type Reply = { status?: number; body: unknown; text?: string };
 const sent: { url: string; body: Record<string, unknown> }[] = [];
 /** The Idempotency-Key of each write, in order. */
 const keysSent: (string | null)[] = [];
-let reply: (url: string, method: string) => Reply | Promise<Reply> | null = () => null;
+/** `url` as plainTaskUrl reads it; `sent`, as sent. */
+let reply: (url: string, method: string, sent?: string) => Reply | Promise<Reply> | null = () => null;
 
 const req = (more: Partial<TaskRequirement> = {}) =>
   ({ requirement_id: 'r1', kind: 'ok', line: 'Send this email?', met: false, may: ['ok', 'no'], shows: ['email:s1'], asked_by: 'bot:lo', answer: null, standing: 'waiting', who: 'human:me', ...more }) as TaskRequirement;
@@ -112,7 +113,7 @@ beforeEach(() => {
     const method = init?.method ?? 'GET';
     if (method !== 'GET') sent.push({ url, body: typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : {} });
     if (method !== 'GET') keysSent.push(new Headers(init?.headers).get('Idempotency-Key'));
-    const r = await (reply(url, method) ?? base(url));
+    const r = await (reply(url, method, String(sentUrl)) ?? base(url));
     if (r.text !== undefined) return new Response(r.text, { status: r.status ?? 200 });
     return new Response(JSON.stringify(r.body), { status: r.status ?? 200, headers: { 'Content-Type': 'application/json' } });
   });
@@ -418,6 +419,28 @@ describe('the thing opens in the preview sheet', () => {
     expect(await screen.findByRole('region', { name: 'declaration.pdf' })).toBeTruthy();
     expect(pdfRead.at(-1)).toBe('/api/v2/files/f9?v=1');
     expect(screen.queryByRole('button', { name: 'Sign' })).toBeNull();
+  });
+
+  it.each([
+    { held: 'its own versions read holds it', poster: '/api/v2/files/f9/poster?v=1' },
+    { held: 'only its id reaches it', poster: null },
+  ])('draws a pinned older video past the listing with its own still, never the current one’s: $held @approvals', async ({ poster }) => {
+    const at = (n: number) => ({ n, by: 'bot:lo', created_at: `2026-11-0${n}T10:00:00Z`, mime: 'video/mp4', size: 10, url: `/api/v2/files/f9?v=${n}`, answers: [], ask: null, poster_url: `/api/v2/files/f9/poster?v=${n}` });
+    const clip = { id: 'f9', name: 'cut.mp4', title: 'cut.mp4', mime: 'video/mp4', archived: false, current_version: 2, links: [], writers: [], versions: [at(2)] };
+    shown = task({ title: 'Search warrant', to_leave: [req({ shows: ['file:f9@1'], line: 'Approve the cut' })] });
+    // the file's own versions read: v1 with its still, or (past the newest it keeps) none
+    reply = (url, _method, sent) =>
+      sent?.endsWith('/files?all=true&file=f9')
+        ? { body: { files: [{ ...clip, versions: poster ? [at(2), at(1)] : [at(2)] }] } }
+        : url.endsWith('/files?all=true')
+          ? { body: { files: [clip] } }
+          : url.endsWith('/api/v2/files/f9/meta?v=1')
+            ? { body: { name: 'cut.mp4', content_type: 'video/mp4', size: 10 } }
+            : null;
+    show(<TaskPage task="12" tab="cut-mp4" />, '/tasks/p1/12/cut-mp4');
+    const video = await screen.findByLabelText('cut.mp4');
+    expect(video.getAttribute('src')).toContain('v=1');
+    expect(video.getAttribute('poster')).toBe(poster);
   });
 
   it('a file the ask is about on another task opens in the preview, read by its id, never the review beside it @approvals', async () => {

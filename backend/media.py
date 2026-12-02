@@ -842,12 +842,16 @@ def task_files(
     deps: Injected,
     all_pages: bool = Query(default=False, alias="all"),
     versions: Literal["latest", "all"] = "all",
+    file: str | None = None,
 ):
-    """`versions=latest`: each file with its current version alone (a task's first read); `all`, its history too."""
+    """`versions=latest`: each file with its current version alone (a task's first read); `all`, its history too.
+    `file`: that one of the task's files alone (an open file's versions); none when the task does not hold it."""
     store, auth, files = deps.store, deps.auth, _services(request).files
     with store.read_transaction() as c:
         task_id = auth.resolve_task(c, request.state.identity, tid)
-        return files.task_listing(c, request.state.identity, task_id, all_pages=all_pages, latest=versions == "latest")
+        return files.task_listing(
+            c, request.state.identity, task_id, all_pages=all_pages, latest=versions == "latest", file_id=file
+        )
 
 
 @router.post(

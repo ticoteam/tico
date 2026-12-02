@@ -114,6 +114,21 @@ def test_the_latest_listing_holds_each_files_current_version_alone(api):
     assert latest == {**full, "versions": [v for v in full["versions"] if v["n"] == 2]}
 
 
+def test_a_file_listing_named_by_file_holds_that_file_of_the_task_alone(api):
+    """`file=<id>`, an open file's versions: that file with all its versions, and nothing for a file of another task."""
+    tid = post(api, "tasks", {"title": "Demand letter", "owner": "ops", "body": "Draft the letter."})["id"]
+    other = post(api, "tasks", {"title": "Lease", "owner": "ops", "body": "Read the lease."})["id"]
+    agent = Agent(api, as_bot(api, "ops"))
+    fid = attach(agent, {"id": tid, "name": "letter-v1.md", "text": "First draft"})["file_id"]
+    attach(agent, {"id": tid, "name": "letter-v2.md", "text": "Draft 2", "replaces": fid})
+    attach(agent, {"id": tid, "name": "notes.md", "text": "Notes"})
+    elsewhere = attach(agent, {"id": other, "name": "lease.md", "text": "Lease"})["file_id"]
+
+    [one] = get(api, f"tasks/{tid}/files?all=1&file={fid}")["files"]
+    assert one["id"] == fid and [v["n"] for v in one["versions"]] == [2, 1]
+    assert get(api, f"tasks/{tid}/files?all=1&file={elsewhere}")["files"] == []
+
+
 def test_an_archived_file_is_restored_by_a_participant_with_its_versions(api):
     tid = post(api, "tasks", {"title": "Warrant", "owner": "ops", "body": "Collect the files."})["id"]
     fid = post(api, f"tasks/{tid}/files", {"name": "index.md", "text": "Items 1-9"})["file_id"]
