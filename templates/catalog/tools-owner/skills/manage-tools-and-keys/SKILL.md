@@ -19,6 +19,8 @@ you will do instead.
 |---|---|---|
 | See every tool, its status and who holds which level (never a value) | you | `tico tool index` (MCP `tico_tool_index`); `tico tool list --bot <bot>` for one bot's tools, declared and granted |
 | Check a tool's keys now | you | `tico tool check <id>` (MCP `tico_tool_check`) |
+| How Google mail and calendar connect: the Workspace key, the OAuth app, who may set them up | you | `tico tool google` (MCP `tico_tool_google`) |
+| Connect a person's Google mail and calendar | the person, on the card in their chat | `tico message send <their id> "<line>" --show connect:google`; you hear "Connected Google for ..." when they finish, then check with live reads |
 | Get a key typed in for a bot | the person, on your card | `tico credential request <VAR> --for-bot <bot> ...` |
 | A bot needs a level on a tool or repository that exists | Tico, or a person on its card | `tico access request <tool or owner/repo> --level read --for <bot> --why "..."` |
 | Grant keys a person dropped in your chat, by tool, level and bots | the person, on your card | MCP `tico_tools_propose_grant` |

@@ -9,7 +9,7 @@ import { toast } from '@/kit/Toast';
 import type * as Live from '@/live';
 import type * as ToastModule from '@/kit/Toast';
 import { Conversation } from './Conversation';
-import { mayFold } from './Message';
+import { connectsGoogle, mayFold } from './Message';
 import { timelineKey } from './queries';
 import type { ChatMessage, Variant } from './types';
 
@@ -507,6 +507,41 @@ describe('A question that shows a live browser', () => {
     show([{ ...msg(1, 'bot:qa', 'See the page'), refs: { shows: ['page:f1@2'] } } as ChatMessage]);
     await screen.findByText('See the page');
     expect(screen.queryByRole('button', { name: 'Open browser' })).toBeNull();
+  });
+});
+
+describe('A message that shows the Connect Google card', () => {
+  // The card is the library feature's, loaded when first shown (lazy): loaded here once, as the browser's dialog is.
+  beforeAll(() => import('@/features/library/exports'), 60_000);
+  const google = { can_admin: false, workspace: null, pending: null, me: null, permissions: { organize_mail: false, send_mail: false, change_calendar: false } };
+  const mine = (status: string) => ({ configured: true, mailbox: 'me@example.test', status, message: null });
+  const card = (n: number, sender: string, more: Partial<ChatMessage> = {}) =>
+    ({ ...msg(n, sender, `Connect it here ${n}`), refs: { shows: ['connect:google'] }, ...more }) as ChatMessage;
+
+  it('shows its reader the live card in a plain reply, no question needed, and runs their sign-in from it', async () => {
+    serve((url, method) =>
+      url.endsWith('/api/v2/google') ? { status: 200, body: google } : url.endsWith('/mail/google/connect') && method === 'POST' ? { status: 200, body: { auth_url: 'https://accounts.example.test/auth' } } : url.endsWith('/mail/google') ? { status: 200, body: mine('none') } : undefined,
+    );
+    show([card(1, 'bot:tools-owner')]);
+    fireEvent.click(await screen.findByRole('button', { name: 'Connect Google' }));
+    await waitFor(() => expect(calls.some((c) => c.method === 'POST' && c.url.endsWith('/api/v2/mail/google/connect'))).toBe(true));
+  });
+
+  it('says connected once their Google is, from the live state, never a stale button', async () => {
+    serve((url) => (url.endsWith('/api/v2/google') ? { status: 200, body: google } : url.endsWith('/mail/google') ? { status: 200, body: mine('connected') } : undefined));
+    show([card(1, 'bot:tools-owner')]);
+    expect(await screen.findByText('Email & Calendar connected')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Connect Google' })).toBeNull();
+  });
+
+  it('shows nothing to its sender, once deleted, to someone who is not a person, or for a message that shows no card', () => {
+    expect(connectsGoogle(card(1, 'bot:tools-owner'), ME)).toBe(true);
+    expect(connectsGoogle(card(1, 'bot:tools-owner', { refs: { shows: ['connect:google'], question: { id: 'q1', to: ANA } } }), ME)).toBe(true);
+    expect(connectsGoogle(card(1, ME), ME)).toBe(false);
+    expect(connectsGoogle(card(1, 'bot:tools-owner', { deleted: true }), ME)).toBe(false);
+    expect(connectsGoogle(card(1, 'bot:tools-owner'), 'bot:qa')).toBe(false);
+    expect(connectsGoogle(card(1, 'bot:tools-owner'), undefined)).toBe(false);
+    expect(connectsGoogle({ ...msg(1, 'bot:qa', 'See the page'), refs: { shows: ['page:f1@2'] } }, ME)).toBe(false);
   });
 });
 

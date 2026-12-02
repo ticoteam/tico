@@ -50,6 +50,7 @@ import {
 } from './queries';
 import { loadDocs, loadTools } from './routing';
 import { toolsSearch } from './search';
+import { InlineGoogleConnect } from './SetupConnect';
 import { NumberRequests, SharedInboxDialog } from './ToolSettings';
 import { flowQuery, type FlowRequest } from '@/features/tasks/exports';
 import { narrow, ToolsPage } from './ToolsPage';
@@ -2820,5 +2821,68 @@ describe('a built tool’s Needs line', () => {
 
     act(() => setTool('api:t2'));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+});
+
+describe('The Connect Google card a message shows in a chat', () => {
+  const card = (state: GoogleState, mine: unknown) => {
+    const sent = serve((url) => (url === '/api/v2/google' ? state : url.endsWith('/mail/google/connect') ? { auth_url: 'https://accounts.example.test/auth' } : url.endsWith('/mail/google') ? mine : undefined));
+    queryClient.setQueryData(googleQuery.queryKey, state);
+    queryClient.setQueryData(myGoogleQuery.queryKey, mine);
+    at('/threads/t1', <InlineGoogleConnect />);
+    return sent;
+  };
+  const buttons = () => screen.queryAllByRole('button').map((b) => b.textContent);
+  const app = { configured: false, source: null, redirect_uri: 'https://tico.example.test/api/v2/mail/google/callback', client_id: null };
+
+  it('says connected and offers nothing once their own sign-in or the Workspace covers them', async () => {
+    for (const [state, mine] of [
+      [google({ can_admin: false }), { ...NOT_CONNECTED, status: 'connected' }],
+      [google({ workspace: { ...WAITING, status: 'connected' }, me: { ...ME_BOX, covered_by_workspace: true } }), UNSET],
+    ] as const) {
+      card(state, mine);
+      expect(await screen.findByText('Email & Calendar connected')).toBeTruthy();
+      expect(buttons()).toEqual([]);
+      cleanup();
+    }
+  });
+
+  it('runs their own sign-in with Connect Google once the OAuth app is set up, and Try again after a refusal', async () => {
+    const sent = card(google({ can_admin: false }), NOT_CONNECTED);
+    fireEvent.click(await screen.findByRole('button', { name: 'Connect Google' }));
+    await waitFor(() => expect(list(sent)).toContainEqual(['POST', '/api/v2/mail/google/connect', {}]));
+    expect(buttons()).toEqual(['Connect Google']);
+    cleanup();
+    card(google({ can_admin: false }), { ...NOT_CONNECTED, status: 'failed', message: 'Google said no' });
+    expect(await screen.findByRole('button', { name: 'Try again' })).toBeTruthy();
+    expect(screen.getByText('Google said no')).toBeTruthy();
+  });
+
+  it('offers an admin with neither way set up Set up and Connect Workspace, each opening its dialog in place', async () => {
+    card(google({ me: ME_BOX, oauth: app }), UNSET);
+    const workspace = await screen.findByRole('button', { name: 'Connect Workspace' });
+    expect(buttons()).toEqual(['Set up', 'Connect Workspace']);
+    expect(workspace.className).toContain('btn-fill');
+    fireEvent.click(screen.getByRole('button', { name: 'Set up' }));
+    expect(await screen.findByRole('dialog', { name: 'Google OAuth app' })).toBeTruthy();
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    fireEvent.click(workspace);
+    expect(((await screen.findByLabelText('Domain')) as HTMLInputElement).value).toBe('example.test');
+  });
+
+  it('offers Continue setup while a Workspace key waits for Google, opening the wizard at Google Admin', async () => {
+    card(google({ workspace: WAITING, oauth: { ...app, source: 'env', configured: true } }), UNSET);
+    const go = await screen.findByRole('button', { name: 'Continue setup' });
+    expect(buttons()).toEqual(['Continue setup']);
+    fireEvent.click(go);
+    expect(await screen.findByRole('dialog', { name: 'Allow example.test in Google' })).toBeTruthy();
+  });
+
+  it('tells someone who is not an admin to ask one, with the Email page, when nothing is set up', async () => {
+    card(google({ can_admin: false, oauth: app }), UNSET);
+    expect(await screen.findByText(/Ask an admin to set up Google/)).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Open Email' }).getAttribute('href')).toBe('/library/tools?tool=mailbox');
+    expect(buttons()).toEqual([]);
   });
 });

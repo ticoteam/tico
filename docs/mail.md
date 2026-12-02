@@ -472,6 +472,16 @@ Mail and calendar run on the Tico server: it reads Gmail and Google Calendar liv
 mail actions and books calendars. The Google key and each person's grant stay sealed on the server, so no computer
 needs Google access or a mail job, and a bot on any computer, Mac or Linux, works the same.
 
+### Connect from a chat
+
+Ask the Tools Owner to connect your Google mail and calendar and it puts the Connect card in your chat (`tico message
+send <person> "<line>" --show connect:google`). The card reads your own state, as Library > Tools > Email does, and
+shows only what works for you: **Connect Google** once an OAuth app is set up; for an admin, **Set up** (the OAuth app)
+and **Connect Workspace**, or **Continue setup** while a Workspace key waits; for anyone else, a line to ask an admin.
+Once connected it says so. When you finish connecting (your own sign-in, or the Workspace key's first passing check),
+the bot that showed you the card in the last hour is told once, in that chat, and checks the connection with live reads
+without being asked again (`backend/connect_cards.py`).
+
 ### Set up Google in Settings
 
 Library > Tools > Email first asks an admin **How do you want to connect Google?**, until one way is set up:

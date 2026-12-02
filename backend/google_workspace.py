@@ -857,6 +857,11 @@ def _settle(c, row, mailbox, ok, kind, message, actor, scopes=None):
     H.event(c, actor, "google.workspace.check", mailbox, {"ok": bool(ok), "kind": kind or ""})
     if ok:
         ensure_mailboxes(c)  # the key works: each team member's mailbox it covers is watched from now on
+    if ok and was_pending:
+        from . import connect_cards
+
+        # The admin who connected it: the bot that showed them a Connect card checks it and confirms.
+        connect_cards.connected(c, str(actor), "the " + str(current["domain"]) + " Workspace")
     return True
 
 

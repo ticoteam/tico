@@ -137,6 +137,18 @@ def tool_vendor(api, args):
 
 
 @tool(
+    "tico_tool_google",
+    "How Google Email and Calendar connect here, as Tools > Email shows it: the Workspace key (`workspace`, a "
+    "replacement waiting in `pending`), the OAuth app personal sign-in uses (`oauth`: configured, source, redirect_uri), "
+    "what Tico may do in Google (`permissions`), whether the caller may set it up (`can_admin`) and their own mailbox "
+    "(`me`). Read it before saying how to connect Google; never a key.",
+    {},
+)
+def tool_google(api, args):
+    return _as_person(api).get("google")
+
+
+@tool(
     "tico_tool_create",
     "Add an API tool. A known service fills in its address, auth and check path.",
     {
@@ -865,6 +877,9 @@ TOOL_CLI = (
         "tool detail", "one API or MCP tool: keys, levels, settings; never a value", example="tico tool detail linear"
     ),
     Command("tool vendor", "everything of one vendor you may see", example="tico tool vendor raygun"),
+    Command(
+        "tool google", "how Google Email and Calendar connect here: Workspace, OAuth app", example="tico tool google"
+    ),
     Command(
         "tool create",
         "add an API tool",

@@ -2,11 +2,12 @@ import { useQuery } from '@tanstack/react-query';
 import { useState, type FormEvent, type ReactNode } from 'react';
 import { Button } from '@/kit/Button';
 import { Field } from '@/kit/Field';
+import { Icon } from '@/kit/Icon';
 import { Link } from '@/kit/Link';
 import { newId } from '@/lib/ids';
 import { press } from './parts';
 import { addApiTool, addMcp, catalogQuery, googleQuery, myGoogleQuery, probeMcp, startSignIn, toolsQuery, type CatalogService, type ToolRow } from './queries';
-import { OAuthAppDialog } from './ToolSettings';
+import { OAuthAppDialog, SetupDialog } from './ToolSettings';
 
 /* The first run's connect buttons (SetupChat, in Tico's sheet), each with the card's Skip beside it: the person's own
    Google, and a tool a setup file named. A key is added in place; a sign-in leaves for the provider's page and comes
@@ -42,6 +43,72 @@ export function ConnectGoogle({ skip }: { skip: ReactNode }) {
         {setting && app && <OAuthAppDialog app={app} onClose={() => setSetting(false)} />}
       </div>
     </>
+  );
+}
+
+/** The Connect card a message shows its reader in a chat (`refs.shows`, `connect:google`, backend/connect_cards.py):
+    their own Google state, read live as Tools › Settings › Email reads it, with only the buttons that work for them, in
+    place. Connected (their own sign-in, or Workspace covers their mailbox), it says so and asks nothing. */
+export function InlineGoogleConnect() {
+  const mine = useQuery(myGoogleQuery);
+  const google = useQuery(googleQuery);
+  const [dialog, setDialog] = useState<'oauth' | 'setup' | null>(null);
+  const g = google.data;
+  if (!g) return null;
+  const me = mine.data;
+  if (me?.status === 'connected' || g.me?.covered_by_workspace)
+    return (
+      <div className="kcard" data-target="connect:google">
+        <div className="kh">
+          <Icon name="check" />
+          <span className="grow">Email & Calendar connected</span>
+        </div>
+      </div>
+    );
+  const failed = me?.status === 'failed';
+  // the Workspace key Google has not allowed yet: a first key (`workspace` while none is active), or a replacement
+  const waiting = g.pending ?? (g.workspace?.status === 'pending' ? g.workspace : null);
+  const app = g.can_admin && g.oauth && g.oauth.source !== 'env' ? g.oauth : undefined;
+  const own = me?.configured ? 'connect' : app ? 'oauth' : null;
+  const workspace = !g.can_admin ? null : waiting ? 'Continue setup' : !g.workspace ? 'Connect Workspace' : null;
+  const mailbox = g.me?.mailbox ?? me?.mailbox ?? '';
+  return (
+    <div className="kcard" data-target="connect:google">
+      <div className="kh">
+        <Icon name="mail" />
+        <span className="grow">Email & Calendar</span>
+      </div>
+      {failed && (
+        <span className="f-err" role="status">
+          {me?.message || 'Not connected'}
+        </span>
+      )}
+      {!own && !workspace ? (
+        <p>
+          Ask an admin to set up Google. <Link href="/library/tools?tool=mailbox">Open Email</Link>
+        </p>
+      ) : (
+        <div className="msg-browsers">
+          {own === 'connect' && (
+            <Button variant="primary" onClick={() => press('tools.connectMyGoogle', {}, 'Not connected')}>
+              {failed ? 'Try again' : 'Connect Google'}
+            </Button>
+          )}
+          {own === 'oauth' && (
+            <Button variant={workspace ? 'plain' : 'primary'} onClick={() => setDialog('oauth')}>
+              Set up
+            </Button>
+          )}
+          {workspace && (
+            <Button variant={own === 'connect' ? 'plain' : 'primary'} onClick={() => setDialog('setup')}>
+              {workspace}
+            </Button>
+          )}
+        </div>
+      )}
+      {dialog === 'oauth' && app && <OAuthAppDialog app={app} onClose={() => setDialog(null)} />}
+      {dialog === 'setup' && <SetupDialog domain={(waiting ?? g.workspace)?.domain ?? (mailbox.split('@')[1] ?? '').toLowerCase()} onClose={() => setDialog(null)} />}
+    </div>
   );
 }
 
