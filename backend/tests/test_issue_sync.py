@@ -879,3 +879,22 @@ def test_a_status_map_names_a_registered_tracker(api, jira):
     body = {"pipeline_id": "eng", "provider": "nowhere", "connection_id": jira, "rows": []}
     r = api.post("/api/v2/issue-sync/maps", json=body, headers=headers("ana-test"))
     assert r.status_code == 422 and r.json()["error"]["code"] == "provider"
+
+
+def test_an_idle_engine_turn_writes_nothing_until_the_log_moves(api, monkeypatch):
+    store = _store(api)
+    S.wake(store)  # the first cursor, and the first sweep's
+    S.sweep(store)
+    real = store.transaction
+    writes: list[int] = []
+    monkeypatch.setattr(store, "transaction", lambda *a, **k: writes.append(1) or real(*a, **k))
+    assert S.wake(store) == ([], False)
+    S.sweep(store)
+    assert writes == []
+    with real() as c:
+        c.execute("INSERT INTO changes(topic, kind, created_at) VALUES ('threads', 'x', ?)", (H.now(),))
+        high = c.execute("SELECT MAX(seq) FROM changes").fetchone()[0]
+    S.wake(store)
+    assert len(writes) == 1
+    with store.read() as c:
+        assert c.execute("SELECT seq FROM issue_sync_cursor WHERE name='changes'").fetchone()[0] == high

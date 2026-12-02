@@ -738,9 +738,18 @@ class Problem(Exception):
 
 
 # The 40 request threads (anyio's default): a burst reuses warm connections instead of opening ones that parse the whole
-# schema first. Each keeps up to 16 MB of page cache (cache_size below), so this also bounds that memory.
+# schema first. Each keeps up to CACHE_MIB of page cache (cache_size below), so this also bounds that memory.
 POOL_IDLE = 40  # read connections kept open between reads
 POOL_WARM = 16  # of those, the ones that keep their page cache
+
+
+def _cache_mib():
+    """Each connection's page cache in MiB (TICO_SQLITE_CACHE_MIB, 8 by default): every open connection may fill its
+    own, so 40 busy readers hold up to 40 times this."""
+    try:
+        return max(1, int(os.environ.get("TICO_SQLITE_CACHE_MIB", "8")))
+    except ValueError:
+        return 8
 
 
 def _argument(args, kwargs, at, name):
@@ -977,9 +986,10 @@ class Store:
         # waiting behind other disk writes on the host held every writer for seconds. The database cannot
         # corrupt; an OS crash or power loss can lose the last commits, as with hubdb.connect.
         c.execute(f"PRAGMA synchronous={H.synchronous('NORMAL')}")
-        # The 2 MB default page cache re-read hot index pages on every read of a multi-GB file. 16 MB per connection
-        # (POOL_IDLE kept, a few dozen at peak) fills lazily; the mmap is the OS page cache, shared by all of them.
-        c.execute("PRAGMA cache_size=-16384")
+        # The 2 MB default page cache re-read hot index pages on every read of a multi-GB file. CACHE_MIB per
+        # connection (POOL_WARM keep theirs, a few dozen at peak) fills lazily; the mmap is the OS page cache, shared by
+        # all of them.
+        c.execute(f"PRAGMA cache_size=-{_cache_mib() * 1024}")
         c.execute("PRAGMA temp_store=MEMORY")
         c.execute("PRAGMA mmap_size=268435456")
         # The WAL file is cut back to this size after a checkpoint; a large write (a migration) otherwise keeps its peak.
@@ -1327,7 +1337,7 @@ class Store:
                     self.roster_rows = {}
                     self.row_cache = RowCache()
                 else:
-                    c = self.pool.pop() if self.pool else None
+                    c = self.pool.pop(self._warmest()) if self.pool else None
                 policy, burst = self.plan_exit_policy, self.burst_rehome
             if c is None:
                 c = self.connect(factory=self.pooled, check_same_thread=False)
@@ -1387,9 +1397,11 @@ class Store:
                 and c.pool_file == self.pool_file
                 and len(self.pool) < POOL_IDLE
             ):
-                if len(self.pool) >= POOL_WARM:
-                    # Past the first POOL_WARM, an idle connection keeps its parsed schema (the costly part of opening
-                    # one) but hands back its page cache, so a burst does not leave POOL_IDLE x 16 MB held.
+                warm = sum(1 for idle in self.pool if getattr(idle, "pool_warm", False))
+                c.pool_warm = warm < POOL_WARM  # pyright: ignore[reportAttributeAccessIssue] - the pooled subclass carries this field
+                if not c.pool_warm:
+                    # Past POOL_WARM warm ones, an idle connection keeps its parsed schema (the costly part of opening
+                    # one) but hands back its page cache, so a burst does not leave POOL_IDLE x CACHE_MIB held.
                     try:
                         c.execute("PRAGMA shrink_memory")
                     except sqlite3.Error:
@@ -1397,6 +1409,15 @@ class Store:
                 self.pool.append(c)
                 return
         c.close()
+
+    def _warmest(self):
+        """Where in the idle pool the most recently given back warm connection is (the last one when none is warm):
+        a read takes it before a cold one, whose page cache was handed back, so the warm ones stay the working set.
+        Called under the pool lock."""
+        for at in range(len(self.pool) - 1, -1, -1):
+            if getattr(self.pool[at], "pool_warm", False):
+                return at
+        return -1
 
     def _commit_plan_exit(self, c):
         """Commit a write that changed plan exit routing, and publish the new policy with it."""
