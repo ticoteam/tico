@@ -1,8 +1,8 @@
 import type { AnyRouter } from '@tanstack/react-router';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as z from 'zod/mini';
 import { queryClient } from '@/data';
-import { actionsCatalog, buildRegistry, registry } from './registry';
+import { actionsCatalog, buildRegistry, loadAllActions, registry } from './registry';
 import { runIn } from './run';
 import { defineAction, type AnyAction } from './types';
 
@@ -14,6 +14,11 @@ vi.mock('@/data', async (real) => {
 });
 vi.mock('@/search', async (real) => ({ ...(await real<object>()), openSearch: vi.fn() }));
 vi.mock('@/motion', async (real) => ({ ...(await real<object>()), flight: vi.fn(), waitForTarget: vi.fn(async () => null), wash: vi.fn() }));
+
+// every area's actions in the registry, as Search loads them: the tables below read them as they stand
+beforeAll(async () => {
+  await loadAllActions();
+});
 
 const make = () =>
   defineAction({ id: 'tasks.open', title: 'Open', kind: 'view', input: z.strictObject({}), run: () => {} });

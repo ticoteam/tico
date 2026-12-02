@@ -461,6 +461,8 @@ describe('the root', () => {
     for (const [name, theme] of [['Light', 'light'], ['Auto', 'system'], ['Dark', 'dark']] as const) {
       fireEvent.click(within(menu).getByRole('button', { name }));
       expect(vi.mocked(run)).toHaveBeenCalledWith('settings.setTheme', { theme }, { via: 'click' });
+      // the settings actions load with the first press: each pick lands before the next is pressed
+      await act(() => vi.mocked(run).mock.results.at(-1)?.value as Promise<unknown>);
     }
     // your row: your own settings, in Settings' Account section
     fireEvent.click(within(menu).getByRole('menuitem', { name: /Maya Okafor/ }));

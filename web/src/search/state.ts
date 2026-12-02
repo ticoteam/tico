@@ -83,6 +83,15 @@ export function closeSearch(): void {
   if (state.open) set({ ...state, open: false });
 }
 
+/** The palette could not load (offline after a release): search closes, and the cursor goes back where it was. */
+export function abandonSearch(): void {
+  const back = searchOpener();
+  closeSearch();
+  opener = null;
+  if (catcher && document.activeElement === catcher) catcher.blur();
+  back?.focus({ preventScroll: true });
+}
+
 export const searchState = (): SearchState => state;
 
 export function useSearchState(): SearchState {

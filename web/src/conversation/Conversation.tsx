@@ -12,7 +12,6 @@ import { motionLevel } from '@/motion';
 import { VirtualList, type VirtualListHandle } from '@/kit/VirtualList';
 import { SheetHead } from '@/shell';
 import { fromPage, pageAt, type FromPage } from '@/shell/pageOwner';
-import { dot, type DotState } from '@/tico/dot';
 import { usePageName } from '@/tico/pageName';
 import { ReadFault } from '@/pagekinds';
 import { AimContext, aimWords, NO_AIM, questionAsk, readAims, writeAims, type Aim, type AimChanges, type AimState } from './aim';
@@ -31,6 +30,9 @@ import { ReplyBox } from './ReplyBox';
 import { AskedAgain, StreamLineRow, YourTurn } from './Stream';
 import type { ChatMessage, StreamAsk, StreamLine, Variant } from './types';
 import { windowOf, type StreamWindow } from './window';
+import { dotFor, useDot } from './TicoDot';
+
+export { TicoDot } from './TicoDot';
 
 /** Within this many pixels of the end counts as "at the bottom": what comes in is read, and the asks over the box come back. */
 const READ_PX = 24;
@@ -293,30 +295,6 @@ function newSince(items: Item[], seen: string, me: string | undefined): number {
   let n = 0;
   for (const it of items.slice(from + 1)) if (it.k === 'msg' && it.m.sender_id !== me && !it.m.hidden) n++;
   return n;
-}
-
-/** What the Dot shows while Tico answers in its own chat. */
-function dotFor(rows: ChatMessage[], answering: Answering[]): DotState | null {
-  const r = answering.find((x) => x.k === 'live' && !x.r.ended);
-  if (r?.k === 'live') return r.r.doing === 'wait' ? 'think' : r.r.doing;
-  return rows.some((m) => m.pending === 'sending') ? 'think' : null;
-}
-
-/** The Dot's state set as Tico's own chat sets it. */
-function useDot(doing: DotState | null): void {
-  useEffect(() => {
-    if (!doing) return;
-    return dot.set(doing);
-  }, [doing]);
-}
-
-/** Tico's Dot while its chat is not drawn (the sheet folded and not opened yet): what the chat would show of Tico's
-    runs and of a send on its way, from the live runs and the timeline already held, never reading the timeline. */
-export function TicoDot({ id }: { id: string }): null {
-  useFollow({ conversation: id });
-  const held = useInfiniteQuery({ ...timelineQuery(id), enabled: false });
-  useDot(dotFor(withUnsent(rowsOf(held.data), useUnsent(id)), useReplying(id)));
-  return null;
 }
 
 /** Which agents' answers a view of a task's thread draws: a session, its agent's; the comments, those to a comment

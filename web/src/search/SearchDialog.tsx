@@ -1,6 +1,6 @@
 import { Dialog } from '@base-ui/react/dialog';
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type RefObject } from 'react';
-import { ctxFor, registry, run } from '@/actions';
+import { allLoaded, ctxFor, loadAllActions, registry, run, type AnyAction } from '@/actions';
 import { Avatar } from '@/kit/Avatar';
 import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
@@ -77,9 +77,16 @@ function Palette({ n, opened }: { n: number; opened: string }) {
   }, [n, q]);
   // what came back, for which words and from which providers: an answer from before the features' providers were in is
   // shown while theirs comes, never taken as the whole answer
-  const [results, setResults] = useState<{ query: string; from: readonly SearchProvider[] | null; groups: Group[]; done: boolean }>({
+  const [results, setResults] = useState<{
+    query: string;
+    from: readonly SearchProvider[] | null;
+    actions: ReadonlyMap<string, AnyAction> | null;
+    groups: Group[];
+    done: boolean;
+  }>({
     query: opened,
     from: null,
+    actions: null,
     groups: [],
     done: false,
   });
@@ -111,10 +118,12 @@ function Palette({ n, opened }: { n: number; opened: string }) {
     return () => app?.classList.remove('is-search');
   }, []);
 
-  // People and pages answer at once; the features' providers load on the first open and are kept after. Until they
-  // are in, the results are still on their way: Tasks shows its bars and an Enter waits, never adding a task early.
+  // People and pages answer at once; the features' providers and every area's actions load on the first open and are
+  // kept after. Until they are in, the results are still on their way: Tasks shows its bars and an Enter waits, never
+  // adding a task early.
   const [from, setFrom] = useState(() => providers);
   const [ready, setReady] = useState(() => loaded);
+  const [actions, setActions] = useState(allLoaded);
   useEffect(() => {
     let live = true;
     void loadProviders().then((all) => {
@@ -122,6 +131,7 @@ function Palette({ n, opened }: { n: number; opened: string }) {
       setFrom(all);
       setReady(true);
     });
+    void loadAllActions().then((all) => live && setActions(all));
     return () => {
       live = false;
     };
@@ -131,16 +141,16 @@ function Palette({ n, opened }: { n: number; opened: string }) {
     const stop = new AbortController();
     const show = (g: Group[], done: boolean) => {
       if (stop.signal.aborted) return;
-      setResults({ query: q, from, groups: g, done });
+      setResults({ query: q, from, actions, groups: g, done });
     };
-    void gather(q, from, registry.values(), ctxFor('search'), stop.signal, (g) => show(g, false)).then((g) => show(g, true));
+    void gather(q, from, (actions ?? registry).values(), ctxFor('search'), stop.signal, (g) => show(g, false)).then((g) => show(g, true));
     return () => stop.abort();
-  }, [q, from]);
+  }, [q, from, actions]);
 
   const words = q.trim();
   const groups = results.query === q ? results.groups : [];
-  const loading = !ready || results.query !== q || results.from !== from || !results.done;
-  const ask = words && registry.has('tico.ask') ? words : '';
+  const loading = !ready || !actions || results.query !== q || results.from !== from || results.actions !== actions || !results.done;
+  const ask = words && actions?.has('tico.ask') ? words : '';
 
   // Words typed: one pill a kind, Tasks first, shown while its hits are on their way or when it has any; else the
   // first pill that found something, unless one was picked. Nothing typed: Recent views and Recent, by their names.

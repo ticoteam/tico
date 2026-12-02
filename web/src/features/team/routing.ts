@@ -1,7 +1,7 @@
 import type { QueryClient } from '@tanstack/react-query';
 import { redirect } from '@tanstack/react-router';
 import { directoryQuery } from '@/data';
-import { ADD_STEPS, TABS, type AddStep, type Tab } from './actions';
+import { ADD_STEPS, TABS, type AddStep, type Tab } from './tabs';
 import { bareId, resolveWho, SEAT_PREFIX } from './model';
 import { agentsQuery, computersQuery, groupsQuery, instructionsQuery, openTasksQuery, peopleQuery, seatAgentQuery, showsPins, sidebarPinsQuery, slackQuery, taskTabsQuery } from './queries';
 
