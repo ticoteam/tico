@@ -287,7 +287,7 @@ export function frameDoc(doc: Document, marked = false): string {
     a.setAttribute('target', '_blank');
     a.setAttribute('rel', 'noopener noreferrer');
   }
-  const nonce = marked ? randomNonce() : undefined;
+  const nonce = randomNonce();
   const meta = doc.createElement('meta');
   meta.httpEquiv = 'Content-Security-Policy';
   meta.content = policy(nonce);
