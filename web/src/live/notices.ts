@@ -63,6 +63,7 @@ const ownAsk = (it: NeedsYouItem, who: string) => it.ask?.asked_by === who || it
 let seeded = false;
 let queue = Promise.resolve();
 let noticeGen = 0;
+let resetAt = 0;
 
 /** How long a seed another tab of this browser made still counts while it goes on remembering: past it, a tab seeds
     again (what waited while no tab was open is then remembered too). */
@@ -90,7 +91,9 @@ function markSeed(who: string): void {
 /** The ids Flow's list holds when this tab read it (['flow'], itemIds), else undefined: read, even empty, it is the seed.
     Kept current by the stream since, and the first `needs` event is the first change since the stream began. */
 function flowIds(): string[] | undefined {
-  const f = queryClient.getQueryData<{ itemIds?: unknown }>(['flow']);
+  const state = queryClient.getQueryState<{ itemIds?: unknown }>(['flow']);
+  if (!state || state.dataUpdatedAt < resetAt) return undefined;
+  const f = state.data;
   return f && Array.isArray(f.itemIds) ? f.itemIds.map(String) : undefined;
 }
 
@@ -206,6 +209,7 @@ export function installNotices(): void {
 export function resetNotices(): void {
   noticeGen += 1;
   seeded = false;
+  resetAt = Date.now();
   queue = Promise.resolve();
   for (const n of rung.values()) n?.close();
   rung.clear();
