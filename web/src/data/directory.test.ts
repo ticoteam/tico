@@ -151,4 +151,30 @@ describe('directory', () => {
     });
     await waitFor(() => expect(result.current.shape).not.toBe(shape));
   });
+
+  it('tells only the face whose agent flipped, through one cache listener, not a query observer per face', async () => {
+    const two = { ...org, bots: [...org.bots, { id: 'writer', display_name: 'Writer', status: 'active', org_parent: '', access }] } as unknown as GetOrgResponse;
+    queryClient.setQueryData(keys.directory(), buildDirectory(two, []));
+    const wrapper = ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client: queryClient }, children);
+    const draws = { builder: 0, writer: 0 };
+    const builder = renderHook(() => (draws.builder++, useWorking('bot:builder')), { wrapper });
+    const writer = renderHook(() => (draws.writer++, useWorking('writer')), { wrapper });
+    expect(queryClient.getQueryCache().find({ queryKey: keys.directory(), exact: true })?.getObserversCount()).toBe(0);
+    const before = { ...draws };
+    await act(async () => {
+      queryClient.setQueryData(keys.directory(), (d: Directory | undefined) => d && withStatus(d, 'builder', { bot: 'builder', state: 'running' }));
+    });
+    expect(builder.result.current).toBe(true);
+    expect(writer.result.current).toBe(false);
+    expect(draws.writer).toBe(before.writer);
+    // a status line that changes no flag (only the focus) tells no face
+    const after = { ...draws };
+    await act(async () => {
+      queryClient.setQueryData(keys.directory(), (d: Directory | undefined) => d && withStatus(d, 'builder', { bot: 'builder', state: 'running', focus: 'Reviewing' }));
+    });
+    expect(draws).toEqual(after);
+    // the directory dropped (sign-out): nobody runs
+    await act(async () => queryClient.clear());
+    expect(builder.result.current).toBe(false);
+  });
 });

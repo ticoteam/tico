@@ -76,6 +76,42 @@ describe('asks', () => {
     expect(FakeNote.shown).toHaveLength(1);
   });
 
+  it('seeds from Flow\'s list this tab holds, even an empty one, with no list read of its own', async () => {
+    const reads = () => vi.mocked(api.get).mock.calls.map(([p]) => String(p)).filter((p) => p.includes('limit='));
+    list = [ask('old'), ask('a1')];
+    queryClient.setQueryData(['flow'], { count: 1, items: [], requests: [], itemIds: ['old'] });
+    await needs('a1');
+    expect(titles()).toEqual(['Needs you']);
+    // what already waited stays quiet when it moves
+    await needs('old');
+    expect(titles()).toEqual(['Needs you']);
+    expect(reads()).toEqual([]);
+    // read and empty: nothing waited, still no read
+    resetNotices();
+    localStorage.clear();
+    queryClient.setQueryData(['flow'], { count: 0, items: [], requests: [], itemIds: [] });
+    list = [ask('b1')];
+    await needs('b1');
+    expect(titles()).toEqual(['Needs you', 'Needs you']);
+    expect(reads()).toEqual([]);
+  });
+
+  it('reads no list while another tab\'s seed is fresh; seeds again once it is old', async () => {
+    const reads = () => vi.mocked(api.get).mock.calls.map(([p]) => String(p)).filter((p) => p.includes('limit='));
+    list = [ask('a1')];
+    localStorage.setItem('tico.notified.seed.p1', String(Date.now() - 60_000));
+    await needs('a1');
+    expect(titles()).toEqual(['Needs you']);
+    expect(reads()).toEqual([]);
+    resetNotices();
+    localStorage.setItem('tico.notified.seed.p1', String(Date.now() - 31 * 60_000));
+    list = [ask('a2')];
+    await needs('a2');
+    expect(reads()).toHaveLength(1);
+    // this tab's own seed is now the fresh one
+    expect(Number(localStorage.getItem('tico.notified.seed.p1'))).toBeGreaterThan(Date.now() - 60_000);
+  });
+
   it('drops a batch that was queued before sign-out, so it never notifies after it', async () => {
     list = [ask('a1'), ask('b1')];
     let release!: () => void;

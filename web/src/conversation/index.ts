@@ -1,7 +1,7 @@
 // One conversation for Tico's sheet, a second chat, a thread, a task's chat and an agent's page.
 import './conversation.css';
 
-export { Conversation, SideHead, type ConversationProps } from './Conversation';
+export { Conversation, SideHead, TicoDot, type ConversationProps } from './Conversation';
 export { Composer, type ComposerProps } from './Composer';
 export { AimContext, aimWords, useAimBox, type Aim, type AimChanges } from './aim';
 export { mentionText } from './mentions';

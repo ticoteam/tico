@@ -302,6 +302,23 @@ function dotFor(rows: ChatMessage[], answering: Answering[]): DotState | null {
   return rows.some((m) => m.pending === 'sending') ? 'think' : null;
 }
 
+/** The Dot's state set as Tico's own chat sets it. */
+function useDot(doing: DotState | null): void {
+  useEffect(() => {
+    if (!doing) return;
+    return dot.set(doing);
+  }, [doing]);
+}
+
+/** Tico's Dot while its chat is not drawn (the sheet folded and not opened yet): what the chat would show of Tico's
+    runs and of a send on its way, from the live runs and the timeline already held, never reading the timeline. */
+export function TicoDot({ id }: { id: string }): null {
+  useFollow({ conversation: id });
+  const held = useInfiniteQuery({ ...timelineQuery(id), enabled: false });
+  useDot(dotFor(withUnsent(rowsOf(held.data), useUnsent(id)), useReplying(id)));
+  return null;
+}
+
 /** Which agents' answers a view of a task's thread draws: a session, its agent's; the comments, those to a comment
     loaded here; any other chat, all of them. */
 function shownIn(view: TimelineView | undefined, rows: ChatMessage[]): ShownIn | undefined {
@@ -721,11 +738,7 @@ export function Conversation({ id, variant, title, actor, session, from, starter
   };
 
   /* ---- the Dot, for Tico's own chat only */
-  const doing = variant === 'tico' ? dotFor(rows, answering) : null;
-  useEffect(() => {
-    if (!doing) return;
-    return dot.set(doing);
-  }, [doing]);
+  useDot(variant === 'tico' ? dotFor(rows, answering) : null);
 
   const send = (text: string, files: File[], retry?: ChatMessage, answering?: ChatMessage) => {
     if (!myId) return;

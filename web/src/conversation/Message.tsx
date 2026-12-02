@@ -121,13 +121,34 @@ function foldHeight(el: HTMLElement): number {
   return FOLD_LINES * (Number.isFinite(line) ? line : (parseFloat(style.fontSize) || 16) * 1.5);
 }
 
+/** The fewest characters a drawn line holds, in the narrowest column (a phone's bubble). */
+const NARROW_LINE = 24;
+/** Under this many lines counted that way, words cannot reach FOLD_LINES as drawn, headings and paragraph gaps
+    included. */
+const SURE_SHORT = 12;
+
+/** Whether the words could be drawn past FOLD_LINES lines, by their text alone: most messages are a few short lines
+    and are never measured. A picture, a table or a code block may be taller than its text says, so it is measured. */
+export function mayFold(words: string): boolean {
+  if (!words) return false;
+  if (/!\[|```|~~~|^\s*\|/m.test(words)) return true;
+  let lines = 0;
+  for (const line of words.split('\n')) {
+    lines += Math.max(1, Math.ceil(line.length / NARROW_LINE));
+    if (lines >= SURE_SHORT) return true;
+  }
+  return false;
+}
+
 /** Whether the words as drawn are past FOLD_LINES lines: measured once drawn, and again as the column's width or the
-    words change (a phone turned, a message edited, a picture loaded). */
-function useOverflow(words: string): [(el: HTMLDivElement | null) => void, boolean] {
+    words change (a phone turned, a message edited, a picture loaded). Words too short to fold (mayFold) take no ref,
+    no measuring and no observer: a chat's scroll mounts rows without a style read or a second draw each. */
+function useOverflow(words: string): [((el: HTMLDivElement | null) => void) | undefined, boolean] {
+  const can = mayFold(words);
   const [el, setEl] = useState<HTMLDivElement | null>(null);
   const [over, setOver] = useState(false);
   useLayoutEffect(() => {
-    if (!el) return;
+    if (!el || !can) return;
     const measure = () => setOver(el.scrollHeight > foldHeight(el) + 1);
     measure();
     if (typeof ResizeObserver === 'undefined') return;
@@ -136,8 +157,8 @@ function useOverflow(words: string): [(el: HTMLDivElement | null) => void, boole
     watch.observe(el);
     if (el.firstElementChild) watch.observe(el.firstElementChild);
     return () => watch.disconnect();
-  }, [el, words]);
-  return [setEl, over];
+  }, [el, words, can]);
+  return [can ? setEl : undefined, can && over];
 }
 
 /** The first web address the words name, for Open link on a long press. */
@@ -394,7 +415,7 @@ const ReplyAt = ({ reply }: { reply: (() => void) | null }) => (reply ? <IconBut
 
 /** Its words in a frame measured as drawn: past FOLD_LINES lines it folds at that height, with "Read all ›", which
     opens them full screen. */
-function Folded({ frame, fold, onRead, children }: { frame: (el: HTMLDivElement | null) => void; fold: boolean; onRead: () => void; children: ReactNode }) {
+function Folded({ frame, fold, onRead, children }: { frame: ((el: HTMLDivElement | null) => void) | undefined; fold: boolean; onRead: () => void; children: ReactNode }) {
   return (
     <>
       <div className={fold ? 'msg-body is-folded' : 'msg-body'} ref={frame}>

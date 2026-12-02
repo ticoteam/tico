@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { useLocation } from '@tanstack/react-router';
-import { Suspense, lazy, useEffect, useRef } from 'react';
-import { Conversation, MessageBones, ticoRoomQuery } from '@/conversation';
+import { Suspense, lazy, useEffect, useRef, useState } from 'react';
+import { Conversation, MessageBones, TicoDot, ticoRoomQuery } from '@/conversation';
 import { meQuery } from '@/data';
 import { AssistantCall } from '@/features/calls/exports';
 import { useSetupOwed, useSetupTranscript, wentLive } from '@/features/start/routing';
@@ -25,8 +25,8 @@ import { TicoOff } from './TicoOff';
 const SetupChat = lazy(() => import('@/features/start/exports').then((m) => ({ default: m.SetupChat })));
 
 /* Tico's sheet (system/shell.js ticoPane): the head with the Dot and search (talking to Tico or searching: both start
-   here, on the phone's bar too), then Tico's own chat and its composer. The Dot follows
-   Tico's runs in the room (Conversation sets it). Tucked, the frame draws its edge with the Dot. While
+   here, on the phone's bar too), then Tico's own chat and its composer. The Dot follows Tico's runs in the room
+   (Conversation sets it; TicoDot until the chat first opens). Tucked, the frame draws its edge with the Dot. While
    Tico is off, the sheet shows that in place of the chat, and the Dot is grey and hollow. Over its box, what to ask
    Tico about the open page (Chips). In the head, an amber dot for each thing that waits on the person, one button that
    opens their list (AskStrip). Among the messages, what the server says of each day (feed.ts): a line for each of the
@@ -50,6 +50,10 @@ export function TicoSheet() {
   // slow read of their own (Tico's feed, Needs you's whole list), wait until it opens.
   const sheet = useSheet();
   const shown = phone ? phone.card === 'tico' : sheet.state === 'open';
+  // The chat itself (its timeline, a read of its own) waits for the first open too, and then stays: folded again, it
+  // keeps its place, and opens again at once. Until then TicoDot keeps the Dot.
+  const [opened, setOpened] = useState(shown);
+  if (shown && !opened) setOpened(true);
   const owed = useSetupOwed();
   const setupLines = useSetupTranscript();
   const me = useQuery(meQuery).data?.id;
@@ -87,6 +91,8 @@ export function TicoSheet() {
         </Suspense>
       ) : power?.available === false ? (
         <TicoOff canTurnOn={power.can_turn_on} />
+      ) : room.data && !opened ? (
+        <TicoDot id={room.data} />
       ) : room.data ? (
         <>
           <Conversation

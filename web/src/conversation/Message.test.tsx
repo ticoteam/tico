@@ -9,6 +9,7 @@ import { toast } from '@/kit/Toast';
 import type * as Live from '@/live';
 import type * as ToastModule from '@/kit/Toast';
 import { Conversation } from './Conversation';
+import { mayFold } from './Message';
 import { timelineKey } from './queries';
 import type { ChatMessage, Variant } from './types';
 
@@ -506,5 +507,19 @@ describe('A question that shows a live browser', () => {
     show([{ ...msg(1, 'bot:qa', 'See the page'), refs: { shows: ['page:f1@2'] } } as ChatMessage]);
     await screen.findByText('See the page');
     expect(screen.queryByRole('button', { name: 'Open browser' })).toBeNull();
+  });
+});
+
+describe('mayFold', () => {
+  it('skips measuring only words that cannot reach twenty lines in the narrowest column', () => {
+    expect(mayFold('')).toBe(false);
+    expect(mayFold('Ship it\n\nThen tell me')).toBe(false);
+    // one long paragraph wraps: 300 characters is 13 lines of the narrowest column
+    expect(mayFold('a'.repeat(300))).toBe(true);
+    expect(mayFold(Array.from({ length: 12 }, (_, i) => `${i}`).join('\n'))).toBe(true);
+    // taller than their text: a picture, a table, a code block
+    expect(mayFold('![chart](/api/files/f1)')).toBe(true);
+    expect(mayFold('| a | b |\n| - | - |')).toBe(true);
+    expect(mayFold('```\nx\n```')).toBe(true);
   });
 });

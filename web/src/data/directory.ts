@@ -1,4 +1,5 @@
-import { queryOptions, useQuery } from '@tanstack/react-query';
+import { hashKey, queryOptions, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { useCallback, useSyncExternalStore } from 'react';
 import { api } from '@/api/client';
 import type { GetOrgResponse } from '@/api/schema';
 import { keys } from '@/data/keys';
@@ -241,8 +242,47 @@ export function useDirectoryShape(): DirectoryShape | undefined {
   return useQuery({ ...directoryQuery, select: shapeOf }).data;
 }
 
+/* Who runs a turn now, for the faces: one listener on the query cache for the whole page, not one query observer per
+   face (two hundred on a big team, each running its select on every status line). A status line tells only the faces
+   of the agent whose flag flipped. It reads the cache alone: the shell's own directory read fills it. */
+interface WorkingStore {
+  held: Directory | undefined;
+  faces: Map<string, Set<() => void>>;
+}
+const workingStores = new WeakMap<QueryClient, WorkingStore>();
+const DIRECTORY_HASH = hashKey(keys.directory());
+const isWorking = (d: Directory | undefined, id: string) => d?.byId[id]?.working === true;
+
+function workingStore(client: QueryClient): WorkingStore {
+  const had = workingStores.get(client);
+  if (had) return had;
+  const store: WorkingStore = { held: client.getQueryData<Directory>(keys.directory()), faces: new Map() };
+  workingStores.set(client, store);
+  client.getQueryCache().subscribe((e) => {
+    if (e.query.queryHash !== DIRECTORY_HASH) return;
+    const next = e.type === 'removed' ? undefined : (e.query.state.data as Directory | undefined);
+    const was = store.held;
+    if (next === was) return;
+    store.held = next;
+    for (const [id, fns] of store.faces) if (isWorking(was, id) !== isWorking(next, id)) for (const fn of [...fns]) fn();
+  });
+  return store;
+}
+
 /** Whether one agent runs a turn now: redraws only when that agent's flag changes. */
 export function useWorking(id: string): boolean {
-  const { data } = useQuery({ ...directoryQuery, select: (d) => d.byId[id]?.working === true });
-  return data ?? false;
+  const store = workingStore(useQueryClient());
+  const subscribe = useCallback(
+    (fn: () => void) => {
+      const fns = store.faces.get(id) ?? new Set<() => void>();
+      store.faces.set(id, fns);
+      fns.add(fn);
+      return () => {
+        fns.delete(fn);
+        if (!fns.size && store.faces.get(id) === fns) store.faces.delete(id);
+      };
+    },
+    [store, id],
+  );
+  return useSyncExternalStore(subscribe, () => isWorking(store.held, id), () => false);
 }
