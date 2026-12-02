@@ -68,10 +68,21 @@ TAGGED = frozenset(
 )
 
 
+def _json_bytes(response):
+    """Whether `response` is JSON already in bytes: a JSONResponse, or a plain Response a handler encoded itself
+    (thread_api's timed answers, such as Catch up's count)."""
+    return isinstance(response, JSONResponse) or (
+        type(response) is Response
+        and isinstance(response.body, bytes)
+        and "application/json" in response.headers.get("content-type", "")
+        and "content-encoding" not in response.headers
+    )
+
+
 def unchanged(request, response):
     if (
         request.method != "GET"
-        or not isinstance(response, JSONResponse)
+        or not _json_bytes(response)
         or response.status_code != 200
         or "etag" in response.headers
         or request.scope.get("path") not in TAGGED

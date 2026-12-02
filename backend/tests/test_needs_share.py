@@ -127,6 +127,23 @@ def test_callers_that_ask_together_wait_on_one_build(api, monkeypatch):
     assert again["line"] != "changed" and again["task"]["title"] != "changed"
 
 
+def test_a_kept_list_is_copied_with_the_lock_free(api, monkeypatch):
+    """A caller copying a kept list does not hold every other caller's lookup behind its copy."""
+    _ask(api, "Renew the office lease")
+    first = _items(api)
+    real, copied = needs_share._copy, []
+
+    def unlocked(value):
+        copied.append(needs_share._lock.locked())
+        return real(value)
+
+    monkeypatch.setattr(needs_share, "_copy", unlocked)
+    before = needs_share.builds
+    again = _items(api)
+    assert needs_share.builds == before and again == first
+    assert copied and not any(copied)
+
+
 def test_a_caller_does_not_wait_on_a_build_begun_more_than_wait_ago(api, monkeypatch):
     """A build stuck past WAIT holds no later caller: it builds its own list at once (live: 56.8 s waits, each a
     30 s wait on a slow build and then a build of its own)."""

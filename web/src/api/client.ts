@@ -38,13 +38,17 @@ export interface RequestOptions {
 
 // The server tags a few reads every open page repeats (backend/json_response.py TAGGED) by their bytes. Their last
 // answer is kept here by URL; asked again with its tag and unchanged, the server answers 304 with no body and the kept
-// text is parsed again, so each caller still gets its own object. Bounded by count and bytes, oldest dropped first;
-// forgotten on a sign-out or any 401 (forgetTagged), so one person's answers never answer another's.
+// text is parsed again, so each caller still gets its own object. A 304 may carry a newer tag for the same answer (a
+// task list's first part moves with any change elsewhere, backend/task_list_routes.py): that tag is kept, so the next
+// read is the server's cheap 304. Bounded by count and bytes, oldest dropped first; one answer as big as a full task
+// board is kept. Forgotten on a sign-out or any 401 (forgetTagged), so one person's answers never answer another's: an
+// answer that lands after that is not kept.
 const TAGGED_MAX = 64;
-const TAGGED_MAX_BYTES = 8_000_000;
-const TAGGED_ONE_MAX_BYTES = 1_000_000;
+const TAGGED_MAX_BYTES = 12_000_000;
+const TAGGED_ONE_MAX_BYTES = 3_000_000;
 const tagged = new Map<string, { etag: string; text: string }>();
 let taggedBytes = 0;
+let taggedGeneration = 0;
 
 function untag(url: string): void {
   const held = tagged.get(url);
@@ -68,6 +72,7 @@ function keepTagged(url: string, etag: string, text: string): void {
 export function forgetTagged(): void {
   tagged.clear();
   taggedBytes = 0;
+  taggedGeneration += 1;
 }
 
 // A restart (an update, a deploy) answers 503 "Tico is starting" from the proxy for about 30 s, and a dropped
@@ -94,6 +99,7 @@ async function request<T>(method: Method, path: ApiPath, body?: unknown, opts: R
   const until = Date.now() + RETRY_FOR_MS;
   const kept = method === 'GET' ? tagged.get(path) : undefined;
   if (kept) headers.set('If-None-Match', kept.etag);
+  const generation = taggedGeneration;
 
   for (let wait = RETRY_FIRST_MS; ; wait = Math.min(wait * 2, RETRY_MAX_MS)) {
     // Null when nothing answered (a drop, the server down with no proxy holding it).
@@ -115,7 +121,7 @@ async function request<T>(method: Method, path: ApiPath, body?: unknown, opts: R
     }
     if (res?.status === 304 && kept) {
       // kept again as the newest, so a read every page repeats is the last to be dropped
-      keepTagged(path, kept.etag, kept.text);
+      if (generation === taggedGeneration) keepTagged(path, res.headers.get('ETag') ?? kept.etag, kept.text);
       return JSON.parse(kept.text) as T;
     }
     if (res?.ok) {
@@ -126,7 +132,7 @@ async function request<T>(method: Method, path: ApiPath, body?: unknown, opts: R
       if (!etag) return (await res.json()) as T;
       const text = await res.text();
       const value = JSON.parse(text) as T;
-      keepTagged(path, etag, text);
+      if (generation === taggedGeneration) keepTagged(path, etag, text);
       return value;
     }
     if (res?.status === 401) forgetTagged();
