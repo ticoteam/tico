@@ -173,7 +173,7 @@ def where(record, now):
     age = round(now - record.get("since", now))
     if record.get("state") == "running":
         return f"{name} in {record.get('test')} ({record.get('phase')}) for {age}s"
-    last = record.get("last")
+    last = record.get("last") if isinstance(record.get("last"), dict) else None
     after = f"after {last.get('test')} ({last.get('outcome')})" if last else "before any test"
     return f"{name} {record.get('state')} {age}s, {after}"
 
@@ -201,15 +201,17 @@ class ProbeWatch:
             self.read[path] = self.read.get(path, 0) + len(complete)
             for line in complete.splitlines():
                 try:
-                    yield json.loads(line)
+                    event = json.loads(line)
                 except ValueError:
                     continue
+                if isinstance(event, dict):
+                    yield event
 
     def poll(self, now):
         lines = []
         for event in self.events():
             if event.get("event") == "down" and event.get("error"):
-                state = event.get("state")
+                state = event.get("state") if isinstance(event.get("state"), dict) else None
                 found = where(state, event.get("at", now)) if state else "it left no record"
                 lines.append(f"pytest-probe: worker {event.get('worker')} down ({event['error']}); {found}")
                 if state:
@@ -249,10 +251,18 @@ def probe_summary(directory, now):
     return [one_line(line) for line in lines]
 
 
+def diagnose(read):
+    """The probe's lines, or one line saying why they could not be read: a diagnostic never fails the gate."""
+    try:
+        return read()
+    except Exception as error:  # noqa: BLE001 - any fault in reading the record is reported, never raised
+        return [one_line(f"pytest-probe: record unreadable ({type(error).__name__}: {error})")]
+
+
 def watch(directory, stop):
     watcher = ProbeWatch(directory)
     while not stop.wait(WATCH_SECONDS):
-        for line in watcher.poll(time.time()):
+        for line in diagnose(lambda: watcher.poll(time.time())):
             sys.stdout.write(line + "\n")
             sys.stdout.flush()
 
@@ -325,7 +335,7 @@ def main():
     report.mkdir(mode=0o700, exist_ok=True)
     if args.mode == "collect":
         collect(temp, report)
-        for line in probe_summary(report / PROBE_DIR, time.time()):
+        for line in diagnose(lambda: probe_summary(report / PROBE_DIR, time.time())):
             print(line, flush=True)
         return 0
     receipt = {
@@ -410,12 +420,13 @@ def main():
         if args.part == "product" or placed:
             receipt["native_binaries"] = native_binaries(root)
             env["TICO_SCREEN_RELAY_BIN"] = receipt["native_binaries"]["relay"]["path"]
-        stop = threading.Event()
+        stop, watcher = threading.Event(), None
         if args.part == "python":
             install_probe(Path(sysconfig.get_paths()["purelib"]))
             env = probe_env(env, report / PROBE_DIR)
             receipt["pytest_probe"] = PROBE_DIR
-            threading.Thread(target=watch, args=(report / PROBE_DIR, stop), daemon=True).start()
+            watcher = threading.Thread(target=watch, args=(report / PROBE_DIR, stop), daemon=True)
+            watcher.start()
         receipt.update({"command": command, "gate_start_requested": True, "gate_state": "starting"})
         checkpoint()  # Survives timeout/cancellation even when the finalizer cannot run.
         gate_clock = time.monotonic()
@@ -437,6 +448,8 @@ def main():
                 print(line, end="", flush=True)
             code = process.wait()
         stop.set()
+        if watcher is not None:
+            watcher.join()  # its last lines come before the gate's verdict
         receipt["gate_exit"] = code
         receipt["gate_state"] = "finished"
         receipt["source_tree_after"] = source(root, sha)

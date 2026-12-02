@@ -341,3 +341,71 @@ def test_only_the_python_part_runs_with_the_probe_and_its_watcher(tmp_path, monk
     assert installed == [Path(check.sysconfig.get_paths()["purelib"])]  # this venv's, and only for the python part
     [(directory, stop)] = watched  # the python part's watcher only, stopped when its gate ended
     assert directory == report / check.PROBE_DIR and stop.is_set()
+
+
+def test_a_stall_while_collecting_is_named_as_collection(tmp_path):
+    """A worker stuck importing a test module (or in a conftest) has no test yet: its record says collecting."""
+    site, probe, fifo = tmp_path / "site", tmp_path / "probe", tmp_path / "import.fifo"
+    site.mkdir()
+    check.install_probe(site)
+    os.mkfifo(fifo)
+    (tmp_path / "pytest.ini").write_text("[pytest]\naddopts = -p no:cacheprovider\n")
+    (tmp_path / "test_import.py").write_text(
+        f"import threading\nwith open({str(fifo)!r}, 'w'):\n    pass\nthreading.Event().wait()\n\n\ndef test_x():\n    pass\n"
+    )
+    base = {k: v for k, v in os.environ.items() if not k.startswith(("PYTEST_", "TICO_PYTEST_", "COV"))}
+    env = {**check.probe_env(base, probe), "PYTHONPATH": str(site)}
+    process = subprocess.Popen(
+        [sys.executable, "-m", "pytest", "-q", "-n", "0", "test_import.py"],
+        cwd=tmp_path,
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    reached = threading.Thread(target=lambda: open(fifo).close(), daemon=True)
+    reached.start()
+    reached.join(120)  # returns once collection is inside the module's import
+    try:
+        assert not reached.is_alive(), "collection never reached the import"
+    finally:
+        os.killpg(process.pid, signal.SIGKILL)
+        process.wait()
+        if reached.is_alive():
+            open(fifo, "w").close()
+    [record] = check.probe_records(probe)
+    assert (record["worker"], record["state"], record["test"]) == ("main", "collecting", None)
+    assert check.where(record, record["since"] + 400) == f"main (pid {record['pid']}) collecting 400s, before any test"
+
+
+def test_a_malformed_record_never_fails_the_gate_and_the_live_loop_says_what_it_found(tmp_path, monkeypatch, capsys):
+    probe = tmp_path / "probe"
+    probe.mkdir()
+    # Not what the probe writes, but what a cut or foreign file could hold: never raise from a diagnostic.
+    (probe / "events-1.jsonl").write_text(
+        '[1]\n"x"\n{"event": "down", "worker": "gw0", "error": "gone", "state": [1]}\n'
+    )
+    (probe / "gw1-2.json").write_text(json.dumps({"worker": "gw1", "pid": 2, "state": "idle", "since": 0, "last": 5}))
+    (probe / "gw2-3.json").write_text("[1]")
+    stops = iter([False, False, True])
+
+    class Stop:
+        def wait(self, seconds):
+            return next(stops)
+
+    monkeypatch.setattr(check, "WATCH_SECONDS", 0)
+    polls = []
+    real_poll = check.ProbeWatch.poll
+
+    def poll(self, now):
+        polls.append(now)
+        if len(polls) == 2:
+            raise OSError("disk gone")
+        return real_poll(self, now)
+
+    monkeypatch.setattr(check.ProbeWatch, "poll", poll)
+    check.watch(probe, Stop())
+    printed = capsys.readouterr().out.splitlines()
+    assert printed[0] == "pytest-probe: worker gw0 down (gone); it left no record"
+    assert printed[-1] == "pytest-probe: record unreadable (OSError: disk gone)"
+    assert check.probe_summary(probe, 10) == ["pytest-probe at collect: gw1 (pid 2) idle 10s, before any test"]

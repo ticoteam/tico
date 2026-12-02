@@ -52,7 +52,7 @@ class Probe:
             "pid": self.pid,
             "controller_pid": int(os.environ[OWNER]),
             "started_at": time.time(),
-            "state": "idle",
+            "state": "collecting",  # until its tests are collected: a stall in an import or a conftest shows as such
             "test": None,
             "phase": None,
             "since": time.time(),
@@ -71,6 +71,10 @@ class Probe:
 
     def enter(self, nodeid, phase):
         self.state.update({"state": "running", "test": short(nodeid), "phase": phase, "since": time.time()})
+        self.save()
+
+    def pytest_collection_finish(self):
+        self.state.update({"state": "idle", "since": time.time()})
         self.save()
 
     def pytest_runtest_logstart(self, nodeid):
