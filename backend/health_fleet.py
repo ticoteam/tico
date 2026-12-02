@@ -717,9 +717,11 @@ def _waiting(
     from . import start_places
 
     held_now, live_now = cast(Any, start_places).held_totals(c), cast(Any, start_places).live_totals(c)
+    live_runners = list(c.execute("SELECT * FROM runners_with_state WHERE revoked_at IS NULL"))
+    HE.read_cache.prime(c, HE.RUNNER_READINESS_SQL, {(str(r["id"]),): r for r in live_runners})
     full = {
         r["id"]
-        for r in c.execute("SELECT * FROM runners_with_state WHERE revoked_at IS NULL")
+        for r in live_runners
         if held_now.get(r["id"], 0) >= cast(Any, start_places).turn_limit(r)
         or live_now.get(r["id"], 0) >= cast(Any, start_places).live_limit(r)
     }

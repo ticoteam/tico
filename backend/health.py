@@ -226,6 +226,28 @@ ACTIVE_CONFIGS_SQL = (
 RUNNER_READINESS_SQL = "SELECT readiness FROM runners_with_state WHERE id=?"
 
 
+def prime_runner_documents(c, runner_ids):
+    """Read each uncached computer's readiness in one batched query into the snapshot's cache so Health stays O(1)
+    statements across any number of computers."""
+    values = read_cache.cache(c)
+    if values is None:
+        return
+    wanted = [
+        rid
+        for rid in dict.fromkeys(str(r) for r in runner_ids if r)
+        if ("one", RUNNER_READINESS_SQL, (rid,)) not in values
+    ]
+    if not wanted:
+        return
+    found = {(rid,): None for rid in wanted}
+    for start in range(0, len(wanted), 500):
+        part = wanted[start : start + 500]
+        marks = ",".join("?" for _ in part)
+        for row in c.execute(f"SELECT id,readiness FROM runners_with_state WHERE id IN ({marks})", part):
+            found[(str(row["id"]),)] = row
+    read_cache.prime(c, RUNNER_READINESS_SQL, found)
+
+
 def runner_document(c, runner_id):
     """Computer `runner_id`'s readiness document, read and parsed once a snapshot and shared, so the caller must not
     change it ({} for no such computer). Health asks for it per assigned bot: selecting the document beside each
@@ -262,6 +284,7 @@ def _missing_tool_credentials(c, online_ids):
         if row["id"] in online_ids
     ]
     prime_granted(c, ["bot:" + row["bot"] for row in online])  # every bot's grants in one read, not one each
+    prime_runner_documents(c, (row["id"] for row in online))
     for row in online:
         report = (runner_document(c, row["id"]).get("bots") or {}).get(row["bot"]) or {}
         for tool in granted(c, row["bot"], report.get("tools") or []):

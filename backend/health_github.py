@@ -100,12 +100,18 @@ def missing_repositories(c: Any, online_ids: Any):
     `why` is the runner's own sentence naming the cause (not on GitHub, GitHub refused, a clone failed)."""
     HE = _HE()
     out: list[Any] = []
-    for r in c.execute(
-        "SELECT a.bot,r.id,r.label FROM assignments a JOIN runners_with_state r ON r.id=a.runner_id "
-        "JOIN bots b ON b.id=a.bot WHERE b.state='active' AND r.revoked_at IS NULL ORDER BY a.bot"
-    ):
+    rows = [
+        r
+        for r in c.execute(
+            "SELECT a.bot,r.id,r.label FROM assignments a JOIN runners_with_state r ON r.id=a.runner_id "
+            "JOIN bots b ON b.id=a.bot WHERE b.state='active' AND r.revoked_at IS NULL ORDER BY a.bot"
+        )
+        if r["id"] in online_ids
+    ]
+    HE.prime_runner_documents(c, (r["id"] for r in rows))
+    for r in rows:
         report = (HE.runner_document(c, r["id"]).get("bots") or cast("dict[Any, Any]", {})).get(r["bot"])
-        if r["id"] in online_ids and isinstance(report, dict) and cast(Any, report).get("repository_present") is False:
+        if isinstance(report, dict) and cast(Any, report).get("repository_present") is False:
             why = next(
                 (p for p in cast(Any, report).get("problems") or cast("list[Any]", []) if "repositor" in p.lower()),
                 "Missing bot repository",
