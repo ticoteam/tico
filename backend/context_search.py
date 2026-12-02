@@ -178,8 +178,9 @@ def may_find(who, record, deleted, attached):
 
 
 def loaded(c, ids, wanted, cap=256):
-    """Full meeting rows for candidate `ids`, in their order: one statement per batch, batches growing from `wanted`."""
-    ids, size = iter(ids), max(wanted, 8)
+    """Full meeting rows for candidate `ids`, in their order: one statement per batch, batches growing from `wanted`,
+    none past `cap` rows (a deep offset never reads its whole skipped span at once)."""
+    ids, size = iter(ids), min(max(wanted, 8), cap)
     while batch := list(itertools.islice(ids, size)):
         rows = c.execute(
             "SELECT * FROM meetings WHERE id IN (SELECT value FROM json_each(?)) ORDER BY created_at DESC,id",
@@ -396,6 +397,9 @@ def meetings_search(
             )
             haystack = search_text(row, body)
             if not all(w in haystack for w in words):
+                continue
+            if len(found) < offset:  # a hit before the page is counted, not sent: no excerpt is made for it
+                found.append(None)
                 continue
             passages = [
                 {

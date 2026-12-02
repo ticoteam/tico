@@ -3,6 +3,7 @@ bounded keyset pages; a private task is in no page and no `next_after`; a page s
 moved meanwhile; a catch-up takes the same filters."""
 
 import json
+import re
 import urllib.parse
 
 import pytest
@@ -417,8 +418,8 @@ def test_a_task_counts_once_any_matching_request_is_readable_oldest_first(api):
         def __init__(self, found):
             self.found = found
 
-        def hits(self, task_ids):
-            return ((tid, self.found[tid]) for tid in task_ids if tid in self.found)
+        def hit_batches(self, task_ids):
+            yield [(tid, self.found[tid]) for tid in task_ids if tid in self.found]
 
     class Groups:
         rows = [("t1", "One", 1, "open"), ("t2", "Two", 2, "open"), ("t3", "Three", 3, "done")]
@@ -465,3 +466,26 @@ def test_a_broad_request_search_reads_the_tasks_asked_in_order_up_to_its_budget(
         assert [tid for tid, _ in thread_search.Requests(c, "quokka").hits(ids[::-1])] == ids[::-1]
         monkeypatch.setattr(thread_search, "REQUEST_TASKS", 2)
         assert [tid for tid, _ in thread_search.Requests(c, "quokka").hits(ids)] == ids[:2]
+
+
+def test_the_palette_reads_a_batch_of_matching_requests_together_not_one_by_one(api):
+    """Request-only hits are read a batch at a time inside the list's snapshot, with what their checks read: no
+    message is read alone before its check, and a private task's request is still no hit for a teammate."""
+    from backend.tests.helpers.task_privacy_reads import traced
+
+    product(api)
+    for i in range(4):
+        post(
+            api, "tasks", {"title": f"Item {i}", "body": f"Ship the wombat {i}", "owner": "ben", "pipeline": "product"}
+        )
+    post(
+        api,
+        "tasks",
+        {"title": "Hush", "body": "Ship the wombat quietly", "owner": "ben", "pipeline": "product", "private": True},
+    )
+    titles, statements = traced(api, lambda: palette(api, "wombat"))
+    assert sorted(titles) == ["Hush", "Item 0", "Item 1", "Item 2", "Item 3"]
+    # A traced statement carries its values: one message read alone is `... FROM messages WHERE id='<its id>'`.
+    alone = [s for s in statements if re.search(r"FROM messages WHERE id='[^']*'( AND|$)", " ".join(str(s).split()))]
+    assert alone == [], alone
+    assert sorted(palette(api, "wombat", token="cara-test")) == ["Item 0", "Item 1", "Item 2", "Item 3"]

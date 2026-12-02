@@ -39,7 +39,7 @@ def _ask_id(c, task, asked):
 
 
 def _start(c):
-    return B.start(c, ANA.actor, {}, reader=ANA.actor)
+    return B.start(c, ANA.actor, [], reader=ANA.actor)
 
 
 def test_a_batch_holds_what_bots_ask_and_commit_applies_it_through_the_task_calls(c):
@@ -250,7 +250,7 @@ def test_starting_a_batch_reads_the_fleet_outside_the_write_lock_and_a_second_st
 
     _asked(api)
     reads = []
-    for module, name in ((views, "fleet_snapshot"), (B, "candidates")):
+    for module, name in ((B, "fleet_alerts"), (B, "candidates")):
         real = getattr(module, name)
 
         def spy(c, *args, _real=real, _name=name, **kw):
@@ -258,14 +258,19 @@ def test_starting_a_batch_reads_the_fleet_outside_the_write_lock_and_a_second_st
             return _real(c, *args, **kw)
 
         monkeypatch.setattr(module, name, spy)
+
+    def whole(*_args, **_kw):
+        raise AssertionError("a start reads the alerts alone, not the whole fleet snapshot")
+
+    monkeypatch.setattr(views, "fleet_snapshot", whole)
     first = post(api, "batch", {}, key="start-1")
     assert first["total"] >= 1 and not first["resumed"]
-    assert ("fleet_snapshot", False) in reads and ("candidates", False) in reads
+    assert ("fleet_alerts", False) in reads and ("candidates", False) in reads
     assert not any(locked for _, locked in reads)
     reads.clear()
     again = post(api, "batch", {}, key="start-2")
     assert again["resumed"] and again["id"] == first["id"]
-    assert not any(name == "fleet_snapshot" for name, _ in reads)  # a resume reads no alerts
+    assert not any(name == "fleet_alerts" for name, _ in reads)  # a resume reads no alerts
     assert post(api, "batch", {}, key="start-1")["id"] == first["id"]
     assert _open_batches(api) == [first["id"]]
 
@@ -282,7 +287,7 @@ def test_a_batch_started_while_another_start_was_reading_is_resumed_never_double
         found = real(c, actor, reader)
         if not raced:
             with api.app.state.store.transaction() as w:
-                raced.append(B.start(w, actor, {}, reader=reader, found=real(w, actor, reader))["id"])
+                raced.append(B.start(w, actor, [], reader=reader, found=real(w, actor, reader))["id"])
         return found
 
     monkeypatch.setattr(B, "prepare", prepare)
@@ -305,6 +310,7 @@ def test_a_retried_start_replays_its_answer_without_reading_the_fleet_or_the_can
         raise AssertionError("a replay reads the fleet or the candidates")
 
     monkeypatch.setattr(views, "fleet_snapshot", refused)
+    monkeypatch.setattr(B, "fleet_alerts", refused)
     monkeypatch.setattr(B, "prepare", refused)
     assert post(api, "batch", {}, key="start-once") == first
     assert _open_batches(api) == [first["id"]]

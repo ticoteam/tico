@@ -119,6 +119,45 @@ def test_with_no_snooze_the_snoozed_list_answers_without_building_needs_you(api,
     assert [i["id"] for i in get(api, "needs-you/snoozed", token="ben-test")["items"]] == [item]
 
 
+def test_snoozing_a_task_ask_works_out_its_own_task_not_the_whole_list(api, monkeypatch):
+    """The snooze runs under the write lock: a task's ask is found on its own task, and stored as the whole list would
+    store it. An ask on a task the person may not read, or that waits on someone else, is still refused."""
+    task, item = ask_ben(api)
+    with api.app.state.store.transaction() as c:  # another task waiting on Ben, which the snooze need not work out
+        other = H.task_create(c, ANA, "Plan the offsite", "Next month.", ANA, lint=False)
+        H.task_ask(c, ANA, other["id"], BEN, "OK the venue?", kind="ok", seen_version=H.task(c, other["id"])["version"])
+    ben = Identity(BEN, "human")
+    with api.app.state.store.read_transaction() as c:
+        listed = S._needs(c, api.app.state.auth, ben, count_only=True, snoozed="keep")
+    whole = next(i for i in listed if i["id"] == item)
+    worked: list[list[str]] = []
+    real_lists = W._lists
+
+    def lists(conn, task_ids, *people, **kw):
+        worked.append(list(task_ids))
+        return real_lists(conn, task_ids, *people, **kw)
+
+    monkeypatch.setattr(W, "_lists", lists)
+    built = S._needs
+    monkeypatch.setattr(S, "_needs", lambda *args, **kwargs: pytest.fail("Needs you was built"))
+    until = at(hours=1)
+    done = post(api, "needs-you/snooze", {"id": item, "until": until}, token="ben-test")
+    assert done == {"id": item, "snoozed_until": until}
+    assert worked == [[task["id"]]]
+    with api.app.state.store.read() as c:
+        stored = c.execute(
+            "SELECT task_id, asked_at, requirement_id FROM ask_snoozes WHERE person_id=?", (BEN,)
+        ).fetchone()
+    assert tuple(stored) == (whole["task_id"], whole["since"], whole["requirement_id"])
+    monkeypatch.setattr(S, "_needs", built)
+    assert item not in ids(api, "ben-test")
+    post(api, "needs-you/snooze", {"id": item, "until": until}, token="cara-test", expected=404)
+    auth = api.app.state.auth
+    monkeypatch.setattr(auth, "task_sql", lambda *args, **kwargs: "0")  # no task is Ben's to read
+    with api.app.state.store.read_transaction() as c:
+        assert S._task_ask(c, auth, ben, item) is None
+
+
 def test_the_task_and_its_bot_are_untouched(api):
     """The snooze is the person's: no task snooze, no new task version, no task change for anyone, no wake; the only
     change is a `needs` row for that person."""

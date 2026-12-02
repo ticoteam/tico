@@ -489,18 +489,32 @@ def tasks(
                     return group(done, ("tasks.id IN (SELECT value FROM json_each(?))", [json.dumps(sorted(found))]))
 
             viewer = threads.viewer(auth, who)
+            stored = {}
+
+            def prime(message_ids):
+                # A batch of matching requests read together in this snapshot (H.message's lookups seeded too), with
+                # the rooms and provenance their checks read, so each check below takes no statement of its own.
+                found = H.prime_messages(c, message_ids)
+                stored.update(found)
+                rows = [dict(row) for row in found.values()]
+                privacy.prime_messages(c, [row for row in rows if row.get("restricted") != 0])
+                privacy.prime_rooms(c, {row["conversation_id"] for row in rows})
 
             def readable(message_id):
-                # The one message's row, read right before its check; words past what the index was asked are checked
-                # on its text.
-                row = c.execute("SELECT * FROM messages WHERE id=?", (message_id,)).fetchone()
+                # The message's row as primed with its batch (read alone only outside a snapshot); words past what
+                # the index was asked are checked on its text.
+                row = stored.get(message_id)
+                if row is None:
+                    row = c.execute(H.MESSAGE_SQL, (message_id,)).fetchone()
                 return (
                     row is not None
                     and thread_search.has_words(row["body"], search)
                     and threads.message_readable(c, viewer, dict(row))
                 )
 
-            ranked = task_match.ranked(c, match, search, Groups(), limit, requests=requests, readable=readable)
+            ranked = task_match.ranked(
+                c, match, search, Groups(), limit, requests=requests, readable=readable, prime=prime
+            )
             if not ranked:
                 return []
             filters["ids"] = ranked
