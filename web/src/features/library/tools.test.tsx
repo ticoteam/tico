@@ -1332,7 +1332,7 @@ describe('Google', () => {
   });
 
   it('reads a saved OAuth app with no sign-in yet as ready, with Connect Google beside it', async () => {
-    const app = { configured: true, source: 'settings', redirect_uri: 'https://tico.example.test/api/v2/mail/google/callback', client_id: 'app-id' };
+    const app = { configured: true, source: 'settings' as const, redirect_uri: 'https://tico.example.test/api/v2/mail/google/callback', client_id: 'app-id' };
     for (const source of ['settings', 'env'] as const) {
       const state = google({ me: ME_BOX, oauth: { ...app, source } });
       serve((url) => (url === '/api/v2/google' ? state : url.endsWith('/mail/google') ? NOT_CONNECTED : undefined));
@@ -1348,7 +1348,7 @@ describe('Google', () => {
   });
 
   it('says a replaced OAuth app was saved without asking a signed-in person to connect again', async () => {
-    const app = { configured: true, source: 'settings', redirect_uri: 'https://tico.example.test/api/v2/mail/google/callback', client_id: 'app-id' };
+    const app = { configured: true, source: 'settings' as const, redirect_uri: 'https://tico.example.test/api/v2/mail/google/callback', client_id: 'app-id' };
     const on = { configured: true, mailbox: 'alex@example.test', status: 'connected', message: null };
     const state = google({ me: ME_BOX, oauth: app });
     serve((url) => (url === '/api/v2/google' ? state : url.endsWith('/mail/google') ? on : url.endsWith('/oauth-client') ? { oauth: app } : undefined));
