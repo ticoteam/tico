@@ -72,6 +72,7 @@ def test_after_a_burst_a_read_takes_a_connection_that_kept_its_page_cache(tmp_pa
 
 
 def test_each_connections_page_cache_is_configurable(tmp_path, monkeypatch):
+    monkeypatch.delenv("TICO_SQLITE_CACHE_MIB", raising=False)
     s = store(tmp_path)
     with s.read() as c:
         assert c.execute("PRAGMA cache_size").fetchone()[0] == -8 * 1024

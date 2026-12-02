@@ -2211,11 +2211,9 @@ def json_value(value):
     return value
 
 
-def _wire_bytes(value):
-    """About how many bytes a converted value takes in the JSON answer."""
-    if isinstance(value, str):
-        return len(value) + 3
-    return 9 if value is None else 24
+def _wire_bytes(row):
+    """Serialized JSON byte length of a converted row (accounts for escapes such as NUL or quotes)."""
+    return len(json.dumps(row, separators=(",", ":"))) + 1
 
 
 def run(conn, sql, params, cap, seconds):
@@ -2253,17 +2251,17 @@ def run(conn, sql, params, cap, seconds):
             batch = cursor.fetchmany(want)
             for row in batch:
                 converted = convert(row)
-                size += sum(_wire_bytes(value) for value in converted) + 2
+                size += _wire_bytes(converted)
                 if size > ANSWER_BYTES:
                     oversize = True
                     break
                 blobs = blobs or any(isinstance(value, bytes) for value in row)
                 rows.append(converted)
-            if len(batch) < want:
-                break
             if time.monotonic() > deadline:  # converting is Python work the progress handler does not see
                 interrupted = True
                 raise sqlite3.OperationalError("interrupted")
+            if len(batch) < want:
+                break
         more = oversize or (len(rows) == cap and bool(cursor.fetchmany(1)))
     except sqlite3.OperationalError as exc:
         # SQLite wraps an interrupt from a nested SELECT inside a Python UDF
