@@ -18,7 +18,9 @@ export default defineConfig({
     // TICO_BROWSER_CHANNEL=chrome uses the installed Chrome; by default Playwright's own Chromium
     ...(process.env.TICO_BROWSER_CHANNEL ? { channel: process.env.TICO_BROWSER_CHANNEL } : {}),
     serviceWorkers: 'block',
-    trace: 'retain-on-failure',
+    // Keep action/network traces and screenshots on failure, but disable DOM snapshots: Playwright's snapshot init
+    // script runs in every frame and makes Chromium log blocked-script console errors on scriptless sandboxed srcdocs.
+    trace: { mode: 'retain-on-failure', snapshots: false, screenshots: true },
     screenshot: 'only-on-failure',
   },
 });

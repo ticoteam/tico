@@ -7,8 +7,34 @@ import { clean, DESKTOP, expect, open, PHONE, test } from './hub/fixture.ts';
 
 const ROUTES = ['/', '/tasks', '/settings/general'] as const;
 
+async function settleAnimations(page: Page) {
+  // Wait for running finite entry animations/fades (e.g., .qchips @starting-style opacity transition) before axe runs.
+  // Never await paused or infinite animations, and bound the wait so a stalled animation cannot hang the test.
+  await page.evaluate(async () => {
+    const deadline = performance.now() + 1000;
+    while (performance.now() < deadline) {
+      const finite = document
+        .getAnimations()
+        .filter((a) => a.playState === 'running' && Number.isFinite(a.effect?.getComputedTiming().iterations ?? Infinity));
+      const fading = Array.from(document.querySelectorAll<HTMLElement>('.qchips')).some((el) => {
+        const s = getComputedStyle(el);
+        return s.display !== 'none' && parseFloat(s.opacity) < 0.99;
+      });
+      if (!finite.length && !fading) break;
+      await Promise.race([
+        Promise.all(finite.map((a) => a.finished.catch(() => undefined))),
+        new Promise((r) => setTimeout(r, 50)),
+      ]);
+    }
+  });
+}
+
 async function runAxe(page: Page, label: string) {
   await page.addScriptTag({ content: axe.source });
+  // On desktop, the Tico dock's .qchips mount asynchronously with an @starting-style opacity fade-in;
+  // wait briefly for them to appear (when present) and finish fading before axe samples contrast.
+  await page.locator('.qchips').first().waitFor({ state: 'visible', timeout: 1000 }).catch(() => undefined);
+  await settleAnimations(page);
   const result = await page.evaluate(async () => {
     const w = window as unknown as {
       axe: {
@@ -40,8 +66,9 @@ async function checkNoOverflow(page: Page, label: string) {
 test('ui-health: desktop light/dark, mobile a11y, overflow, resize inert, phone sheets, and idle recalcs', async ({ browser, hub }) => {
   // 1. Desktop Light & Dark: axe-core + overflow across core routes + idle style-recalc count
   for (const scheme of ['light', 'dark'] as const) {
-    const page = await open(browser, hub, '/', { ...DESKTOP, colorScheme: scheme, bypassCSP: true });
+    const page = await open(browser, hub, '/', { ...DESKTOP, colorScheme: scheme, appTheme: scheme, bypassCSP: true });
     try {
+      await expect(page.locator('html')).toHaveAttribute('data-theme', scheme);
       for (const route of ROUTES) {
         if (route !== '/') await page.goto(`${hub.url}${route}`);
         await page.locator('.shell-place:not([data-shut])').first().waitFor({ state: 'visible' });
