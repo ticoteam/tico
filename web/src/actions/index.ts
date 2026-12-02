@@ -2,7 +2,7 @@
 export type { Input, JsonSchema } from './input';
 export { defineAction } from './types';
 export type { Action, AnyAction, Ctx, Via, Result, Target } from './types';
-export { registry, actionsCatalog } from './registry';
+export { registry, actionsCatalog, allLoaded, loadAction, loadAllActions } from './registry';
 export type { CatalogEntry } from './registry';
 export { run, useAction, ctxFor, toldOf } from './run';
 export { refusal, refusalFor, reasonIn } from './refusal';

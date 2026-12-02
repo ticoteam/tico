@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-/* Each actions file imports `@/actions`, and the registry collects every actions file, so the two load each other.
+/* Each actions file imports `@/actions`, and the registry loads the actions files, so the two load each other.
    Whichever loads first, nothing may read an action before its file has run (a phone once hit "Cannot access
    'cancelProposal' before initialization"). Each case starts a fresh module graph. */
 
@@ -9,7 +9,8 @@ const files = import.meta.glob<Record<string, unknown>>(['/src/*/actions.ts', '/
 async function idsAfter(first: () => Promise<unknown>): Promise<string[]> {
   vi.resetModules();
   await first();
-  const { registry } = await import('@/actions');
+  const { loadAllActions } = await import('@/actions');
+  const registry = await loadAllActions();
   const ids = [...registry.keys()];
   for (const id of ids) expect(registry.get(id)?.id).toBe(id);
   return ids.sort();

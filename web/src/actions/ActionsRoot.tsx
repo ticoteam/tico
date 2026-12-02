@@ -1,6 +1,6 @@
 import { useRouter } from '@tanstack/react-router';
-import { useEffect } from 'react';
-import { SearchDialog } from '@/search';
+import { useEffect, useState, type ComponentType } from 'react';
+import { abandonSearch, useSearchState } from '@/search/state';
 import { bind, type Bound } from './bind';
 import { installKeys } from './keys';
 import { startScreen } from './screen';
@@ -25,5 +25,39 @@ export function ActionsRoot({ dot, fold }: ActionsRootProps) {
       offScreen();
     };
   }, [router, dot, fold]);
-  return <SearchDialog />;
+  return <Search />;
+}
+
+let palette: ComponentType | null = null;
+let loading: Promise<ComponentType> | null = null;
+
+/** The palette's code and styles, loaded once; a failed load is tried again on the next open. */
+function loadPalette(): Promise<ComponentType> {
+  loading ??= import('@/search/SearchDialog').then(
+    (m) => (palette = m.SearchDialog),
+    (e: unknown) => {
+      loading = null;
+      throw e;
+    },
+  );
+  return loading;
+}
+
+/* The palette loads the first time search opens, and stays for the page's life. Until it draws, the cursor waits in
+   search's catcher (search/state.ts), which keeps what is typed and a phone's keyboard up. */
+function Search() {
+  const { open } = useSearchState();
+  const [Palette, setPalette] = useState<ComponentType | null>(() => palette);
+  useEffect(() => {
+    if (!open || Palette) return;
+    let live = true;
+    loadPalette().then(
+      (p) => live && setPalette(() => p),
+      () => live && abandonSearch(),
+    );
+    return () => {
+      live = false;
+    };
+  }, [open, Palette]);
+  return Palette ? <Palette /> : null;
 }

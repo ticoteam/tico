@@ -1,11 +1,16 @@
 import { createMemoryHistory, createRootRoute, createRoute, createRouter } from '@tanstack/react-router';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { registry, type Ctx } from '@/actions';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { loadAllActions, registry, type Ctx } from '@/actions';
 import { queryClient } from '@/data';
 import type { SearchHit } from '@/search/define';
 import { countsQuery, docsListQuery, skillsQuery, toolsQuery, typesQuery } from './queries';
 import { contactsFind, docsFind, filesFind, skillsFind, toolsFind } from './search';
 import { contactsOpen, filesOpen } from './actions';
+
+// every area's actions, as Search loads them on its first open
+beforeAll(async () => {
+  await loadAllActions();
+});
 
 // Made-up rows only.
 const sig = () => new AbortController().signal;

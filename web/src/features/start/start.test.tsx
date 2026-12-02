@@ -210,6 +210,20 @@ describe('Setup, first run @s1154', () => {
     expect(await landing(queryClient)).toEqual({ setup: false });
   });
 
+  it('lands once the person is read, asking for the config without waiting for its answer', async () => {
+    const stub = globalThis.fetch;
+    let config = 0;
+    vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).split('?')[0] === '/api/v2/config') {
+        config++;
+        return new Promise<Response>(() => {});
+      }
+      return stub(input, init);
+    });
+    expect(await landing(queryClient)).toEqual({ setup: false });
+    expect(config).toBe(1);
+  });
+
   it('not signed in, it leaves the answer to the sign-in gate', async () => {
     queryClient.removeQueries({ queryKey: ['me'] });
     otherwise = () => refusal(401, 'signin', 'Sign in');

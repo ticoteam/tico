@@ -12,15 +12,17 @@ export type StartConfig = GetConfigResponse & { onboarding_needed?: boolean };
 
 export const needsSetup = (config: GetConfigResponse | undefined | null): boolean => !!(config as StartConfig | null | undefined)?.onboarding_needed;
 
-/** Signed in: Tasks, with the first run open over it while setup is owed. Not signed in: null (the root's gate answers). */
+/** Signed in: Tasks, with the first run open over it while setup is owed. Not signed in: null (the root's gate answers).
+    Only the person is waited for: the config is asked for and not awaited, so Tasks starts its own reads at once, and
+    `setup` says what a config already held says (the shell opens the first run from the config when it comes). */
 export async function landing(qc: QueryClient): Promise<{ setup: boolean } | null> {
   try {
     await qc.ensureQueryData(meQuery);
   } catch {
     return null;
   }
-  const config = await qc.ensureQueryData(configQuery).catch(() => null);
-  return { setup: needsSetup(config) };
+  void qc.prefetchQuery(configQuery);
+  return { setup: needsSetup(qc.getQueryData(configQuery.queryKey)) };
 }
 
 /** Why the app cannot open, from what GET /api/v2/me answered. */
