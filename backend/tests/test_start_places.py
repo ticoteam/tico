@@ -969,3 +969,40 @@ def test_the_fourth_build_waits_on_a_three_build_computer_while_a_repo_free_turn
     post(api, f'attempts/{fourth}/started', {'thread_id': 'build-4'}, computer['token'])
     with api.app.state.store.read() as c:
         assert c.execute('SELECT state FROM attempts WHERE id=?', (fourth,)).fetchone()[0] == 'running'
+
+
+def test_held_turn_counts_seek_each_bots_live_attempts_not_every_attempt_it_ran(api):
+    """A bot's held turns (its running and unexpired leased attempts) are counted from its live attempts alone: the
+    claim path and the bot list ask for them often, and a bot's finished attempts grow without bound."""
+    from backend import start_places
+
+    now, later, earlier = H.now(), H.shift(H.now(), seconds=600), H.shift(H.now(), seconds=-600)
+    rows = [
+        ('run', 'finance', 'running', earlier, 'main'),
+        ('lease', 'finance', 'leased', later, 'side'),
+        ('expired', 'finance', 'leased', earlier, 'third'),
+        ('done', 'finance', 'completed', later, 'main'),
+        ('other', 'doc-updater', 'running', later, 'main'),
+    ]
+    statements = []
+    with api.app.state.store.transaction() as c:
+        c.executemany(
+            'INSERT INTO attempts(id,bot_id,state,lease_until,lane,created_at) VALUES(?,?,?,?,?,?)',
+            [(*row, now) for row in rows],
+        )
+        c.set_trace_callback(statements.append)
+        try:
+            assert start_places.held_counts(c, ['finance', 'doc-updater', 'idle']) == {
+                'finance': 2,
+                'doc-updater': 1,
+                'idle': 0,
+            }
+            assert start_places.bot_held(c, 'finance') == 2
+            assert start_places.bot_held(c, 'finance', exclude='run') == 1
+        finally:
+            c.set_trace_callback(None)
+        reads = [s for s in statements if 'FROM attempts' in s]
+        assert len(reads) == 3, statements
+        for statement in reads:
+            plan = [row[3] for row in c.execute('EXPLAIN QUERY PLAN ' + statement)]
+            assert any('attempts_bot_state (bot_id=? AND state=?)' in line for line in plan), (statement, plan)
