@@ -804,7 +804,7 @@ def _keep_mailbox(c, person, address):
     from . import routines
 
     bot = person.get("inbox_bot")
-    found = c.execute(BS.ONE_SQL, (bot,)).fetchone() if bot else None
+    found = BS.one(c, bot) if bot else None
     if found and not routines.declared_mailbox(json.loads(found["config"] or "{}")):
         routines.set_declared_mailbox(c, bot, address)
 

@@ -453,7 +453,7 @@ def org(request: Request, deps: Injected, person: str | None = None, team: str |
     with store.read() as c:
         access = auth.bot_accesses(c, who)
         roster, configs = views.roster(c), views.entries(c)
-        archived = {row["id"] for row in H.bots(c) if row.get("state") == "archived"}
+        archived = H.archived_bots(c)
         # The Strategy Owner heads the chart: bots move on the chart only; each keeps the `reports_to` it has
         # (backend/strategy_bot.py). A person who hid the Strategy Owner from their chart gets it without the Strategy
         # Bot, nothing moved under it.

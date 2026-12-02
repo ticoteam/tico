@@ -58,7 +58,7 @@ def _json(value):
 def folder(c, bot):
     """The folder the bot's checkout has on a computer, as recorded (H.bot_folder): the client finds its files by this,
     never by its slug, which a rename changes while the folder stays."""
-    row = c.execute(BS.ONE_SQL, (bot,)).fetchone()
+    row = BS.one(c, bot)
     return H.bot_folder(bot, _json(row["config"] if row else None))
 
 

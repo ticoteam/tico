@@ -24,6 +24,8 @@ __all__ = [
     "bot",
     "resolve_bot",
     "rename_bot",
+    "archived_bots",
+    "bot_roster",
     "bots",
     "HUMAN_ACCOUNT_COLUMNS",
     "human",
@@ -117,23 +119,36 @@ def rename_bot(conn: Any, bot_id: Any, new_slug: Any):
 
 
 def bots(conn: Any, state: Any = None):
+    """Every bot, or those in `state`, ordered by slug: each a dict of the caller's own. Every bot's row is shared
+    between requests until a bot changes (row_clock.bots), and a state is picked from it."""
     H = _H()
-    sql, args = "SELECT * FROM bots", cast("list[Any]", [])
-    where: list[Any] = []
-    if state:
-        where.append("state=?")
-        args.append(state)
-    if where:
-        sql += " WHERE " + " AND ".join(where)
     from .read_cache import cache, prime, rows  # pyright: ignore[reportUnknownVariableType]
+    from .row_clock import BOTS
 
-    found = cast(Any, rows)(conn, sql + " ORDER BY slug", args)
+    found = cast(Any, rows)(conn, BOTS)
     values = cast(Any, cache)(conn)
-    if not state and values is not None and ("bots primed",) not in values:
+    if values is not None and ("bots primed",) not in values:
         # Every bot, once a snapshot: each bot() lookup that follows reads none.
         cast(Any, prime)(conn, H.BOT_SQL, {(row["id"],): row for row in found})
         values[("bots primed",)] = True
+    return [dict(row) for row in found if not state or row["state"] == state]
+
+
+def bot_roster(conn: Any) -> list[dict[str, Any]]:
+    """Every bot as H.bots gives it but without `last_turn_at`, for a caller that reads none of it: shared between
+    requests until a bot is added, removed, renamed or changes state (roster_clock), which a finished turn is not."""
+    from . import roster_clock
+
+    # The columns roster_clock counts: all but `last_turn_at`, which every finished turn writes.
+    sql = f"SELECT {','.join(roster_clock.BOTS_CLOCKED)} FROM bots ORDER BY slug"
+    found = roster_clock.shared(conn, ("bot_roster",), lambda: tuple(conn.execute(sql)))
     return [dict(row) for row in found]
+
+
+def archived_bots(conn: Any) -> frozenset[str]:
+    """The archived bots' ids, picked from H.bots' shared rows: a page that asks reads every bot's row anyway (and its
+    bot() lookups come from them), so its own read of the archived ones was one statement more."""
+    return frozenset(bot["id"] for bot in bots(conn, state="archived"))
 
 
 # The Tico account a person signed in with (backend/oidc.py `person`): matched by the sign-in only, never sent out.

@@ -291,7 +291,7 @@ def bot_limit(config):
 
 def at_turn_limit(c, bot):
     """Whether the bot already holds as many turns as its "Turns at once" allows, on every computer together."""
-    row = c.execute(BS.ONE_SQL, (bot,)).fetchone()
+    row = BS.one(c, bot)
     limit = bot_limit(H._json(row[0], {}) if row else {})
     return limit is not None and bot_held(c, bot) >= limit
 
@@ -326,7 +326,7 @@ def over_limits(c):
     its turns ran (they end and nothing new starts) or a start got past the check: Health's "Turn limit" warning."""
     out = []
     for bot, count in c.execute(BOT_HELD_TOTALS_SQL, (H.now(),)).fetchall():
-        row = c.execute(BS.ONE_SQL, (bot,)).fetchone()
+        row = BS.one(c, bot)
         limit = bot_limit(H._json(row[0], {}) if row else {})
         if limit is not None and count > limit:
             out.append((bot, count, limit))
@@ -475,7 +475,7 @@ def reserve(c, attempt, settings=None, *, harness_allocated=False):
     # The bot's own limit is checked before the computer's: a turn held by its bot waits for the bot's turns, not for
     # a place, so it is not "computer busy" and does not hold the computer's other starts. This turn is already one of
     # the bot's turns (bot_held counts it), so the grant checks the others.
-    bot_config = c.execute(BS.ONE_SQL, (attempt['bot_id'],)).fetchone()
+    bot_config = BS.one(c, attempt['bot_id'])
     bot_cap = bot_limit(H._json(bot_config[0], {}) if bot_config else {})
     if bot_cap is not None and bot_held(c, attempt['bot_id'], exclude=aid) >= bot_cap:
         waiting(c, aid, BOT_WAIT)

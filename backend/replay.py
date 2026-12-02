@@ -316,7 +316,7 @@ def _build(c, auth, who, first, last, kind, ident):
     sources.append(items)
 
     # Each Read bot's status rows, with what `task_privacy.status` hides from this viewer.
-    slugs = sorted(row["id"] for row in H.bots(c) if readable_bot(row["id"]) and within("bot:" + row["id"]))
+    slugs = sorted(row["id"] for row in H.bot_roster(c) if readable_bot(row["id"]) and within("bot:" + row["id"]))
     inputs = privacy.status_inputs(c, slugs) if slugs else {}
     items, start_states = [], {}
     for slug in slugs:

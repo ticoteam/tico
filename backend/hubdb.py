@@ -358,6 +358,8 @@ from .hubdb_reads import (
     bot as bot,
     resolve_bot as resolve_bot,
     rename_bot as rename_bot,
+    archived_bots as archived_bots,
+    bot_roster as bot_roster,
     bots as bots,
     HUMAN_ACCOUNT_COLUMNS as HUMAN_ACCOUNT_COLUMNS,
     human as human,

@@ -366,7 +366,7 @@ def _bot_line(c, bot, ctx):
     from . import providers
     from .shared_bots import follow
 
-    row = c.execute(BS.ONE_SQL, (bot,)).fetchone()
+    row = BS.one(c, bot)
     config = providers.fill(ctx['providers'], follow(c, bot, json.loads(row[0] or '{}') if row else {}))
     line = {'profile': None, 'source': 'computer', 'computer': computer}
     if not runner:

@@ -8,6 +8,7 @@ These are neutral stored rows, never a permission result.
 """
 
 import sqlite3
+from types import MappingProxyType
 
 from . import bot_settings as BS
 
@@ -40,9 +41,9 @@ def _clock(c):
     values = read_cache.cache(c)
     if values is None:
         return c.execute("SELECT value FROM roster_clock WHERE id=1").fetchone()[0]
-    if ("roster_clock",) not in values:
-        values[("roster_clock",)] = c.execute("SELECT value FROM roster_clock WHERE id=1").fetchone()[0]
-    return values[("roster_clock",)]
+    from . import row_clock
+
+    return row_clock.counters(c, values)["roster"]
 
 
 def rows(c, statement):
@@ -107,3 +108,24 @@ def shared(c, key, build):
     if not getattr(c, "write_transaction", False):
         store[key] = (clock, found)
     return found
+
+
+CONFIGS = ("bot_settings.one",)
+
+
+def configs(c):
+    """{bot: its declaration as JSON text} for every bot with a bot_config row, the text BS.ONE_SQL reads (the same
+    CONFIG expression over the same rows), or None when this connection should read its one row instead: it is not a
+    pooled one, it has written, or it is in a write transaction and no reader shared the map at this count, where
+    reading every bot's settings for one bot would cost more than the read it saves."""
+    store = getattr(c, "roster_rows", None)
+    if store is None or c.total_changes != getattr(c, "provenance_changes", None):
+        return None
+    if getattr(c, "write_transaction", False):
+        try:
+            clock = _clock(c)
+        except (sqlite3.OperationalError, TypeError):
+            return None
+        hit = store.get(CONFIGS)
+        return hit[1] if hit is not None and hit[0] == clock else None
+    return shared(c, CONFIGS, lambda: MappingProxyType({row["bot"]: row["config"] for row in rows(c, BS.ROW_SQL)}))

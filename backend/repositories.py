@@ -701,7 +701,7 @@ def set_access(c, bot, body, org, actor, legacy=False, team_list=False, own_clic
             if not flags[bot]:
                 flags.pop(bot)
             save_metadata(c, stored, flags)
-    config = json.loads(c.execute(BS.ONE_SQL, (bot,)).fetchone()[0] or '{}')
+    config = json.loads(BS.one(c, bot)[0] or '{}')
     config.update(repo_access_mode=body.mode, repo_all_access=all_access)
     BS.write(c, bot, config)
     if body.chosen is not None:

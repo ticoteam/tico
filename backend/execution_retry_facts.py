@@ -706,7 +706,7 @@ def retry_facts(c: Any, job: Any, started: Any, finished: Any) -> Any:
     calls, the ones that can change things, the OKs it used, whether its host's silence proves anything, how
     many times it has started, and named outside actions that can hold a computer-reported restart."""
     E = _E()
-    config = c.execute(E.BS.ONE_SQL, (job['bot_id'],)).fetchone()
+    config = E.BS.one(c, job['bot_id'])
     declared = json.loads(config[0]) if config else cast("dict[Any, Any]", {})
     calls = E.recorded_tools(c, job['attempt_id'])
     reads = E.READ_ONLY_TOOLS | (E.SHELL_CALLS if E.read_only_shells(c, job['attempt_id']) else frozenset())

@@ -1,8 +1,10 @@
 """Share neutral reads between requests until a change counter moves: the private tasks' parties rows
 (privacy_index.ReadIndex, once per privacy-checked request), the owner/access/rules registry rows (auth.sync_access,
-once per request), and the task ids and room-to-task map (ReadIndex, once per SQL request and per task list).
+once per request), the task ids and room-to-task map (ReadIndex, once per SQL request and per task list), every bot's
+row (H.bots, `last_turn_at` included, so a finished turn moves it), and the Rules Owner's page copies
+(counsel.page_copies, once per ReadIndex and per tag check).
 
-Both are stored rows, never a permission result: each request still decides what its caller may read from them. The
+Each is stored rows, never a permission result: each request still decides what its caller may read from them. The
 counters move only for the columns these reads name, so a task's status or an unrelated metadata row bumps nothing.
 SQLite triggers count writes from every connection. A connection that has written in its current checkout, or is in
 a write transaction, reads its own rows and shares none: its uncommitted changes can roll back to a count another
@@ -12,6 +14,8 @@ connection later reuses (roster_clock, provenance_clock.cached).
 import sqlite3
 from threading import Event, Lock
 from types import MappingProxyType
+
+OPS = ("INSERT", "UPDATE", "DELETE")
 
 # tasks_private_status holds these columns (and two more) under this WHERE, word for word: the read never touches a body.
 PARTIES = (
@@ -43,7 +47,7 @@ class _Flight:
 
 def ensure(c):
     c.execute("CREATE TABLE IF NOT EXISTS row_clock(name TEXT PRIMARY KEY, value INTEGER NOT NULL)")
-    c.execute("INSERT OR IGNORE INTO row_clock VALUES('parties',0),('access',0),('refs',0)")
+    c.execute("INSERT OR IGNORE INTO row_clock VALUES('parties',0),('access',0),('refs',0),('bots',0),('copies',0)")
     bump = "UPDATE row_clock SET value=value+1 WHERE name='%s'"
     triggers = (
         ("row_clock_parties_insert", "AFTER INSERT ON tasks WHEN NEW.private IS NOT 0", bump % "parties"),
@@ -72,12 +76,58 @@ def ensure(c):
             bump % "refs",
         ),
     )
+    # Every column of every bot, `last_turn_at` with them (roster_clock leaves it out): H.bots reads them all.
+    triggers += tuple((f"row_clock_bots_{op.lower()}", f"AFTER {op} ON bots", bump % "bots") for op in OPS)
+    triggers += _copies_triggers(bump % "copies")
     for name, when, action in triggers:
         c.execute(f"CREATE TRIGGER IF NOT EXISTS {name} {when} BEGIN {action}; END")
 
 
+def _copies_triggers(action):
+    """What counsel.page_copies reads: every rule read; a read's file (all its columns), whether that file is a page,
+    and its task (whether it exists, its body). A file, page or task no rule read names moves nothing, so the counter
+    stays put through ordinary task edits: one primary-key or rule_reads_version probe per write."""
+    read_of = "EXISTS (SELECT 1 FROM rule_reads WHERE {column}={row})"
+    found = [(f"row_clock_copies_reads_{op.lower()}", f"AFTER {op} ON rule_reads", action) for op in OPS]
+    for table, column, key, update in (
+        ("bot_files", "file_id", "id", "UPDATE"),
+        ("pages", "file_id", "file_id", "UPDATE OF file_id"),
+        ("tasks", "task_id", "id", "UPDATE OF id,body"),
+    ):
+        new, old = read_of.format(column=column, row="NEW." + key), read_of.format(column=column, row="OLD." + key)
+        found += [
+            (f"row_clock_copies_{table}_insert", f"AFTER INSERT ON {table} WHEN {new}", action),
+            (f"row_clock_copies_{table}_delete", f"AFTER DELETE ON {table} WHEN {old}", action),
+            (f"row_clock_copies_{table}_update", f"AFTER {update} ON {table} WHEN {new} OR {old}", action),
+        ]
+    return tuple(found)
+
+
+# Every counter a snapshot reads, roster_clock's and provenance_clock's too (made beside these at Store.initialize),
+# in one statement.
+COUNTERS = (
+    "SELECT name,value FROM row_clock UNION ALL SELECT 'roster',value FROM roster_clock WHERE id=1 "
+    "UNION ALL SELECT 'provenance',value FROM provenance_clock WHERE id=1"
+)
+
+
+def counters(c, values):
+    """Every counter as this snapshot sees it, read once: a request asks for several (parties, refs, bots, copies,
+    the roster, provenance) and each was its own read. `values` is the snapshot's read_cache."""
+    if ("row_clock",) not in values:
+        values[("row_clock",)] = dict(c.execute(COUNTERS).fetchall())
+    return values[("row_clock",)]
+
+
 def _clock(c, name):
-    return c.execute("SELECT value FROM row_clock WHERE name=?", (name,)).fetchone()[0]
+    """The counter `name` as this snapshot sees it; outside one it reads `name` alone, as the count can move between
+    two reads. KeyError or TypeError: no such counter (not made yet)."""
+    from . import read_cache
+
+    values = read_cache.cache(c)
+    if values is None:
+        return c.execute("SELECT value FROM row_clock WHERE name=?", (name,)).fetchone()[0]
+    return counters(c, values)[name]
 
 
 def _shared(c, name, statement, build):
@@ -90,7 +140,7 @@ def _shared(c, name, statement, build):
         return build(c, statement)
     try:
         clock = _clock(c, name)
-    except (sqlite3.OperationalError, TypeError):
+    except (sqlite3.OperationalError, TypeError, KeyError):
         # Not made yet (a file opened before Store.initialize): read without sharing.
         return build(c, statement)
     key = (name, clock)
@@ -147,3 +197,18 @@ def _refs_rows(conn, _statement):
 def refs(c):
     """(task ids, {room: task}), as read-only values the caller must not change."""
     return _shared(c, "refs", TASK_IDS + " | " + ROOM_TASKS, _refs_rows)
+
+
+# Every bot, every column: H.bots without a state.
+BOTS = "SELECT * FROM bots ORDER BY slug"
+
+
+def bots(c):
+    """Every bot's row (sqlite3.Row, which no caller can change), ordered by slug."""
+    return _shared(c, "bots", BOTS, lambda conn, statement: tuple(conn.execute(statement)))
+
+
+def page_copies(c, build):
+    """counsel.page_copies' value, `build(c)`, shared until a rule read or what it reads changes. Callers must not
+    change it."""
+    return _shared(c, "copies", "page_copies", lambda conn, _statement: build(conn))

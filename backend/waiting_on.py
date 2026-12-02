@@ -239,7 +239,7 @@ def person_above(conn: "sqlite3.Connection", bot: object) -> str | None:
     V: Any = views
     roster: Row = V.roster(conn, shared=True)
     entries: Row = V.entries(conn, shared=True)
-    archived = {str(found["id"]) for found in H.bots(conn) if found.get("state") == "archived"}
+    archived = H.archived_bots(conn)
     groups: Row = roster.get("org_groups") or {}
     node: str = P.org_parent("bot", actor_id(bot), roster, entries, archived, True)
     seen: set[str] = set()

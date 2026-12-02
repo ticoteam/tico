@@ -134,7 +134,7 @@ def _manager_actor(c, slug):
 def _person_above(c, pid, slug):
     from . import people as P, views
 
-    archived = {row["id"] for row in H.bots(c) if row.get("state") == "archived"}
+    archived = H.archived_bots(c)
     return P.manages(pid, "bot", slug, views.roster(c), views.entries(c), archived, True)
 
 
@@ -156,7 +156,7 @@ def ready(c, who, slug, summary):
     if not is_onboarding(c, slug):
         raise Problem("onboarding", "This bot is not onboarding", 409)
     summary = str(summary or "").strip()[:SUMMARY_MAX]
-    row = c.execute(BS.ONE_SQL, (slug,)).fetchone()
+    row = BS.one(c, slug)
     declared = json.loads(row["config"] or "{}") if row else {}
     declared["onboarding_ready"] = {"at": H.now(), "summary": summary}
     BS.write(c, slug, declared)

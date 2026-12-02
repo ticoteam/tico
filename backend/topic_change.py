@@ -108,7 +108,7 @@ def last_turn(c, settings, bot):
     from .shared_bots import follow
     from . import providers
 
-    config = c.execute(BS.ONE_SQL, (bot,)).fetchone()
+    config = BS.one(c, bot)
     cfg = follow(c, bot, H._json(config[0], {}) or {}) if config else {}
     runtime, model = providers.bot_choice(c, settings, cfg)
     session = c.execute(

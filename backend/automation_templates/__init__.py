@@ -77,7 +77,7 @@ def listing():
 
 def _active_by_template(c, chart):
     """{catalog template: [bot ids]}: the bots on the chart that are active (not archived, held or planned)."""
-    states = {row["id"]: row.get("state") for row in H.bots(c)}
+    states = {row["id"]: row.get("state") for row in H.bot_roster(c)}
     found = {}
     for bot, config in sorted(chart.employees.items()):
         if bot in chart.archived or states.get(bot) in H.INACTIVE_STATES or not config.get("template"):

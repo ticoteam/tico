@@ -770,7 +770,7 @@ def give(c, mailbox, grantee_type, grantee_id, level, granted_by):
 def _bot_config(c, bot):
     from backend import bot_settings as BS
 
-    found = c.execute(BS.ONE_SQL, (bot,)).fetchone()
+    found = BS.one(c, bot)
     try:
         return json.loads(found["config"] or "{}") if found else {}
     except ValueError:
