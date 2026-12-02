@@ -56,18 +56,28 @@ export function cronWords(expr: string): string {
   const all = hr.split(',').every((h) => /^\d+$/.test(h)) ? hr.split(',').map((h) => clock(+h)) : null;
   const times = all && (all.length > 1 ? `${all.slice(0, -1).join(', ')} and ${all.at(-1)}` : all[0]);
   if (!times) return expr;
-  const days = (d: string) =>
-    d
-      .split(',')
-      .map((x) => (x.includes('-') ? x.split('-').map(Number) : [Number(x), Number(x)]))
-      .flatMap(([a = 0, b = 0]) => Array.from({ length: b - a + 1 }, (_, i) => DAYS[a + i]));
+  const days = (d: string): string[] | null => {
+    const out: string[] = [];
+    for (const part of d.split(',')) {
+      const m = /^([0-7])(?:-([0-7]))?$/.exec(part);
+      if (!m) return null;
+      const a = Number(m[1]);
+      const b = m[2] === undefined ? a : Number(m[2]);
+      if (a > b) return null;
+      for (let i = a; i <= b; i++) out.push(DAYS[i]!);
+    }
+    return out;
+  };
   let when: string;
   if (dom === '*' && dow === '*') when = 'every day';
   else if (dom === '*' && dow === '1-5') when = 'weekdays';
-  else if (dom === '*' && /^\d$/.test(dow)) when = `every ${LONG_DAYS[+dow % 7]}`;
-  else if (dom === '*' && /^[\d,-]+$/.test(dow)) when = days(dow).join(', ');
-  else if (dow === '*' && /^\*\/(\d+)$/.test(dom)) when = `every ${dom.slice(2)} days`;
-  else if (dom === '1-7' && /^\d$/.test(dow)) when = `first ${DAYS[+dow]} of the month`;
+  else if (dom === '*' && /^[0-7]$/.test(dow)) when = `every ${LONG_DAYS[+dow % 7]}`;
+  else if (dom === '*' && /^[\d,-]+$/.test(dow)) {
+    const list = days(dow);
+    if (!list) return expr;
+    when = list.join(', ');
+  } else if (dow === '*' && /^\*\/(\d+)$/.test(dom)) when = `every ${dom.slice(2)} days`;
+  else if (dom === '1-7' && /^[0-7]$/.test(dow)) when = `first ${DAYS[+dow]} of the month`;
   else if (dow === '*' && /^\d+$/.test(dom)) when = `day ${dom} of the month`;
   else return expr;
   return `${when} at ${times}`;
@@ -113,7 +123,7 @@ const pad = (n: number) => String(n).padStart(2, '0');
 export function parseSchedule(cron: string): Schedule {
   const [mi = '', hr = '', dom = '', mon = '', dow = ''] = cron.trim().split(/\s+/);
   const ok = cron.trim().split(/\s+/).length === 5 && /^\d+$/.test(mi) && mon === '*';
-  const at = /^\d+$/.test(hr) ? `${pad(+hr)}:${pad(+mi)}` : '09:00';
+  const at = /^\d+$/.test(hr) && /^\d+$/.test(mi) ? `${pad(+hr)}:${pad(+mi)}` : '09:00';
   const base = { at, day: 1, cron };
   if (ok && hr === '*' && dom === '*' && dow === '*' && +mi === 0) return { ...base, every: 'hourly' };
   if (ok && /^\d+$/.test(hr)) {

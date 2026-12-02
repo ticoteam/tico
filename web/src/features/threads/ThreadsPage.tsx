@@ -21,7 +21,7 @@ export function ThreadsPage({ pane, thread }: ThreadsPageProps) {
   if (pane === 'none' || !thread) return <ThreadsIndex />;
   return (
     <ThreadPane>
-      <ThreadHead id={thread} />
+      <ThreadHead key={thread} id={thread} />
       <ThreadConversation id={thread} />
     </ThreadPane>
   );

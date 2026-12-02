@@ -23,7 +23,7 @@ import { changelogPage, type HealthCheck, type StuckAgent } from './queries';
 
 /* The sections that are mostly read: Billing, History, Health, Changelog. */
 
-// backend/company_billing.py: anything but `ok` comes with no figures.
+// backend/company_billing.py: STATES = ("active", "low", "paused", "grace"); anything else comes with no figures.
 const NOT_OK: Record<string, string> = {
   no_gateway: 'Billing is not set up here',
   unreachable: "Billing can't be reached",
@@ -100,11 +100,11 @@ function Pay({ b }: { b: BillingMonth }) {
   const cloud = b.cloud;
   const pay = payUrl(cloud?.billing_url);
   const book = payUrl(b.booking_url);
-  if (!cloud?.billing_url && !book) return null;
+  if (!pay && !book) return null;
   return (
     <Foot>
-      {cloud?.billing_url && (
-        <a className="verb" href={cloud.billing_url} target="_blank" rel="noreferrer">
+      {pay && (
+        <a className="verb" href={pay} target="_blank" rel="noreferrer">
           Change plan
         </a>
       )}
@@ -149,7 +149,7 @@ export function Billing() {
         </a>
       </Empty>
     );
-  if (!['ok', 'low', 'paused', 'grace'].includes(b.state) || !Array.isArray(b.usage)) return <Empty icon="lock" title={NOT_OK[b.state] ?? 'Billing is not set up here'} />;
+  if (!['active', 'low', 'paused', 'grace'].includes(b.state) || !Array.isArray(b.usage)) return <Empty icon="lock" title={NOT_OK[b.state] ?? 'Billing is not set up here'} />;
   const total = b.usage.reduce((n, u) => n + u.total_micros, 0);
   const credits = b.credits.filter((c) => c.left_micros > 0 || c.current);
   return (

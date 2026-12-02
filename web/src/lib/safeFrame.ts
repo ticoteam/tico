@@ -12,7 +12,7 @@ export const FRAME_POLICY = "default-src 'none'; style-src 'unsafe-inline'; img-
 
 const DROPPED = 'meta[http-equiv], link, base, script';
 const OPENS = /^(https?:|mailto:)/i;
-const SVG = 'http://www.w3.org/2000/svg';
+const HTML = 'http://www.w3.org/1999/xhtml';
 const XLINK = 'http://www.w3.org/1999/xlink';
 
 /** A link as the rules leave it: to a place in the page with no target, or out to a new tab. */
@@ -21,9 +21,9 @@ const linkKept = (a: Element) => {
   if (href.startsWith('about:srcdoc#')) return !a.hasAttribute('target');
   return OPENS.test(href) && a.getAttribute('target') === '_blank' && a.getAttribute('rel') === 'noopener noreferrer';
 };
-const svgAddress = (el: Element) =>
+const foreignAddress = (el: Element) =>
   [...el.attributes].some((at) => at.name === 'xlink:href' || (at.localName === 'href' && at.namespaceURI === XLINK)) ||
-  (el.namespaceURI === SVG && el.hasAttribute('href'));
+  (el.namespaceURI !== HTML && el.hasAttribute('href'));
 
 export function safeFrame(html: string): string | null {
   const parser = new DOMParser();
@@ -41,10 +41,10 @@ export function safeFrame(html: string): string | null {
       a.setAttribute('rel', 'noopener noreferrer');
     } else a.removeAttribute('href');
   }
-  // SVG reaches out by href and xlink:href (<use>, <image>, its own <a>): none of them is kept
+  // Foreign elements (SVG, MathML, etc.) reach out or navigate by href and xlink:href: none of them is kept
   for (const el of doc.querySelectorAll('*')) {
     for (const at of [...el.attributes]) if (at.name === 'xlink:href' || (at.localName === 'href' && at.namespaceURI === XLINK)) el.removeAttributeNode(at);
-    if (el.namespaceURI === SVG) el.removeAttribute('href');
+    if (el.namespaceURI !== HTML) el.removeAttribute('href');
   }
   const policy = doc.createElement('meta');
   policy.setAttribute('http-equiv', 'Content-Security-Policy');
@@ -55,5 +55,5 @@ export function safeFrame(html: string): string | null {
   const kept = again.querySelectorAll(DROPPED);
   const policyOnly = kept.length === 1 && kept[0] === again.head.firstElementChild && kept[0]?.getAttribute('content') === FRAME_POLICY;
   const linksKept = [...again.querySelectorAll('a[href], area[href]')].every(linkKept);
-  return policyOnly && linksKept && ![...again.querySelectorAll('*')].some(svgAddress) ? out : null;
+  return policyOnly && linksKept && ![...again.querySelectorAll('*')].some(foreignAddress) ? out : null;
 }

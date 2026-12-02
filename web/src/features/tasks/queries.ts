@@ -989,12 +989,12 @@ export function useContactNames(pages: readonly (readonly Pick<FlowItem, 'entity
     queryKey: ['contacts', 'names', ids] as const,
     queryFn: ({ signal }) => operation('POST /api/v2/entities/names', { body: { ids } }, { signal }),
     staleTime: 0,
-    gcTime: 0,
+    gcTime: NAMES_BACKSTOP_MS,
     // Names follow Contacts access live; a name lost while Flow stays open drops within two minutes.
     refetchInterval: NAMES_BACKSTOP_MS,
     refetchOnWindowFocus: true,
   })) });
-  return new Map(reads.flatMap((read) => read.isSuccess && !read.isFetching ? Object.entries(read.data.names) : []));
+  return new Map(reads.flatMap((read) => read.isSuccess ? Object.entries(read.data.names) : []));
 }
 
 export function flowTask(t: TaskItem): FlowItem {

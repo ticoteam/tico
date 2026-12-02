@@ -1,5 +1,5 @@
 import { queryOptions } from '@tanstack/react-query';
-import { api, operation } from '@/api/client';
+import { ApiError, api, operation } from '@/api/client';
 import type {
   CompanyFloor,
   FactoryCreated,
@@ -98,14 +98,17 @@ export async function loadMoreStageTasks(pipeline: string, stage: string, after:
   });
 }
 
+const isExpectedMissing = (err: unknown) => err instanceof ApiError && (err.status === 403 || err.status === 404);
+
 /** Revenue over the last seven days, in dollars; null when the person may not read finance. */
 export const revenueQuery = queryOptions({
   queryKey: ['finance', 'metric', 'revenue', { days: 7 }],
   queryFn: async ({ signal }) => {
     try {
       return await operation('GET /api/v2/finance/metrics/{name}', { path: { name: 'revenue' }, query: { days: 7 } }, { signal });
-    } catch {
-      return null;
+    } catch (err) {
+      if (isExpectedMissing(err)) return null;
+      throw err;
     }
   },
 });
@@ -119,8 +122,9 @@ export const spendQuery = queryOptions({
     const from = new Date(to.getTime() - 29 * 86_400_000);
     try {
       return await operation('GET /api/v2/usage', { query: { group: 'day', from: day(from), to: day(to) } }, { signal });
-    } catch {
-      return null;
+    } catch (err) {
+      if (isExpectedMissing(err)) return null;
+      throw err;
     }
   },
 });
@@ -327,8 +331,9 @@ export const listeningStatsQuery = queryOptions({
     try {
       const since = new Date(Date.now() - 14 * 86_400_000).toISOString();
       return await api.get<ListeningStats>(`/api/v2/listening/stats?since=${enc(since)}`, { signal });
-    } catch {
-      return null;
+    } catch (err) {
+      if (isExpectedMissing(err)) return null;
+      throw err;
     }
   },
 });
@@ -342,8 +347,9 @@ export const factoriesQuery = queryOptions({
   queryFn: async ({ signal }) => {
     try {
       return await operation('GET /api/v2/factories', { query: { period: '7d' } }, { signal });
-    } catch {
-      return null;
+    } catch (err) {
+      if (isExpectedMissing(err)) return null;
+      throw err;
     }
   },
 });
@@ -356,8 +362,9 @@ export const accessQuery = queryOptions({
     try {
       const r = await api.get<{ you?: string; owner?: { person?: string | null } }>('/api/v2/access', { signal });
       return { you: r.you ?? null, owner: r.owner?.person ?? null };
-    } catch {
-      return { you: null, owner: null };
+    } catch (err) {
+      if (isExpectedMissing(err)) return { you: null, owner: null };
+      throw err;
     }
   },
 });

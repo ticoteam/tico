@@ -448,6 +448,48 @@ describe('Rules: Wakes, Routines on tasks and Built in', () => {
     expect(href(row)).toBe('/company/routines?panel=routine:r3');
   });
 
+  it('Routines on tasks: groups by trigger.filters and alternate pipeline/stage field names', async () => {
+    record();
+    queryClient.setQueryData(pipelinesQuery.queryKey, [
+      { id: 'p1', name: 'Content', stages: [{ id: 's-draft', name: 'Draft' }] },
+      { id: 'p2', name: 'Engineering', stages: [{ id: 's-ship', name: 'Ship' }] },
+    ] as never);
+    queryClient.setQueryData(ruleGroupsQuery.queryKey, {
+      wakes: [],
+      automations: [
+        { id: 'r10', name: 'Trigger pipeline', enabled: true },
+        { id: 'r11', name: 'Event stage', enabled: true },
+        { id: 'r12', name: 'Step pipeline_id', enabled: true },
+      ],
+      built_in: [],
+    });
+    queryClient.setQueryData(routinesQuery.queryKey, [
+      routine({
+        id: 'r10',
+        name: 'Trigger pipeline',
+        trigger: { type: 'event', name: 'task.created', filters: [{ field: 'event.data.pipeline', value: 'p1' }] } as Routine['trigger'],
+        steps: [],
+      }),
+      routine({
+        id: 'r11',
+        name: 'Event stage',
+        trigger: { type: 'event', name: 'task.step_changed', filters: [{ field: 'event.data.stage', value: 's-ship' }] } as Routine['trigger'],
+        steps: [],
+      }),
+      routine({
+        id: 'r12',
+        name: 'Step pipeline_id',
+        trigger: { type: 'event', name: 'task.step_changed' } as Routine['trigger'],
+        steps: [{ id: 'f1', type: 'filter', rules: [{ when: [{ field: 'task.pipeline_id', value: 'p2' }] }] }] as never,
+      }),
+    ]);
+    show('/company/rules?tab=on-tasks');
+    expect(within(await screen.findByRole('region', { name: 'Content' })).getByTitle(/Run Trigger pipeline$/)).toBeTruthy();
+    const eng = await screen.findByRole('region', { name: 'Engineering' });
+    expect(within(eng).getByTitle(/Run Event stage$/)).toBeTruthy();
+    expect(within(eng).getByTitle(/Run Step pipeline_id$/)).toBeTruthy();
+  });
+
   it('Built in: what always applies, with nothing to change @s523', async () => {
     record();
     queryClient.setQueryData(ruleGroupsQuery.queryKey, { wakes: [], automations: [], built_in: [{ name: 'A task is never deleted', what: 'It is archived' }] });

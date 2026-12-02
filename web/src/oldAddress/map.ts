@@ -126,7 +126,7 @@ function settingsAddress(tab: string, card: string, q: URLSearchParams): string 
   if (section === 'limits') return '/company/usage?view=limits';
   const who = q.get('who');
   if (section === 'providers') return at('/settings/providers', { open: q.get('open') });
-  return at(`/settings/${section}`, section === 'history' && who && /^(bot|human):\S+$/.test(who) ? { who } : {});
+  return at(`/settings/${section}`, section === 'history' && who && /^(bot|human):\S+$/.test(who) ? { who: who.startsWith('bot:') ? 'agents' : 'people' } : {});
 }
 
 /** Old Rules tabs (ui/app/pages-shell.ts RU_TABS) at the new page's (features/routines RULE_TABS). */
@@ -391,9 +391,8 @@ export const ROWS: readonly Row[] = [
   { page: 'Usage', path: /^#\/usage$/, to: () => '/company/usage' },
   // Replay (play back a range) is not in the new design.
   { page: 'Replay', path: /^#\/replay$/, to: () => null },
-  // A computer's screen and performance: the computer, open in Settings › Computers.
-  { page: "A computer's screen", path: /^#\/computers\/([^/]+)\/screen$/, to: ([id]) => at('/settings/computers', { open: dec(id) }) },
-  { page: "A computer's performance", path: /^#\/computers\/([^/]+)\/performance$/, to: ([id]) => at('/settings/computers', { open: dec(id) }) },
+  // A computer, its screen, or its performance: the computer, open in Settings › Computers.
+  { page: 'A computer', path: /^#\/computers\/([^/]+)(?:\/(?:screen|performance))?$/, to: ([id]) => at('/settings/computers', { open: dec(id) }) },
   // The style guide was out of the navigation; the new app's galleries are dev-only.
   { page: 'Style guide', path: /^#\/style-guide$/, to: () => '/settings/style-guide' },
   // Empty: the old app's landing.

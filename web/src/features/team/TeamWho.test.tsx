@@ -3,7 +3,7 @@ import '@/actions';
 import { QueryClientProvider, QueryObserver } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { run } from '@/actions';
 // eslint-disable-next-line no-restricted-imports -- the test lends its router to dispatch, as the shell's ActionsRoot does
@@ -1239,5 +1239,23 @@ describe('Archive agent @s716', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Archive' }));
     await waitFor(() => expect(posted('/bots/ana/archive')?.body).toEqual({ successor: '0191-bo', expected_revision: 3 }));
     await waitFor(() => expect(router.state.location.pathname).toBe('/'));
+  });
+
+  it('resets local modal state when switching between two agents or two people', async () => {
+    serve();
+    let setWho!: (w: string) => void;
+    function Switchable() {
+      const [who, set] = useState('ana');
+      setWho = set;
+      return <TeamWho who={who} />;
+    }
+    show(<Switchable />, '/team/ana');
+    fireEvent.click(await screen.findByRole('button', { name: 'More' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Archive Ana' }));
+    expect(await screen.findByRole('alertdialog', { name: 'Archive Ana?' })).toBeTruthy();
+    // Switch to Bo while Archive dialog is open on Ana: must unmount Ana's state cleanly
+    act(() => setWho('bo'));
+    expect(await screen.findByRole('heading', { name: 'Bo' })).toBeTruthy();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
   });
 });

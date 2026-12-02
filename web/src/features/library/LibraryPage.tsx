@@ -16,7 +16,8 @@ import { Face, when } from './parts';
 import { PageActionDialog, type PageAction } from './PageActionDialog';
 import { fileUrl, fileVersionsQuery, libraryPageQuery, pageHref, type FileVersion, type PagesSearch } from './queries';
 
-const sandbox = 'allow-scripts allow-popups allow-popups-to-escape-sandbox';
+const sandbox = 'allow-popups allow-popups-to-escape-sandbox';
+const markedSandbox = `allow-scripts ${sandbox}`;
 
 export function LibraryPage({ id, search }: { id: string; search: PagesSearch }) {
   const router = useRouter();
@@ -43,11 +44,12 @@ export function LibraryPage({ id, search }: { id: string; search: PagesSearch })
   const leave = () => router.navigate({ href: pageHref({ ...search, file: undefined, v: undefined, vs: undefined }), replace: true });
   const navigateTo = (file: string) => router.navigate({ href: pageHref({ file }) });
   const latest = versions.find((v) => v.version === version);
-  const { html, noChanges } = useMemo(() => {
+  const { html, marked, noChanges } = useMemo(() => {
     if (text.data === undefined || (against && prior.data === undefined)) return {};
     const doc = parsePage(text.data);
     const count = against && prior.data !== undefined ? markChanges(parsePage(prior.data), doc) : undefined;
-    return { html: frameDoc(doc, count !== undefined), noChanges: count === 0 };
+    const isMarked = count !== undefined;
+    return { html: frameDoc(doc, isMarked), marked: isMarked, noChanges: count === 0 };
   }, [against, prior.data, text.data]);
   // Refused rereads can retain cached data in the suspense query.
   if (error instanceof ApiError && [401, 403, 404].includes(error.status)) throw error;
@@ -88,7 +90,7 @@ export function LibraryPage({ id, search }: { id: string; search: PagesSearch })
             ) : text.isError || prior.isError ? (
               <ReadFault what="This version" reads={[text, prior]} />
             ) : html ? (
-              <iframe key={`${version}:${against ?? ''}`} srcDoc={html} sandbox={sandbox} referrerPolicy="no-referrer" title={page.title} />
+              <iframe key={`${version}:${against ?? ''}`} srcDoc={html} sandbox={marked ? markedSandbox : sandbox} referrerPolicy="no-referrer" title={page.title} />
             ) : (
               <Empty title="Loading page…" />
             )}

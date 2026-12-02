@@ -124,21 +124,28 @@ export function amount(value: number | null | undefined, unit = ''): string {
   if (value == null || !Number.isFinite(value)) return '';
   const u = unit.trim();
   const whole = Number.isInteger(value) || (!!u && !SYMBOLS.has(u) && COUNT_WORDS.test(u));
-  const text = whole ? Math.round(value).toLocaleString('en-US') : (Math.round(value * 10) / 10).toLocaleString('en-US', { maximumFractionDigits: 1 });
-  if (!u) return text;
-  if (u === '%' || u === 'pp') return text + u;
-  if (u === '$' || u === '€' || u === '£') return u + text;
-  return `${text} ${u}`;
+  const abs = Math.abs(value);
+  const rounded = whole ? Math.round(abs) : Math.round(abs * 10) / 10;
+  const sign = value < 0 && rounded > 0 ? '−' : '';
+  const text = whole ? rounded.toLocaleString('en-US') : rounded.toLocaleString('en-US', { maximumFractionDigits: 1 });
+  if (!u) return sign + text;
+  if (u === '%' || u === 'pp') return sign + text + u;
+  if (u === '$' || u === '€' || u === '£') return sign + u + text;
+  return `${sign}${text} ${u}`;
 }
 
-/** Dollars, whole: '$1,284'. Money from a figure, not from a ledger, so no cents. */
-export const usd = (v: number) => `$${Math.round(v).toLocaleString('en-US')}`;
+/** Dollars, whole: '$1,284', '−$500'. Money from a figure, not from a ledger, so no cents. */
+export function usd(v: number): string {
+  const rounded = Math.round(Math.abs(v));
+  return `${v < 0 && rounded > 0 ? '−' : ''}$${rounded.toLocaleString('en-US')}`;
+}
 
 /** A short dollar figure for a strip: '$2.4B', '$310M', '$48k'. */
 export function usdShort(v: number): string {
   const a = Math.abs(v);
-  if (a >= 1e9) return `$${(v / 1e9).toFixed(1).replace(/\.0$/, '')}B`;
-  if (a >= 1e6) return `$${(v / 1e6).toFixed(1).replace(/\.0$/, '')}M`;
-  if (a >= 1e4) return `$${Math.round(v / 1e3)}k`;
+  const sign = v < 0 ? '−' : '';
+  if (a >= 1e9) return `${sign}$${(a / 1e9).toFixed(1).replace(/\.0$/, '')}B`;
+  if (a >= 1e6) return `${sign}$${(a / 1e6).toFixed(1).replace(/\.0$/, '')}M`;
+  if (a >= 1e4) return `${sign}$${Math.round(a / 1e3)}k`;
   return usd(v);
 }

@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { GranolaDevice, GranolaStatus, MeetingImporter, MeetingImporterComputer, MeetingSource } from '@/api/schema';
+import { copyText } from '@/lib/clipboard';
 import { run } from '@/actions';
 import { meQuery, useActors } from '@/data';
 import { Ago } from '@/kit/Ago';
@@ -478,9 +479,8 @@ function GranolaSignIn({ done }: { done: () => void }) {
             className="btn-sm"
             icon="copy"
             onClick={() =>
-              navigator.clipboard?.writeText(flow.code).then(
-                () => toast({ text: 'Code copied' }),
-                () => toast({ text: "Couldn't copy", kind: 'failed' }),
+              void copyText(flow.code).then((ok) =>
+                ok ? toast({ text: 'Code copied' }) : toast({ text: "Couldn't copy", kind: 'failed' }),
               )
             }
           >
