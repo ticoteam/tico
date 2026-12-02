@@ -2,6 +2,7 @@ import { QueryObserver } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ApiError } from '@/api/client';
 import { clearHeld, heldCount, hold } from '@/data/held';
+import { quietRoot } from '@/data/optimistic';
 import { queryClient } from '@/data/query-client';
 import { behind, resetBuild } from '@/lib/build';
 import { FakeEventSource, frame, opening, task, taskFrame } from './fake-stream';
@@ -246,6 +247,50 @@ describe('the first connection', () => {
     expect(FakeEventSource.last.params.get('after')).toBe('900');
     release();
     vi.advanceTimersByTime(30);
+  });
+});
+
+describe('a tab shown again', () => {
+  let visibility: DocumentVisibilityState = 'visible';
+  const setVisible = (state: DocumentVisibilityState) => {
+    visibility = state;
+    document.dispatchEvent(new Event('visibilitychange'));
+  };
+  beforeEach(() => {
+    visibility = 'visible';
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => visibility });
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => visibility === 'hidden' });
+  });
+  afterEach(() => {
+    setVisible('visible');
+    Reflect.deleteProperty(document, 'visibilityState');
+    Reflect.deleteProperty(document, 'hidden');
+  });
+
+  it('after a long absence reconnects from where it was without reading the quiet areas again; a real drop still does', async () => {
+    quietRoot('stream-quiet-test', Infinity);
+    const key = ['stream-quiet-test'];
+    const read = vi.fn(async () => 'x');
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ actor: 'human:a', email: '', role: 'human' })));
+    queryClient.setQueryData(['me'], { id: 'human:a', email: '', role: 'person', slug: null });
+    queryClient.setQueryData(key, 'x');
+    offs.push(new QueryObserver(queryClient, { queryKey: key, queryFn: read }).subscribe(() => {}));
+    startLive();
+    FakeEventSource.last.feed(opening(900));
+    setVisible('hidden');
+    vi.advanceTimersByTime(60_000);
+    setVisible('visible');
+    expect(FakeEventSource.all).toHaveLength(2);
+    expect(FakeEventSource.last.params.get('after')).toBe('900');
+    FakeEventSource.last.feed(opening(905, 900));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(read).not.toHaveBeenCalled();
+
+    window.dispatchEvent(new Event('offline'));
+    window.dispatchEvent(new Event('online'));
+    FakeEventSource.last.feed(opening(910, 905));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(read).toHaveBeenCalledTimes(1);
   });
 });
 

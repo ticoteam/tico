@@ -25,6 +25,7 @@ export {
   viewKey,
   type RecentView,
 } from './recentViews';
+export { invalidateOnScreen } from './onScreen';
 export { write, NeedsConnection, isNetworkError, quietRoot, isQuiet, QUIET_STALE_MS, type Write } from './optimistic';
 export { clearHeld, heldCount, onConnectionStatus, sessionEpoch, useHeldCount, type ConnectionStatus, type HeldCount } from './held';
 export { directoryQuery, useActor, useActors, useDirectory, withStatus, type Actor, type Directory, type StatusLine, type Team } from './directory';

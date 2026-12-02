@@ -956,8 +956,9 @@ def _tasks(view, rows, task_views, tasks=(), parties=()):
 
 
 def _was(view, visible_sql, task_id, first):
-    """The task's owner and status before this batch's first change of them, for a reader who could open it then (and
-    can now: only called for a task they read). An owner the reader may not see is None. None when nothing moved."""
+    """The task's owner, status and pipeline before this batch's first change of them, for a reader who could open it
+    then (and can now: only called for a task they read). An owner the reader may not see is None. None when nothing
+    moved. The pipeline lets a client holding another pipeline's counts skip a move that never touched it."""
     from . import task_reads
 
     if not first:
@@ -966,7 +967,7 @@ def _was(view, visible_sql, task_id, first):
     if len(was) < 6 or not task_reads._could_read(view.c, visible_sql, task_id, ref):
         return None
     owner = was[0]
-    return {"owner": None if owner and view.hidden_actor(owner) else owner, "status": was[5]}
+    return {"owner": None if owner and view.hidden_actor(owner) else owner, "status": was[5], "pipeline": was[4]}
 
 
 class Hydrated:

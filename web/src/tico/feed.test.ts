@@ -1,7 +1,7 @@
 import { QueryObserver } from '@tanstack/react-query';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { queryClient } from '@/data';
-import { dispatch, resetPatchState } from '@/live/patch';
+import { dispatch, HEAVY_GAP_MS, resetPatchState } from '@/live/patch';
 import { ticoFeedQuery, type TicoFeed } from './feed';
 
 // What reads Tico's feed again (GET /api/v2/assistant/feed): only a change that may move what it draws. Every task's
@@ -63,7 +63,8 @@ it('Needs you moving reads the feed only when its holds may have: their count, o
   expect(reads('needs', { count: 1, items: [{ id: HOLD.id, kind: 'notice' }] }), 'the whole list, the same hold').toBe(false);
 });
 
-it('a notice that comes while the first read is out is read after it: that read may have begun before it', async () => {
+it('a notice that comes while the first read is out is read after it, a gap after it settles: that read may have begun before it', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
   queryClient.removeQueries({ queryKey: ticoFeedQuery.queryKey });
   const answers: ((r: Response) => void)[] = [];
   vi.stubGlobal('fetch', () => new Promise<Response>((done) => answers.push(done)));
@@ -73,10 +74,15 @@ it('a notice that comes while the first read is out is read after it: that read 
     await vi.waitFor(() => expect(answers).toHaveLength(1));
     dispatch('threads', [{ thread_id: 'c1', kind: 'activity', thread: { id: 'c1', kind: 'notice' } }]);
     answer(EMPTY);
-    await vi.waitFor(() => expect(answers).toHaveLength(1));
+    await vi.advanceTimersByTimeAsync(HEAVY_GAP_MS - 100);
+    expect(answers).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(answers).toHaveLength(1);
     answer({ ...EMPTY, blockers: [HOLD] });
     await vi.waitFor(() => expect(queryClient.getQueryData<TicoFeed>(ticoFeedQuery.queryKey)?.blockers).toEqual([HOLD]));
   } finally {
     shown();
+    resetPatchState();
+    vi.useRealTimers();
   }
 });

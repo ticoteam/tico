@@ -2,6 +2,7 @@ import type { QueryKey } from '@tanstack/react-query';
 import type { TaskEvent as ApiTaskEvent } from '@/api/schema';
 import { queryClient } from '@/data/query-client';
 import { keys } from '@/data/keys';
+import { invalidateOnScreen, tabHidden, takeOwed, under } from '@/data/onScreen';
 import { asksGone } from '@/data/needs';
 import { taskMoved } from '@/data/taskReads';
 import { withStatus, type Directory, type StatusLine } from '@/data/directory';
@@ -42,19 +43,50 @@ export function dispatch(channel: string, batch: unknown[]): void {
 // ---------------------------------------------------------------- refetch-only topics
 
 const REFETCH_GAP_MS = 1000;
+/** Reads that take the server seconds (Needs you and its count, the snoozed asks, Catch up's count, Tico's feed): one
+    asked for waits until the read out settles and this long after it, so a burst of changes never reads them back to
+    back. The person's own writes read them at once (they invalidate directly, not through here). */
+export const HEAVY_GAP_MS = 4000;
+const HEAVY: readonly QueryKey[] = [['flow'], ['flow-snoozed'], ['needs'], ['tico', 'feed'], ['threads', 'catch-up']];
+const isHeavy = (key: QueryKey) => HEAVY.some((root) => under(key, root));
 const refetchedAt = new Map<string, number>();
 const trailing = new Map<string, ReturnType<typeof setTimeout>>();
+/** Heavy keys waiting on a read out before their gap starts. */
+const awaiting = new Set<string>();
 /** The keys a waiting read was asked to make after the read in flight (`afterRead`), by key. */
 const trailingAfterRead = new Set<string>();
 let pendingRefetch = new WeakSet<Promise<unknown>>();
+/** Bumped by resetPatchState: a read that settles after it schedules nothing. */
+let epoch = 0;
 
-function refetchAfterRead(key: QueryKey): void {
+// ---------------------------------------------------------------- a hidden tab
+
+/** The tab shows: each query marked stale while it was hidden and on screen now reads once, after any read out. */
+export function flushHidden(): void {
   const cache = queryClient.getQueryCache();
-  for (const q of cache.findAll({ queryKey: key })) {
+  for (const hash of takeOwed()) {
+    const q = cache.get(hash);
+    if (!q?.isActive()) continue;
+    // a change arriving now (the stream's replay after a reconnect) joins this read's gap, not a second read at once
+    refetchedAt.set(JSON.stringify(q.queryKey), Date.now());
+    refetchAfterRead(q.queryKey, true);
+  }
+}
+
+if (typeof document !== 'undefined')
+  document.addEventListener('visibilitychange', () => {
+    if (!tabHidden()) flushHidden();
+  });
+
+// ---------------------------------------------------------------- reading again
+
+function refetchAfterRead(key: QueryKey, exact = false): void {
+  const cache = queryClient.getQueryCache();
+  for (const q of cache.findAll({ queryKey: key, exact })) {
     const filters = { queryKey: q.queryKey, exact: true };
     const pending = q.state.fetchStatus !== 'idle' && q.promise;
     if (!pending) {
-      void queryClient.invalidateQueries(filters);
+      invalidateOnScreen(filters);
       continue;
     }
     // Invalidation alone can be cleared by the first reply. Let that read settle, then invalidate again.
@@ -63,28 +95,59 @@ function refetchAfterRead(key: QueryKey): void {
     const waiting = pendingRefetch;
     waiting.add(pending);
     const settled = () => {
-      if (waiting === pendingRefetch && cache.get(q.queryHash) === q) refetchAfterRead(q.queryKey);
+      if (waiting === pendingRefetch && cache.get(q.queryHash) === q) refetchAfterRead(q.queryKey, true);
     };
     void pending.then(settled, settled);
   }
+}
+
+/** The reads out under `key`, settled together; null when none is out. */
+function readsOut(key: QueryKey): Promise<unknown> | null {
+  const out = queryClient
+    .getQueryCache()
+    .findAll({ queryKey: key })
+    .flatMap((q) => (q.state.fetchStatus !== 'idle' && q.promise ? [q.promise] : []));
+  return out.length ? Promise.allSettled(out) : null;
 }
 
 function refetchSoon(key: QueryKey, afterRead = false): void {
   const id = JSON.stringify(key);
   // a read already waiting takes this one's ask too: after the read in flight, if either asked so
   if (afterRead) trailingAfterRead.add(id);
-  if (trailing.has(id)) return;
-  const wait = (refetchedAt.get(id) ?? -Infinity) + REFETCH_GAP_MS - Date.now();
+  if (trailing.has(id) || awaiting.has(id)) return;
+  const heavy = isHeavy(key);
+  const gap = heavy ? HEAVY_GAP_MS : REFETCH_GAP_MS;
+  // Stale now, so a page opened meanwhile reads it; what is on screen reads once the gap has passed.
+  const later = (wait: number) => {
+    void queryClient.invalidateQueries({ queryKey: key, refetchType: 'none' });
+    trailing.set(id, setTimeout(go, wait));
+  };
   const go = () => {
     trailing.delete(id);
+    const out = heavy ? readsOut(key) : null;
+    if (out) {
+      // a heavy read still out: its gap starts when it settles, and then this one reads (it may predate the change)
+      void queryClient.invalidateQueries({ queryKey: key, refetchType: 'none' });
+      awaiting.add(id);
+      const at = epoch;
+      void out.then(() => {
+        if (at !== epoch || !awaiting.delete(id)) return;
+        refetchedAt.set(id, Date.now());
+        later(gap);
+      });
+      return;
+    }
     refetchedAt.set(id, Date.now());
     if (trailingAfterRead.delete(id)) refetchAfterRead(key);
-    else void queryClient.invalidateQueries({ queryKey: key, refetchType: 'active' }, { cancelRefetch: false });
+    else invalidateOnScreen({ queryKey: key, refetchType: 'active' }, { cancelRefetch: false });
+    const started = heavy ? readsOut(key) : null;
+    const at = epoch;
+    // the next one's gap counts from when this read settles, not from when it started
+    if (started) void started.then(() => at === epoch && refetchedAt.set(id, Date.now()));
   };
+  const wait = (refetchedAt.get(id) ?? -Infinity) + gap - Date.now();
   if (wait <= 0) return go();
-  // Stale now, so a page opened meanwhile reads it; what is on screen reads once the gap has passed.
-  void queryClient.invalidateQueries({ queryKey: key, refetchType: 'none' });
-  trailing.set(id, setTimeout(go, wait));
+  later(wait);
 }
 
 /** For a topic that only signals: the keys each event makes stale. Returns the unsubscribe. */
@@ -107,8 +170,11 @@ export function onPatchReset(fn: () => void): () => void {
 export function resetPatchState(): void {
   for (const t of trailing.values()) clearTimeout(t);
   trailing.clear();
+  awaiting.clear();
   trailingAfterRead.clear();
   refetchedAt.clear();
+  takeOwed();
+  epoch++;
   pendingRefetch = new WeakSet();
   for (const fn of [...patchResetListeners]) fn();
 }
@@ -153,12 +219,19 @@ const PAGING = new Set(['limit', 'per_stage_limit', 'sort', 'brief', 'offset', '
     changes no filter's answer a list read, so a row held is replaced in place and nothing is read again. */
 const STATUS_KINDS = new Set(['run', 'status']);
 export const statusOnly = (e: { kind?: string; kinds?: string[] }) => (e.kinds?.length ? e.kinds : [e.kind ?? '']).every((k) => STATUS_KINDS.has(k));
-/** Whether a task event may change how many tasks a shelf on `pipeline` holds: any change but its status line, as a
-    shelf's count takes the list's filters (a search on its title, its labels, Waiting on through its relations and asks,
-    Late through a visit) and a task shared with the reader arrives without `was`. One whose status, owner, pipeline or
-    readers moved (`was`) counts on any pipeline: the one it left is not sent. */
-const shelfMoved = (e: TaskEvent, pipeline: unknown): boolean =>
-  !statusOnly(e) && (e.gone || !e.task || !!e.was || e.task.pipeline_id === pipeline);
+/** Whether a task event may change how many tasks a shelf on `pipeline` holds: any change but its status line to a task
+    on it, as a shelf's count takes the list's filters (a search on its title, its labels, Waiting on through its
+    relations and asks, Late through a visit) and a task shared with the reader arrives without `was`. One whose status,
+    owner, pipeline or readers moved (`was`) counts on the pipeline it left too (`was.pipeline`); from a server that does
+    not say which, on every pipeline. A task on neither moves nothing here. */
+export const shelfMoved = (e: TaskEvent, pipeline: unknown): boolean =>
+  !statusOnly(e) &&
+  (!!e.gone || !e.task || e.task.pipeline_id === pipeline || (!!e.was && (!('pipeline' in e.was) || e.was.pipeline === pipeline)));
+/** Change kinds that may bring a task into a list whose filter only the server answers by who may take it up
+    (`claimable`, backend task_list_routes claimable_match: its owner, privacy, pipeline, assignee and status, which move
+    with `was`): a new task, a snooze put or lifted, a delete. An edit of a task not held changes nothing there. */
+const JOINS = new Set(['insert', 'snooze', 'delete']);
+const mayJoin = (e: TaskEvent) => !!e.was || (e.kinds?.length ? e.kinds : [e.kind ?? '']).some((k) => JOINS.has(k));
 const isActor = (v: unknown) => typeof v === 'string' && /^(human|bot):/.test(v);
 
 /**
@@ -281,7 +354,7 @@ const moves = (held: { rank?: unknown; stage_id?: unknown }, next: { rank?: unkn
 function patchTasks(batch: TaskEvent[]): void {
   const bulk = batch.some((e) => e.bulk);
   if (bulk) {
-    void queryClient.invalidateQueries({ queryKey: ['tasks'], predicate: (q) => q.queryKey[1] !== 'flow' }, { cancelRefetch: false });
+    invalidateOnScreen({ queryKey: ['tasks'], predicate: (q) => q.queryKey[1] !== 'flow' }, { cancelRefetch: false });
     refetchSoon(['tasks', 'flow'], true);
     batch = batch.filter((e) => !e.bulk);
   }
@@ -316,7 +389,10 @@ function patchTasks(batch: TaskEvent[]): void {
     if (!bulk && (!data || batch.some((e) => {
       const id = e.id ?? e.task_id;
       const held = data.pages.some((page) => (e.seq == null || e.seq > listSeq(page)) && page.tasks.some((task) => task.id === id));
-      return held || (!!e.task && !statusOnly(e) && taskMatches(e.task, params) !== false);
+      if (held) return true;
+      if (!e.task || statusOnly(e) || taskMatches(e.task, params) === false) return false;
+      // a claimable list's filter is the server's alone: only a change that may bring a task into it reads it again
+      return !params.claimable || mayJoin(e);
     }))) refetchSoon(key, true);
   }
   const last = new Map<string, TaskEvent>();
@@ -345,7 +421,7 @@ function patchTasks(batch: TaskEvent[]): void {
       queryClient.removeQueries({ queryKey: detail });
       // A sub-task gone from the reader: the task above that holds it reads its children again.
       for (const [key, held] of queryClient.getQueriesData<{ children?: { id: string }[] }>({ queryKey: ['tasks', 'detail'] }))
-        if (key.length === 3 && held?.children?.some((c) => c.id === id)) void queryClient.invalidateQueries({ queryKey: key, exact: true }, { cancelRefetch: true });
+        if (key.length === 3 && held?.children?.some((c) => c.id === id)) invalidateOnScreen({ queryKey: key, exact: true }, { cancelRefetch: true });
       continue;
     }
     const held = queryClient.getQueryData<TaskRow & { waits?: { requirement_id: string | null }[] }>(detail);
@@ -357,15 +433,15 @@ function patchTasks(batch: TaskEvent[]): void {
     // A read already in flight is from before the change: it starts again. A task with paid shots to reconcile reads its
     // waits again on any change: the row carries only their summary, and who they wait on may have moved.
     const shots = !!held?.waits?.some((w) => w.requirement_id?.startsWith('paid_render:'));
-    if (held && (related.has(id) || shots)) void queryClient.invalidateQueries({ queryKey: detail, exact: true }, { cancelRefetch: true });
+    if (held && (related.has(id) || shots)) invalidateOnScreen({ queryKey: detail, exact: true }, { cancelRefetch: true });
     // A matter's key date changed or was marked done (an `obligations` change on its task): the stream's row leaves out
     // the matter, so the task's read, with its dates, starts again.
-    if (dated.has(id)) void queryClient.invalidateQueries({ queryKey: detail, exact: true }, { cancelRefetch: true });
+    if (dated.has(id)) invalidateOnScreen({ queryKey: detail, exact: true }, { cancelRefetch: true });
     // A first read in flight may be from before the change (a pause): it reads again once that read lands.
     if (synced.has(id)) refetchAfterRead([...detail, 'sync']);
     // A file or a linked page changed: whatever the task view reads under its detail key (not the detail itself).
     if (files.has(id))
-      void queryClient.invalidateQueries(
+      invalidateOnScreen(
         { predicate: (q) => q.queryKey.length > 3 && same(q.queryKey.slice(0, 3), detail) },
         { cancelRefetch: false },
       );
@@ -382,7 +458,7 @@ function patchTasks(batch: TaskEvent[]): void {
     const kid = kids.find((c) => c.id === id);
     const status = e.task?.status;
     if (kid && status && kid.status !== status) queryClient.setQueryData(key, { ...held, children: kids.map((c) => (c.id === id ? { ...c, status } : c)) });
-    if (!kid || queryClient.getQueryState(key)?.fetchStatus === 'fetching') void queryClient.invalidateQueries({ queryKey: key, exact: true }, { cancelRefetch: true });
+    if (!kid || queryClient.getQueryState(key)?.fetchStatus === 'fetching') invalidateOnScreen({ queryKey: key, exact: true }, { cancelRefetch: true });
   }
 }
 
@@ -820,7 +896,7 @@ export function applyThreadEvents(batch: ThreadEvent[]): void {
               ...(typeof e.pinned_for_everyone === 'boolean' ? { pinned_for_everyone: e.pinned_for_everyone } : {}),
             },
         );
-      if (e.kind === 'members' && id) void queryClient.invalidateQueries({ queryKey: keys.threads.view(id) });
+      if (e.kind === 'members' && id) invalidateOnScreen({ queryKey: keys.threads.view(id) });
     }
     if (e.kind === 'activity' || e.kind === 'read' || e.kind === 'archived' || e.gone) refetchSoon(keys.threads.catchUp());
   }
@@ -854,6 +930,14 @@ export function installPatchers(): void {
   // (backend/events_triggers.py changes_org_rule_holds_update): the holds on screen read again, so a held reply's card
   // follows its decision without polling (features/task/QuestionCard.tsx).
   onRefetch('needs', () => [['flow'], ['needs'], ['rules', 'holds']], true);
+  // The snoozed asks (a slow read, off ['flow']) move only by a snooze or its end, which read them again themselves: a
+  // `needs` event marks them stale, for the next page that shows them (again once a read out settles: its answer
+  // clears the mark and may predate the change).
+  onTopic('needs', () => {
+    const stale = () => void queryClient.invalidateQueries({ queryKey: ['flow-snoozed'], refetchType: 'none' });
+    stale();
+    void readsOut(['flow-snoozed'])?.then(stale);
+  });
   onTopic<BotEvent>('bots', patchDirectory);
   // A task left the reader (who may read it changed, or it went): a page pinned to an agent's sidebar may have gone
   // with it, so the sidebars and their pins read again (backend/bot_task_tabs.py, cards.py place_view). A task's file

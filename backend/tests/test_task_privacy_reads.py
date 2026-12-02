@@ -302,7 +302,7 @@ def test_live_events_stop_when_private_owner_loses_access(api):
 
 
 def test_a_task_event_says_what_moved_only_to_who_could_read_it_and_nothing_to_who_never_could(api):
-    """`was` (owner and status before the batch) goes to a viewer who read the task before and does now; one who
+    """`was` (owner, status and pipeline before the batch) goes to a viewer who read the task before and does now; one who
     could never read it gets no row of it at all, not its id."""
     from backend import events
     from backend import task_engine as E
@@ -326,7 +326,8 @@ def test_a_task_event_says_what_moved_only_to_who_could_read_it_and_nothing_to_w
         E.move(c, shared["id"], E.DONE, H.TICO_ACTOR, "Finished")
         H.task_reassign(c, H.TICO_ACTOR, secret["id"], "human:cara", "Moved for the test")
     (mine,) = [data for data in sent(ben, start) if data.get("id") == shared["id"]]
-    assert mine["was"] == {"owner": "human:cara", "status": "open"}
+    # the pipeline it was on: a client counting another pipeline's shelves skips it (web/src/live/patch.ts shelfMoved)
+    assert mine["was"] == {"owner": "human:cara", "status": "open", "pipeline": shared["pipeline_id"]}
     assert mine["task"]["status"] == E.DONE
     assert secret["id"] not in json.dumps(sent(ben, start))  # never Ben's to read: no row, no id
     # Cara read the shared task before and not now: its id alone, no `was`.

@@ -12,7 +12,8 @@ import type { TaskFileResult, TaskFileView } from '@/api/schema';
    and pages it shows (under the detail key, re-read when the stream says its files changed), the stages it can move
    to. Every change is a write shown first. */
 
-quietRoot('flow');
+// Flow's root is registered by features/tasks (its reads never read again just for a page opening): registering it
+// here too, after that module, would put its minute back.
 quietRoot('pipelines');
 
 const enc = encodeURIComponent;
