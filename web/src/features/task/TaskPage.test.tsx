@@ -291,10 +291,10 @@ describe('one open task', () => {
     expect(vi.mocked(useFollow)).toHaveBeenCalledWith({ task: 't1' });
   });
 
-  it('an old link to a page’s tab opens it in the preview sheet, its decision at the foot', async () => {
+  it('an old link to a page’s tab opens it in the preview, its decision at the foot', async () => {
     serve(base);
     show(<TaskPage task="12" tab="qa-report" />, '/tasks/p1/12/qa-report');
-    const sheet = await screen.findByRole('dialog', { name: 'QA report' });
+    const sheet = await screen.findByRole('region', { name: 'QA report preview' });
     expect(await within(sheet).findByTitle('QA report')).toBeTruthy();
     expect(within(await within(sheet).findByRole('region', { name: 'The decision' })).getByRole('button', { name: 'Approve' })).toBeTruthy();
   });
@@ -302,7 +302,7 @@ describe('one open task', () => {
   it('a page called Comments keeps its own slug: its preview opens, never the Comments tab', async () => {
     serve(reads(task({ documents: [{ file_id: 'f3', name: 'Comments', version: 1 }], to_leave: [] } as unknown as Partial<TaskData>)));
     show(<TaskPage task="12" tab="comments" />, '/tasks/p1/12/comments');
-    expect(await screen.findByRole('dialog', { name: 'Comments' })).toBeTruthy();
+    expect(await screen.findByRole('region', { name: 'Comments preview' })).toBeTruthy();
   });
 
   it('in Comments, answers the ask the address names when it has nothing to read; a page’s approval first in line is never offered there unseen', async () => {
@@ -467,7 +467,7 @@ describe('one open task', () => {
     });
     await waitFor(() => expect(calls.some((c) => c.includes('/asks/r1/answer'))).toBe(true));
     // the preview keeps its footer through the send, so the refusal is said where Approve was pressed
-    expect(screen.getByRole('dialog', { name: 'QA report' })).toBeTruthy();
+    expect(screen.getByRole('region', { name: 'QA report preview' })).toBeTruthy();
     await act(async () => refuse());
     expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'The QA report has no checks yet');
     await waitFor(() => {

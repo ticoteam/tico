@@ -401,7 +401,7 @@ describe('an email the task asks about', () => {
 
   it('opens the email that waits as it will go: subject, From, To, its files as cards @approvals', async () => {
     show(<TaskPage task="12" tab="email" />, '/tasks/p1/12/email');
-    expect(await screen.findByRole('dialog', { name: 'Email' })).toBeTruthy();
+    expect(await screen.findByRole('region', { name: 'Email preview' })).toBeTruthy();
     expect(await screen.findByText('sales@example.test')).toBeTruthy();
     expect(screen.getByText('Pat Lee <pat@example.test>')).toBeTruthy();
     expect(screen.getByRole('link', { name: /quote\.docx/ }).getAttribute('href')).toBe('/tasks/p1/12/email?part=2');

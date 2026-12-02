@@ -8,7 +8,7 @@ import { queryClient, recordVisit } from '@/data';
 import { changeWords, forgetPlaces, openOf, openTasksOver } from '@/lib';
 import { PageTabs } from '@/pagekinds/_parts/PageTabs';
 import type { TaskData } from './queries';
-import { taskRefQuery } from './queries';
+import { taskDetailQuery, taskRefQuery } from './queries';
 import { loadTask } from './routing';
 import { forgetRecentViews, noteView, readRecentViews, setRecentHere, useOpenTask } from '@/data/recentViews';
 import { renderHook } from '@testing-library/react';
@@ -283,6 +283,86 @@ describe('the list pulled out', () => {
     expect(modal()!.classList.contains('is-list-up')).toBe(false);
     expect(covered.map((el) => el.hasAttribute('inert'))).toEqual([false, false, false]);
     expect(document.activeElement).toBe(pull);
+  });
+});
+
+describe('on a computer, the preview in place of Details', () => {
+  // the Packing list waits on the person: its OK is open to them
+  const asked = (more: Partial<TaskData> = {}) =>
+    task({ to_leave: [{ requirement_id: 'r1', line: 'Packing list approved', met: false, may: ['ok', 'no'], approval: { document: 'Packing list', file_id: 'f1' } }], ...more } as Partial<TaskData>);
+  const pane = () => screen.findByRole('region', { name: 'Packing list preview' });
+
+  it('opens the page that waits on the person as the task is first read, beside Comments and in place: one Back still leaves the task', async () => {
+    shown = asked();
+    const router = show('/tasks?task=12');
+    const entries = router.history.length;
+    const view = await pane();
+    expect(open(router)?.words.tab).toBe('packing-list');
+    expect(router.history.length).toBe(entries);
+    // in Details' place, Comments still beside it: no layer over the task
+    expect(modal()!.querySelector('.tmd-task')!.contains(view)).toBe(true);
+    expect(modal()!.querySelector('.tmd-chat')).toBeTruthy();
+    expect(screen.queryByRole('dialog', { name: 'Packing list' })).toBeNull();
+    expect(within(view).getByRole('region', { name: 'The decision' })).toBeTruthy();
+  });
+
+  it('never opens an email’s OK by itself, nor an ask that arrives while the task is open', async () => {
+    shown = task({ to_leave: [{ requirement_id: 'r2', line: 'Send it?', met: false, may: ['ok', 'no'], shows: ['email:s1'] }] } as Partial<TaskData>);
+    const router = show('/tasks?task=12');
+    expect(await screen.findByRole('heading', { name: /To leave/ })).toBeTruthy();
+    // read: the first look is over, an ask arriving later leaves the pane on Details
+    act(() => void queryClient.setQueryData(taskDetailQuery('t1').queryKey, (was) => was && { ...was, to_leave: asked().to_leave }));
+    expect(await screen.findByText('Packing list approved')).toBeTruthy();
+    await act(async () => {});
+    expect(open(router)?.words.tab).toBeUndefined();
+    expect(screen.queryByRole('region', { name: /preview$/ })).toBeNull();
+  });
+
+  it('Details and ✕ go back to Details and name it, so it does not open again', async () => {
+    shown = asked();
+    for (const back of ['Details', 'Close preview']) {
+      const router = show('/tasks?task=12');
+      const view = await pane();
+      fireEvent.click(within(view).getByRole('button', { name: back }));
+      await waitFor(() => expect(open(router)?.words.tab).toBe('details'));
+      expect(screen.queryByRole('region', { name: 'Packing list preview' })).toBeNull();
+      // Details again, and the address keeps it there through a reload
+      expect(await screen.findByRole('button', { name: 'Add' })).toBeTruthy();
+      cleanup();
+      const again = show(router.state.location.href);
+      await screen.findByRole('button', { name: 'Add' });
+      expect(open(again)?.words.tab).toBe('details');
+      expect(screen.queryByRole('region', { name: 'Packing list preview' })).toBeNull();
+      cleanup();
+    }
+  });
+
+  it('Esc goes back to Details first, then closes the task', async () => {
+    shown = asked();
+    const router = show('/tasks?task=12&task.tab=packing-list');
+    esc(await pane());
+    await waitFor(() => expect(open(router)?.words.tab).toBe('details'));
+    expect(open(router)?.task).toBe('12');
+    esc(document.body);
+    await waitFor(() => expect(open(router)).toBeNull());
+  });
+
+  it('⤢ shows it full screen with its one decision; closing that comes back to it in place', async () => {
+    shown = asked();
+    const router = show('/tasks?task=12&task.tab=packing-list');
+    fireEvent.click(within(await pane()).getByRole('button', { name: 'Full screen' }));
+    const layer = await screen.findByRole('dialog', { name: 'Packing list' });
+    expect(within(layer).getByRole('region', { name: 'The decision' })).toBeTruthy();
+    expect(screen.getAllByRole('region', { name: 'The decision' })).toHaveLength(1);
+    // its own Esc closes it, not the preview under it nor the task
+    esc(layer);
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Packing list' })).toBeNull());
+    expect(open(router)?.words.tab).toBe('packing-list');
+    expect(within(await pane()).getByRole('region', { name: 'The decision' })).toBeTruthy();
+    fireEvent.click(within(await pane()).getByRole('button', { name: 'Full screen' }));
+    fireEvent.click(within(await screen.findByRole('dialog', { name: 'Packing list' })).getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Packing list' })).toBeNull());
+    expect(open(router)?.words.tab).toBe('packing-list');
   });
 });
 

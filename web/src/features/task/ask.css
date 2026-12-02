@@ -89,3 +89,11 @@
 .askcard .an-row:has(.askcard-reply){flex-wrap:wrap}
 /* a suggested answer (up to 60 characters) wraps inside the card rather than run past its edge in a narrow chat */
 .askcard .an-row .btn.askcard-choice{height:auto;min-height:var(--ctl);max-width:100%;padding-block:var(--s-1);line-height:var(--lh-read);white-space:normal;overflow-wrap:anywhere;text-align:start}
+
+/* Snooze and Close are icons (Answer.tsx). Slim, under the thing it decides (a computer's preview), the row is the
+   whole card: the two icons at its start, Request changes and Approve at its end, on one line */
+.askcard .an-row>.askcard-icon{flex:none}
+.answer.askcard.is-slim{padding:0;background:none;box-shadow:none}
+.askcard.is-slim .an-row{flex-wrap:nowrap;justify-content:flex-start;margin-top:0}
+.askcard.is-slim .an-row>.grow{flex:1 1 0;min-width:var(--s-2)}
+.askcard.is-slim .an-row>.askcard-note{flex:0 1 auto;margin-right:0}

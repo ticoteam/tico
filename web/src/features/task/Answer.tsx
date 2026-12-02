@@ -6,6 +6,7 @@ import { clock, useAimBox } from '@/conversation';
 import { meQuery } from '@/data';
 import { Button } from '@/kit/Button';
 import { Icon } from '@/kit/Icon';
+import { IconButton } from '@/kit/IconButton';
 import { Menu, MenuItem } from '@/kit/Menu';
 import { Pill } from '@/kit/Pill';
 import { toast } from '@/kit/Toast';
@@ -35,12 +36,14 @@ export interface DecisionProps {
   email?: string | null;
   /** The ask the address names (`?ask=`, a card opened it): that requirement is the decision, off an email tab. */
   requirement?: string;
+  /** Under the page or file it decides, whose crumb names it (a computer's preview): one row of buttons, no head. */
+  slim?: boolean;
 }
 
 /** The decision while something waits on the person, or "Changes asked" once they asked for changes. An answer is shown
     first, which takes the request away; the box is held through the send, and after a refusal until the task's truth
     is back, so it can still say why. */
-export function Decision({ t, dock = false, onAsking, email, requirement }: DecisionProps) {
+export function Decision({ t, dock = false, onAsking, email, requirement, slim = false }: DecisionProps) {
   const me = useQuery(meQuery).data?.id;
   const [held, setHeld] = useState<{ r: TaskRequirement; sending: boolean } | null>(null);
   const live = requirement && !email ? askOf(t, requirement) : decisionOf(t, email);
@@ -57,7 +60,7 @@ export function Decision({ t, dock = false, onAsking, email, requirement }: Deci
     return t.stopped_agent && t.status === 'open' ? <StoppedDecision t={t} dock={dock} /> : null;
   }
   const box = r ? (
-    <Answer key={`${t.id}:${r.requirement_id}`} t={t} r={r} onAsking={onAsking} hold={(x, sending = false) => setHeld(x && { r: x, sending })} />
+    <Answer key={`${t.id}:${r.requirement_id}`} t={t} r={r} onAsking={onAsking} slim={slim} hold={(x, sending = false) => setHeld(x && { r: x, sending })} />
   ) : (
     <Asked t={t} r={asked as TaskRequirement} />
   );
@@ -110,13 +113,16 @@ interface AnswerProps {
   onAsking?: (asking: boolean) => void;
   /** Told which requirement is being answered (`sending` while it is sent), and null once the answer is taken. */
   hold?: (r: TaskRequirement | null, sending?: boolean) => void;
+  /** One row under the thing it decides (DecisionProps.slim). */
+  slim?: boolean;
 }
 
 /** Snooze's choices as the toast says them: a day for the first two, a stretch for the others. */
 const SNOOZED: Record<string, string> = { Tomorrow: 'until tomorrow', 'Next week': 'until next week', 'In two weeks': 'for two weeks', 'In a month': 'for a month' };
 
-/** The decision itself: the thing's name, who asks, what Approve does, then Snooze, Close, Request changes and Approve. */
-export function Answer({ t, r, onAsking, hold }: AnswerProps) {
+/** The decision itself: the thing's name, who asks, what Approve does, then Snooze and Close (icons), Request changes
+    and Approve. Slim: the row alone, Snooze and Close at its start, saying only Changed. */
+export function Answer({ t, r, onAsking, hold, slim = false }: AnswerProps) {
   const approve = useAction('task.approve');
   const request = useAction('task.requestChanges');
   const closing = useAction('task.move');
@@ -247,6 +253,7 @@ export function Answer({ t, r, onAsking, hold }: AnswerProps) {
     <AskCard
       name={name}
       note={!fault && (changed ? 'Changed' : effect)}
+      slim={slim}
       who={askerOf(t, r)}
       pill={<ReviewPill t={t} />}
       asking={!!open}
@@ -273,30 +280,32 @@ export function Answer({ t, r, onAsking, hold }: AnswerProps) {
         ) : (
           <>
             {t.visit_id && (
-              <Menu
-                align="start"
-                trigger={
-                  <Button variant="quiet" disabled={busy}>
-                    Snooze
-                  </Button>
-                }
-              >
+              <Menu align="start" trigger={<IconButton icon="clock" label="Snooze" quiet className="askcard-icon" disabled={busy} />}>
                 {snoozeChoices().map(([label, at]) => (
                   <MenuItem key={label} label={label} onSelect={() => void onSnooze(label, at)} />
                 ))}
               </Menu>
             )}
             {closable && (
-              <Button
-                variant="quiet"
+              <IconButton
+                icon="close"
+                label="Close"
+                quiet
+                className="askcard-icon"
                 disabled={busy}
                 onClick={() => {
                   setWhy('');
                   setOpen('close');
                 }}
-              >
-                Close
-              </Button>
+              />
+            )}
+            {slim && (
+              <>
+                <span className="grow" />
+                {/* the crumb over it names the thing and its version: only Changed is said here */}
+                {!fault && changed && <span className="askcard-note">Changed</span>}
+                <ReviewPill t={t} />
+              </>
             )}
             {may('no') && (
               <Button

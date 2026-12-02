@@ -6,8 +6,12 @@ import { ApiError } from '@/api/client';
 import type { TaskRequirement } from '@/api/schema';
 import { agentWords, Conversation, MessageBones, SessionLine, type AimChanges, type ChatMessage, type ConversationProps, type Session } from '@/conversation';
 import { meQuery, readJustNow, taskMoved, useActor } from '@/data';
+import { FlowMark } from '@/kit/FlowMark';
+import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
 import { Link } from '@/kit/Link';
+import { Pill } from '@/kit/Pill';
+import { useCards } from '@/kit/Popover';
 import { Viewer } from '@/kit/Viewer';
 import { toast } from '@/kit/Toast';
 import { useFollow } from '@/live/follow';
@@ -48,8 +52,8 @@ const STATUS_BACKSTOP_MS = 5 * 60_000;
 export interface TaskPageProps {
   /** The address's task: its number, or its id. */
   task: string;
-  /** The address's `tab`: Details, or a page, a file or an email of the task open in the preview sheet (an old tab
-      link, or Review on what waits on the person); none is Comments. */
+  /** The address's `tab`: Details, or a page, a file or an email of the task open in the preview (a computer: in place
+      of Details, beside Comments; a phone: a sheet over Comments); none is Comments. */
   tab?: string;
   /** A file from Details, open in the page sheet. */
   file?: string;
@@ -285,31 +289,21 @@ function TaskView({ t, tab, file, bare = false }: { t: TaskData; tab?: string; f
       }),
     [t, me, client, close, navigate, list, stillOpen, router],
   );
+  /* On a computer, a task opened with nothing named (no tab, ask, file or session) whose page or file waits on the
+     person opens that thing in place of Details as it is first read, so what to review is in sight beside Comments.
+     Once per task shown, never later: an ask that arrives while Comments is read, or the next one after an answer
+     (`seek` opens that), leaves the pane alone. Never an email: landing on Send unasked is not a review. In place, so
+     one Back still leaves the task; Details or ✕ writes `tab=details`, so a reload or Back does not open it again. */
+  const cards = useCards();
+  const autoOpened = useRef<string | null>(null);
   useEffect(() => {
-    if (seek === sought.current || !stillOpen()) return;
-    // Opened for one ask (`?ask=`): once it is answered, the next one still waiting opens, its thing (the same one
-    // too): a page or a file for its own ask, at its own pinned version; an email by its slug. The thread beside it
-    // stays in the address; the answered ask and the version the last page was opened at go.
-    if (ask && named && askOf(t, ask)) return; // the answer to it is not read back yet
-    const next = ask && named ? decisionOf(t) : null;
-    if (next) {
-      sought.current = seek;
-      const send = emailOf(next);
-      const target = targetOf(next);
-      const slug = send
-        ? tabs.find((x) => x.email === send && !x.wait)?.slug
-        : tabsOf(t, files.data, next).find((x) => (x.doc?.file_id ?? x.file?.id ?? x.other) === target?.id)?.slug;
-      const search = (s: Record<string, unknown>) => {
-        const { ask: _a, v: _v, vs: _vs, ...kept } = s;
-        return send ? kept : { ...kept, ask: next.requirement_id };
-      };
-      void navigate({ to: tabAddress(t, slug) as never, search: search as never });
-      return;
-    }
-    if (!asks) return;
-    sought.current = seek;
-    if (asks !== preview) void navigate({ to: tabAddress(t, asks) as never });
-  }, [seek, asks, preview, t, navigate, ask, named, files.data, tabs, stillOpen]);
+    if (!settled || autoOpened.current === t.id) return;
+    autoOpened.current = t.id;
+    if (cards || tab || file || search.tab || search.ask || search.file || search.session || !stillOpen()) return;
+    const first = tabs.find((x) => x.mark === 'ask' && !x.chat && x.slug !== DETAILS && !x.email && !x.wait);
+    if (!first || !requirementFor(t, first, me, undefined)) return;
+    void navigate({ to: router.latestLocation.pathname, search: changeWords((w) => ({ ...w, tab: first.slug })) as never, replace: true });
+  }, [settled, t, cards, tab, file, search, tabs, me, navigate, router, stillOpen]);
   const [adding, setAdding] = useState<Adding | null>(null);
 
   const versions = useVersions(current?.doc, search.v, search.vs, current?.version);
@@ -329,11 +323,15 @@ function TaskView({ t, tab, file, bare = false }: { t: TaskData; tab?: string; f
   useTaskReadMark(t, ownThread);
   useTaskLive(t, ownThread);
 
-  // The preview sheet: a page, a file or an email of the task over Comments, its decision at the foot. Esc, its Close
-  // or a pull down takes it away (in place: one Back still closes the task), back to where the person was: Comments, or
-  // Details' own card for a thing opened from it on a phone.
+  // The preview: a page, a file or an email of the task, its decision at the foot. On a phone it is a sheet over
+  // Comments, which Esc, its Close or a pull down takes away, back to where the person was: Comments, or Details' own
+  // card for a thing opened from it. On a computer it takes Details' place beside Comments, under a crumb back to
+  // Details; its Details, its ✕ or Esc goes back to Details and names it (`tab=details`), so nothing opens it again by
+  // itself. In place either way: one Back still closes the task.
+  const [full, setFull] = useState<string | null>(null);
   const closePreview = () => {
-    const details = (router.latestLocation.state as unknown as Record<string, unknown> | undefined)?.[FROM_DETAILS] === true;
+    setFull(null);
+    const details = !cards || (router.latestLocation.state as unknown as Record<string, unknown> | undefined)?.[FROM_DETAILS] === true;
     void navigate({
       to: router.latestLocation.pathname,
       search: changeWords(({ tab: _t, ask: _a, v: _v, vs: _vs, part: _p, ...rest }) => (details ? { ...rest, tab: DETAILS } : rest)) as never,
@@ -376,32 +374,89 @@ function TaskView({ t, tab, file, bare = false }: { t: TaskData; tab?: string; f
   const [kept, setKept] = useState<{ slug: string; rid: string } | null>(null);
   if (current && rid && (kept?.slug !== current.slug || kept.rid !== rid)) setKept({ slug: current.slug, rid });
   const footFor = rid ?? (current && kept?.slug === current.slug ? kept.rid : null);
+  useEffect(() => {
+    if (seek === sought.current || !stillOpen()) return;
+    // Opened for one ask (`?ask=`): once it is answered, the next one still waiting opens, its thing (the same one
+    // too): a page or a file for its own ask, at its own pinned version; an email by its slug. The thread beside it
+    // stays in the address; the answered ask and the version the last page was opened at go.
+    if (ask && named && askOf(t, ask)) return; // the answer to it is not read back yet
+    const next = ask && named ? decisionOf(t) : null;
+    if (next) {
+      sought.current = seek;
+      const send = emailOf(next);
+      const target = targetOf(next);
+      const slug = send
+        ? tabs.find((x) => x.email === send && !x.wait)?.slug
+        : tabsOf(t, files.data, next).find((x) => (x.doc?.file_id ?? x.file?.id ?? x.other) === target?.id)?.slug;
+      const search = (s: Record<string, unknown>) => {
+        const { ask: _a, v: _v, vs: _vs, ...kept } = s;
+        return send ? kept : { ...kept, ask: next.requirement_id };
+      };
+      void navigate({ to: tabAddress(t, slug) as never, search: search as never, replace: true });
+      return;
+    }
+    if (!asks) return;
+    // the thing just answered still asks it: its answer is not read back yet
+    if (asks === preview && footFor && askOf(t, footFor)) return;
+    sought.current = seek;
+    // in place: one Back still leaves the task, never steps through each ask answered
+    if (asks !== preview) void navigate({ to: tabAddress(t, asks) as never, replace: true });
+  }, [seek, asks, preview, t, navigate, ask, named, files.data, tabs, stillOpen, footFor]);
+  // On a computer the crumb names a page or a file and its version, so its decision under it is one row of buttons. An
+  // email's keeps its head: whom it goes to and when it sends are said there, not by the crumb's "Email".
   const foot = !current ? null : current.wait ? (
     <Decision t={current.wait} />
   ) : current.email ? (
     <Decision key={current.email} t={t} email={current.email} />
   ) : footFor ? (
-    <Decision key={footFor} t={t} email={null} requirement={footFor} />
+    <Decision key={footFor} t={t} email={null} requirement={footFor} slim={!cards} />
   ) : null;
-  const sheet = preview && !video && (current || !settled) && (
-    <Viewer
-      open
-      onClose={closePreview}
-      title={current?.label ?? 'Preview'}
-      actions={
-        current && (
-          <>
-            {current.email && <EmailSource t={current.wait ?? t} send={current.email} />}
-            {versions && <VersionBar task={t.id} vs={versions} at={at} onAt={onAt} />}
-          </>
-        )
-      }
-    >
-      <div className="tv tv-layer tv-preview" data-target={current ? `task-tab:${current.slug}` : undefined}>
+  const tools = current && (
+    <>
+      {current.email && <EmailSource t={current.wait ?? t} send={current.email} />}
+      {versions && <VersionBar task={t.id} vs={versions} at={at} onAt={onAt} />}
+    </>
+  );
+  const showing = !!preview && !video && (!!current || !settled);
+  const target = current ? `task-tab:${current.slug}` : undefined;
+  // a phone's sheet, or a computer's ⤢: the thing and its decision on the full-screen layer
+  const layered = showing && (cards || full === preview);
+  const sheet = layered && (
+    <Viewer open onClose={cards ? closePreview : () => setFull(null)} title={current?.label ?? 'Preview'} actions={tools}>
+      <div className="tv tv-layer tv-preview" data-target={target}>
         <div className="tv-view">{thing}</div>
         {foot && <footer className="tv-preview-foot">{foot}</footer>}
       </div>
     </Viewer>
+  );
+  // the version a file or a pinned page shows, where no version picker says it
+  const shownVersion = versions ? (versions.list.length < 2 ? versions.shown : null) : current ? (search.v ?? current.version ?? null) : null;
+  const pane = showing && !cards && (
+    <section className="tv-pane" aria-label={`${current?.label ?? 'Page'} preview`} data-target={target}>
+      <div className="tv-crumb">
+        <button type="button" className="tv-crumb-back" onClick={closePreview}>
+          Details
+        </button>
+        <Icon name="chevron" className="tv-crumb-sep" />
+        <span className="tv-crumb-what">
+          {current?.mark === 'ask' && <FlowMark size={8} />}
+          <Icon name={current?.email ? 'mail' : current?.doc ? 'file' : 'attach'} />
+          <span className="tv-crumb-name">{current?.label ?? 'Preview'}</span>
+          {shownVersion ? <Pill>v{shownVersion}</Pill> : null}
+        </span>
+        <span className="grow" />
+        {!layered && tools}
+        <IconButton icon="expand" label="Full screen" size="sm" quiet onClick={() => setFull(preview ?? null)} />
+        <IconButton icon="close" label="Close preview" size="sm" quiet onClick={closePreview} />
+      </div>
+      {/* on the full-screen layer while ⤢ is on: one copy of the thing and its decision, never two */}
+      {!layered && (
+        <>
+          <div className="tv-view">{thing}</div>
+          {foot && <footer className="tv-preview-foot">{foot}</footer>}
+        </>
+      )}
+    </section>
   );
 
   // a file from Details opens one layer up; Esc or its Close takes it away, back to Details
@@ -420,7 +475,7 @@ function TaskView({ t, tab, file, bare = false }: { t: TaskData; tab?: string; f
   return (
     <>
       <Document
-        className="tv is-details"
+        className={pane ? 'tv is-preview' : 'tv is-details'}
         title={t.title}
         path={tabAddress(t)}
         sub={
@@ -436,17 +491,19 @@ function TaskView({ t, tab, file, bare = false }: { t: TaskData; tab?: string; f
         onBack={close}
         framed
         body={
-          <div className="tv-view">
-            {/* Details' own bar: its name, then Add and the archived files */}
-            <div className="tv-tools">
-              <b className="tv-tools-name">Details</b>
-              {bare && <BlockedOn t={t} />}
-              <span className="grow" />
-              <AddMenu onAdding={setAdding} />
-              <ArchiveMenu t={t} />
+          pane || (
+            <div className="tv-view">
+              {/* Details' own bar: its name, then Add and the archived files */}
+              <div className="tv-tools">
+                <b className="tv-tools-name">Details</b>
+                {bare && <BlockedOn t={t} />}
+                <span className="grow" />
+                <AddMenu onAdding={setAdding} />
+                <ArchiveMenu t={t} />
+              </div>
+              <Details t={t} adding={adding} onAdding={setAdding} things={things} />
             </div>
-            <Details t={t} adding={adding} onAdding={setAdding} things={things} />
-          </div>
+          )
         }
       />
       {sheet}

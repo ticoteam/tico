@@ -97,7 +97,7 @@ export function TaskModal() {
 
   // Comments or Details, as the address says (`tab`): a phone shows one of them, switched by a tap on its tab; a
   // computer shows both, Comments beside Details. A page, a file or an email named by the address opens in the preview
-  // sheet over Comments (TaskPage).
+  // (TaskPage): on a phone a sheet over Comments, on a computer in Details' place, Comments still beside it.
   // Until the task is read neither is chosen: its column shows it loading, or why it can't (gone, no access).
   const on = t ? viewOf(words?.tab).view : undefined;
   const navigate = useNavigate();
@@ -166,8 +166,9 @@ export function TaskModal() {
     };
   }, [cards, box]);
 
-  /* Esc, after what sits over or in the task takes its own: another layer (Cmd+K's search, a file opened from it, whose
-     Esc closes that), a field that keeps it (a title being edited), the list pulled out over it; then the task. */
+  /* Esc, after what sits over or in the task takes its own: another layer (Cmd+K's search, a file opened from it, a
+     preview at full screen, whose Esc closes that), a field that keeps it (a title being edited), the list pulled out
+     over it, a computer's preview in place of Details (back to Details); then the task. */
   const close = (esc?: KeyboardEvent) => {
     if (fileOpen) return;
     if (esc) {
@@ -175,6 +176,7 @@ export function TaskModal() {
       const other = esc.target instanceof Element ? esc.target.closest('[role="dialog"],[role="alertdialog"]') : null;
       if (esc.defaultPrevented || !layer || (other && other !== layer)) return;
       if (listUp) return foldList();
+      if (!cards && viewOf(words?.tab).preview) return pick(DETAILS);
     }
     closeTask(router as unknown as Steps);
   };

@@ -202,8 +202,8 @@ function Modal({ n = '12' }: { n?: string }) {
     </>
   );
 }
-/** The preview sheet named `name`, and the decision at its foot. */
-const sheet = (name: string) => screen.findByRole('dialog', { name });
+/** The preview named `name` (on a computer in place of Details, on a phone a sheet), and the decision at its foot. */
+const sheet = (name: string) => waitFor(() => screen.queryByRole('dialog', { name }) ?? screen.getByRole('region', { name: `${name} preview` }));
 const footer = async (name: string) => within(await sheet(name)).findByRole('region', { name: 'The decision' });
 const ready = async (box: HTMLElement) => {
   const approve = within(box).getByRole('button', { name: 'Approve' });
@@ -226,7 +226,8 @@ describe('the thing opens in the preview sheet', () => {
     };
     shown = task({ documents: [{ file_id: 'd1', name: 'Notes', kind: 'markdown', version: 1 }] as never, to_leave: [req({ shows: ['file:f9@1'], line: 'OK the brief?' })] });
     reply = (url) => (url.endsWith('/files?all=true') ? { body: { files: [brief] } } : url.endsWith('/oks/r1') ? { body: { subject: 'file:f9@1', shown_hash: 'h1', content: {} } } : null);
-    const router = show(<Modal />, '/tasks/p1/12');
+    // on Details, as the person left it (a task opened with nothing named opens what waits by itself)
+    const router = show(<Modal />, '/tasks/p1/12/details');
     const card = await screen.findByRole('region', { name: 'Waits on you' });
     expect(within(card).getByText('Brief')).toBeTruthy();
     // its Approve is never in Comments, unseen
@@ -338,6 +339,30 @@ describe('the thing opens in the preview sheet', () => {
     expect(was(router).pathname).toBe('/tasks/p1/12/a-pdf');
     expect(was(router).searchStr).toContain('chat=agent');
     expect(was(router).searchStr).not.toContain('vs='); // the next page at its own pinned version
+  });
+
+  it('on a computer, a task opened with nothing named opens the first file that waits; its Approve steps to the next in place, never back @approvals', async () => {
+    const { files } = twoPdfs();
+    const asks = (met: boolean) => [req({ shows: ['file:f9@1'], line: 'Sign A', ...(met && { met: true, may: [] }) }), req({ requirement_id: 'r3', shows: ['file:f8@2'], line: 'Sign B' })];
+    const after = task({ title: 'Two declarations', to_leave: asks(true) });
+    reply = (url, method) =>
+      method === 'POST' && url.endsWith('/asks/r1/ok')
+        ? { body: { task: (shown = after) } }
+        : url.endsWith('/files?all=true')
+          ? { body: { files } }
+          : url.endsWith('/oks/r1')
+            ? { body: { subject: 'file:f9@1', shown_hash: 'h-a1', content: { file: 'f9', version: 1 } } }
+            : null;
+    const router = show(<Modal />, '/tasks/p1/12');
+    const entries = router.history.length;
+    // the first ask's file, opened by itself in place
+    await waitFor(() => expect(was(router).pathname).toBe('/tasks/p1/12/a-pdf'));
+    fireEvent.click(await ready(await footer('a')));
+    await waitFor(() => expect(sent.at(-1)).toEqual({ url: '/api/v2/tasks/t1/asks/r1/ok', body: { shown_hash: 'h-a1' } }));
+    // then the next one, in its place: Back leaves the task, never steps through the answered one
+    await waitFor(() => expect(was(router).pathname).toBe('/tasks/p1/12/b-pdf'));
+    expect(await footer('b')).toBeTruthy();
+    expect(router.history.length).toBe(entries);
   });
 
   it('answered, then closed before the answer is read back: the next ask never opens the task again @approvals', async () => {
@@ -1121,7 +1146,8 @@ describe('Close and Snooze beside Approve', () => {
   const specTask = (more: Partial<TaskData> = {}) =>
     task({ title: 'Search by task number', visit_id: 'v4', to_leave: [req({ kind: 'page', shows: [], line: 'OK the spec', page } as Partial<TaskRequirement>)], ...more } as Partial<TaskData>);
   const quietReads = (url: string) => (url.endsWith('/oks/r1') ? { status: 404, body: { error: { code: 'not_found' } } } : null);
-  const names = (box: HTMLElement) => within(box).getAllByRole('button').map((b) => b.textContent);
+  // Snooze and Close are icons, named by their labels
+  const names = (box: HTMLElement) => within(box).getAllByRole('button').map((b) => b.getAttribute('aria-label') ?? b.textContent);
 
   it('shows Snooze, Close, Request changes and Approve in that order, and only Approve is filled @approvals', async () => {
     shown = specTask();
@@ -1130,6 +1156,8 @@ describe('Close and Snooze beside Approve', () => {
     const box = await decision();
     await ready(box);
     expect(names(box).filter((n) => ['Snooze', 'Close', 'Request changes', 'Approve'].includes(n ?? ''))).toEqual(['Snooze', 'Close', 'Request changes', 'Approve']);
+    // Snooze and Close are icons alone, named for a screen reader and on hover
+    for (const name of ['Snooze', 'Close']) expect(within(box).getByRole('button', { name }).textContent).toBe('');
     expect(within(box).getAllByRole('button').filter((b) => b.classList.contains('btn-fill')).map((b) => b.textContent)).toEqual(['Approve']);
   });
 
