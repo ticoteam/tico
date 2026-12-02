@@ -4,11 +4,12 @@
    (TaskHead) and the list pulls up from the bottom. */
 .vw-body>.tmd{position:relative;display:grid;grid-template-columns:288px minmax(320px,1fr) minmax(0,1.7fr);grid-template-rows:auto minmax(0,1fr);min-height:0;min-width:0;overflow:hidden}
 /* the task's head (TaskHead) over the chat and the task; the list beside both */
-.tmd>.tmd-panes{grid-column:2/-1;grid-row:1;padding:var(--s-2) var(--page-x) 0;border-bottom:1px solid var(--line)}
+.tmd>.tmd-panes{grid-column:2/-1;grid-row:1;padding:var(--s-1) var(--s-3) var(--s-1) var(--page-x);border-bottom:1px solid var(--line)}
 .tmd>.pane{border-radius:0;box-shadow:none;min-height:0;height:auto}
 .tmd>.tmd-list{grid-column:1;grid-row:1/-1;border-right:1px solid var(--line)}
-.tmd>.tmd-chat{grid-column:2;grid-row:2;border-right:1px solid var(--line)}
-.tmd>.tmd-task{grid-column:3;grid-row:2;display:flex;flex-direction:column;min-height:0;min-width:0}
+/* the split is flush: Comments on the mid sheet, Details on the sheet, one line between them, no card edges */
+.tmd>.tmd-chat{grid-column:2;grid-row:2;margin:0;border:0;border-right:1px solid var(--line);background:var(--sheet-mid)}
+.tmd>.tmd-task{grid-column:3;grid-row:2;display:flex;flex-direction:column;min-height:0;min-width:0;margin:0;border-radius:0;box-shadow:none;background:var(--sheet)}
 /* the task's page fills its column: an email's scroll (a size container) and a file's frame are as tall as it */
 .tmd-task>.pane{flex:1;min-height:0;height:auto;border-radius:0;box-shadow:none}
 .tmd .tmd-fold,.tmd>.tmd-tab,.tmd>.tmd-more,.tmd>.tmd-dim{display:none}
@@ -62,6 +63,17 @@
   .tmd.is-list-up>.tmd-list{transform:none;visibility:visible}
   .tmd .tv{height:auto}
 }
+
+/* The task's head on a computer (TaskHead): one line, the crumb and the title at one size, ⋯ and ✕ at the right */
+.th.is-line .th-top{gap:var(--s-1);min-height:var(--s-10);font-size:var(--t-base)}
+.th.is-line .th-top .ib{width:var(--ctl);height:var(--ctl);flex:none}
+.th.is-line .th-crumb{flex:0 1 auto;min-width:0;max-width:45%;font-size:inherit}
+.th.is-line .th-pipe{flex:0 100 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.th.is-line .th-crumb>.th-sep{flex:none}
+.th.is-line .th-title{flex:1 1 auto;display:block;min-width:0;font-size:inherit;font-weight:var(--w-strong);line-height:var(--ctl);color:var(--ink);white-space:nowrap;text-overflow:ellipsis}
+.th.is-line .th-title:has(.ih-title){display:flex;overflow:visible}
+.th .th-title.is-editable{cursor:text}
+.th .ih-title{flex:1;min-width:0;height:var(--ctl);margin:0;padding:0 var(--s-2);border:0;border-radius:var(--r-ctl);background:var(--well);color:var(--ink);font:inherit;box-shadow:inset 0 0 0 1.5px var(--focus)}
 
 /* The task's head on a phone (TaskHead): "Dev › Human QA ▾" with ⋯ and ✕, the title, Comments | Details. With the keys
    up, the title and the tabs share one line. */

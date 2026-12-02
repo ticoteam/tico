@@ -24,7 +24,7 @@ import { BlockedOn } from './Facts';
 import { ArchiveMenu } from './Files';
 import { FileTab, FileView, PageBones } from './FileView';
 import { MoreMenu } from './Head';
-import { askOf, changesAskedOf, decisionOf, DETAILS, emailOf, failedToast, requirementOf, tabAddress, tabsOf, targetOf, thingsOf } from './model';
+import { askOf, changesAskedOf, decisionOf, DETAILS, emailOf, failedToast, FROM_DETAILS, requirementOf, tabAddress, tabsOf, targetOf, thingsOf } from './model';
 import { Face } from './parts';
 import { taskDetailQuery, taskRefQuery, type TaskData } from './queries';
 import { useTaskWords } from './routing';
@@ -176,7 +176,7 @@ function TaskConversation({ t, own, session, foot, decision, canPost, extra, car
       variant="task"
       title={owner?.name}
       actor={t.owner_id ?? undefined}
-      compose={own ? 'Add a comment' : ownTask(t, me)}
+      compose={own ? 'Comment' : ownTask(t, me)}
       mentionFirst={onTask(t)}
       task={{ id: t.id }}
       foot={foot}
@@ -323,9 +323,16 @@ function TaskView({ t, tab, file, bare = false }: { t: TaskData; tab?: string; f
   useTaskLive(t, ownThread);
 
   // The preview sheet: a page, a file or an email of the task over Comments, its decision at the foot. Esc, its Close
-  // or a pull down takes it away (in place: one Back still closes the task), back to where the person was.
-  const closePreview = () =>
-    void navigate({ to: router.latestLocation.pathname, search: changeWords(({ tab: _t, ask: _a, v: _v, vs: _vs, part: _p, ...rest }) => rest) as never, replace: true });
+  // or a pull down takes it away (in place: one Back still closes the task), back to where the person was: Comments, or
+  // Details' own card for a thing opened from it on a phone.
+  const closePreview = () => {
+    const details = (router.latestLocation.state as unknown as Record<string, unknown> | undefined)?.[FROM_DETAILS] === true;
+    void navigate({
+      to: router.latestLocation.pathname,
+      search: changeWords(({ tab: _t, ask: _a, v: _v, vs: _vs, part: _p, ...rest }) => (details ? { ...rest, tab: DETAILS } : rest)) as never,
+      replace: true,
+    });
+  };
   const thing = !current ? (
     files.isError ? (
       <ReadFault what="This file" reads={[files]} />
@@ -423,7 +430,9 @@ function TaskView({ t, tab, file, bare = false }: { t: TaskData; tab?: string; f
         framed
         body={
           <div className="tv-view">
+            {/* Details' own bar: its name, then Add and the archived files */}
             <div className="tv-tools">
+              <b className="tv-tools-name">Details</b>
               {bare && <BlockedOn t={t} />}
               <span className="grow" />
               <AddMenu onAdding={setAdding} />
@@ -464,10 +473,11 @@ export function TaskChat({ task }: TaskChatProps) {
   const decision = t && <ChatDecision key={t.id} t={t} onAsking={setAsking} />;
   // An email's OK hung on this task waits on the person: a card in its chat, pointing to the email.
   const approvals = useApprovalCards({ task: t });
-  // Its conversation is the task's own, or (a task filed in its owner's room) the owner's main chat: the head says which.
+  // Its conversation is the task's own, or (a task filed in its owner's room) the owner's main chat: the head says only
+  // the second, since the task's own title is already the line over it (TaskHead).
   if (!t) return <MessageBones />;
   const name = owner?.name ?? (who?.startsWith('bot:') ? agentWords(who) : 'Person');
-  const place: Session | null = own === undefined ? null : own ? { task: t.id, title: t.title } : 'main';
+  const place: Session | null = own === false ? 'main' : null;
   const sub = place && <SessionLine session={place} />;
   const asked = questionsFor(t, me);
   return (

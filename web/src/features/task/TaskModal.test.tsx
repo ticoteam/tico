@@ -158,6 +158,18 @@ describe('on a phone', () => {
     expect(open(router)?.task).toBe('12');
   });
 
+  it('a page opened from Details shows in the preview sheet, and closing it goes back to Details', async () => {
+    const router = show('/tasks?task=12&task.tab=details');
+    await waitFor(() => expect(modal()?.dataset.pane).toBe('details'));
+    const files = await within(modal()!).findByRole('region', { name: 'Pages and files' });
+    fireEvent.click(within(files).getByRole('button', { name: /Pages and files/ }));
+    fireEvent.click(await within(files).findByRole('link', { name: /Packing list/ }));
+    const sheet = await screen.findByRole('dialog', { name: 'Packing list' });
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(open(router)?.words.tab).toBe('details'));
+    await waitFor(() => expect(modal()!.dataset.pane).toBe('details'));
+  });
+
   it('an old link to a tab the task no longer has lands on Comments, never a blank sheet', async () => {
     const router = show('/tasks?task=12&task.tab=gone&task.v=3');
     await waitFor(() => expect(open(router)?.words.tab).toBeUndefined());

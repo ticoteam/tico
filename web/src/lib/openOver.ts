@@ -98,8 +98,9 @@ export function openTasksOver(r: AnyRouter): void {
       hash: messageOfHash(to.hash) ? to.hash : messageOfHash(here.hash) ? undefined : here.hash || undefined,
       hashScrollIntoView: false,
       replace: !!open || !!opts.replace,
-      // the step that opened it over the page: closing steps back to it (lib closeTask); kept as tasks replace it
-      state: { [OVER_PAGE]: open ? over() : !opts.replace, [FROM_NEEDS_YOU]: fromNeedsYou(cold.task, list) },
+      // the step that opened it over the page: closing steps back to it (lib closeTask); kept as tasks replace it. The
+      // link's own marks stay with it (the task's code reads them back).
+      state: { ...(typeof opts.state === 'object' && opts.state), [OVER_PAGE]: open ? over() : !opts.replace, [FROM_NEEDS_YOU]: fromNeedsYou(cold.task, list) },
       resetScroll: false,
     } as never);
   }) as Navigate;
