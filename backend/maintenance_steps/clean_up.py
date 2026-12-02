@@ -33,6 +33,25 @@ def _prune_history(c, now):
     c.execute("DELETE FROM maintenance_runs WHERE started_at<? AND finished_at IS NOT NULL", (cutoff,))
 
 
+def _prune_service_health(c, now):
+    # A duplicate is not a failure (batch_work.isolated); rows an older server wrote for one go.
+    c.execute(
+        "DELETE FROM service_health WHERE service LIKE 'background:%' AND "
+        "julianday(json_extract(detail,'$.failed_at')) < julianday(?) - 30",
+        (now,),
+    )
+    c.execute("DELETE FROM service_health WHERE service LIKE 'background:%' AND last_error LIKE '%: duplicate: %'")
+
+
+def _prune_plan_exits(c, now):
+    # A finished attempt can still substantiate a delayed usage report.
+    c.execute(
+        "DELETE FROM plan_exit_bindings AS e WHERE "
+        "(e.kind='attempt' AND NOT EXISTS (SELECT 1 FROM attempts a WHERE a.id=e.ref_id)) OR "
+        "(e.kind='connect' AND NOT EXISTS (SELECT 1 FROM subscription_connects s WHERE s.login_id=e.ref_id))"
+    )
+
+
 def run(c, ctx):
     store, now = ctx["store"], ctx["now"]
     from .. import api_tools, automations, events, flight, performance, presence, rules, triggers
@@ -40,27 +59,21 @@ def run(c, ctx):
     from .. import webhook_delivery
     from .. import system_routines as SR
 
-    with store.transaction() as tx:
-        # A duplicate is not a failure (batch_work.isolated); rows an older server wrote for one go.
-        tx.execute(
-            "DELETE FROM service_health WHERE service LIKE 'background:%' AND "
-            "julianday(json_extract(detail,'$.failed_at')) < julianday(?) - 30",
-            (now,),
-        )
-        tx.execute("DELETE FROM service_health WHERE service LIKE 'background:%' AND last_error LIKE '%: duplicate: %'")
-        SR.prune(tx)  # each system job keeps its last runs
-        rules.prune_events(tx)  # the webhook rules' repeat ledger keeps 30 days
-        webhook_delivery.prune(tx, now)  # outgoing webhooks: events and finished sends keep a month
-        automations.prune(tx, now)  # automation runs: step detail keeps 30 days
-        _prune_history(tx, now)
-        # A finished attempt can still substantiate a delayed usage report.
-        tx.execute(
-            "DELETE FROM plan_exit_bindings AS e WHERE "
-            "(e.kind='attempt' AND NOT EXISTS (SELECT 1 FROM attempts a WHERE a.id=e.ref_id)) OR "
-            "(e.kind='connect' AND NOT EXISTS (SELECT 1 FROM subscription_connects s WHERE s.login_id=e.ref_id))"
-        )
-        presence.sweep(tx, now)
-        channel_hooks.calendar().purge_cancelled(tx, now)  # cancelled calendar events keep 90 days
+    # Each retention class is its own short write: they share nothing, and one transaction over all of them held the
+    # writer for the sum of their deletes after a backlog (downtime, an upgrade).
+    for prune in (
+        _prune_service_health,
+        lambda tx, now: SR.prune(tx),  # each system job keeps its last runs
+        lambda tx, now: rules.prune_events(tx),  # the webhook rules' repeat ledger keeps 30 days
+        webhook_delivery.prune,  # outgoing webhooks: events and finished sends keep a month
+        automations.prune,  # automation runs: step detail keeps 30 days
+        _prune_history,
+        _prune_plan_exits,
+        presence.sweep,
+        lambda tx, now: channel_hooks.calendar().purge_cancelled(tx, now),  # cancelled calendar events keep 90 days
+    ):
+        with store.transaction() as tx:
+            prune(tx, now)
     sweep_idempotency(store, now)
     sweep_deltas(store, now)  # finished runs' streamed text pieces keep a day
     sweep_tokens(store, now)  # finished runs' token rows keep a week

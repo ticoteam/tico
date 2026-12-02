@@ -350,14 +350,26 @@ def claim(c, since, actor):
     if newest <= since:
         return None
     logged = Logged(newest)
-    logged.runner = c.execute("SELECT MAX(seq) FROM changes WHERE topic='runner' AND seq>?", (since,)).fetchone()[0]
+    logged.runners = dict(c.execute(RUNNER_NEWS, (since,)).fetchall())
+    logged.runner = max(logged.runners.values(), default=None)
     return logged
 
 
+# The newest `runner` row of each computer past a change number: what a write logged for them (claim), or what another
+# process wrote since the last look (RunnerDoorbell). On changes_topic, so it reads only the rows past that number: the
+# planner would otherwise walk all of changes_runner for the grouping it is ordered by.
+RUNNER_NEWS = (
+    "SELECT subject_id, MAX(seq) FROM changes INDEXED BY changes_topic WHERE topic='runner' AND seq>? "
+    "GROUP BY subject_id"
+)
+
+
 class Logged(int):
-    """The newest change number a write logged; `runner` is its newest `runner` row, if it made one."""
+    """The newest change number a write logged; `runner` is its newest `runner` row, if it made one, and `runners`
+    the newest one for each computer it named."""
 
     runner = None
+    runners: dict = {}
 
 
 def ring(store, seq):
@@ -366,7 +378,7 @@ def ring(store, seq):
     if seq:
         bell(store).ring(seq)
         if getattr(seq, "runner", None):
-            runner_bell(store).ring(seq.runner)
+            runner_bell(store).ring_for(seq.runners)
 
 
 def runner_latest(c):
@@ -538,6 +550,10 @@ class Doorbell:
         if seq > self.latest:
             self.ring(seq)
 
+    def _noticed(self, found):
+        """What the shared reader's look found."""
+        self.observe(found)
+
     async def wait(self, generation, timeout):
         """Until the next ring after `generation`, or `timeout` seconds. True when rung."""
         if self.generation != generation:
@@ -586,7 +602,7 @@ class Doorbell:
                             del self._readers[loop]
                         return
                 try:
-                    self.observe(await asyncio.to_thread(look))
+                    self._noticed(await asyncio.to_thread(look))
                 except sqlite3.Error:
                     pass
         except asyncio.CancelledError:
@@ -604,12 +620,98 @@ def bell(store):
     return existing
 
 
+class RunnerDoorbell(Doorbell):
+    """The doorbell for `runner` rows only, rung per computer: a write that logged rows for some computers wakes only
+    their streams (`ring_for`), so one computer's work never sends every other computer's stream to the database. A
+    ring that names no computer (`ring`, `observe`: a write that did not say whom, a stream's first read) wakes every
+    stream, as before. The shared reader asks which computers have rows past the last it looked at (RUNNER_NEWS), so
+    another process's write wakes only theirs, within RUNNER_FALLBACK_SECONDS.
+
+    `latest` is the newest `runner` row known; a stream is due when the newest rung for it or for everyone is past its
+    cursor (`due`). Its generation (`mark`) counts the rings for everyone and for its computer, so a ring between its
+    read and its wait is never lost."""
+
+    def __init__(self):
+        super().__init__(self._news, RUNNER_FALLBACK_SECONDS)
+        self._everyone = 0  # the newest row of a ring that named no computer
+        self._subjects = {}  # computer -> (newest row rung for it, its rings)
+        self._by_subject = {}  # computer -> its streams' waiters
+        self._looked = 0  # the newest row the shared reader has seen: it asks only past it
+
+    def _news(self, c):
+        found = dict(c.execute(RUNNER_NEWS, (self._looked,)).fetchall())
+        if found:
+            self._looked = max(self._looked, *found.values())
+        return found
+
+    def ring(self, seq=None):
+        with self._lock:
+            if seq is not None and seq > self._everyone:
+                self._everyone = seq
+        super().ring(seq)
+
+    def ring_for(self, newest):
+        """After rows for these computers ({computer: newest row}): wake their streams. A row naming none wakes all."""
+        if None in newest:
+            self.ring(max(newest.values()))
+            return
+        with self._lock:
+            news = [s for s, seq in newest.items() if seq > self._subjects.get(s, (0, 0))[0]]
+            for subject in news:
+                self._subjects[subject] = (newest[subject], self._subjects.get(subject, (0, 0))[1] + 1)
+            if newest:
+                self.latest = max(self.latest, *newest.values())
+            waiters = [entry for subject in news for entry in self._by_subject.get(subject, ())]
+        for loop, event in waiters:
+            try:
+                loop.call_soon_threadsafe(event.set)
+            except RuntimeError:  # a loop that has closed
+                pass
+
+    def _noticed(self, found):
+        self.ring_for(found)
+
+    def due(self, subject, cursor):
+        """Whether a ring for this computer, or for everyone, is past its stream's cursor."""
+        return max(self._everyone, self._subjects.get(subject, (0, 0))[0]) > cursor
+
+    def mark(self, subject):
+        """This computer's generation, which `wait` takes."""
+        return (subject, self.generation, self._subjects.get(subject, (0, 0))[1])
+
+    async def wait(self, generation, timeout):  # noqa: ASYNC109 - Doorbell.wait's signature, which the stream calls
+        """Until the next ring for everyone or for this computer after `generation` (its `mark`), or `timeout`
+        seconds. True when rung."""
+        subject = generation[0]
+        if self.mark(subject) != generation:
+            return True
+        entry = (asyncio.get_running_loop(), asyncio.Event())
+        with self._lock:
+            self._waiters.add(entry)
+            self._by_subject.setdefault(subject, set()).add(entry)
+        try:
+            if self.mark(subject) != generation:
+                return True
+            await asyncio.wait_for(entry[1].wait(), timeout)
+            return True
+        except asyncio.TimeoutError:
+            return self.mark(subject) != generation
+        finally:
+            with self._lock:
+                self._waiters.discard(entry)
+                mine = self._by_subject.get(subject)
+                if mine is not None:
+                    mine.discard(entry)
+                    if not mine:
+                        del self._by_subject[subject]
+
+
 def runner_bell(store):
-    """The doorbell for `runner` rows only: its `latest` is the newest of them, so a runner's
-    stream sleeps through every other change."""
+    """The doorbell for `runner` rows only (RunnerDoorbell), so a runner's stream sleeps through every other change and
+    every other computer's."""
     existing = getattr(store, "runner_bell", None)
     if existing is None:
-        existing = store.runner_bell = Doorbell(runner_latest, RUNNER_FALLBACK_SECONDS)
+        existing = store.runner_bell = RunnerDoorbell()
     return existing
 
 
@@ -980,21 +1082,34 @@ class Hydrated:
     entry: `_messages` builds each event from copies."""
 
     SIZE = 4096  # entries kept: several polls' worth of a busy team's messages
+    # Bytes kept in each of the two maps, as weighed below: a few long messages must not hold what 4096 short ones do.
+    BYTES = 32 * 1024 * 1024
+    ENTRY_BYTES = 256  # what one entry costs besides its text: its key, dict and tuple
 
     def __init__(self):
         self._lock = threading.Lock()
-        self._entries = {}
-        self._events = {}
+        self._entries, self._entry_bytes = {}, {}
+        self._events, self._event_bytes = {}, {}
+        self._held = {"entries": 0, "events": 0}
+
+    def _keep(self, name, kept, weights, key, value, weight):
+        """Put one under the lock, then drop the oldest while the map is past SIZE or BYTES."""
+        self._held[name] += weight - weights.get(key, 0)
+        kept[key], weights[key] = value, weight
+        while len(kept) > self.SIZE or self._held[name] > self.BYTES:
+            oldest = next(iter(kept))
+            del kept[oldest]
+            self._held[name] -= weights.pop(oldest)
 
     def event(self, key, build):
         """The event `key` names (_SameForAll), built once. Readers must not change it."""
         found = self._events.get(key)
         if found is None:
             found = build()
+            # Its fields and its encoded text each hold the message's.
+            weight = self.ENTRY_BYTES + 2 * len(getattr(found, "encoded", "") or "")
             with self._lock:
-                self._events[key] = found
-                while len(self._events) > self.SIZE:
-                    self._events.pop(next(iter(self._events)))
+                self._keep("events", self._events, self._event_bytes, key, found, weight)
         return found
 
     def get(self, keys):
@@ -1003,9 +1118,16 @@ class Hydrated:
 
     def put(self, found):
         with self._lock:
-            self._entries.update(found)
-            while len(self._entries) > self.SIZE:
-                self._entries.pop(next(iter(self._entries)))
+            for key, value in found.items():
+                self._keep("entries", self._entries, self._entry_bytes, key, value, self._weigh(value))
+
+    def _weigh(self, value):
+        """A stored row's text, and its refs once more for their parsed copy."""
+        if value is None:
+            return self.ENTRY_BYTES
+        message = value[0]
+        text = sum(len(v) for v in message.values() if isinstance(v, str))
+        return self.ENTRY_BYTES + text + len(message.get("refs") or "")
 
 
 def hydrated(store):
@@ -1404,13 +1526,15 @@ def _tool_label(event, shown):
     return tool_label(payload) if status in TOOL_START else None
 
 
-def _step_output(event, compact, shown):
+def _step_output(event, compact, shown, sizes=None):
     """A run step as a `runs` event's `output`: the whole stored step, or its compact signal (still truthy). `shown` is
-    what `_step_shown` gave for it."""
+    what `_step_shown` gave for it; `sizes` the round's stored sizes (_within_budget), so a compact step's byte count
+    is not encoded again for every stream it goes to."""
     if compact and not _live_text(event, shown):
+        size = (sizes or {}).get(str(event["id"]))
         step = {
             **{key: event[key] for key in COMPACT_STEP},
-            "bytes": len((event["payload"] or "").encode()),
+            "bytes": size if size is not None else len((event["payload"] or "").encode()),
             "compact": True,
         }
         label = _tool_label(event, shown)
@@ -1467,7 +1591,9 @@ def _runs(view, rows, compact=False):
             shown = None if event is None else _step_shown(view, bot, event, watched)
             if shown is None:
                 continue
-            entry["output"] = _step_output(event, compact, shown)
+            entry["output"] = _step_output(
+                event, compact, shown, view.snapshot.step_sizes if view.snapshot is not None else None
+            )
         elif row["kind"] == "job":
             job = c.execute(
                 "SELECT j.*, m.conversation_id FROM jobs j JOIN messages m ON m.id=j.message_id "
@@ -2750,7 +2876,7 @@ def runner_read(c, runner_id, actor, after, limit=BATCH):
 class RunnerServices:
     """What a computer's stream takes beyond `deps`, one per app: the store's runner bell and the app's execution."""
 
-    doorbell: Doorbell
+    doorbell: RunnerDoorbell
     execution: "Execution"
 
 
@@ -2830,8 +2956,8 @@ async def runner_events(request: Request, deps: Injected, after: int | None = No
             while True:
                 if await request.is_disconnected():
                     return
-                generation = doorbell.generation
-                if due or doorbell.latest > cursor:
+                generation = doorbell.mark(who.runner_id)
+                if due or doorbell.due(who.runner_id, cursor):
                     read_at = time.monotonic()
                     try:
                         sent, next_cursor, reset, more = await asyncio.to_thread(poll, cursor)

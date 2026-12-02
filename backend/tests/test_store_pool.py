@@ -515,6 +515,7 @@ def test_sweep_events_drops_noise_after_a_week_and_the_rest_after_thirty_in_boun
             "detail TEXT)"
         )
         c.execute("CREATE INDEX events_ts ON events(created_at)")
+        c.execute("CREATE INDEX events_action_ts ON events(action, created_at)")
         c.execute("CREATE TABLE registry_metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         seen = {}
         for action, age in rows:
@@ -536,6 +537,45 @@ def test_sweep_events_drops_noise_after_a_week_and_the_rest_after_thirty_in_boun
         | {f"{action}-8" for action in EVENT_SWEEP_ACTIONS}
         | {f"{action}-40" for action in kept}
     )
+
+
+def test_sweep_events_merges_its_actions_in_time_order_and_resumes_inside_one_timestamp(tmp_path):
+    """Each action is read on its own index range and the ranges merged: a batch is the tier's oldest rows whatever
+    their action, so the mark never passes an older row of another action, and rows sharing the batch's last timestamp
+    are found again by the next batch (the mark is inclusive)."""
+    from backend.store import EVENT_NOISE_ACTIONS, H, sweep_events
+
+    s = store(tmp_path)
+    now = H.now()
+    first, second, third = EVENT_NOISE_ACTIONS[:3]
+    old, older, oldest = (H.shift(now, days=-n) for n in (8, 9, 10))
+    rows = [
+        (first, older),
+        (second, oldest),
+        (third, older),
+        (second, older),
+        (first, old),
+        (second, old),
+        (third, old),
+        ("task.create", oldest),
+    ]
+    with s.transaction() as c:
+        c.execute("CREATE TABLE events(id TEXT PRIMARY KEY, created_at TEXT, actor TEXT, action TEXT, detail TEXT)")
+        c.execute("CREATE INDEX events_action_ts ON events(action, created_at)")
+        c.execute("CREATE TABLE registry_metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        for n, (action, at) in enumerate(rows):
+            c.execute("INSERT INTO events VALUES(?,?,?,?,?)", (f"e{n}", at, "keeper", action, None))
+    order = []
+    while True:
+        with s.read() as c:
+            before = {r[0] for r in c.execute("SELECT id FROM events")}
+        if not sweep_events(s, now, batch=2, most=2):
+            break
+        with s.read() as c:
+            order.append(before - {r[0] for r in c.execute("SELECT id FROM events")})
+    assert order == [{"e1", "e0"}, {"e2", "e3"}, {"e4", "e5"}, {"e6"}]
+    with s.read() as c:
+        assert [r[0] for r in c.execute("SELECT id FROM events")] == ["e7"]
 
 
 def test_sweep_tokens_drops_a_finished_runs_token_rows_after_a_week_only(tmp_path):

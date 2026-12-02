@@ -377,10 +377,12 @@ def sweep(c, at=None, listening_since=None):
         "INSERT OR IGNORE INTO attempt_diagnostics(attempt_id) SELECT id FROM attempts "
         "WHERE state IN ('leased','running')"
     )
+    # Only a run not yet marked: one already stalled keeps its first mark, and rewriting it every minute dirtied the
+    # page for nothing.
     c.execute(
-        "UPDATE attempt_diagnostics SET stalled_at=coalesce(stalled_at,?) WHERE attempt_id IN "
+        "UPDATE attempt_diagnostics SET stalled_at=? WHERE attempt_id IN "
         "(SELECT a.id FROM attempts a JOIN attempt_diagnostics d ON d.attempt_id=a.id "
-        "WHERE a.state IN ('leased','running') AND max(coalesce(d.heartbeat_at,a.created_at),"
+        "WHERE a.state IN ('leased','running') AND d.stalled_at IS NULL AND max(coalesce(d.heartbeat_at,a.created_at),"
         "coalesce(d.last_event_at,a.created_at))<=?)",
         (at, cutoff),
     )

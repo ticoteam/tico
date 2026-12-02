@@ -438,3 +438,26 @@ def test_a_baseline_that_ends_inside_a_statement_is_refused(tmp_path):
     (tmp_path / migrations.BASELINE).write_text("CREATE TABLE whole(x);\nCREATE TABLE cut(x\n")
     with pytest.raises(migrations.MigrationError, match="ends inside a statement"):
         migrations._baseline(tmp_path / migrations.BASELINE)
+
+
+def test_a_log_without_its_index_is_read_from_an_owner_only_copy_beside_the_database_and_never_from_tmp(tmp_path):
+    """A hub copied with its -wal but not its -shm is read from a copy (SQLite needs an index it can write). The copy is
+    the database's size: staged in /tmp it lands in a container's memory, so it goes beside the file and is removed."""
+    source, data = tmp_path / "source", tmp_path / "data"
+    source.mkdir()
+    data.mkdir()
+    with sqlite3.connect(source / "hub.db") as live:
+        live.execute("PRAGMA journal_mode=WAL")
+        live.execute("PRAGMA wal_autocheckpoint=0")
+        live.execute("CREATE TABLE kept(x)")
+        live.execute("INSERT INTO kept VALUES('only in the log')")
+        live.commit()
+        shutil.copyfile(source / "hub.db", data / "hub.db")
+        shutil.copyfile(source / "hub.db-wal", data / "hub.db-wal")
+    before = {p.name: p.read_bytes() for p in data.iterdir()}
+    with migrations.read_only(data / "hub.db") as conn:
+        assert conn.execute("SELECT x FROM kept").fetchall() == [("only in the log",)]
+        staged = [p for p in data.iterdir() if p.name.startswith(".hub.db-preflight-")]
+        assert len(staged) == 1 and staged[0].is_dir()
+        assert staged[0].stat().st_mode & 0o777 == 0o700
+    assert {p.name: p.read_bytes() for p in data.iterdir()} == before
