@@ -68,30 +68,26 @@ describe('names', () => {
 });
 
 describe('what asks you', () => {
-  it('is a thread Catch up\'s count names as a mention, or a person\'s DM not read; an agent\'s DM only when named; never a task', () => {
-    const dm = row('d1', 3, { audience: 'personal', dm_with: [{ actor: 'human:me' }, { actor: 'human:ana' }], me: { unread: 1 } });
-    const read = row('d2', 4, { audience: 'personal', dm_with: [{ actor: 'human:jo' }], me: { unread: 0 } });
-    const agent = row('d3', 5, { audience: 'personal', dm_with: [{ actor: 'bot:gm' }], me: { unread: 4 } });
-    const quiet = row('q1', 7);
-    const a = asksOf(
-      {
-        mentions: [
-          { id: 'h1', audience: 'home' },
-          { id: 'k1', audience: 'members', task_id: 'k1' },
-          { id: 'k2', audience: 'task' },
-          { id: 'd4', audience: 'personal', with: 'bot:qa' },
-        ],
-      },
-      [dm, read, quiet, agent],
-      'human:me',
-    );
+  it('is a thread Catch up\'s count names as a mention, or a DM from a person it names; an agent\'s DM only when named; never a task', () => {
+    const a = asksOf({
+      mentions: [
+        { id: 'h1', audience: 'home' },
+        { id: 'k1', audience: 'members', task_id: 'k1' },
+        { id: 'k2', audience: 'task' },
+        { id: 'd4', audience: 'personal', with: 'bot:qa' },
+      ],
+      dms: [
+        { id: 'd1', with: 'human:ana' },
+        { id: 'd3', with: 'bot:gm' },
+      ],
+    });
     expect([...a.threads].sort()).toEqual(['d1', 'd4', 'h1']);
     expect([...a.mates].sort()).toEqual(['bot:qa', 'human:ana']);
   });
 
   it('names every thread the count says mentions you, past the 20 a page of cards held', () => {
     const mentions = Array.from({ length: 25 }, (_, i) => ({ id: `t${i}`, audience: 'members' as const }));
-    expect(asksOf({ mentions }, [], 'human:me').threads.size).toBe(25);
+    expect(asksOf({ mentions }).threads.size).toBe(25);
   });
 });
 

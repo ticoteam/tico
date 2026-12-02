@@ -22,7 +22,8 @@ export async function needsYouItems(signal?: AbortSignal): Promise<NeedsYouItem[
 export async function needsYouRead(
   signal?: AbortSignal,
 ): Promise<{ items: NeedsYouItem[]; sorting: boolean; sortingUntil: string | null; nextWake: number | null; version: string | null }> {
-  let items: NeedsYouItem[] = [];
+  // owned here and appended to page by page: a restart empties it in place (never a copy of every row per page)
+  const items: NeedsYouItem[] = [];
   let sorting = false;
   let sortingUntil: string | null = null;
   let wakeAt: number | null = null;
@@ -34,7 +35,8 @@ export async function needsYouRead(
       version = null;
       break;
     }
-    items = r.restart ? r.items : [...items, ...r.items];
+    if (r.restart) items.length = 0;
+    for (const it of r.items) items.push(it);
     if (!cursor || r.restart) {
       sorting = !!r.sorting;
       sortingUntil = r.sorting_until ?? null;

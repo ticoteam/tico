@@ -1037,6 +1037,41 @@ def catch_up_count(c, v):
     return len(found), [it["row"]["id"] for it in found], mentions
 
 
+def human_dm_asks(c, v):
+    """[{id, with}]: the reader's open DMs (audience personal) that they follow, muted or not, whose first other member
+    as `dm_with` lists them is a person and whose subtree has something unread for them, at most CATCH_UP_SHOWN, by id.
+    The menu's Dot on that DM and on that teammate (web asksOf), read with Catch up's count so the menu never reads the
+    ranked thread list for it. One read of the followed roots, their members and their subtree counts."""
+    v = _viewer(v)
+    if not v.is_person:
+        return []
+    ids = [
+        r[0]
+        for r in c.execute(
+            "SELECT cv.id FROM thread_followers f JOIN conversations cv ON cv.id=f.thread_id WHERE f.actor=? "
+            "AND f.following=1 AND cv.parent_id IS NULL AND cv.closed_at IS NULL AND cv.archived_at IS NULL "
+            f"AND (CASE WHEN COALESCE(cv.audience,'')='' THEN {T._derived_audience('cv')} ELSE cv.audience END)"
+            "='personal' ORDER BY cv.id",
+            (v.actor,),
+        )
+    ]
+    rows, _ = T.read_threads(c, v, ids)
+    roots = [
+        rows[i] for i in ids if i in rows and T.audience_of(rows[i]) == "personal" and T.thread_readable(c, v, rows[i])
+    ]
+    summaries = T.subtree_summaries(c, v, [r["id"] for r in roots])
+    unread = [r for r in roots if (summaries.get(r["id"]) or {}).get("unread")]
+    dms = T.dm_with(c, v, unread)
+    out = []
+    for r in unread:
+        others = [m["actor"] for m in (dms.get(r["id"]) or {}).get("dm_with") or [] if m.get("actor") != v.actor]
+        if others and str(others[0]).startswith("human:"):
+            out.append({"id": r["id"], "with": others[0]})
+            if len(out) >= CATCH_UP_SHOWN:
+                break
+    return out
+
+
 def _mention_roots(c, v, rows):
     """The menu's asks among Catch up's items: for each root that mentions the reader, in order, {id, audience, kind,
     task_id} and, for a 1:1 DM, `with`, the other member (an actor id, never a name). The walk has already checked that

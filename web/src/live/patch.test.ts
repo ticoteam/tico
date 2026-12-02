@@ -596,6 +596,29 @@ describe('a claimable list (Needs you All)', () => {
   });
 });
 
+describe("a Flow shelf's status lines", () => {
+  it('take a run or status change to a row a loaded page holds in place, reading nothing again, and never go back', () => {
+    const all = keys.tasks.flow({ claimable: true, status: 'open', limit: 100, brief: true });
+    resetPatchState();
+    const first = { tasks: [task('t0')], cursor: '900' };
+    queryClient.setQueryData(all, { pages: [first, { tasks: [task('t1', { version: 2 }), task('t2')], cursor: '900' }], pageParams: [null, 'c2'] });
+    const status = (seq: number, version: number, focus: string) =>
+      FakeEventSource.last.feed(frame(seq, 'tasks', { seq, actor: 'human:p1', at: AT, id: 't1', kind: 'status', kinds: ['status'], task: task('t1', { version, focus }) }));
+    status(901, 3, 'Running the tests');
+    flushFrame();
+    const held = () => queryClient.getQueryData<{ pages: TaskList[] }>(all);
+    expect(queryClient.getQueryState(all)?.isInvalidated).toBe(false);
+    expect(held()?.pages[1]?.tasks.map((t) => [t.id, (t as { focus?: string }).focus])).toEqual([['t1', 'Running the tests'], ['t2', undefined]]);
+    expect(held()?.pages[0]).toEqual(first);
+    // an older status line than the row's is no change
+    status(902, 1, 'Queued');
+    flushFrame();
+    expect((held()?.pages[1]?.tasks[0] as { focus?: string }).focus).toBe('Running the tests');
+    expect(queryClient.getQueryState(all)?.isInvalidated).toBe(false);
+    resetPatchState();
+  });
+});
+
 describe('a hidden tab', () => {
   let visibility: DocumentVisibilityState = 'visible';
   const setVisible = (state: DocumentVisibilityState) => {
@@ -865,6 +888,13 @@ describe('read-again topics', () => {
       send(902, { kind: 'activity', message_id: 'm3', unread: false, unread_count: 0, counters: { last_seq: 3, last_unread_seq: 1 }, thread: brief });
       flushFrame();
       expect(stale()).toBe(false); // an unmarked thread's activity is patched in place, no read
+    });
+
+    it("takes a DM read out of the menu's Dots at once, before Catch up's count is read again", () => {
+      queryClient.setQueryData(keys.threads.catchUp(), { count: 2, ids: ['k1', 'd2'], mentions: [], dms: [{ id: 'k1', with: 'human:p2' }, { id: 'd2', with: 'human:p3' }] });
+      send(901, { kind: 'read', last_read_seq: 9 });
+      flushFrame();
+      expect(queryClient.getQueryData<{ dms: unknown[] }>(keys.threads.catchUp())?.dms).toEqual([{ id: 'd2', with: 'human:p3' }]);
     });
 
     it('removes the thread view and marks catch-up stale on members gone, and marks the list stale on ranked', async () => {

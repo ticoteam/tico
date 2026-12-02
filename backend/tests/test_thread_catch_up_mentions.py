@@ -199,3 +199,53 @@ def test_catch_up_checks_each_flagged_message_once_and_keeps_each_answer(api, mo
     assert mentions == {shown["id"]: [shown_msg["id"]]}
     assert checked.count(shown_msg["id"]) == 1 and checked.count(hidden_msg["id"]) == 1
     assert [m["id"] for m in get(api, "threads/catch-up/count", "ben-test")["mentions"]] == [shown["id"]]
+
+
+def list_dm_asks(api, token, me):
+    """The DMs the menu dotted from the ranked thread list (web asksOf before `dms`): a root of audience personal with
+    unread for the reader whose first other member is a person, as (id, that member)."""
+    body = get(api, "threads?sort=recent&limit=50", token)
+    out = set()
+    for t in [*(body.get("threads") or []), *(body.get("dms") or [])]:
+        if t.get("parent_id") or t.get("archived_at") or t.get("audience") != "personal":
+            continue
+        if not (t.get("me") or {}).get("unread"):
+            continue
+        listed = t.get("dm_with") or (t.get("members") or {}).get("members") or []
+        others = [m["actor"] for m in listed if m.get("actor") and m["actor"] != me]
+        if others and others[0].startswith("human:"):
+            out.add((t["id"], others[0]))
+    return out
+
+
+def test_the_count_names_each_dm_from_a_person_the_thread_list_dots(api):
+    """Ben has a 1:1 DM from Cara with news, a 1:1 DM from Ana with news that he muted, and a group DM with news. The
+    count's `dms` are the ones the thread list would dot (muted too), each with its first other member by id only;
+    once he reads Cara's, it leaves, and one where only he wrote is never named."""
+    as_member(api, "ben@acme.example")
+    cara = api.get("/api/v2/threads/dm", params={"with": "human:ben"}, headers=headers("cara-test")).json()
+    say(api, cara["id"], "Lunch?", token="cara-test")
+    ana = api.get("/api/v2/threads/dm", params={"with": "human:ben"}, headers=headers("ana-test")).json()
+    say(api, ana["id"], "Numbers are in")
+    muted = api.put(f"/api/v2/threads/{ana['id']}/follow", json={"notify": "muted"}, headers=headers("ben-test"))
+    assert muted.status_code == 200, muted.text
+    pair = group_dm(api, ["human:ben", "human:cara"], "Pair")
+    say(api, pair["id"], "Both of you")
+
+    raw = api.get("/api/v2/threads/catch-up/count", headers=headers("ben-test"))
+    assert raw.status_code == 200, raw.text
+    dms = {(d["id"], d["with"]) for d in raw.json()["dms"]}
+    assert dms == list_dm_asks(api, "ben-test", "human:ben")
+    assert {(cara["id"], "human:cara"), (ana["id"], "human:ana")} <= dms
+    assert pair["id"] in {d for d, _ in dms}
+    assert "Cara" not in raw.text and '"name"' not in raw.text
+    # A bot reads no DM asks: it has no menu.
+    with api.app.state.store.read_transaction() as c:
+        assert thread_rail.human_dm_asks(c, threads.viewer(api.app.state.auth, "bot:ops")) == []
+
+    read = api.post(f"/api/v2/threads/{cara['id']}/read-all", headers=headers("ben-test"))
+    assert read.status_code == 200, read.text
+    say(api, cara["id"], "Yes, noon", token="ben-test")
+    after = {d["id"] for d in get(api, "threads/catch-up/count", "ben-test")["dms"]}
+    assert cara["id"] not in after and ana["id"] in after
+    assert {(d, w) for d, w in dms if d != cara["id"]} == list_dm_asks(api, "ben-test", "human:ben")

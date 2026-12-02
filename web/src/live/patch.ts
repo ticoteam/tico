@@ -342,6 +342,29 @@ export function patchTaskList<T extends TaskRow>(
   return { list: tasks === list.tasks ? list : { ...list, tasks }, unsure };
 }
 
+/** A Flow shelf's loaded pages with each status-only change (a run, the status line) to a row they hold put in place,
+    when newer than its page's read and not older than the row: it moves no row, page boundary or claimability. The
+    same object when nothing changed, and every page and row that did not change kept. */
+export function patchFlowStatus<D extends { pages: TaskList[] }>(data: D, batch: readonly TaskEvent[]): D {
+  let pages = data.pages;
+  for (const e of batch) {
+    if (e.gone || !e.task || !statusOnly(e)) continue;
+    const id = e.id ?? e.task_id;
+    for (let p = 0; p < pages.length; p++) {
+      const page = pages[p];
+      if (!page || (e.seq != null && e.seq <= listSeq(page))) continue;
+      const i = page.tasks.findIndex((t) => t.id === id);
+      const held = page.tasks[i];
+      if (!held || older(e.task, held) || same(held, e.task)) continue;
+      if (pages === data.pages) pages = [...pages];
+      const tasks = [...page.tasks];
+      tasks[i] = e.task;
+      pages[p] = { ...page, tasks };
+    }
+  }
+  return pages === data.pages ? data : { ...data, pages };
+}
+
 /** A pipeline in the server's queue order (a board, and the list beside a task in Board order): a task new to it, or a
     row whose rank or stage changes, may belong elsewhere in it, so the list is read again for its place. */
 const inQueue = (params: Record<string, unknown> | undefined): boolean => !!params?.pipeline && !params.sort;
@@ -383,17 +406,30 @@ function patchTasks(batch: TaskEvent[]): void {
     const pipeline = (key[2] as { pipeline?: unknown } | undefined)?.pipeline;
     if (batch.some((e) => shelfMoved(e, pipeline))) refetchSoon(key, true);
   }
-  // Flow needs the server's claimability and page boundaries (relationship names come from their own query).
+  // Flow needs the server's claimability and page boundaries (relationship names come from their own query). A status
+  // line moves none of them: a row a page holds takes it in place, and nothing is read again for it.
   for (const [key, data] of queryClient.getQueriesData<{ pages: TaskList[] }>({ queryKey: ['tasks', 'flow'] })) {
     const params = key[2] as Record<string, unknown>;
-    if (!bulk && (!data || batch.some((e) => {
+    if (bulk) continue;
+    if (!data) {
+      refetchSoon(key, true);
+      continue;
+    }
+    const patched = patchFlowStatus(data, batch);
+    if (patched !== data) {
+      queryClient.setQueryData(key, patched);
+      // If a read was already out before this event, its older answer can still overwrite the patch: reread after it.
+      if (queryClient.getQueryState(key)?.fetchStatus === 'fetching') refetchSoon(key, true);
+    }
+    if (batch.some((e) => {
+      if (!e.gone && e.task && statusOnly(e)) return false;
       const id = e.id ?? e.task_id;
       const held = data.pages.some((page) => (e.seq == null || e.seq > listSeq(page)) && page.tasks.some((task) => task.id === id));
       if (held) return true;
       if (!e.task || statusOnly(e) || taskMatches(e.task, params) === false) return false;
       // a claimable list's filter is the server's alone: only a change that may bring a task into it reads it again
       return !params.claimable || mayJoin(e);
-    }))) refetchSoon(key, true);
+    })) refetchSoon(key, true);
   }
   const last = new Map<string, TaskEvent>();
   // A relation (a sub-task filed or taken off) on any event of the batch, not only its last: a later update of the same
@@ -905,6 +941,12 @@ export function applyThreadEvents(batch: ThreadEvent[]): void {
         );
       if (e.kind === 'members' && id) invalidateOnScreen({ queryKey: keys.threads.view(id) });
     }
+    // a DM read leaves the menu's Dots now (Catch up's `dms`), before the count is read again
+    const root = e.root_id ?? e.thread_id;
+    if (e.kind === 'read' && root)
+      queryClient.setQueryData<{ dms?: { id: string }[] }>(keys.threads.catchUp(), (d) =>
+        d?.dms?.some((m) => m.id === root) ? { ...d, dms: d.dms.filter((m) => m.id !== root) } : d,
+      );
     if (e.kind === 'activity' || e.kind === 'read' || e.kind === 'archived' || e.gone) refetchSoon(keys.threads.catchUp());
   }
   if (readFirstPage) refetchSoon(keys.threads.list());

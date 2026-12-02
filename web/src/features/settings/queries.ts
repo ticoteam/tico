@@ -26,7 +26,7 @@ import type {
   UsageRow,
   UsageValueRow,
 } from '@/api/schema';
-import { configQuery, keys, pageOwnersQuery, queryClient, quietRoot, QUIET_STALE_MS, write, type PageOwnerRow, type PageOwners } from '@/data';
+import { configQuery, keys, pageOwnersQuery, queryClient, quietRoot, write, type PageOwnerRow, type PageOwners } from '@/data';
 import type { TaskCaps } from '@/api/schema';
 import type { BotAccessView, ListedModelSubscription, ProductRepositoryPreview, Repository, RepositoryList } from '@/api/schema';
 import type { Restored } from './leaving';
@@ -409,23 +409,38 @@ export const addProductUpdate = async (title: string, bullets: string[]) => {
 export type Subscription = ListedModelSubscription;
 export type SubscriptionAgent = Subscription['agents'][number];
 
+/** When the plans are read again for a hold, a capacity limit or a reset to end: the soonest one after the last good
+    read (`readAt`), so each deadline is read past once, and one a read already came after (still named by a server
+    whose clock runs ahead, say) neither reads the whole list again and again nor hides a later one. False with none
+    left. A read that failed after its deadline is tried again no faster than every 5 s. */
+export function subscriptionsRefresh(subscriptions: readonly Pick<Subscription, 'usage'>[] | undefined, readAt: number, now = Date.now()): number | false {
+  let earliest = Infinity;
+  for (const { usage } of subscriptions ?? []) {
+    for (const end of [usage?.quota_hold_until, usage?.capacity_until, usage?.resets_at]) {
+      const at = Date.parse(end ?? '');
+      if (at > readAt && at < earliest) earliest = at;
+    }
+  }
+  if (earliest === Infinity) return false;
+  const wait = earliest - now;
+  return wait > 0 ? Math.min(2_147_483_647, wait) : 5_000;
+}
+
+// Timestamp recorded before each model-subscriptions request starts (WeakMap by response object so a deadline passing
+// while the server built and returned the response is still > readAt and schedules one follow-up read, without looping).
+const subscriptionsStarted = new WeakMap<object, number>();
+
 export const subscriptionsQuery = queryOptions({
   queryKey: ['settings', 'subscriptions'],
-  queryFn: ({ signal }) => operation('GET /api/v2/model-subscriptions', {}, { signal }),
+  queryFn: async ({ signal }) => {
+    const startedAt = Date.now();
+    const res = await operation('GET /api/v2/model-subscriptions', {}, { signal });
+    subscriptionsStarted.set(res, startedAt);
+    return res;
+  },
   refetchInterval: ({ state }) => {
-    let earliest = Infinity;
-    for (const { usage } of state.data?.subscriptions ?? []) {
-      for (const end of [usage?.quota_hold_until, usage?.capacity_until, usage?.resets_at]) {
-        const at = Date.parse(end ?? '');
-        if (at < earliest) earliest = at;
-      }
-    }
-    if (earliest === Infinity) return false;
-    // If a fresh response still reports a past deadline (for example with clock skew), back off.
-    if (earliest <= state.dataUpdatedAt) return QUIET_STALE_MS;
-    // A failed refresh leaves the deadline in the past: retry no faster than every 5 s.
-    const wait = earliest - Date.now();
-    return wait > 0 ? Math.min(2_147_483_647, wait) : 5_000;
+    const readAt = state.data ? (subscriptionsStarted.get(state.data) ?? state.dataUpdatedAt) : state.dataUpdatedAt;
+    return subscriptionsRefresh(state.data?.subscriptions, readAt);
   },
   refetchIntervalInBackground: true,
 });
@@ -636,9 +651,13 @@ export const setDefaults = async (change: { model?: string; meeting?: string }) 
     agent the caller may only see. */
 export type BotListed = OperationAnswer<'GET /api/v2/bots'>[number];
 
+/** All the agent list, its pickers and its retired rows read of each agent: the server works out nothing else
+    (GET /api/v2/bots `fields`). */
+export const BOT_LIST_FIELDS = 'id,slug,display_name,state,owner_id,bot_owners';
+
 export const botsQuery = queryOptions({
   queryKey: ['settings', 'bots'],
-  queryFn: ({ signal }) => operation('GET /api/v2/bots', { query: { include_archived: '1' } }, { signal }),
+  queryFn: ({ signal }) => operation('GET /api/v2/bots', { query: { include_archived: '1', fields: BOT_LIST_FIELDS } }, { signal }),
 });
 
 export const restoreAgent = (bot: string) =>

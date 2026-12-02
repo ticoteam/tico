@@ -2,7 +2,7 @@ import { infiniteQueryOptions, keepPreviousData, queryOptions, type InfiniteData
 import { api, operation } from '@/api/client';
 import type { OrganizeMailMessagesBody } from '@/api/schema';
 import { keys, queryClient, quietRoot, write } from '@/data';
-import { toPage, type Letter, type ListPage, type Member, type Mention, type Text, type Thread, type ThreadList, type Update } from './model';
+import { toPage, type DmAsk, type Letter, type ListPage, type Member, type Mention, type Text, type Thread, type ThreadList, type Update } from './model';
 import { chatActor } from '@/lib';
 
 const enc = encodeURIComponent;
@@ -72,11 +72,13 @@ export const threadQuery = (id: string) =>
     queryFn: ({ signal }) => readThread(id, signal),
   });
 
-/** Catch up's badge alone: how many threads have something new, their roots, and those that mention you. */
+/** Catch up's badge alone: how many threads have something new, their roots, those that mention you, and the DMs from a
+    person with something you have not read (`dms`). */
 export interface CatchUpCount {
   count: number;
   ids: string[];
   mentions: Mention[];
+  dms?: DmAsk[];
 }
 
 /** Whether Tico has something to catch you up on, and which conversations ask you (the Dot). Read from Catch up's
@@ -167,7 +169,12 @@ export function readAll(ids: string[]) {
       if ('pages' in d)
         return { ...d, pages: d.pages.map((p) => ({ ...p, rows: p.rows.map((t) => (ids.includes(t.id) ? { ...t, me: { ...t.me, unread: 0 } } : t)) })) };
       const kept = d.ids.filter((id) => !ids.includes(id));
-      return { count: Math.max(0, d.count - (d.ids.length - kept.length)), ids: kept, mentions: d.mentions.filter((m) => !ids.includes(m.id)) };
+      return {
+        count: Math.max(0, d.count - (d.ids.length - kept.length)),
+        ids: kept,
+        mentions: d.mentions.filter((m) => !ids.includes(m.id)),
+        ...(d.dms && { dms: d.dms.filter((m) => !ids.includes(m.id)) }),
+      };
     },
     send: async (idempotencyKey) => {
       for (const id of ids) await operation('POST /api/v2/threads/{thread_id}/read-all', { path: { thread_id: id }, body: {} }, { idempotencyKey: `${idempotencyKey}:${id}` });
