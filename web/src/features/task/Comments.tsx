@@ -1,4 +1,5 @@
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { useEffect, useRef } from 'react';
 import { useNavigate, useRouterState } from '@tanstack/react-router';
 import type { TaskRequirement } from '@/api/schema';
 import { aimWords, mentionText, rowsOf, timelineQuery, agentWords, windowOf, type Aim, type ChatMessage, type StreamAsk, type StreamLine } from '@/conversation';
@@ -33,25 +34,42 @@ function reviewName(x: Tab): string {
 
 /** A Review › card: what waits on the person to read first, opening it in the preview. While that thing is open beside
     it (a computer's preview, `reviewing`) it stays in place, flat and the same size, saying "Reviewing" in place of
-    Review ›, so the open preview's own Approve is the one way to answer. */
+    Review ›, so the open preview's own Approve is the one way to answer. Review › goes as it opens: its press hands
+    focus to the top of the preview it opened (its way back to Details), never to the page's body. */
 function ReviewCard({ name, slug, reviewing, onOpen }: { name: string; slug: string; reviewing: boolean; onOpen: () => void }) {
+  const pressed = useRef(false);
+  useEffect(() => {
+    if (!reviewing || !pressed.current) return;
+    pressed.current = false;
+    const frame = requestAnimationFrame(() => document.querySelector<HTMLElement>('.tv-pane .tv-crumb-back')?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, [reviewing]);
+  const press = () => {
+    pressed.current = true;
+    onOpen();
+  };
   return (
     <AskCard
       name={name}
       label="Waits on you"
       target={`task-review:${slug}`}
       current={reviewing}
-      end={reviewing ? <span className="askcard-reviewing">Reviewing</span> : <Button onClick={onOpen}>Review ›</Button>}
+      end={reviewing ? <span className="askcard-reviewing">Reviewing</span> : <Button onClick={press}>Review ›</Button>}
     />
   );
 }
 
-/** The thing open in a computer's preview beside Comments (the address's `tab`), whose Review › row says it is being
-    reviewed; none on a phone, where the preview covers the chat. */
-function useReviewing(): string | undefined {
-  const { tab } = useTaskWords();
+/** What a computer's preview beside Comments has open: the thing (the address's `tab`) and the ask it was opened for
+    (`?ask=`), whose Review › row says it is being reviewed; nothing on a phone, where the preview covers the chat. */
+interface Reviewing {
+  slug?: string;
+  ask?: string;
+}
+
+function useReviewing(): Reviewing {
+  const { tab, ask } = useTaskWords();
   const cards = useCards();
-  return cards ? undefined : viewOf(tab).preview;
+  return cards ? {} : { slug: viewOf(tab).preview, ask };
 }
 
 /** In Comments, what waits on the person: a page, a file or an email is read before it is answered, so each shows
@@ -116,12 +134,18 @@ export const previewed = (r: TaskRequirement) => !!emailOf(r) || !!targetOf(r) |
     give (one about a page, a file or an email as "Review ›" opening it with that ask, any other answered in place), an
     email filed apart, and changes they asked. An answer on its way keeps its row (its card holds the answer being
     sent) until the server settles it. A rule's hold or a stopped agent is one row. Review cards wait for the files.
-    `drawn` names each email OK a Review › row draws (`approvalKey`), so the chat's approval cards never draw it twice. */
-function decisionRows(t: TaskData, me: string | undefined, tabs: Tab[], settled: boolean, files: Parameters<typeof tabsOf>[1], reviewing: string | undefined, open: (slug: string, ask?: string) => void, onAsking: (asking: boolean) => void): { rows: StreamAsk[]; waiting: string[]; drawn: Set<string> } {
+    `drawn` names each ask a live Review › or decision row draws, by its task and its requirement (`approvalKey`), so
+    the chat's approval cards never draw it twice; a row of changes asked, or one not drawn yet, names none.
+    The row of the thing open in a computer's preview says "Reviewing": the ask it was opened for when the address
+    names one, else the one row that opens that thing (two asks about one thing, neither named, keep Review ›). */
+function decisionRows(t: TaskData, me: string | undefined, tabs: Tab[], settled: boolean, files: Parameters<typeof tabsOf>[1], reviewing: Reviewing, open: (slug: string, ask?: string) => void, onAsking: (asking: boolean) => void): { rows: StreamAsk[]; waiting: string[]; drawn: Set<string> } {
   const since = (rid: string) => (t.waits ?? []).find((w) => w.requirement_id === rid)?.since ?? null;
   const drawn = new Set<string>();
-  const review = (name: string, slug: string | undefined, ask?: string) =>
-    settled && slug ? <ReviewCard name={name} slug={slug} reviewing={slug === reviewing} onOpen={() => open(slug, ask)} /> : null;
+  // each Review › row once its things are read: its row, and the ask it is drawn for (its task and requirement)
+  const reviews: { row: StreamAsk; name: string; slug: string; ask?: string; drawn?: string }[] = [];
+  const review = (row: StreamAsk, name: string, slug: string | undefined, ask?: string, key?: string) => {
+    if (settled && slug) reviews.push({ row, name, slug, ...(ask && { ask }), ...(key && { drawn: key }) });
+  };
   const out: StreamAsk[] = [];
   // the rows still waiting on an answer (a link may land on one): not one being sent, nor changes asked
   const waiting: string[] = [];
@@ -130,29 +154,30 @@ function decisionRows(t: TaskData, me: string | undefined, tabs: Tab[], settled:
     const sending = r.answer?.id === PENDING_ANSWER;
     const asked = !r.met && !sending && r.answer?.value === 'no' && !!me && r.answer.by === me;
     if (!answerable(r) && !sending && !asked) continue;
-    const node = asked ? (
-      <Asked t={t} r={r} />
-    ) : previewed(r) ? (
-      review(emailOf(r) ? (tabs.find((x) => x.email === emailOf(r) && !x.wait)?.label ?? 'Email') : decisionName(t, r), reviewSlug(t, r, tabs, files), rid)
-    ) : (
-      <Decision t={t} email={null} requirement={rid} onAsking={onAsking} />
-    );
-    out.push({ key: rid, who: r.asked_by ?? t.owner_id, at: since(rid), node, bare: true });
+    const row: StreamAsk = { key: rid, who: r.asked_by ?? t.owner_id, at: since(rid), node: null, bare: true };
+    if (asked) row.node = <Asked t={t} r={r} />;
+    else if (previewed(r)) review(row, emailOf(r) ? (tabs.find((x) => x.email === emailOf(r) && !x.wait)?.label ?? 'Email') : decisionName(t, r), reviewSlug(t, r, tabs, files), rid, approvalKey(t.id, rid));
+    else {
+      row.node = <Decision t={t} email={null} requirement={rid} onAsking={onAsking} />;
+      drawn.add(approvalKey(t.id, rid));
+    }
+    out.push(row);
     if (answerable(r) && !sending) waiting.push(rid);
-    const send = emailOf(r);
-    if (send && node) drawn.add(approvalKey(t.id, rid)).add(`email:${send}`);
   }
   for (const x of tabs) {
     if (!x.wait || !x.email || x.mark !== 'ask') continue;
     const r = decisionOf(x.wait);
     const key = r?.requirement_id ?? `email:${x.email}`;
-    const node = review(reviewName(x), x.slug);
-    out.push({ key, who: r?.asked_by ?? x.wait.owner_id, at: null, node, bare: true });
+    const row: StreamAsk = { key, who: r?.asked_by ?? x.wait.owner_id, at: null, node: null, bare: true };
+    review(row, reviewName(x), x.slug, undefined, r ? approvalKey(x.wait.id, r.requirement_id) : undefined);
+    out.push(row);
     waiting.push(key);
-    if (node) {
-      drawn.add(`email:${x.email}`);
-      if (r) drawn.add(approvalKey(x.wait.id, r.requirement_id));
-    }
+  }
+  const opening = (slug: string) => reviews.filter((v) => v.slug === slug).length;
+  for (const v of reviews) {
+    const on = !!reviewing.slug && v.slug === reviewing.slug && (reviewing.ask ? v.ask === reviewing.ask : opening(v.slug) === 1);
+    v.row.node = <ReviewCard name={v.name} slug={v.slug} reviewing={on} onOpen={() => open(v.slug, v.ask)} />;
+    if (v.drawn) drawn.add(v.drawn);
   }
   if (isRuleReview(t)) out.push({ key: 'hold', who: t.owner_id, at: null, node: <HeldDecision t={t} />, bare: true });
   else if (t.stopped_agent && t.status === 'open') out.push({ key: 'stopped', who: t.owner_id, at: null, node: <StoppedDecision t={t} />, bare: true });
@@ -162,13 +187,13 @@ function decisionRows(t: TaskData, me: string | undefined, tabs: Tab[], settled:
 /** An approval card's key as `decisionRows` notes what it draws: its task and its requirement. */
 const approvalKey = (task: string, requirement: string) => `${task}:${requirement}`;
 
-/** The chat's approval cards (ThreadCards useApprovalCards) less each email OK a Review › row in Comments already draws:
-    one card per email, never two. Any other (a "Send:" task's OK about a file) stays. */
+/** The chat's approval cards (ThreadCards useApprovalCards) less each ask a live row in Comments already draws, by its
+    exact task and requirement: one card per ask, never two. Any other (another OK on a "Send:" task, one whose row is
+    not drawn) stays. */
 export function notDrawn(extra: ChatMessage[], drawn: Set<string>): ChatMessage[] {
   return extra.filter((m) => {
-    const a = m.kind === 'approval' ? (m.refs?.approval as { task?: string; send?: string | null; requirement?: string } | undefined) : undefined;
-    if (!a?.send) return true;
-    return !drawn.has(`email:${a.send}`) && !(a.task && a.requirement && drawn.has(approvalKey(a.task, a.requirement)));
+    const a = m.kind === 'approval' ? (m.refs?.approval as { task?: string; requirement?: string } | undefined) : undefined;
+    return !(a?.task && a.requirement && drawn.has(approvalKey(a.task, a.requirement)));
   });
 }
 

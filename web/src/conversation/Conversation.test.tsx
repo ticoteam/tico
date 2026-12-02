@@ -1408,33 +1408,40 @@ describe("a task's Comments (R1 to R4)", () => {
     // the oldest loaded message to the newest, or to when the newest page was read
     seedMore([msg(10, 'bot:qa', 'Staging passed'), msg(12, 'bot:qa', 'Ready')], true, at(15));
     const lines = [
-      { key: 'old', at: at(5), icon: '✕', text: 'Closed' },
-      { key: 'mid', at: at(11), icon: '⇄', who: 'Builder → QA Owner', text: '' },
-      { key: 'end', at: at(14), icon: '✓', text: 'Done' },
-      { key: 'later', at: at(20), icon: '↺', text: 'Reopened by Ana' },
-    ];
-    comments({ lines });
+      { key: 'old', at: at(5), icon: 'close', text: 'Closed' },
+      { key: 'mid', at: at(11), icon: 'arrow', who: 'Builder', to: 'QA Owner', text: '' },
+      { key: 'end', at: at(14), icon: 'check', text: 'Done', via: 'Slack' },
+      { key: 'later', at: at(20), icon: 'refresh', text: 'Reopened by Ana' },
+    ] as const;
+    comments({ lines: [...lines] });
     const rows = texts();
     expect(rows.some((r) => r.includes('Closed') || r.includes('Reopened'))).toBe(false);
-    const order = ['Staging passed', 'Builder → QA Owner', 'Ready', 'Done'].map((w) => rows.findIndex((r) => r.includes(w)));
+    const order = ['Staging passed', 'Builder to QA Owner', 'Ready', 'Done via Slack'].map((w) => rows.findIndex((r) => r.includes(w)));
     expect(order.every((i, n) => i >= 0 && (n === 0 || i > order[n - 1]!))).toBe(true);
+    // each line's mark a drawn icon and its parts apart by spacing: no typed glyph, no middle dot
+    const marks = [...document.querySelectorAll('.stream-ev')];
+    expect(marks.length).toBe(2);
+    for (const line of marks) {
+      expect(line.querySelector('.stream-ev-ico svg.ico')).toBeTruthy();
+      expect(line.textContent).not.toMatch(/[·✓✕↺⇄▸→]/);
+    }
     cleanup();
     // all loaded: still nothing from before the oldest message
     seedMore([msg(10, 'bot:qa', 'Staging passed')], false, at(15));
-    comments({ lines });
+    comments({ lines: [...lines] });
     expect(texts().some((r) => r.includes('Closed'))).toBe(false);
     expect(texts().some((r) => r.includes('Done'))).toBe(true);
     cleanup();
     // no message loaded, or only one being sent: no window, no history
     seedMore([msg(10, ME, 'Sending', { pending: 'sending', id: 'tmp:1', seq: undefined })], false, at(59));
-    comments({ lines });
-    expect(texts().some((r) => r.includes('Done') || r.includes('Builder → QA Owner'))).toBe(false);
+    comments({ lines: [...lines] });
+    expect(texts().some((r) => r.includes('Done') || r.includes('Builder to QA Owner'))).toBe(false);
   });
 
   it('opens a bundle in place', () => {
     serve(() => ({ status: 200, body: {} }));
     seedMore([msg(1, 'bot:qa', 'Morning'), msg(2, ME, 'Hi')], false, at(5));
-    comments({ lines: [{ key: 'b', at: at(3), icon: '▸', who: 'Builder', text: '2 files', items: [{ key: 'f1', text: 'release-report' }, { key: 'f2', text: 'CI run', href: 'https://ci.acme.example/7' }] }] });
+    comments({ lines: [{ key: 'b', at: at(3), icon: 'chevron', who: 'Builder', text: '2 files', items: [{ key: 'f1', text: 'release-report' }, { key: 'f2', text: 'CI run', href: 'https://ci.acme.example/7' }] }] });
     expect(screen.queryByText('release-report')).toBeNull();
     const bundle = screen.getByRole('button', { name: /Builder 2 files/ });
     // its parts stand apart by spacing, never a middle dot; its mark a drawn chevron, not a typed one

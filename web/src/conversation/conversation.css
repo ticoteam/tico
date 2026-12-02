@@ -270,6 +270,8 @@ button.head-name:focus-visible{outline:var(--focus-ring);outline-offset:var(--fo
 .stream-ev-text>.stream-ev-what{flex:0 1 auto}
 .stream-ev-text>b{flex:0 2 auto}
 .stream-ev-text>.stream-ev-at{flex:none;color:var(--faint)}
+.stream-ev-text>.stream-ev-via{flex:none;color:var(--faint)}
+.stream-ev-text>.stream-ev-to{flex:none;align-self:center;width:12px;height:12px;color:var(--faint)}
 .stream-ev-text b{font-weight:var(--w-strong);color:var(--ink-2)}
 .stream-ev-text a{color:inherit;text-decoration:underline;text-underline-offset:2px}
 button.stream-ev:hover .stream-ev-text{color:var(--ink)}

@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import type { IconName } from '@/kit/Icon';
 import type { FromPage } from '@/shell/pageOwner';
 import type { Resend } from './queries';
 
@@ -174,18 +175,22 @@ export interface BotWait {
 }
 
 /** A row of a task's Comments that is not a message, drawn among the messages by its time: one muted event line at the
-    avatar edge (R3: "⇄ Builder → QA Owner", "✓ Done"), or a bundle of an agent's stored activity between two messages
-    that opens in place (R4: "Builder · 6 files & links"). Only lines inside the loaded messages' time are drawn. */
+    avatar edge (R3: Builder to QA Owner, Done), or a bundle of an agent's stored activity between two messages that
+    opens in place (R4: Builder, 6 files & links). Only lines inside the loaded messages' time are drawn. */
 export interface StreamLine {
   key: string;
   /** When it happened (ISO). */
   at: string;
-  /** Its mark, a glyph ("⇄", "✓", "↺", "▸"). */
-  icon: string;
-  /** Who it names in bold, then the rest; `said`: what they said follows straight on ("You: Approved"). */
+  /** Its mark, a stroke icon (check, close, refresh, arrow, file, link, tasks, alert, chevron). */
+  icon: IconName;
+  /** Who it names in bold, then the rest; `said`: what they said follows straight on ("You: Approved"). `to`: whom it
+      went to from `who` (a handoff), drawn after an arrow. */
   who?: string;
+  to?: string;
   said?: boolean;
   text: string;
+  /** Who did it by another's hand ("Slack"), said apart after the line as "via Slack". */
+  via?: string;
   /** Where one line goes when tapped (a link, a merge-queue failure). */
   href?: string;
   /** R4: what it holds, each a line that may open what it names. */

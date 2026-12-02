@@ -22,17 +22,26 @@ const Out = ({ href, children }: { href: string; children: ReactNode }) =>
     <Link href={href}>{children}</Link>
   );
 
-/** R3: one muted line, its mark, who in bold, what happened and when (faint). R4 (`items`): the same line as a button
-    that opens what it holds in place, its chevron turning down while open. The spaces between the parts are for its
-    name as read out: the line's flex gap draws the space. */
+/** R3: one muted line, its mark, who in bold (to whom after an arrow, a handoff), what happened, by whose hand ("via
+    Slack") and when (faint). R4 (`items`): the same line as a button that opens what it holds in place, its chevron
+    turning down while open. The spaces between the parts are for its name as read out: the line's flex gap draws the
+    space. */
 export function StreamLineRow({ line }: { line: StreamLine }) {
   const [open, setOpen] = useState(false);
   const what = line.href && !line.items?.length ? <Out href={line.href}>{line.text}</Out> : line.text;
   const words = (
     <span className="stream-ev-text">
       {line.who && <b>{line.who}</b>}
+      {line.to && (
+        <>
+          {' '}
+          <Icon name="arrow" className="stream-ev-to" />
+          <span className="sr-only">to</span> <b>{line.to}</b>
+        </>
+      )}
       {line.who && line.text ? ' ' : ''}
       {line.text && <span className="stream-ev-what">{what}</span>}{' '}
+      {line.via && <span className="stream-ev-via">via {line.via}</span>}{' '}
       <time className="stream-ev-at" dateTime={line.at}>
         {clock(line.at)}
       </time>
@@ -42,7 +51,7 @@ export function StreamLineRow({ line }: { line: StreamLine }) {
     return (
       <div className="stream-ev" data-target={`event:${line.key}`}>
         <span className="stream-ev-ico" aria-hidden>
-          {line.icon}
+          <Icon name={line.icon} />
         </span>
         {words}
       </div>
