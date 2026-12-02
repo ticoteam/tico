@@ -128,4 +128,24 @@ export function registerIpc(shell: Shell, updater: Updater, version: string): vo
     local(event);
     shell.cancelLocal();
   });
+
+  // The floating Find-in-Page bar.
+  const findBar = (event: AnyEvent) => {
+    const frame = event.senderFrame;
+    if (!shell.find.isFindBar(event.sender, frame?.url ?? null, isTopFrame(event, frame))) {
+      throw new Error('Refused: not the find bar.');
+    }
+  };
+  const onFind = (channel: string, fn: (...args: unknown[]) => void) =>
+    ipcMain.on(channel, (event, ...args) => {
+      try {
+        findBar(event);
+        fn(...args);
+      } catch (error) {
+        log('warn', `${channel}: ${(error as Error).message}`);
+      }
+    });
+  onFind('find:search', (query) => shell.find.search(V.findQueryArg(query)));
+  onFind('find:step', (forward) => shell.find.step(V.boolArg(forward)));
+  onFind('find:close', () => shell.find.close('keepSelection', true));
 }

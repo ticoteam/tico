@@ -12,6 +12,7 @@ import { CallWindow } from './callWindow';
 import * as C from './companies';
 import { guardNavigation, hardenSession, pageWebPreferences } from './contents';
 import { parseDeepLink } from './deeplink';
+import { FindBar } from './findBar';
 import { checkServer, type Health } from './health';
 import { log } from './log';
 import { loadAtStart, MAX_LIVE, viewsToUnload } from './memory';
@@ -76,6 +77,7 @@ const overlayIcon = () => (overlay ??= nativeImage.createFromBitmap(dotBitmap(16
 export class Shell {
   readonly win: BaseWindow;
   readonly call: CallWindow;
+  readonly find: FindBar;
   private file: C.CompaniesFile;
   private readonly entries = new Map<string, Entry>();
   /** Adds still preparing their session, by origin (`addOrigin`). */
@@ -102,6 +104,11 @@ export class Shell {
       notify: (id, state) => this.notifyCall(id, state),
       quitting: () => this.quitting,
       filesOrigin: (id) => this.entries.get(id)?.filesOrigin ?? null,
+    });
+    this.find = new FindBar({
+      win: this.win,
+      preloadArgs: () => this.preloadArgs(),
+      targetContents: () => this.visibleContents(),
     });
     const active = this.file.active;
     const first = loadAtStart(
@@ -164,7 +171,9 @@ export class Shell {
     win.on('unmaximize', later);
     win.on('enter-full-screen', () => this.sendFrame(true));
     win.on('leave-full-screen', () => this.sendFrame(false));
+    win.on('hide', () => this.find.close('clearSelection', false));
     win.on('close', (e) => {
+      this.find.close('clearSelection', false);
       save();
       // macOS keeps the app and every company's page alive with the window closed, so rings and the badge go on.
       if (process.platform === 'darwin' && !this.quitting) {
@@ -183,6 +192,7 @@ export class Shell {
 
   setQuitting(): void {
     this.quitting = true;
+    this.find.close('clearSelection', false);
     this.bumpLocal();
     // The last place a page committed is saved now, not by a timer the quit would cut short.
     if (this.persistTimer) {
@@ -207,10 +217,11 @@ export class Shell {
     const bounds = this.contentBounds();
     if (this.localState !== null) {
       this.local?.view.setBounds(bounds);
-      return;
+    } else {
+      const active = this.file.active ? this.entries.get(this.file.active) : undefined;
+      active?.view?.setBounds(bounds);
     }
-    const active = this.file.active ? this.entries.get(this.file.active) : undefined;
-    active?.view?.setBounds(bounds);
+    this.find.layout();
   }
 
   preloadArgs(): string[] {
@@ -391,6 +402,7 @@ export class Shell {
     });
     this.win.contentView.addChildView(view);
     view.setVisible(false);
+    this.find.raise();
     return view;
   }
 
@@ -421,6 +433,7 @@ export class Shell {
   switchTo(id: string, url?: string): void {
     const entry = this.entries.get(id);
     if (!entry) throw new Error('No such company.');
+    this.find.close('clearSelection', false);
     this.file = C.setActive(this.file, id);
     this.persist();
     const bounds = this.contentBounds();
@@ -600,6 +613,7 @@ export class Shell {
     // Destroyed, not closed: a close can be held by its page and would outlive the session cleared below.
     if (this.call.belongsTo(id)) this.call.destroy();
     if (entry.view) {
+      this.find.close('clearSelection', false);
       this.win.contentView.removeChildView(entry.view);
       entry.view.webContents.close();
     }
@@ -738,6 +752,7 @@ export class Shell {
   }
 
   showLocal(state: LocalState): void {
+    this.find.close('clearSelection', false);
     this.bumpLocal();
     if (!this.local) {
       const view = new WebContentsView({
@@ -772,6 +787,7 @@ export class Shell {
 
   /** Hides the local page and unloads it: a hidden Cannot reach page must not reload a company when the network returns. */
   hideLocal(): void {
+    this.find.close('clearSelection', false);
     this.bumpLocal();
     const local = this.local;
     if (!local?.state) return;

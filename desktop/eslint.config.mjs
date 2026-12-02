@@ -42,7 +42,7 @@ export default defineConfig(
     },
   },
   {
-    files: ['src/preload.ts', 'src/localPreload.ts'],
+    files: ['src/preload.ts', 'src/localPreload.ts', 'src/findPreload.ts'],
     rules: {
       'no-restricted-imports': ['error', { patterns: [{ regex: '^(?!electron$)(?!\\./bridge$)', message: 'A sandboxed preload may import only electron' }] }],
     },

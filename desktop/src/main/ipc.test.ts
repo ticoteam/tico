@@ -99,4 +99,76 @@ describe('app:log-tail isolation', () => {
     expect(stagingJoined).not.toContain('added https://acme.example');
     expect(stagingJoined).not.toContain('https://secret-beta.example');
   });
+
+  it('enforces Find Bar sender and argument validation on find:* IPC channels', () => {
+    const find = {
+      isFindBar: vi.fn((wc: { id: number }, url: string | null, top: boolean) => wc.id === 99 && top && url === 'file:///app/dist/local/find.html'),
+      search: vi.fn(),
+      step: vi.fn(),
+      close: vi.fn(),
+    };
+    const fakeShell = {
+      companies: [],
+      callerOf: () => null,
+      find,
+    } as unknown as Shell;
+    const fakeUpdater = { state: { state: 'idle' } } as unknown as Updater;
+
+    registerIpc(fakeShell, fakeUpdater, '0.1.0');
+
+    const onSearch = mocks.listeners.get('find:search')!;
+    const onStep = mocks.listeners.get('find:step')!;
+    const onClose = mocks.listeners.get('find:close')!;
+    expect(onSearch).toBeDefined();
+    expect(onStep).toBeDefined();
+    expect(onClose).toBeDefined();
+
+    const validEvent = {
+      sender: { id: 99, mainFrame: { frameTreeNodeId: 1 } },
+      senderFrame: { url: 'file:///app/dist/local/find.html', parent: null, frameTreeNodeId: 1 },
+    };
+    const companyEvent = {
+      sender: { id: 1, mainFrame: { frameTreeNodeId: 1 } },
+      senderFrame: { url: 'https://acme.example/', parent: null, frameTreeNodeId: 1 },
+    };
+    const subframeEvent = {
+      sender: { id: 99, mainFrame: { frameTreeNodeId: 1 } },
+      senderFrame: { url: 'file:///app/dist/local/find.html', parent: {}, frameTreeNodeId: 2 },
+    };
+
+    // Valid Find Bar calls succeed.
+    onSearch(validEvent, 'invoice');
+    onStep(validEvent, true);
+    onStep(validEvent, false);
+    onClose(validEvent);
+    expect(find.search).toHaveBeenCalledWith('invoice');
+    expect(find.step).toHaveBeenNthCalledWith(1, true);
+    expect(find.step).toHaveBeenNthCalledWith(2, false);
+    expect(find.close).toHaveBeenCalledWith('keepSelection', true);
+
+    // Unauthorized senders (company page, subframe) are refused.
+    find.search.mockClear();
+    find.step.mockClear();
+    find.close.mockClear();
+    onSearch(companyEvent, 'invoice');
+    onStep(companyEvent, true);
+    onClose(companyEvent);
+    onSearch(subframeEvent, 'invoice');
+    expect(find.search).not.toHaveBeenCalled();
+    expect(find.step).not.toHaveBeenCalled();
+    expect(find.close).not.toHaveBeenCalled();
+
+    // Invalid arguments (non-string, > 512 chars, non-boolean) are refused.
+    onSearch(validEvent, 123);
+    onSearch(validEvent, 'x'.repeat(513));
+    onStep(validEvent, 'yes');
+    onStep(validEvent, undefined);
+    expect(find.search).not.toHaveBeenCalled();
+    expect(find.step).not.toHaveBeenCalled();
+
+    // Exact max length (512 chars) and empty string are allowed.
+    onSearch(validEvent, 'x'.repeat(512));
+    onSearch(validEvent, '');
+    expect(find.search).toHaveBeenCalledTimes(2);
+  });
 });
