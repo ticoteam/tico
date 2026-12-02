@@ -19,7 +19,7 @@ import { Document, faultHides, type PageState, ReadFault } from '@/pagekinds';
 import { FilePreview } from '@/features/library/exports';
 import { flowQuery, flowSnoozedAsksQuery } from '@/features/tasks/routing';
 import { whoHref } from '@/features/team/routing';
-import { changeWords, closeTask, FROM_NEEDS_YOU, NEEDS_YOU, nextInList, openedFromNeedsYou, openOf, type TaskWords } from '@/lib';
+import { changeWords, closeTask, FROM_LIST, FROM_NEEDS_YOU, NEEDS_YOU, nextInList, openedFromList, openOf, type TaskWords } from '@/lib';
 import { answered as answeredNow, answering as answeringNow, onAnswered, onAnswering } from './answered';
 import { Decision } from './Answer';
 import { AddMenu, Details, type Adding } from './Details';
@@ -276,10 +276,11 @@ function TaskView({ t, tab, file, bare = false, fresh, full, onFull }: TaskViewP
     void navigate({ to: router.latestLocation.pathname, search: changeWords(words) as never, replace: true });
   }, [preview, current, settled, video, asks, navigate, router, stillOpen]);
   /* Answered: while another ask on this task waits on the person, its thing opens in the preview; while only a
-     question to them does, the task stays as it is; once nothing does, a task opened from Needs you goes on: the task
-     below it there opens (in its place: one Back still closes it), and at the list's end it closes, back to the page
-     under it. One opened from a board, a search or a link stays open. An answer that lands once the task has closed or
-     another is open does none of this. */
+     question to them does, the task stays as it is; once nothing does, a task opened from a list (Needs you, a board,
+     a teammate's list, search hits, or a step on from one) goes on: the task below it there opens (in its place: one
+     Back still closes it), and at the list's end it closes, back to the page under it. One opened from a standalone
+     or related-task link stays open. An answer that lands once the task has closed or another is open does none of
+     this. */
   const client = useQueryClient();
   const list = search.list ?? NEEDS_YOU;
   const close = useCallback(() => {
@@ -297,12 +298,13 @@ function TaskView({ t, tab, file, bare = false, fresh, full, onFull }: TaskViewP
         if (waits) return;
         // Needs you, as read when the person answered, has them do more here (paid shots to reconcile, say): it stays
         if (given?.task === t.id && given.more) return;
-        if (!openedFromNeedsYou(router)) return;
+        if (!openedFromList(router)) return;
         const next = nextInList(t.id, list);
         if (!next) return close();
         leaving.current = true;
-        // the next row is opened from Needs you too: it goes on in turn
-        void navigate({ to: '/task/$task', params: { task: next }, state: { [FROM_NEEDS_YOU]: true } as never });
+        // the next row is opened from the same list too: it goes on in turn
+        const state = { [FROM_LIST]: true, ...(list === NEEDS_YOU && { [FROM_NEEDS_YOU]: true }) };
+        void navigate({ to: '/task/$task', params: { task: next }, state: state as never });
       }),
     [t, me, client, close, navigate, list, stillOpen, router],
   );
