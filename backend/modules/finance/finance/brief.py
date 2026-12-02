@@ -17,6 +17,14 @@ at this reader's last turn start (`delivered_fingerprint`); when they do not, it
 The runner renders the lines as standing lines (runner-rs/src/prompt.rs). `tico_finance_brief` and
 GET /api/v2/finance/brief return `brief` on demand and never move the delivered fingerprint.
 
+Skipping the work. A turn start that found the reader's lines already handed remembers so in memory (`_seen`, per store
+and reader), with the reader's view version, the day and their `fin_briefs` fingerprints. For REFRESH_SECONDS after it,
+a turn start with the same view version, day and fingerprints hands nothing without working the lines out: one claim
+after another would otherwise read the whole ledger and bank feeds each time. No finance-wide change counter would do,
+since every bot claim places a run hold (runs.py) and every run's end settles one. So a ledger, feed or budget change
+reaches a reader's turn start within REFRESH_SECONDS; a grant, revoke or privacy change, a new day, or an on-demand brief
+that stored new lines, at once. Skipping only ever hands nothing, so it can hold new lines back but never show any.
+
 Later steps hook in at `_later_lines`: subscription lines (step 6, subscriptions.py) and the receipt line (step 7,
 receipts.brief_lines) are in.
 """
@@ -28,7 +36,9 @@ import json
 import logging
 import re
 import sqlite3
-from datetime import date
+import threading
+import weakref
+from datetime import date, datetime
 from collections.abc import Callable
 from typing import Any, cast
 
@@ -48,6 +58,11 @@ LINE_CHARS = 100  # one short line each; the page and the prompt never carry a p
 Row = dict[str, Any]
 log = logging.getLogger(__name__)
 PACE = re.compile(r"[Pp]ace \$[\d,.]+k?")  # the pace figure, which moves with the clock (see fingerprint)
+REFRESH_SECONDS = 300  # how long a turn start trusts that the lines it found handed still stand (module docstring)
+SEEN_MOST = 4096  # readers remembered per store before the memory starts over
+# {store: {reader: (key, at)}}: weak, so a store that is gone (a test's) takes its entries with it.
+_seen: weakref.WeakKeyDictionary[Any, dict[str, tuple[tuple[object, ...], str]]] = weakref.WeakKeyDictionary()
+_seen_lock = threading.Lock()
 
 
 def _int(value: object) -> int:
@@ -155,9 +170,9 @@ def _loose(
     a, z = dates.month_bounds(date.fromisoformat(at[:10]))
     ids = [x.id for x in ctx.accounts.values() if x.type == "expense" and x.id not in private]
     company, team = [0, 0], [0, 0]  # [amount, lines]
-    for r in SL.rollup_rows(c, ctx.book.id, a.isoformat(), z.isoformat(), ids):
-        if str(r["teammate"] or ""):
-            continue
+    for r in SL.rollup_totals(
+        c, ctx.book.id, a.isoformat(), z.isoformat(), ids, by=("account_id", "team"), unattributed=True
+    ):
         account = ctx.accounts.get(r["account_id"])
         tags = {"team": str(r["team"] or ""), "teammate": ""}
         if account is None or not view.sees(account, tags):
@@ -305,11 +320,15 @@ def turn_start(
     twice, hands nothing and moves nothing: the next turn start hands the lines."""
     now = at or H.now()
     try:
-        for _ in range(2):
+        for attempt in range(2):
             with store.read_transaction() as c:
-                lines = compute(c, reader, now)
                 seen, version = _row(c, reader), R.view_version(c)
-            if _delivered(seen, fingerprint(lines)):
+                if attempt == 0 and _still_handed(store, reader, _seen_key(version, now, seen), now):
+                    return None  # handed within REFRESH_SECONDS, nothing it keys on moved: no ledger read at all
+                lines = compute(c, reader, now)
+            digest = fingerprint(lines)
+            if _delivered(seen, digest):
+                _remember(store, reader, _seen_key(version, now, seen), now)
                 return None  # the turn start of nearly every claim: these lines were handed already, no write at all
             with store.transaction() as c:
                 # Stored only as of the snapshot the lines came from: a grant revoked since means the reader may see
@@ -320,12 +339,53 @@ def turn_start(
                 got = _handed(c, reader, lines, now, row)
                 if got is not None and also is not None:
                     also(c, got)
-                return got
+            # Committed: the row now holds these lines as handed.
+            _remember(
+                store, reader, _seen_key(version, now, {"fingerprint": digest, "delivered_fingerprint": digest}), now
+            )
+            return got
     except Exception:
         log.exception("finance brief for %s failed; the turn goes on without it", reader)
         return None
     log.warning("finance brief for %s moved twice while worked out; the next turn start hands it", reader)
     return None
+
+
+def _seen_key(version: int, now: str, row: Row | None) -> tuple[object, ...]:
+    """What a remembered hand-off stands on: the view version, the day, and the reader's stored and handed
+    fingerprints (an on-demand brief with new lines moves the first)."""
+    marks = None if row is None else (row["fingerprint"], row["delivered_fingerprint"])
+    return (version, now[:10], marks)
+
+
+def _remember(store: Any, reader: str, key: tuple[object, ...], now: str) -> None:
+    try:
+        with _seen_lock:
+            readers = _seen.setdefault(store, {})
+            if len(readers) >= SEEN_MOST and reader not in readers:
+                readers.clear()
+            readers[reader] = (key, now)
+    except TypeError:  # a store that takes no weak reference is not remembered
+        return
+
+
+def _still_handed(store: Any, reader: str, key: tuple[object, ...], now: str) -> bool:
+    try:
+        with _seen_lock:
+            got = _seen.get(store, {}).get(reader)
+    except TypeError:
+        return False
+    if got is None or got[0] != key:
+        return False
+    try:
+        elapsed = (_instant(now) - _instant(got[1])).total_seconds()
+    except (ValueError, TypeError):  # a time that does not parse, or one with no zone beside one with: work it out
+        return False
+    return 0 <= elapsed < REFRESH_SECONDS
+
+
+def _instant(ts: str) -> datetime:
+    return datetime.fromisoformat(ts.replace("Z", "+00:00"))
 
 
 def _handed(c: sqlite3.Connection, reader: str, lines: list[str], now: str, row: Row | None) -> Row | None:

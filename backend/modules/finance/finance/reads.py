@@ -1933,7 +1933,7 @@ def _cash_flow(c: sqlite3.Connection, viewer: str, a: date, z: date, period: str
     buckets = dates.buckets(period, a, z, s.ctx.book.fiscal_year_start)
     opening = sum(SK.balances(c, s.ctx.book.id, (a - timedelta(days=1)).isoformat(), gls).values())
     net = [0] * len(buckets)
-    for r in SL.rollup_rows(c, s.ctx.book.id, a.isoformat(), z.isoformat(), gls):
+    for r in SL.rollup_totals(c, s.ctx.book.id, a.isoformat(), z.isoformat(), gls, by=("day",)):
         n = _bucket_index(buckets, str(r["day"]))
         if n >= 0:
             net[n] += int(r["amount"])
@@ -3015,11 +3015,14 @@ def _charges(c: sqlite3.Connection, viewer: str, at: str, days: int = WATCH_HIST
     start = (today - timedelta(days=days)).isoformat()
     out: list[W.Charge] = []
     cursor: str | None = None
-    for _ in range(WATCH_PAGES):
+    pages = _pages_ctx(c)
+    for _ in range(WATCH_PAGES if pages is not None else 0):
         try:
             # Feed rows only: the entry stream (every line and the feed rows standing for them) would be read and
-            # dropped.
-            page = transactions(c, viewer, source="feed", start=start, end=today.isoformat(), limit=200, cursor=cursor)
+            # dropped. One ctx for every page, so the books, money accounts and cards are read once.
+            page = tab.transactions(
+                c, viewer, source="feed", start=start, end=today.isoformat(), limit=200, cursor=cursor, ctx=pages
+            )
         except FinanceError:
             break
         for row in cast(list[Row], page.get("rows") or []):
@@ -3053,6 +3056,15 @@ def _charges(c: sqlite3.Connection, viewer: str, at: str, days: int = WATCH_HIST
     return out + _entry_charges(c, viewer, start, today.isoformat(), fed)
 
 
+def _pages_ctx(c: sqlite3.Connection) -> Ctx | None:
+    """The one ctx a watch read pages transactions on (unfiltered, as `transactions` with no org filter reads them, at
+    the time of the read); None when Finance is not set up, which reads no pages."""
+    try:
+        return load(c)
+    except FinanceError:
+        return None
+
+
 def watch_charges(c: sqlite3.Connection, viewer: str, at: str, days: int = WATCH_HISTORY_DAYS) -> list[W.Charge]:
     """The posted debits of the last `days` (_charges): what the daily look that suggests subscriptions reads."""
     return _charges(c, viewer, at, days)
@@ -3079,9 +3091,12 @@ def _entry_charges(c: sqlite3.Connection, viewer: str, start: str, end: str, fed
         return []
     grouped: dict[str, dict[str, Any]] = {}
     cursor: str | None = None
-    for _ in range(WATCH_PAGES):
+    pages = _pages_ctx(c)
+    for _ in range(WATCH_PAGES if pages is not None else 0):
         try:
-            page = transactions(c, viewer, source="entry", start=start, end=end, limit=200, cursor=cursor)
+            page = tab.transactions(
+                c, viewer, source="entry", start=start, end=end, limit=200, cursor=cursor, ctx=pages
+            )
         except FinanceError:
             break
         for row in cast(list[Row], page.get("rows") or []):

@@ -181,3 +181,30 @@ def test_watch_charges_read_the_feed_alone_never_the_entry_lines(books, monkeypa
         charges = FR._charges(c, OWNER, WATCH_AT)
     assert sorted(ch.day.isoformat() for ch in charges) == list(PRIOR_MONTHS)
     assert {(ch.card, ch.amount) for ch in charges} == {("card_quiet", 4_900)}
+
+
+def test_watch_charges_read_the_books_money_accounts_and_cards_once_across_pages(books, monkeypatch):  # noqa: F811
+    """Watch reads the debits a page of 200 at a time (up to WATCH_PAGES). Each page loaded the books again and read
+    every money account and up to 5000 cards, on a company with thousands of feed rows."""
+    from backend.modules.finance.finance import tab
+
+    with books.transaction() as c:
+        c.execute("INSERT INTO bots(id, slug, state) VALUES('quiet', 'quiet', 'active')")
+        _bot_card_charges(c, "quiet", "card_quiet", ("2026-10-05",) * 450)  # three pages
+    calls = {"cards": 0, "money_accounts": 0, "load": 0}
+
+    def counting(name, real):
+        def counted(*a, **k):
+            calls[name] += 1
+            return real(*a, **k)
+
+        return counted
+
+    monkeypatch.setattr(SK, "cards", counting("cards", SK.cards))
+    monkeypatch.setattr(SK, "money_accounts", counting("money_accounts", SK.money_accounts))
+    monkeypatch.setattr(tab, "load", counting("load", tab.load))
+    monkeypatch.setattr(FR, "load", counting("load", FR.load))
+    with books.read() as c:
+        charges = FR._charges(c, OWNER, WATCH_AT)
+    assert len(charges) == 450 and {ch.card for ch in charges} == {"card_quiet"}
+    assert calls == {"cards": 1, "money_accounts": 1, "load": 1}, calls
