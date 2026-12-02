@@ -103,8 +103,8 @@ export function TaskHead({ t, view, onView, onClose, compact = false, tabs = tru
           <span className="th-sep" aria-hidden>
             ›
           </span>
-          <Title key={t.id} t={t} />
-          <MoreMenu key={t.id} t={t} />
+          <Title key={`title:${t.id}`} t={t} />
+          <MoreMenu key={`more:${t.id}`} t={t} />
           {close}
         </div>
       </header>
