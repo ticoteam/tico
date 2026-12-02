@@ -1,4 +1,4 @@
-import { hashKey, queryOptions, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { hashKey, queryOptions, replaceEqualDeep, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { useCallback, useSyncExternalStore } from 'react';
 import { api } from '@/api/client';
 import type { GetOrgResponse } from '@/api/schema';
@@ -259,6 +259,16 @@ export const directoryQuery = queryOptions({
     return buildDirectory(org, status.bots ?? []);
   },
   staleTime: DIRECTORY_STALE_MS,
+  // Preserve the status-free identities projection across TanStack's structural sharing when a status frame
+  // replaces the outer Directory object without changing any actor's identity.
+  structuralSharing: (oldData, newData) => {
+    const shared = replaceEqualDeep(oldData, newData);
+    if (newData && typeof newData === 'object' && shared && typeof shared === 'object') {
+      const held = identities.get(newData as Directory);
+      if (held) identities.set(shared as Directory, held);
+    }
+    return shared;
+  },
 });
 
 const NONE: Actor[] = [];
