@@ -14,6 +14,8 @@ export const DETAILS = 'details';
 /** The task's chat as a tab: never in the tab row. On a computer its address shows the chat as the page; on a phone it
     raises the chat card over the task's first page. */
 export const CHAT = 'chat';
+/** The mark on the history step of a thing opened from Details' own card (a phone): closing it goes back to Details. */
+export const FROM_DETAILS = 'fromDetails';
 
 /** A tab's words: a file's name without its extension (`letter.pdf` reads "letter"); a version number keeps its dot. */
 export const tabLabel = (name: string): string => name.replace(/\.(?=[a-z0-9]*[a-z])[a-z0-9]{1,5}$/i, '') || name;

@@ -62,8 +62,8 @@ function wrap(node: ReactNode, pipelines: Pipeline[] = [DEV, GENERAL]) {
   return render(<QueryClientProvider client={client}>{node}</QueryClientProvider>);
 }
 /** Under a router, as Details draws (its links, the open task's words). */
-function routed(node: ReactNode) {
-  const router = createRouter({ routeTree: createRootRoute({ component: () => node }), history: createMemoryHistory({ initialEntries: ['/tasks?task=12'] }) });
+function routed(node: ReactNode, at = '/tasks?task=12') {
+  const router = createRouter({ routeTree: createRootRoute({ component: () => node }), history: createMemoryHistory({ initialEntries: [at] }) });
   return wrap(<RouterProvider router={router} />);
 }
 const sheet = () => screen.getByRole('dialog', { name: 'Dev' });
@@ -233,5 +233,23 @@ describe('Details', () => {
     expect(within(leave).queryByText('Tests written')).toBeNull();
     fireEvent.click(within(leave).getByRole('button', { name: /1 met/ }));
     expect(within(leave).getByText('Tests written')).toBeTruthy();
+  });
+
+  it('names each role the owner or the requester holds, but not their plain human role', async () => {
+    routed(<Details t={task({ roles: { human: ['human:me'], approver: ['human:me'] } } as unknown as Partial<TaskData>)} />);
+    const roles = (await screen.findByText('Roles')).parentElement!;
+    expect(roles.textContent).toContain('You (approver)');
+    expect(roles.textContent).not.toContain('(human)');
+  });
+
+  it('a page opened from a requirement keeps the agent session open beside it', async () => {
+    const doc = { file_id: 'f1', name: 'Release report', title: 'Release report', kind: 'page', version: 2, versions: [], state: 'pending' };
+    const to_leave = [{ requirement_id: 'r1', line: 'OK the release report', met: false, may: ['ok', 'no'], who: 'human:me', approval: { file_id: 'f1' } }];
+    const things: Tab[] = [{ slug: 'release-report', label: 'Release report', mark: 'ask', doc: doc as unknown as Tab['doc'] }];
+    routed(<Details t={task({ to_leave, documents: [doc] } as unknown as Partial<TaskData>)} things={things} />, '/tasks?task=12&task.session=bot%3Aqa');
+    const leave = await screen.findByRole('region', { name: 'To leave Human QA' });
+    const review = await within(leave).findByRole('link', { name: /OK the release report/ });
+    const href = new URL(review.getAttribute('href')!, 'http://x');
+    expect([href.pathname, href.searchParams.get('ask'), href.searchParams.get('session')]).toEqual(['/tasks/dev/12/release-report', 'r1', 'bot:qa']);
   });
 });

@@ -12,6 +12,7 @@ import { FlowMark } from '@/kit/FlowMark';
 import { Link } from '@/kit/Link';
 import { ContextMenu, Menu, MenuItem, MenuRule } from '@/kit/Menu';
 import { LatePill, Pill } from '@/kit/Pill';
+import { useCards } from '@/kit/Popover/sheet';
 import { Row } from '@/kit/Row';
 import { toast } from '@/kit/Toast';
 import { PageBody, Section } from '@/pagekinds';
@@ -23,11 +24,12 @@ import { EditKv, Inline, Kv, saved } from './Fact';
 import { Meetings, MoreFacts, PublicFacts, repeatsOwner, SizeFact, useNames, WaitFact, WaitOn } from './Facts';
 import { DelegatedOks } from './Delegated';
 import { previewed, reviewSlug } from './Comments';
-import { answerable, DETAILS, emailOf, failedToast, mediaOf, tabAddress } from './model';
+import { answerable, DETAILS, emailOf, failedToast, FROM_DETAILS, mediaOf, tabAddress } from './model';
 import { TaskMedia } from './Media';
 import { NewPage } from './NewPage';
 import { Face, Mark, NameOf, Go, isActor } from './parts';
 import { taskFilesQuery, type TaskData } from './queries';
+import { useTaskWords } from './routing';
 import { Sessions } from './sessions';
 import { titleTags } from './shell';
 import type { Tab } from './tabs';
@@ -123,9 +125,18 @@ function ReqMark({ r }: { r: TaskRequirement }) {
   );
 }
 
+/** How a row of Details opens a thing in the preview sheet: the agent's session the address names stays beside it, as
+    Comments keeps it; on a phone, where the sheet covers Details' own card, closing it comes back to Details. */
+function useOpening(): { session?: string; state?: Record<string, unknown> } {
+  const { session } = useTaskWords();
+  const cards = useCards();
+  return { ...(session && { session }), ...(cards && { state: { [FROM_DETAILS]: true } }) };
+}
+
 /** A requirement as a row. One about a page, a file or an email names it by its icon, and the whole row opens it in the
     preview sheet with that ask (`slug`, once the files are read): "Review ›". A plain check or question is not a link. */
 function Requirement({ t, r, slug, kind }: { t: TaskData; r: TaskRequirement; slug?: string; kind?: 'mail' | 'rules' | 'file' }) {
+  const { session, state } = useOpening();
   const cells = (
     <>
       <ReqMark r={r} />
@@ -139,7 +150,7 @@ function Requirement({ t, r, slug, kind }: { t: TaskData; r: TaskRequirement; sl
   );
   if (slug)
     return (
-      <Go to={tabAddress(t, slug)} search={{ ask: r.requirement_id }} className="dt-line is-link" title={r.line}>
+      <Go to={tabAddress(t, slug)} search={{ ask: r.requirement_id, session }} state={state} className="dt-line is-link" title={r.line}>
         {cells}
       </Go>
     );
@@ -212,13 +223,16 @@ function Person({ id }: { id: string | null | undefined }) {
   );
 }
 
-/** Each extra role on the task, "QA Agent (QA), You (approver)": the role's people, each with its name. None when
-    every one of them is already the owner or the requester, whom the lines above name. */
+/** Each role on the task, "QA Agent (QA), You (approver)": the role's people, each with its name. A named role shows
+    whoever holds it; the plain `human` role says nothing more of the owner or the requester, whom the lines above
+    name, so it is left out for them. */
 function Roles({ t }: { t: TaskData }) {
   const nameOf = useNames();
   const me = useQuery(meQuery).data?.id;
-  const people = Object.entries(t.roles ?? {}).flatMap(([role, ids]) => ids.map((id) => ({ role, id })));
-  if (people.every(({ id }) => id === t.owner_id || id === t.requester_id)) return null;
+  const people = Object.entries(t.roles ?? {})
+    .flatMap(([role, ids]) => ids.map((id) => ({ role, id })))
+    .filter(({ role, id }) => role !== 'human' || (id !== t.owner_id && id !== t.requester_id));
+  if (!people.length) return null;
   return (
     <Kv k="Roles" wide>
       <span className="dt-roles">
@@ -273,8 +287,9 @@ function DueEdit({ t, onDone }: { t: TaskData; onDone: () => void }) {
 
 /** A page, a file or an email of the task in Details' gallery: it opens in the preview sheet over Comments. */
 function ThingRow({ t, x }: { t: TaskData; x: Tab }) {
+  const { session, state } = useOpening();
   return (
-    <Go to={tabAddress(t, x.slug)} className="row dt-file" title={x.label}>
+    <Go to={tabAddress(t, x.slug)} search={{ session }} state={state} className="row dt-file" title={x.label}>
       <span className="row-mark">
         <Icon name={kindOf(x)} />
       </span>
@@ -418,7 +433,7 @@ export function Details({ t, adding = null, onAdding = () => undefined, things =
               ))}
             </Kv>
           )}
-          <Sessions t={t} look="pills" />
+          <Sessions t={t} />
           {/* Each batch the button sends (the server takes 50 keys at most), with every shot's full name it marks. */}
           {batches(shots?.shots ?? []).map((batch) => (
             <Kv key={batch[0]!.key} k="" wide>

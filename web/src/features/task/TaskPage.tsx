@@ -24,7 +24,7 @@ import { BlockedOn } from './Facts';
 import { ArchiveMenu } from './Files';
 import { FileTab, FileView, PageBones } from './FileView';
 import { MoreMenu } from './Head';
-import { askOf, changesAskedOf, decisionOf, DETAILS, emailOf, failedToast, requirementOf, tabAddress, tabsOf, targetOf, thingsOf } from './model';
+import { askOf, changesAskedOf, decisionOf, DETAILS, emailOf, failedToast, FROM_DETAILS, requirementOf, tabAddress, tabsOf, targetOf, thingsOf } from './model';
 import { Face } from './parts';
 import { taskDetailQuery, taskRefQuery, type TaskData } from './queries';
 import { useTaskWords } from './routing';
@@ -323,9 +323,16 @@ function TaskView({ t, tab, file, bare = false }: { t: TaskData; tab?: string; f
   useTaskLive(t, ownThread);
 
   // The preview sheet: a page, a file or an email of the task over Comments, its decision at the foot. Esc, its Close
-  // or a pull down takes it away (in place: one Back still closes the task), back to where the person was.
-  const closePreview = () =>
-    void navigate({ to: router.latestLocation.pathname, search: changeWords(({ tab: _t, ask: _a, v: _v, vs: _vs, part: _p, ...rest }) => rest) as never, replace: true });
+  // or a pull down takes it away (in place: one Back still closes the task), back to where the person was: Comments, or
+  // Details' own card for a thing opened from it on a phone.
+  const closePreview = () => {
+    const details = (router.latestLocation.state as unknown as Record<string, unknown> | undefined)?.[FROM_DETAILS] === true;
+    void navigate({
+      to: router.latestLocation.pathname,
+      search: changeWords(({ tab: _t, ask: _a, v: _v, vs: _vs, part: _p, ...rest }) => (details ? { ...rest, tab: DETAILS } : rest)) as never,
+      replace: true,
+    });
+  };
   const thing = !current ? (
     files.isError ? (
       <ReadFault what="This file" reads={[files]} />

@@ -67,7 +67,9 @@
 /* The task's head on a computer (TaskHead): one line, the crumb and the title at one size, ⋯ and ✕ at the right */
 .th.is-line .th-top{gap:var(--s-1);min-height:var(--s-10);font-size:var(--t-base)}
 .th.is-line .th-top .ib{width:var(--ctl);height:var(--ctl);flex:none}
-.th.is-line .th-crumb{flex:0 1 auto;font-size:inherit}
+.th.is-line .th-crumb{flex:0 1 auto;min-width:0;max-width:45%;font-size:inherit}
+.th.is-line .th-pipe{flex:0 100 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.th.is-line .th-crumb>.th-sep{flex:none}
 .th.is-line .th-title{flex:1 1 auto;display:block;min-width:0;font-size:inherit;font-weight:var(--w-strong);line-height:var(--ctl);color:var(--ink);white-space:nowrap;text-overflow:ellipsis}
 .th.is-line .th-title:has(.ih-title){display:flex;overflow:visible}
 .th .th-title.is-editable{cursor:text}
