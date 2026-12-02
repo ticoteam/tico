@@ -10,7 +10,7 @@ Open it from the **Heartbeat** row on **Automations** (`#/automations/heartbeat`
 
 ## Steps
 
-A beat runs these steps in this order. A step runs only when it is due. If one step fails, the others still run. The steps marked *GitHub worker* run on their own worker beside the beat (see [Interval](#interval)), in the same order and as often as before.
+A beat runs these steps in this order. A step runs only when it is due. If one step fails, the others still run. The steps marked *GitHub worker*, *calls worker* or *model worker* run on that worker beside the beat (see [Interval](#interval)), in the same order and as often as before. Each worker runs one pass at a time, so a slow GitHub, LiveKit or model call never delays the beat or another worker. If a worker stops unexpectedly, the beat runs its steps again.
 
 | Step | Kind | How often |
 |---|---|---|
@@ -33,11 +33,13 @@ A beat runs these steps in this order. A step runs only when it is due. If one s
 | Unreadable queued work | Recovery | Every minute |
 | Repository and setup waits | Outside polls | Every 10 seconds, GitHub worker |
 | Contacts links | Recovery | Every beat |
-| Calls and live meetings | Recovery | Every 10 seconds |
-| Scheduled calls | Due times | Every minute |
+| Calls and live meetings | Recovery | Every 10 seconds, calls worker |
+| Scheduled calls | Due times | Every minute, calls worker |
 | PR and release metadata | Outside polls | Every minute, GitHub worker |
 | Merge queue | Due times | Every beat, GitHub worker |
-| Jev's page verdicts | Due times | Every beat |
+| Jev's page verdicts | Due times | Every beat, model worker |
+| Jev's idea check | Due times | Every beat, model worker |
+| Related input | Due times | Every beat, model worker |
 
 What each step does is listed in [System routines](system-routines.md). On the Heartbeat screen, **Steps** groups the steps by kind. Each row shows:
 

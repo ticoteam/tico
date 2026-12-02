@@ -1585,3 +1585,43 @@ def test_the_meeting_view_links_to_its_page_in_the_browser(live):
     mid = connect(live)['id']
     live.app.state.store.settings.public_url = 'https://acme.example'
     assert get(live, f'live-meetings/{mid}')['link'] == f'https://acme.example/#/meetings/live/{mid}'
+
+
+def test_a_wake_reads_only_the_transcript_no_window_has_routed(live, monkeypatch):
+    # Each chunk and each 10 s sweep wakes routing: it read every chunk's text of the meeting each time, so a long
+    # meeting re-read its whole transcript per chunk. Only the chunks past the last routed one are read now.
+    import contextlib
+
+    live.app.state.judge = lambda *args: None  # 15-second windows
+    live.app.state.live_meeting_decider = lambda state, questions, label: {
+        "model": "synthetic-decider",
+        "ms": 1,
+        "answers": {key: {"noul": 0.1, "confidence": 0.9} for key in questions},
+    }
+    meeting = connect(live, title="Long meeting", fallback=45)
+    mid = meeting["id"]
+    attach(live, mid, "ops")
+    for seq in range(1, 21):
+        chunk(live, mid, seq, (seq - 1) * 15_000, seq * 15_000, f"Synthetic segment {seq}")
+    assert settle(live)
+    assert len(get(live, f"live-meetings/{mid}")["router"]["windows"]) == 20
+    store, seen = live.app.state.store, []
+    opened = store.read
+
+    @contextlib.contextmanager
+    def traced(*args, **kwargs):
+        with opened(*args, **kwargs) as c:
+            c.set_trace_callback(seen.append)
+            try:
+                yield c
+            finally:
+                c.set_trace_callback(None)
+
+    monkeypatch.setattr(store, "read", traced)
+    chunk(live, mid, 21, 300_000, 315_000, "Synthetic segment 21")
+    assert settle(live)
+    reads = [sql for sql in seen if sql.startswith("SELECT seq,speaker,start_ms,end_ms,text FROM live_meeting_chunks")]
+    # The pending suffix, and the decision's bounded context (its last few chunks); never the whole transcript.
+    assert any("seq>20 ORDER BY seq" in sql for sql in reads), reads
+    assert all("seq>20 ORDER BY seq" in sql or " LIMIT " in sql for sql in reads), reads
+    assert len(get(live, f"live-meetings/{mid}")["router"]["windows"]) == 21

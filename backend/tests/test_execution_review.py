@@ -3021,3 +3021,28 @@ def test_a_reply_that_reads_as_a_clean_stop_without_its_diagnostic_stays_held(ap
     add_recovery_reviewer(api)
     machine, message, attempt = restarted_mid_turn(api, [('Bash', None)], reply='Runner stopped during execution')
     assert sweep(api) == [] and job_state(api, attempt['job_id']) == 'uncertain'
+
+
+def test_a_runs_tool_evidence_is_read_once_for_every_delivery_of_its_attempt(api):
+    # Recovery judged each held delivery by reading and decoding its attempt's tool events three times (the recorded
+    # calls, the read-only shells, the named outside actions), again for each delivery folded into the same attempt,
+    # all under the write lock. One read serves them all in a pass now, and the facts are the same.
+    from backend import execution
+
+    machine, message, attempt = restarted_mid_turn(api, [('Read', None), ('Write', None), ('Bash', None)])
+    with api.app.state.store.read() as c:
+        job = c.execute('SELECT * FROM jobs WHERE id=?', (attempt['job_id'],)).fetchone()
+        times = c.execute('SELECT started_at,finished_at FROM attempts WHERE id=?', (attempt['id'],)).fetchone()
+        seen, memo = [], {}
+        c.set_trace_callback(seen.append)
+        try:
+            facts = execution.retry_facts(c, job, *times, memo)
+            again = execution.retry_facts(c, job, *times, memo)  # another delivery of the same attempt
+        finally:
+            c.set_trace_callback(None)
+        assert len([sql for sql in seen if "kind='tool'" in sql]) == 1
+        assert facts == again and facts['restart'] and facts['acted'] == ['Bash', 'Write']
+        # What each reader says on its own, reading the events itself.
+        assert facts['calls'] == execution.recorded_tools(c, attempt['id'])
+        assert facts['outside'] == execution.outside_actions(c, job, *times)
+        assert execution.retry_facts(c, job, *times) == facts

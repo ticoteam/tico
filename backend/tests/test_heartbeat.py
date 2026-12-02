@@ -478,7 +478,7 @@ def outside_of(api, scheduler, **kw):
 
 def test_the_github_steps_run_on_their_own_worker_and_the_beat_runs_the_rest(api, fake):
     ran, _ = fake
-    assert [s.key for s in HB.STEPS if s.outside] == OUTSIDE
+    assert [s.key for s in HB.STEPS if s.lane == HB.GITHUB] == OUTSIDE
     scheduler = scheduler_of(api)
     worker = outside_of(api, scheduler)
     beat(api, scheduler, AT)
@@ -538,6 +538,96 @@ def test_a_slow_github_never_holds_up_a_due_run_and_one_pass_runs_at_a_time(api,
     finally:
         worker.halt(5)
     assert not worker.thread.is_alive()
+
+
+LANES = {
+    "call_sweeps": HB.CALLS,
+    "call_prep": HB.CALLS,
+    "jev_verdicts": HB.MODELS,
+    "idea_checks": HB.MODELS,
+    "related_input": HB.MODELS,
+}
+
+
+def test_a_hung_livekit_sweep_or_model_call_never_holds_up_the_beat_or_another_lane(api, fake, monkeypatch):
+    """A LiveKit sweep and a Related input model call that hang (here: until released) each hold their own lane only:
+    every beat still runs its recovery and due steps, GitHub's lane keeps polling, and each stuck lane runs one pass,
+    never a second beside it. Released and halted, every lane's thread ends."""
+    import threading
+
+    ran, answers = fake
+    assert {s.key: s.lane for s in HB.STEPS if s.lane and s.lane != HB.GITHUB} == LANES
+    release = threading.Event()
+    stuck = {key: threading.Event() for key in ("call_sweeps", "related_input")}
+    real = {key: HB.BY_KEY[key].run for key in stuck}
+
+    def hang(key):
+        def run(ctx):
+            stuck[key].set()
+            release.wait(60)
+            return real[key](ctx)
+
+        return run
+
+    steps = [dataclasses.replace(s, run=hang(s.key)) if s.key in stuck else s for s in HB.STEPS]
+    monkeypatch.setattr(HB, "STEPS", steps)
+    monkeypatch.setattr(HB, "BY_KEY", {s.key: s for s in steps})
+    answers["deferred"] = ("1 deferred run started", False)
+    scheduler = scheduler_of(api)
+    worker = outside_of(api, scheduler).start()
+    calls, models = worker.lanes
+    try:
+        assert (calls.lane, models.lane) == (HB.CALLS, HB.MODELS)
+        assert worker.held() == {HB.GITHUB, HB.CALLS, HB.MODELS}
+        for i in range(6):
+            at = AT + timedelta(seconds=10 * i)
+            worker.wake(at)
+            if i == 0:
+                assert all(e.wait(5) for e in stuck.values()), "each lane took its first pass"
+            result, _ = beat(api, scheduler, at)
+            assert {"deferred", "run_housekeeping"} <= set(result["ran"]), at
+            assert not set(LANES) & set(result["ran"]), "the beat leaves them to their lanes"
+        assert ran.count("deferred") == 6 and ran.count("run_housekeeping") == 6
+        assert calls.running and models.running and calls.passes == 0 and models.passes == 0, "one stuck pass each"
+        assert "call_prep" not in ran, "behind its own lane's stuck sweep only"
+        assert ran.count("jev_verdicts") == 1 and ran.count("idea_checks") == 1, "ahead of the stuck call, once"
+        assert ran.count("github_sync") >= 1, "GitHub's lane is not held up by either"
+    finally:
+        release.set()
+        worker.halt(10)
+    assert ran.count("call_sweeps") >= 1 and ran.count("related_input") >= 1
+    assert not any(w.thread.is_alive() for w in (worker, calls, models)), "halt ends every lane"
+
+
+def test_a_dead_lane_hands_its_steps_back_to_the_beat(api, fake):
+    import threading
+
+    ran, _ = fake
+    scheduler = scheduler_of(api)
+    worker = outside_of(api, scheduler).start()
+    calls, models = worker.lanes
+    try:
+        calls.halt(5)  # stopped by itself: its thread ends
+        calls.stop.clear()  # ...as a crash outside a pass would end it, not a shutdown
+        assert worker.held() == {HB.GITHUB, HB.MODELS}
+        beat(api, scheduler, AT)
+        assert [k for k in ran if k in LANES] == ["call_sweeps", "call_prep"], "the beat runs the dead lane's steps"
+        dead = threading.Thread(target=lambda: None)
+        dead.start()
+        dead.join()
+        models.thread = dead
+        ran.clear()
+        beat(api, scheduler, AT + timedelta(minutes=1))
+        assert [k for k in ran if k in LANES] == [
+            "call_sweeps",
+            "call_prep",
+            "jev_verdicts",
+            "idea_checks",
+            "related_input",
+        ]
+    finally:
+        worker.halt(5)
+    assert worker.held() == {HB.GITHUB, HB.CALLS, HB.MODELS}, "stopping lanes keep their steps out of the beat"
 
 
 def test_with_github_quick_each_poll_keeps_todays_cadence_and_none_runs_faster(api, fake):
@@ -601,7 +691,7 @@ def test_the_release_check_rides_on_the_worker_at_most_every_10_seconds(monkeypa
             raise RuntimeError("releases unreachable")
 
     worker = HB.Outside(_Scheduler(), telemetry=telemetry, also=also, clock=lambda: now[0])
-    monkeypatch.setattr(HB, "outside_pass", lambda ctx: {"ran": [], "did": [], "failed": []})
+    monkeypatch.setattr(HB, "outside_pass", lambda ctx, lane: {"ran": [], "did": [], "failed": []})
     for t in (0.0, 5.0, 10.0, 15.0, 20.0):
         now[0] = t
         worker.pass_once()
