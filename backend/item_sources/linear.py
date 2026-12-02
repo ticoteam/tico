@@ -59,11 +59,13 @@ API = f"https://{API_HOST}/graphql"
 MAX_IN_FLIGHT = 2
 PAGE = 50  # issues asked for in one query
 PASS_BUDGET_S = 30.0  # no page of a read starts after the read has spent this long
+IDENTIFIER_RESERVE_S = TIMEOUT_S  # of a pass, kept for identifier reads: UUID pages stop this early
 MAX_TITLE = 255
 RETRY_S = 60.0  # a retryable answer without its own wait
 HTTP = http.Pool(NAME)
 TRANSPORT: Any = None  # tests: an httpx.MockTransport at the network edge
 CLOCK: Callable[[], float] = time.monotonic
+_TURN: dict[str, int] = {}  # connection id: where its next pass starts reading identifiers (`read_many`)
 AGENT = "Tico-linear"
 
 KEY = re.compile(r"^([A-Za-z][A-Za-z0-9_]*-[1-9][0-9]*)$")
@@ -641,11 +643,13 @@ class LinearSync:
 
     def read_many(self, conn: Any, ids: list[str]) -> dict[str, Any]:
         """{id: Remote} of the issues Linear answered, each under the id it was asked by, whatever their status (a
-        completed or canceled issue is read too, so a reopen is seen) and archived ones included. An identifier
-        (`ENG-12`: a pair not promoted to its UUID yet) is read on its own through `issue(id:)`, first, so the first
-        pass promotes it; UUIDs PAGE at a time through `issues(filter: { id: { in } })`, which matches UUIDs only. No
-        call starts once PASS_BUDGET_S is spent; a call that fails after one answered leaves what was read: the rest is
-        read on the next pass."""
+        completed or canceled issue is read too, so a reopen is seen) and archived ones included. UUIDs go first, PAGE
+        at a time through `issues(filter: { id: { in } })`, which matches UUIDs only, and start no query once only
+        IDENTIFIER_RESERVE_S of PASS_BUDGET_S is left. An identifier (`ENG-12`: a pair not promoted to its UUID yet)
+        is read on its own through `issue(id:)` in what is left, starting where the connection's last pass stopped,
+        so an identifier that never answers holds back neither the UUIDs nor the other identifiers. A call that
+        fails is skipped and the rest go on; with nothing read, its error is raised so the engine reads again on its
+        next wake. A refusal is always raised."""
         wanted = [i for i in dict.fromkeys(ids) if i]
         if not wanted:
             return {}
@@ -654,36 +658,36 @@ class LinearSync:
         asked = {id_of(i) or i: i for i in wanted}
         alone = [i for i in asked if not UUID.match(i)]
         batched = [i for i in asked if UUID.match(i)]
-        for ident in alone:
-            try:
-                issue, done = self._look(on, ident, deadline)
-            except Refusal:
-                raise
-            except Exception:  # Busy, or no answer: as a failed page below
-                if not out:
-                    raise
-                return out
-            if not done:
-                return out
-            if issue is not None:
-                out[asked[ident]] = _remote(issue)
+        failed: Exception | None = None
         for at in range(0, len(batched), PAGE):
             page = {i: asked[i] for i in batched[at : at + PAGE]}
             found: list[Issue] = []
             try:
-                done = self._page(on, list(page), deadline, found)
-            except Refusal:
-                raise
-            except Exception:  # Busy, or no answer: the rest is read on the next pass; with none read, the engine
-                if not out and not found:  # reads again on its next wake
-                    raise
-                done = False
+                done = self._page(on, list(page), deadline - (IDENTIFIER_RESERVE_S if alone else 0.0), found)
+            except (Retry, Busy) as exc:  # no answer, or every slot busy: the rest is read on the next pass
+                failed, done = exc, False
             for issue in found:
                 key = page.get(issue.external_id.lower())
                 if key is not None:
                     out[key] = _remote(issue)
             if not done:
                 break
+        start = _TURN.get(conn.connection_id, 0) % len(alone) if alone else 0
+        looked = 0
+        for ident in alone[start:] + alone[:start]:
+            try:
+                issue, done = self._look(on, ident, deadline)
+            except (Retry, Busy) as exc:  # no answer, or every slot busy: this one is read on a later pass
+                failed, issue, done = exc, None, True
+            if not done:
+                break
+            looked += 1
+            if issue is not None:
+                out[asked[ident]] = _remote(issue)
+        if alone:
+            _TURN[conn.connection_id] = start + max(looked, 1)
+        if failed is not None and not out:
+            raise failed
         return out
 
     def _look(self, on: On, ident: str, deadline: float | None = None) -> tuple[Issue | None, bool]:
