@@ -1303,3 +1303,20 @@ def test_revoking_a_converted_parent_fences_a_lease_even_after_the_pick_changes(
     with store.read() as c:
         assert c.execute("SELECT state FROM jobs WHERE id=?", (turn["job_id"],)).fetchone()[0] == "queued"
         assert not paid_by.picks(c, bot)
+
+
+def test_resolve_memo_accepts_unhashable_loads_namespace(api):
+    from types import SimpleNamespace
+
+    setup(api)
+    company(api)
+    first = add(api, name="First")["id"]
+    second = add(api, name="Second")["id"]
+    choose(api, "ops", {"kind": "pool", "person": "ana"})
+    loads = SimpleNamespace(holds={})
+    with api.app.state.store.read() as c:
+        snap = paid_by.read(c, ["ops"])
+        got = paid_by.resolve(c, "ops", "claude", "", inputs=snap, loads=loads)
+        assert got.subscription["id"] in (first, second)
+        again = paid_by.resolve(c, "ops", "claude", "", exclude=got.subscription["id"], inputs=snap, loads=loads)
+        assert again.subscription["id"] in (first, second) and again.subscription["id"] != got.subscription["id"]

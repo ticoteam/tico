@@ -238,16 +238,23 @@ class Inputs:
     # Each provider's answers in `resolve` (available, probing, its usage windows), asked once however many agents
     # pick it: 181 agents on one pool asked each member's once per agent. Kept while the connection writes nothing.
     memo: dict[Any, Any] = field(default_factory=dict, repr=False, compare=False)
+    memo_loads: dict[int, Any] = field(default_factory=dict, repr=False, compare=False)
     memo_changes: int = field(default=-1, repr=False, compare=False)
 
-    def remembered(self, c: Connection, key: Any, ask: Any, *args: Any) -> Any:
-        """`ask(*args)`, once per `key` until `c` writes anything."""
+    def remembered(self, c: Connection, key: Any, ask: Any, *args: Any, loads: Any = None) -> Any:
+        """`ask(*args)`, once per `(key, loads)` until `c` writes anything."""
         if self.memo_changes != c.total_changes:
             self.memo.clear()
+            self.memo_loads.clear()
             self.memo_changes = c.total_changes
-        if key not in self.memo:
-            self.memo[key] = ask(*args)
-        return self.memo[key]
+        lkey: int | None = None
+        if loads is not None:
+            lkey = id(loads)
+            self.memo_loads[lkey] = loads
+        full = (key, lkey)
+        if full not in self.memo:
+            self.memo[full] = ask(*args)
+        return self.memo[full]
 
 
 def prime(c: Connection, bots: list[str], *, legacy: bool = False) -> None:
@@ -460,9 +467,9 @@ def resolve(
             continue
         sid = sub["id"]
         # Every candidate of one provider is the same provider row beside a different pick: its answers are shared.
-        if not snapshot.remembered(c, ("available", sid, runtime, loads), MS.available, c, sub, runtime, loads):
+        if not snapshot.remembered(c, ("available", sid, runtime), MS.available, c, sub, runtime, loads, loads=loads):
             end = H.parse_ts(
-                snapshot.remembered(c, ("hold_end", sid, runtime, loads), MS._hold_end, c, sid, runtime, loads)
+                snapshot.remembered(c, ("hold_end", sid, runtime), MS._hold_end, c, sid, runtime, loads, loads=loads)
             )
             if end and end > H.parse_ts(H.now()):
                 resets.append((end, sid))
@@ -473,7 +480,7 @@ def resolve(
         if (
             snapshot.remembered(
                 c,
-                ("holding", sid, runtime, job, loads),
+                ("holding", sid, runtime, job),
                 HOLD.holding,
                 c,
                 "",
@@ -482,6 +489,7 @@ def resolve(
                 job,
                 None,
                 loads,
+                loads=loads,
             )
             == "probing"
         ):
