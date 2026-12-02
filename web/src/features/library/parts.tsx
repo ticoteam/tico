@@ -202,7 +202,7 @@ export function ToolGlyph({ kind }: { kind: string }) {
 }
 
 /* A file's kinds as the Files mock draws them (files.js KIND): a sheet, a picture, a framed page, a play mark, a page of
-   text. */
+   text; an app is the framed page with tiles in it. */
 const box = <rect x="4" y="5" width="16" height="14" rx="2" />;
 const FILE_GLYPH: Record<string, ReactNode> = {
   data: svg(
@@ -222,6 +222,12 @@ const FILE_GLYPH: Record<string, ReactNode> = {
     <>
       {box}
       <path d="M4 9h16M7 7h.1M9.5 7h.1" />
+    </>,
+  ),
+  app: svg(
+    <>
+      {box}
+      <path d="M4 9h16M7 7h.1M9.5 7h.1M8 12h3v3.5H8ZM13 12h3v3.5h-3Z" />
     </>,
   ),
   media: svg(
@@ -265,9 +271,12 @@ export function More({ onClick, children }: { onClick: PressHandler<HTMLButtonEl
   );
 }
 
+/** The time as given when a Date can read it, else undefined: an imported page's compact `20261130T100000Z` cannot be. */
+export const validAt = (at: string | null | undefined) => (at && !Number.isNaN(Date.parse(at)) ? at : undefined);
+
 /** "Tue, Nov 17, 4:20 PM" */
 export const when = (at: string | null | undefined) =>
-  at ? new Date(at).toLocaleString('en-US', { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
+  validAt(at) ? new Date(at!).toLocaleString('en-US', { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
 
 /** "1.2 MB" */
 export function size(bytes: number | null | undefined) {
