@@ -560,28 +560,29 @@ def test_each_main_validation_hands_its_run_to_main_red_which_waits_for_it_to_fi
 
 
 @pytest.mark.parametrize(
-    "gate, images, web, failed",
+    "gate, images, web, scale, failed",
     [
-        ("success", "success", "success", None),
-        ("failure", "success", "success", "gate (failure)"),
-        ("success", "skipped", "success", "images (skipped)"),
-        ("success", "success", "failure", "web journeys (failure)"),
+        ("success", "success", "success", "success", None),
+        ("failure", "success", "success", "success", "gate (failure)"),
+        ("success", "skipped", "success", "success", "images (skipped)"),
+        ("success", "success", "failure", "success", "web journeys (failure)"),
+        ("success", "success", "success", "failure", "scale plans (failure)"),
     ],
 )
 def test_the_release_check_step_name_never_reads_as_a_result_and_its_exit_code_is_the_verdict(
-    gate, images, web, failed
+    gate, images, web, scale, failed
 ):
     """A red gate once showed a step named "...passed" followed by exit 1: the name is neutral, the log names the part."""
     jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
     (step,) = jobs["release-check"]["steps"]
     assert "pass" not in step["name"].lower() and "fail" not in step["name"].lower()
     assert (
-        jobs["release-check"]["needs"] == ["gate", "images", "web-journeys"]
+        jobs["release-check"]["needs"] == ["gate", "images", "web-journeys", "scale-plans"]
         and jobs["release-check"]["if"] == "always()"
     )
     done = subprocess.run(
         ["bash", "-e", "-c", step["run"]],
-        env={**os.environ, "GATE": gate, "IMAGES": images, "WEB": web},
+        env={**os.environ, "GATE": gate, "IMAGES": images, "WEB": web, "SCALE": scale},
         capture_output=True,
         text=True,
     )
@@ -603,3 +604,19 @@ def test_every_validation_opens_the_app_in_a_browser_and_a_red_journey_fails_the
     run = next(step for step in web["steps"] if step.get("name") == "The web app's journeys")
     assert run["working-directory"] == "web" and "npm run e2e" in run["run"]
     assert "web-journeys" in jobs["release-check"]["needs"]
+
+
+def test_every_validation_checks_the_hot_plans_at_scale_and_a_red_one_fails_the_release():
+    """An empty test database plans the hot statements differently from an install with ANALYZE statistics: the scale
+    plans run in every validation, full or incremental, on the candidate's own code, and the verdict needs them. A
+    candidate from before the check passes with a notice."""
+    jobs = _workflow("ci.yml")[0]["jobs"]
+    scale = jobs["scale-plans"]
+    assert scale["needs"] == "candidate" and "if" not in scale and "continue-on-error" not in scale
+    assert scale["runs-on"] == "ubuntu-24.04" and scale["timeout-minutes"] <= 5
+    checkout = next(step for step in scale["steps"] if "actions/checkout" in step.get("uses", ""))
+    assert checkout["with"]["ref"] == "${{ needs.candidate.outputs.sha }}"
+    run = scale["steps"][-1]
+    assert run["if"] == "steps.has.outputs.check == 'true'" and "scripts/check_scale_plans.py" in run["run"]
+    assert "--fast" not in run["run"]
+    assert "scale-plans" in jobs["release-check"]["needs"]
