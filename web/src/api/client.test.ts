@@ -233,4 +233,35 @@ describe('tagged reads (If-None-Match)', () => {
     await api.get('/api/v2/org');
     expect(tags).toEqual([null, null, '"a"', null]);
   });
+
+  it("keeps a 304's newer tag for the same answer, so the next read sends it", async () => {
+    const moved = () => new Response(null, { status: 304, headers: { ETag: 'W/"f2.c1"' } });
+    answers = [() => tagged({ tasks: [] }, 'W/"f1.c1"'), moved, unchanged, unchanged];
+    await api.get('/api/v2/tasks');
+    await expect(api.get('/api/v2/tasks')).resolves.toEqual({ tasks: [] });
+    await expect(api.get('/api/v2/tasks')).resolves.toEqual({ tasks: [] });
+    await api.get('/api/v2/tasks');
+    expect(tags).toEqual([null, 'W/"f1.c1"', 'W/"f2.c1"', 'W/"f2.c1"']);
+  });
+
+  it('keeps an answer as big as a full task board', async () => {
+    const board = { tasks: 'x'.repeat(2_500_000) };
+    answers = [() => tagged(board, '"big"'), unchanged];
+    await api.get('/api/v2/tasks');
+    await expect(api.get('/api/v2/tasks')).resolves.toEqual(board);
+    expect(tags).toEqual([null, '"big"']);
+  });
+
+  it('keeps no answer that lands after a sign-out', async () => {
+    let land!: (res: Response) => void;
+    answers = [() => tagged({ n: 1 }, '"a"'), () => new Promise<Response>((done) => (land = done)), () => tagged({ n: 2 }, '"b"')];
+    await api.get('/api/v2/org');
+    const late = api.get('/api/v2/org');
+    await vi.advanceTimersByTimeAsync(0);
+    forgetTagged();
+    land(new Response(null, { status: 304, headers: { ETag: '"a"' } }));
+    await expect(late).resolves.toEqual({ n: 1 });
+    await api.get('/api/v2/org');
+    expect(tags).toEqual([null, '"a"', null]);
+  });
 });

@@ -19,8 +19,9 @@ while it is being built wait for that build.
 - A list is kept TTL seconds from when its build began, at most MAX_ENTRIES at once (oldest out first).
 - Not shared: a caller whose connection has written in its open transaction (its own writes are not committed, so
   their mark is not one anyone else reads), a connection the store did not hand out, and a build inside a build.
-- Every caller gets its own copy: a caller may change its items (needs_lines, sorting, paging). Items are JSON-shaped
-  (dicts, lists and plain values), so the copy walks dicts and lists alone (`_copy`), not copy.deepcopy's memo.
+- Every caller gets its own copy, made outside the lock: a caller may change its items (needs_lines, sorting, paging),
+  and a kept list is never changed in place. Items are JSON-shaped (dicts, lists and plain values), so the copy walks
+  dicts and lists alone (`_copy`), not copy.deepcopy's memo.
 - A caller waits on another's build at most WAIT seconds, and not at all on one begun more than WAIT ago: it builds its
   own. The wait does not hold the WAL back further than the build it waits on: the waiter's snapshot began after the
   builder's, at the same mark, and the waiter returns as that build ends. Its snapshot is kept open meanwhile, since
@@ -115,13 +116,18 @@ def items(
         for old in [k for k, (began, _) in _held.items() if now - began >= TTL]:
             del _held[old]
         kept = _held.get(key)
+        found = None
         if kept is not None:
             _held.move_to_end(key)
-            return _copy(kept[1])
-        found = _building.get(key)
-        if found is None:
-            pending: "Future[Items]" = Future()
-            _building[key] = (now, pending)
+        else:
+            found = _building.get(key)
+            if found is None:
+                pending: "Future[Items]" = Future()
+                _building[key] = (now, pending)
+    if kept is not None:
+        # Copied outside the lock: a kept list is never changed in place, and another caller's lookup need not wait
+        # on this one's copy.
+        return _copy(kept[1])
     if found is not None:
         started, pending = found
         left = WAIT - (now - started)

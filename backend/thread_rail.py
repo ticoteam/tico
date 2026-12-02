@@ -618,16 +618,20 @@ def _prime(c, rows):
         task_privacy.meeting_sources(c).prime_conversations(rooms)
 
 
-def _readable_rows(c, v, rows):
-    """These message rows ({"id", "conversation_id", "plain", ...}) whose thread and message the reader may read."""
-    found, _ = T.read_threads(c, v, [r["conversation_id"] for r in rows])
-    rows = [
+def _readable_rows(c, v, rows, seen):
+    """These message rows ({"id", "conversation_id", "plain", ...}) whose thread and message the reader may read.
+    `seen` ({message id: readable}) holds the answers already given in this snapshot, to this reader: a message that
+    another of `_flags`' reads found too is not checked again."""
+    todo = list({r["id"]: r for r in rows if r["id"] not in seen}.values())
+    found, _ = T.read_threads(c, v, [r["conversation_id"] for r in todo])
+    threads_ok = [
         r
-        for r in rows
+        for r in todo
         if found.get(r["conversation_id"]) is not None and T.thread_readable(c, v, found[r["conversation_id"]])
     ]
-    ok = _readable_ids(c, v, rows)
-    return [r for r in rows if r["id"] in ok]
+    ok = _readable_ids(c, v, threads_ok)
+    seen.update((r["id"], r["id"] in ok) for r in todo)
+    return [r for r in rows if seen[r["id"]]]
 
 
 def _bot_home(cv):
@@ -647,7 +651,7 @@ def _flags(c, v):
     reading it clears it."""
     from . import thread_attention
 
-    me = v.actor
+    me, seen = v.actor, {}
     rows = [
         dict(r)
         for r in c.execute(
@@ -667,9 +671,9 @@ def _flags(c, v):
         )
     ]
     mentions = {}
-    for r in _readable_rows(c, v, rows):
+    for r in _readable_rows(c, v, rows, seen):
         mentions.setdefault(r["root"], []).append(r["id"])
-    for root in _mentioned(c, v):
+    for root in _mentioned(c, v, seen):
         mentions.setdefault(root, [])
     held = set()
     # Only a held native post or edit has a place in a thread (`_held_thread`), so only those are read: the reader's
@@ -679,13 +683,14 @@ def _flags(c, v):
         row = T.thread_row(c, place) if place else None
         if row is not None:
             held.add(row.get("root_id") or row["id"])
-    return mentions, held, _home_replies(c, v)
+    return mentions, held, _home_replies(c, v, seen)
 
 
-def _home_replies(c, v):
+def _home_replies(c, v, seen):
     """{root id: how many}: the bots' Homes (not the reader's) holding messages past the reader's mark that reply to them
     (`in_reply_to` one of their messages: delivery reason `reply`) or mention, ask or assign them, each through the thread
-    and per-message check. Only these count in a bot's Home: its unprompted posts are Updates. At most ATTENTION_SCAN."""
+    and per-message check (`seen`, as `_readable_rows`). Only these count in a bot's Home: its unprompted posts are
+    Updates. At most ATTENTION_SCAN."""
     mark = T._subtree_mark(c, v)
     rows = [
         dict(r)
@@ -701,14 +706,14 @@ def _home_replies(c, v):
         )
     ]
     out = {}
-    for r in _readable_rows(c, v, rows):
+    for r in _readable_rows(c, v, rows, seen):
         out[r["root"]] = out.get(r["root"], 0) + 1
     return out
 
 
-def _mentioned(c, v):
+def _mentioned(c, v, seen):
     """The roots with a new message past the reader's mark that names them (a mention, an ask or an assignment) and
-    that they may read: the thread and the per-message check, as `_flags`."""
+    that they may read: the thread and the per-message check, as `_flags` (`seen`, as `_readable_rows`)."""
     mark = T._subtree_mark(c, v)
     rows = [
         dict(r)
@@ -723,7 +728,7 @@ def _mentioned(c, v):
             (v.actor, v.actor, ATTENTION_SCAN),
         )
     ]
-    return {r["root"] for r in _readable_rows(c, v, rows)}
+    return {r["root"] for r in _readable_rows(c, v, rows, seen)}
 
 
 def _unread_groups(c, v, roots):

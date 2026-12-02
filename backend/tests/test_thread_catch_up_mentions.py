@@ -174,3 +174,28 @@ def test_a_slow_samples_parts_reach_the_database_the_view_and_the_file(recorded,
     assert all("parts" not in r for r in slow if r["route"] == "GET /api/v2/tasks")
     filed = [r for r in rec.pop_slow() if r["route"] == "GET /api/v2/threads/catch-up"]
     assert filed and filed[0]["parts"] == {"walk": 1200.4}
+
+
+def test_catch_up_checks_each_flagged_message_once_and_keeps_each_answer(api, monkeypatch):
+    """A mention is found by the open-attention read and again by the mentions past the reader's mark: its thread and
+    per-message check run once for both, and each read keeps that answer. A mention Ben may read stays a mention item
+    with its message, and one he may not stays out of both, as do its thread's ids."""
+    shown = members_thread(api, "Vendor pick")
+    shown_msg = say(api, shown["id"], "@ben can you look")
+    hidden = members_thread(api, "Hidden pick")
+    hidden_msg = say(api, hidden["id"], "@ben not for you")
+    with api.app.state.store.transaction() as c:
+        c.execute(HIDE.format("?"), (hidden_msg["id"],))
+    checked = []
+    real = thread_rail._readable_ids
+
+    def counted(c, v, light):
+        checked.extend(m["id"] for m in light)
+        return real(c, v, light)
+
+    monkeypatch.setattr(thread_rail, "_readable_ids", counted)
+    with api.app.state.store.read_transaction() as c:
+        mentions, _, _ = thread_rail._flags(c, threads.actor_viewer(c, "human:ben"))
+    assert mentions == {shown["id"]: [shown_msg["id"]]}
+    assert checked.count(shown_msg["id"]) == 1 and checked.count(hidden_msg["id"]) == 1
+    assert [m["id"] for m in get(api, "threads/catch-up/count", "ben-test")["mentions"]] == [shown["id"]]
