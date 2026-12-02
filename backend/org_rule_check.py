@@ -1730,7 +1730,7 @@ def apply(
         elif court_mode == "release":
             if court_outcome == "permit" and same_const and not verdict.get("unchecked_rules"):
                 org_rule_court.record_ruling_event(c, verdict, ruling, "permitted")
-                warn_only = [r for r in broken if r["if_broken"] == "warn"]
+                warn_only = [r for r in broken if isinstance(r, dict) and r.get("if_broken") == "warn"]
                 if warn_only:
                     broken = warn_only
                     strictest = warn_only[0]
