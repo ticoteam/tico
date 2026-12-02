@@ -12,6 +12,7 @@ SCHEMAS.update(
                 "actor": "n",
                 "at": "s",
                 "id": "s",
+                "task_id": "s",
                 "kind": {"type": "string", "description": "The last change kind for this task in the batch"},
                 "kinds": {
                     "type": "array",
@@ -27,8 +28,9 @@ SCHEMAS.update(
                     "read the task then and can now (owner null where the viewer may not see it)",
                 },
                 "gone": "b",
+                "bulk": "b",
             },
-            required=["seq", "actor", "at", "id", "kind", "kinds"],
+            required=[],
         ),
     }
 )
