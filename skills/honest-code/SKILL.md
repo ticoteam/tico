@@ -94,7 +94,7 @@ fails with a message naming what never arrived; a loop that stops quietly at its
 | An event on the stream | `Stream.until(match)` in `backend/tests/helpers/events.py`. It raises and names the events it saw. |
 | A call to reach a fake | A `threading.Event` the fake sets: `assert model.asked.wait(10), "..."` (`backend/tests/test_topic_change.py`) |
 | N calls to arrive, or a fake that holds | A counter that sets an `Event` at N; a held fake blocks on an `Event` the test sets. A fake never sleeps. |
-| Background work to finish | A helper that waits for the pending set to empty: `media_settled(api)` (`backend/tests/helpers/visuals.py`) |
+| Background work to finish | For assertions, wait for the pending set to empty, as with `media_settled(api)`. During fixture teardown, run real shutdown and join workers before their app, database, or fakes are torn down (L44). |
 | A state with no event | `wait_for(check, what)` in `backend/tests/helpers/wait.py`. Its poll is the one allowed sleep; it raises naming `what`. |
 | A later or fixed time | Find the clock the code reads. `H.now()`: `monkeypatch.setattr(H, "now", lambda: at)`. `time.time`, `datetime.now`: `time_machine.travel(..., tick=False)`. Freeze the clock, not the function that reads it. |
 | A product pause skipped, a budget run out | The module's `def _sleep(seconds)` or `def _monotonic()` seam; the test's steps advance a fake clock (`backend/tests/test_drains.py`). A `def`, never `_sleep = time.sleep` (L31). |
