@@ -540,6 +540,27 @@ def test_identifiers_that_never_answer_block_neither_uuids_nor_the_other_identif
     assert {"ENG-4", "ENG-5", "ENG-6"} <= read  # each identifier Linear answers is read within a few passes
 
 
+@pytest.mark.parametrize("code", ["FORBIDDEN", "INVALID_INPUT"])
+def test_an_identifier_linear_refuses_on_its_own_is_skipped_and_holds_back_no_other_read(api, fake, bound, code):
+    for n in (1, 2, 3):
+        fake.issues[f"ENG-{n}"] = LF.Issue(f"Issue {n}", "s-doing")
+    fake.refuse["ENG-1"] = code  # an issue the key may not see, or one Linear no longer takes the identifier of
+    healthy = LF.uuid_of("ENG-3")
+    found = LS.SYNC.read_many(on(api, bound), ["ENG-1", "ENG-2", healthy])
+    assert set(found) == {"ENG-2", healthy}
+    assert set(LS.SYNC.read_many(on(api, bound), ["ENG-1", "ENG-2", healthy])) == {"ENG-2", healthy}  # pass after pass
+    with pytest.raises(LS.Refusal):  # nothing read at all: the engine is told
+        LS.SYNC.read_many(on(api, bound), ["ENG-1"])
+
+
+@pytest.mark.parametrize("code", ["AUTHENTICATION_ERROR", "USAGE_LIMIT_EXCEEDED", "FEATURE_NOT_ACCESSIBLE"])
+def test_a_refusal_of_the_key_itself_at_an_identifier_still_stops_the_read(api, fake, bound, code):
+    fake.issues["ENG-2"] = LF.Issue("Issue 2", "s-doing")
+    fake.refuse["ENG-2"] = code
+    with pytest.raises(LS.Refusal):
+        LS.SYNC.read_many(on(api, bound), ["ENG-2", LF.uuid_of("ENG-2")])
+
+
 def test_a_team_is_never_read_out_of_a_uuid():
     assert LS.PROVIDER.scope("ENG-12") == "ENG" and LS.PROVIDER.scope(LF.uuid_of("ENG-12")) == ""
 

@@ -68,6 +68,7 @@ class FakeLinear:
     now: float = 0.0  # a clock a test may read as Linear's (`item_sources.linear.CLOCK`)
     per_call: float = 0.0  # seconds each call takes on that clock
     before_look: Callable[[], object] | None = None  # runs as Linear is asked for one issue (a test's "meanwhile")
+    refuse: dict[str, str] = field(default_factory=dict)  # id or identifier: the error code a look at it answers
     ids: dict[str, str] = field(default_factory=dict)  # an identifier's UUID when not the one made from it (a move)
 
     def writes(self):
@@ -124,6 +125,11 @@ class FakeLinear:
             self.calls.append(("look", variables["id"]))
             if self.before_look is not None:
                 self.before_look()
+            if variables["id"] in self.refuse:
+                code = self.refuse[variables["id"]]
+                return httpx.Response(
+                    200, json={"data": None, "errors": [{"message": code, "extensions": {"code": code}}]}
+                )
             found = self._find(variables["id"])
             if found is None:
                 return httpx.Response(

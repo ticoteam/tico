@@ -214,6 +214,11 @@ REFUSALS = frozenset(
     }
 )
 NOT_FOUND = frozenset({"ENTITY_NOT_FOUND", "NOT_FOUND"})
+# refused about the one issue asked for (the key may not see it, or Linear no longer takes its identifier), never about
+# the key: `read_many` skips that issue and reads the rest. Any other refusal (the key, its plan or its limits) stops it.
+ISSUE_REFUSALS = NOT_FOUND | frozenset(
+    {"FORBIDDEN", "INVALID_INPUT", "INVALIDINPUT", "BAD_USER_INPUT", "USER_ERROR", "USERERROR"}
+)
 RETRYABLES = frozenset({"RATELIMITED", "RATE_LIMITED"})  # refused before anything was done: try again later
 
 
@@ -649,7 +654,8 @@ class LinearSync:
         is read on its own through `issue(id:)` in what is left, starting where the connection's last pass stopped,
         so an identifier that never answers holds back neither the UUIDs nor the other identifiers. A call that
         fails is skipped and the rest go on; with nothing read, its error is raised so the engine reads again on its
-        next wake. A refusal is always raised."""
+        next wake. An identifier Linear refuses on its own (ISSUE_REFUSALS) is skipped too, its refusal raised only
+        when nothing was read; any other refusal, of the key itself, is raised."""
         wanted = [i for i in dict.fromkeys(ids) if i]
         if not wanted:
             return {}
@@ -677,6 +683,10 @@ class LinearSync:
         for ident in alone[start:] + alone[:start]:
             try:
                 issue, done = self._look(on, ident, deadline)
+            except Refusal as exc:
+                if not exc.codes or not set(exc.codes) <= ISSUE_REFUSALS:
+                    raise
+                failed, issue, done = exc, None, True  # this issue only: the others are read; it, on a later pass
             except (Retry, Busy) as exc:  # no answer, or every slot busy: this one is read on a later pass
                 failed, issue, done = exc, None, True
             if not done:
