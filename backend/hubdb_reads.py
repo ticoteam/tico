@@ -146,14 +146,9 @@ def bot_roster(conn: Any) -> list[dict[str, Any]]:
 
 
 def archived_bots(conn: Any) -> frozenset[str]:
-    """The archived bots' ids, shared as bot_roster is."""
-    from . import roster_clock
-
-    return roster_clock.shared(
-        conn,
-        ("archived_bots",),
-        lambda: frozenset(row[0] for row in conn.execute("SELECT id FROM bots WHERE state='archived'")),
-    )
+    """The archived bots' ids, picked from H.bots' shared rows: a page that asks reads every bot's row anyway (and its
+    bot() lookups come from them), so its own read of the archived ones was one statement more."""
+    return frozenset(bot["id"] for bot in bots(conn, state="archived"))
 
 
 # The Tico account a person signed in with (backend/oidc.py `person`): matched by the sign-in only, never sent out.

@@ -40,7 +40,8 @@ def test_every_bots_row_is_shared_until_a_bot_changes_and_a_finished_turn_shows_
     assert ran == 1 and finished and {b["id"]: b for b in after}[slug]["last_turn_at"] == finished
     # The roster leaves the turn's time out, so the turn moved nothing it reads.
     assert request(store, H.bot_roster, "FROM bots") == (roster, 0)
-    assert request(store, H.archived_bots, "FROM bots") == (frozenset(), 1)
+    # The archived ones are picked from the shared rows H.bots read above: no statement of their own.
+    assert request(store, H.archived_bots, "FROM bots") == (frozenset(), 0)
     with store.transaction() as c:
         c.execute("UPDATE bots SET state='archived' WHERE id=?", (slug,))
         # A writer reads its own uncommitted rows.

@@ -103,8 +103,31 @@ def _copies_triggers(action):
     return tuple(found)
 
 
+# Every counter a snapshot reads, roster_clock's and provenance_clock's too (made beside these at Store.initialize),
+# in one statement.
+COUNTERS = (
+    "SELECT name,value FROM row_clock UNION ALL SELECT 'roster',value FROM roster_clock WHERE id=1 "
+    "UNION ALL SELECT 'provenance',value FROM provenance_clock WHERE id=1"
+)
+
+
+def counters(c, values):
+    """Every counter as this snapshot sees it, read once: a request asks for several (parties, refs, bots, copies,
+    the roster, provenance) and each was its own read. `values` is the snapshot's read_cache."""
+    if ("row_clock",) not in values:
+        values[("row_clock",)] = dict(c.execute(COUNTERS).fetchall())
+    return values[("row_clock",)]
+
+
 def _clock(c, name):
-    return c.execute("SELECT value FROM row_clock WHERE name=?", (name,)).fetchone()[0]
+    """The counter `name` as this snapshot sees it; outside one it reads `name` alone, as the count can move between
+    two reads. KeyError or TypeError: no such counter (not made yet)."""
+    from . import read_cache
+
+    values = read_cache.cache(c)
+    if values is None:
+        return c.execute("SELECT value FROM row_clock WHERE name=?", (name,)).fetchone()[0]
+    return counters(c, values)[name]
 
 
 def _shared(c, name, statement, build):
@@ -117,7 +140,7 @@ def _shared(c, name, statement, build):
         return build(c, statement)
     try:
         clock = _clock(c, name)
-    except (sqlite3.OperationalError, TypeError):
+    except (sqlite3.OperationalError, TypeError, KeyError):
         # Not made yet (a file opened before Store.initialize): read without sharing.
         return build(c, statement)
     key = (name, clock)

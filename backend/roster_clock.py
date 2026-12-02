@@ -41,9 +41,9 @@ def _clock(c):
     values = read_cache.cache(c)
     if values is None:
         return c.execute("SELECT value FROM roster_clock WHERE id=1").fetchone()[0]
-    if ("roster_clock",) not in values:
-        values[("roster_clock",)] = c.execute("SELECT value FROM roster_clock WHERE id=1").fetchone()[0]
-    return values[("roster_clock",)]
+    from . import row_clock
+
+    return row_clock.counters(c, values)["roster"]
 
 
 def rows(c, statement):
