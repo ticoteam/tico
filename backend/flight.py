@@ -92,14 +92,15 @@ BIG = {
 # Histogram bucket edges in milliseconds: 25% apart from 0.05 ms to about a minute. A percentile is its bucket's upper
 # edge, so it reads at most a quarter high and never low.
 EDGES = [0.05 * 1.25**i for i in range(64)]
-# What people's browsers measure (ui/observability.ts, `vitals`): first-load LCP and the slowest interaction (INP) per
-# screen visit, per screen template. A reading is only its metric, screen and histogram bucket in the minute it came;
-# never who, which device, the URL or the element. `dropped` counts readings over a person's per-minute allowance.
+# What people's browsers measure (web/src/data/vitals.ts): first-load LCP and the slowest interaction (INP) per screen
+# visit, per screen template. A reading is only its metric, screen and histogram bucket in the minute it came; never
+# who, which device, the URL or the element. `dropped` counts readings over a person's per-minute allowance.
 WEB_METRICS = ("lcp", "inp")
-# The app's screens (ui/observability.ts SCREENS, from ui/app/router.ts): `/<screen>`, or `/<screen>/<placeholder>` for
-# its pages, never with an id.
+# The app's screens (web/src/data/vitals.ts screenOf, from the router's route templates): `/<screen>`, or
+# `/<screen>/<placeholder>` for its pages, never with an id. Older screens stay so their kept readings still name one.
 WEB_SCREENS = (
-    "assistant automations bot calendar changelog chat company-page computers credentials decide docs file finance getting-started "
+    "assistant automations bot calendar call changelog chat company company-page computers credentials decide docs file "
+    "finance flow getting-started learned needs-you "
     "goals growth health help home inbox integrations learnings library listening mail market meetings messaging notes "
     "overview page person recordings replay repositories roadmap rules runs seat settings skills sql strategy style-guide "
     "subscriptions tag tags task tasks team thread threads tools triggers updates usage webhooks welcome"
@@ -2453,7 +2454,7 @@ def update_speed(request: Request, deps: Injected, base: str | None = None):
 
 @router.post("/api/v2/web-timings", status_code=202)
 async def web_timings(request: Request, deps: Injected):
-    """People's browsers send their own speed here (ui/observability.ts, `vitals`): {"timings": [{metric, route,
+    """People's browsers send their own speed here (web/src/data/vitals.ts): {"timings": [{metric, route,
     ms}]}, at most WEB_BATCH. Only people: a bot's or runner's token is refused. A metric other than WEB_METRICS, a
     screen outside WEB_ROUTES or a value outside 0 to WEB_MAX_MS refuses the whole request, and nothing is kept.
     Each reading goes to the recorder's memory (no write on this path) as its bucket; nothing else of the request

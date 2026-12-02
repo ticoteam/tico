@@ -7,7 +7,7 @@ export { tabTitle, useTabTitle } from './title';
 export { TrailContext, trailOf, upOf, useTrail, type TrailPart, type TrailNames } from './Trail';
 export { openRecentViews } from './Recent';
 export type { SheetProps, SheetHeadProps, SheetControls } from './Sheet';
-export { Menu } from './Menu';
+export { Menu, MateLive } from './Menu';
 export type { MenuProps, MenuNode, MenuTeam, MenuMate, MenuCompany, MenuCounts, MenuRowId, MenuTalk } from './Menu';
 export { orgTree, type OrgNode } from './orgTree';
 export { useArrangement, arrangementFor, isTeammate } from './arrangement';

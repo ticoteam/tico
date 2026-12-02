@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { forgetTagged } from '@/api/client';
 
 // Changes made while offline wait here, in memory only, and are sent in order once the stream is live again
 // (platforms.md 7; architecture.md 4 keeps them out of storage). What may be held is the caller's call through
@@ -72,7 +73,10 @@ export function onConnectionStatus(fn: (status: ConnectionStatus) => void): () =
 export function connectionChanged(status: ConnectionStatus): void {
   offline = status === 'offline';
   live = status === 'live';
-  if (status === 'signed-out') epoch++;
+  if (status === 'signed-out') {
+    epoch++;
+    forgetTagged();
+  }
   if (status !== 'live') {
     cancelRetry();
     retryStep = 0;
@@ -159,6 +163,7 @@ export function useHeldCount(): HeldCount {
 /** Sign-out and tests: drop what is held. Each one's write() reverts. */
 export function clearHeld(): void {
   epoch++;
+  forgetTagged();
   flushGen++;
   // A send of the dropped generation may never answer: it no longer holds back new writes or a new flush.
   flushing = false;

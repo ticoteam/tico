@@ -1,17 +1,17 @@
 import { createFileRoute } from '@tanstack/react-router';
-import { z } from 'zod';
+import * as z from 'zod/mini';
 import { PagesPage } from '@/features/library/exports';
 import { libraryPageQuery, pageKinds } from '@/features/library/routing';
 import { pageSearch } from '@/lib';
 
-const word = (max: number) => z.string().max(max).optional().catch(undefined);
-const version = z.number().int().positive().optional().catch(undefined);
-const flag = z.boolean().optional().catch(undefined);
+const word = (max: number) => z.catch(z.optional(z.string().check(z.maxLength(max))), undefined);
+const version = z.catch(z.optional(z.int().check(z.positive())), undefined);
+const flag = z.catch(z.optional(z.boolean()), undefined);
 const validateSearch = z.object({
   q: word(500),
   writer: word(200),
   linked: word(200),
-  kind: z.enum(pageKinds).optional().catch(undefined),
+  kind: z.catch(z.optional(z.enum(pageKinds)), undefined),
   stale: flag,
   tag: word(200),
   archived: flag,

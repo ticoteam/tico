@@ -353,6 +353,9 @@ GET /api/v2/tasks?lane=company&changed_after=<cursor>
   `If-None-Match` and an unchanged answer is `304` with no body. For `/api/v2/tasks` "unchanged" means the rows it
   would return (and its `counts`, with `?counts=stage`) and the reader's task access. A change to a task outside
   them still answers `304`.
+- The reads a page repeats (`GET /api/v2/org`, `/bots`, `/pipelines`, `/tags`, `/needs-you`, `/assistant/feed`,
+  `/threads/catch-up/count`, `/automations`, `/status`, `/config`, `/task-types` and `/health`) carry an `ETag` of
+  their bytes: sent back as `If-None-Match`, an unchanged answer is `304` with no body. The server still reads it.
 
 ### Which run took a message
 

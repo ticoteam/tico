@@ -1,5 +1,5 @@
 import { createFileRoute } from '@tanstack/react-router';
-import { CalendarPage } from '@/features/calls/exports';
+import { CalendarPage } from '@/features/calls/pages';
 import { calendarSearch, loadCalendar } from '@/features/calls/routing';
 
 /** Calendar: `?view=` day, 3day, week, month or list; `?date=` the day it shows; `?panel=event:<id>` or `meeting:<id>` beside. */

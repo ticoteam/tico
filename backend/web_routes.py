@@ -83,9 +83,11 @@ def file_reply(request: Request, path: Path, media_type: str, cache_control: str
         stat = source.stat()
     except OSError:
         raise Problem("not_found", "Not found", 404) from None
-    raw = source.read_bytes()
+    # A known file unchanged on disk answers its 304 and its HEAD from the stat alone; its bytes are read to send them.
+    raw: bytes | None = None
     entry = _ETAGS.get(source)
     if not entry or entry[0] != (stat.st_mtime_ns, stat.st_size):
+        raw = source.read_bytes()
         entry = _ETAGS[source] = ((stat.st_mtime_ns, stat.st_size), f'"{hashlib.sha256(raw).hexdigest()[:32]}"')
     etag = entry[1]
     headers = {"ETag": etag}
@@ -94,8 +96,8 @@ def file_reply(request: Request, path: Path, media_type: str, cache_control: str
     if etag in [t.strip().removeprefix("W/") for t in request.headers.get("if-none-match", "").split(",")]:
         return Response(status_code=304, headers=headers)
     if request.method == "HEAD":
-        return Response(None, media_type=media_type, headers={**headers, "Content-Length": str(len(raw))})
-    return Response(raw, media_type=media_type, headers=headers)
+        return Response(None, media_type=media_type, headers={**headers, "Content-Length": str(stat.st_size)})
+    return Response(source.read_bytes() if raw is None else raw, media_type=media_type, headers=headers)
 
 
 # The diagram frame's files, by manifest, while its size and modified time stay the same.

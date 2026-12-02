@@ -2,7 +2,7 @@ import { queryOptions, useQuery } from '@tanstack/react-query';
 import { api } from '@/api/client';
 import type { GetOrgResponse } from '@/api/schema';
 import { keys } from '@/data/keys';
-import { QUIET_STALE_MS, quietRoot } from '@/data/optimistic';
+import { quietRoot } from '@/data/optimistic';
 
 /** A person or an agent, as every name and face in the app reads it. */
 export interface Actor {
@@ -185,8 +185,11 @@ export function withStatus(dir: Directory, bot: string, line: StatusLine | null 
   return { ...dir, actors: dir.actors.map((a) => (a === held ? actor : a)), byId };
 }
 
-// Renames, titles and team moves have no live topic: re-read after the person's own writes and on reconnect.
-quietRoot(keys.directory()[0]);
+// Renames, titles and team moves come as the `org` area's event (live/patch.ts reads it again), after the person's own
+// writes and on reconnect; status lines come on the `bots` topic. Nothing else changes it, so a page open reads it
+// again only when it is this old.
+const DIRECTORY_STALE_MS = 10 * 60_000;
+quietRoot(keys.directory()[0], DIRECTORY_STALE_MS);
 
 /** Every person and agent the caller may see, with each agent's status line. */
 export const directoryQuery = queryOptions({
@@ -200,7 +203,7 @@ export const directoryQuery = queryOptions({
     ]);
     return buildDirectory(org, status.bots ?? []);
   },
-  staleTime: QUIET_STALE_MS,
+  staleTime: DIRECTORY_STALE_MS,
 });
 
 const NONE: Actor[] = [];
@@ -221,4 +224,25 @@ export function useActor(id: string | null | undefined): Actor | undefined {
 export function useActors(): Actor[] {
   const { data } = useQuery({ ...directoryQuery, select: (d) => d.actors });
   return data ?? NONE;
+}
+
+/** The directory without what changes on every agent's turn (`working`, `status`): what the org chart is built from. */
+export type DirectoryShape = Pick<Directory, 'actors' | 'teams'>;
+
+// Module-level, so the query keeps its answer between draws, and structurally shared, so a status line's change
+// (withStatus) answers the same object and nothing built from it is built again.
+const shapeOf = (d: Directory): DirectoryShape => ({
+  actors: d.actors.map(({ working: _working, status: _status, ...still }) => still),
+  teams: d.teams,
+});
+
+/** Every person and agent, their names, teams and reporting lines; the same object while only status lines change. */
+export function useDirectoryShape(): DirectoryShape | undefined {
+  return useQuery({ ...directoryQuery, select: shapeOf }).data;
+}
+
+/** Whether one agent runs a turn now: redraws only when that agent's flag changes. */
+export function useWorking(id: string): boolean {
+  const { data } = useQuery({ ...directoryQuery, select: (d) => d.byId[id]?.working === true });
+  return data ?? false;
 }

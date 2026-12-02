@@ -1,9 +1,9 @@
 import { QueryClientProvider } from '@tanstack/react-query';
-import { act, renderHook } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
 import { createElement, type ReactNode } from 'react';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { GetOrgResponse } from '@/api/schema';
-import { buildDirectory, useActor, useDirectory, withStatus, type Directory } from './directory';
+import { buildDirectory, useActor, useDirectory, useDirectoryShape, useWorking, withStatus, type Directory } from './directory';
 import { keys } from './keys';
 import { queryClient } from './query-client';
 
@@ -132,5 +132,23 @@ describe('directory', () => {
       queryClient.setQueryData(keys.directory(), (d: Directory | undefined) => d && withStatus(d, 'builder', null));
     });
     expect(renders).toBe(before);
+  });
+
+  it('keeps the org shape the same object while an agent starts and stops working', async () => {
+    queryClient.setQueryData(keys.directory(), buildDirectory(org, []));
+    const wrapper = ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client: queryClient }, children);
+    const { result } = renderHook(() => ({ shape: useDirectoryShape(), working: useWorking('bot:builder') }), { wrapper });
+    const shape = result.current.shape;
+    expect(shape?.actors.some((a) => a.id === 'bot:builder')).toBe(true);
+    expect(result.current.working).toBe(false);
+    await act(async () => {
+      queryClient.setQueryData(keys.directory(), (d: Directory | undefined) => d && withStatus(d, 'builder', { bot: 'builder', state: 'running', focus: 'Fixing the login page' }));
+    });
+    await waitFor(() => expect(result.current.working).toBe(true));
+    expect(result.current.shape).toBe(shape);
+    await act(async () => {
+      queryClient.setQueryData(keys.directory(), buildDirectory({ ...org, org_groups: [{ id: 'g1', name: 'Platform' }] } as unknown as GetOrgResponse, []));
+    });
+    await waitFor(() => expect(result.current.shape).not.toBe(shape));
   });
 });
