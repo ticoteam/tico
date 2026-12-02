@@ -168,7 +168,13 @@ def task_meetings(c, auth, who, tid, limit=20, cursor=None):
             return None
         return meeting_summary(record, row['kind'])
 
-    return page(rows, project, scope, limit)
+    try:
+        return page(rows, project, scope, limit)
+    finally:
+        # A pooled connection given back with the function still on it is closed (backend/store.py _pooled). SQLite
+        # refuses to remove a function a statement still runs, so the cursor a full page left open is closed first.
+        rows.close()
+        c.create_function('meeting_start_utc', 2, None)
 
 
 router = api_routing.router()
