@@ -3,8 +3,11 @@
 and on a large company a guess can step through a whole table that an index would have found: the hosted TIDY company
 had none on Nov 19 (1.9 GB), and one read scanned 29k messages per row.
 
-The scheduler calls `refresh` on its first pass after a start, so every release a company takes refreshes every table
-(`every`), and hourly after that for the tables PRAGMA optimize names: never analysed, or grown or shrunk tenfold since.
+The scheduler calls `refresh` on its first pass after a start and hourly after that, for the tables that are stale:
+never analysed, given an index with no statistics (a migration's), or grown or shrunk tenfold since (PRAGMA optimize).
+Every table is analysed again (`every`) once FULL_EVERY has passed since the last full pass, on an hourly pass, never
+the first after a start: on TIDY a full pass 44 s after a start, from a cold page cache, held the write lock 7.8 s and
+8.2 s.
 Each table is analysed in its own write transaction, so the write lock is held for one table's scan at a time; on a
 fictional 1.8 GB company of TIDY's shape the longest hold (events, 364k rows, seven indexes) was 0.19 s and the whole
 pass 0.6 s warm (1.4 s and 3.4 s from a cold page cache), and an hourly pass with nothing stale 9 ms. No
@@ -19,6 +22,7 @@ import re
 import sqlite3
 import time
 from contextlib import AbstractContextManager
+from datetime import datetime, timedelta, timezone
 from typing import Any, Protocol, cast
 
 # Below this the file is read from memory whatever plan a read takes, and its statistics wait for it to grow: a test's
@@ -33,6 +37,9 @@ _LISTED = re.compile(r'ANALYZE "main"\."((?:[^"]|"")+)"')
 HOLD_MAX = 3.0
 LIMITED = 1000
 STEPS = 10_000  # SQLite VM steps between deadline checks
+# When the last full pass finished (registry_metadata), so a release does not start one.
+FULL_KEY = "planner_stats.full_at"
+FULL_EVERY = timedelta(days=7)
 LOG = logging.getLogger(__name__)
 
 
@@ -50,8 +57,9 @@ def _quote(name: str) -> str:
 
 def stale(c: sqlite3.Connection, every: bool = False) -> list[str]:
     """The tables to analyse, each holding at least one row (an empty table gets no statistics, so it would be named
-    again every hour): all of them with `every`, else those with no statistics yet and those PRAGMA optimize names
-    (changed tenfold; SQLite before 3.46 names none, and the next start's full pass catches them)."""
+    again every hour): all of them with `every`, else those with no statistics yet, those with an index that has none
+    (ANALYZE gives every index of a table a row, an empty partial one "0 0"), and those PRAGMA optimize names (changed
+    tenfold; SQLite before 3.46 names none, and the next full pass catches them)."""
     tables = [
         str(row[0])
         for row in c.execute(
@@ -64,17 +72,29 @@ def stale(c: sqlite3.Connection, every: bool = False) -> list[str]:
         analysed: set[str] = (
             {str(row[0]) for row in c.execute("SELECT DISTINCT tbl FROM sqlite_stat1")} if has else set()
         )
+        unread: set[str] = (
+            {
+                str(row[0])
+                for row in c.execute(
+                    "SELECT s.tbl_name FROM sqlite_schema s WHERE s.type='index' AND NOT EXISTS "
+                    "(SELECT 1 FROM sqlite_stat1 t WHERE t.tbl=s.tbl_name AND t.idx=s.name)"
+                )
+            }
+            if has
+            else set()
+        )
         listed = (str(row[0]) for row in c.execute(LIST))
         changed = {m.group(1).replace('""', '"') for s in listed if (m := _LISTED.fullmatch(s))}
-        tables = [name for name in tables if name not in analysed or name in changed]
+        tables = [name for name in tables if name not in analysed or name in unread or name in changed]
     return [name for name in tables if c.execute(f"SELECT 1 FROM {_quote(name)} LIMIT 1").fetchone()]
 
 
 def _analyse(store: Store, name: str, limit: int) -> bool:
-    """ANALYZE one table in its own write transaction, rolled back at HOLD_MAX; False when it was."""
-    deadline = time.monotonic() + HOLD_MAX
+    """ANALYZE one table in its own write transaction, rolled back HOLD_MAX after it began; False when it was."""
     try:
         with store.transaction() as c:
+            # From BEGIN: time spent waiting for the writer is not the scan's, or a wait would leave it no time at all.
+            deadline = time.monotonic() + HOLD_MAX
             # analysis_limit lasts on the connection, so it is closed after this write, not reused. An interrupted
             # ANALYZE also leaves the progress handler on, which closes it as well (backend/store.py _pooled).
             cast(Any, c).tainted = True
@@ -89,13 +109,26 @@ def _analyse(store: Store, name: str, limit: int) -> bool:
     return True
 
 
-def refresh(store: Store, every: bool = False, min_bytes: int = MIN_BYTES) -> int:
-    """Analyse the stale tables (all of them with `every`), one write transaction each; returns how many. A table whose
-    full scan would hold the write lock past HOLD_MAX is analysed from a sample (LIMITED rows per index) instead, and
-    skipped if even that takes too long."""
+def _full_due(c: sqlite3.Connection, now: datetime) -> bool:
+    found = c.execute("SELECT value FROM registry_metadata WHERE key=?", (FULL_KEY,)).fetchone()
+    try:
+        return found is None or now - datetime.fromisoformat(str(found[0])) >= FULL_EVERY
+    except (ValueError, TypeError):  # not a time, or one without a zone: start over
+        return True
+
+
+def refresh(store: Store, every: bool = False, min_bytes: int = MIN_BYTES, *, start: bool = False) -> int:
+    """Analyse the stale tables, one write transaction each; returns how many. Every table with `every`, or when
+    FULL_EVERY has passed since the last full pass, unless this is the first pass after a `start`. A table whose full
+    scan would hold the write lock past HOLD_MAX is analysed from a sample (LIMITED rows per index) instead, and skipped
+    if even that takes too long."""
+    now = datetime.now(timezone.utc)
     with store.read() as c:
         size = c.execute("PRAGMA page_count").fetchone()[0] * c.execute("PRAGMA page_size").fetchone()[0]
-        names = stale(c, every) if size >= min_bytes else []
+        if size < min_bytes:
+            return 0
+        every = every or (not start and _full_due(c, now))
+        names = stale(c, every)
     done = 0
     try:
         for name in names:
@@ -106,4 +139,12 @@ def refresh(store: Store, every: bool = False, min_bytes: int = MIN_BYTES) -> in
     finally:
         if done:
             store.retire_pool()
+    # Stamped even when a table was given up on: one never analysed stays stale and is tried hourly, one analysed before
+    # keeps its statistics until the next full pass.
+    if every:
+        with store.transaction() as c:
+            c.execute(
+                "INSERT INTO registry_metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (FULL_KEY, now.isoformat()),
+            )
     return done

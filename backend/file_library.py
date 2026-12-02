@@ -163,8 +163,10 @@ def scan(c, select, where, params, limit, cursor, keep, budget=None, *, cursor_k
         clauses = list(where)
         args = list(params)
         if position:
-            clauses.append("(f.last_activity_at<? OR (f.last_activity_at=? AND f.id<?))")
-            args += [position[0], position[0], position[1]]
+            # A row value seeks the ordered index (bot_files_recent, bot_files_active_recent) to the cursor; the OR form
+            # stepped through every newer row first. Both columns are NOT NULL, so the two say the same.
+            clauses.append("(f.last_activity_at, f.id) < (?, ?)")
+            args += [position[0], position[1]]
         sql = (
             select
             + (" WHERE " + " AND ".join(clauses) if clauses else "")

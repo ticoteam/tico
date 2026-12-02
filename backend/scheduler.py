@@ -623,13 +623,13 @@ class Scheduler:
                 screening.sweep(self.store, stamp(at))  # a screened item waits at most an hour
                 run.did(SR.words_of(off, "webhook turned off", "Done", "webhooks turned off"), quiet=not off)
         if self.planner_checked is None or at - self.planner_checked >= timedelta(hours=1):
-            # The planner's statistics (backend/planner_stats.py): every table on the first pass after a start, so each
-            # release a company takes refreshes them, then hourly the tables never analysed or changed tenfold.
-            every, self.planner_checked = self.planner_checked is None, at
+            # The planner's statistics (backend/planner_stats.py): hourly the stale tables, and every table once a week,
+            # never on the first pass after a start, when the page cache is cold and a release's writes are catching up.
+            start, self.planner_checked = self.planner_checked is None, at
             try:
                 from . import planner_stats
 
-                planner_stats.refresh(self.store, every=every)
+                planner_stats.refresh(self.store, start=start)
             except sqlite3.Error as exc:
                 failures.append({"planner_stats": type(exc).__name__})
         if self.never_stuck_read is None or at - self.never_stuck_read >= timedelta(hours=1):
