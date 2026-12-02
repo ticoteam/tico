@@ -682,7 +682,8 @@ function Sections({ p, rows, needs, folds, fold, more, moreStage, stageAfter, cu
   );
 }
 
-/** A task's row in the list: its mark (the Dot, or Select's box while picking), title, owner and age. */
+/** A task's row in the list: its mark (the Dot, or Select's box while picking), title, the card's pills (Late, paid
+    shots to reconcile, Blocks), owner and age. */
 function ListRow({ t, p, needs, picking, toggle }: { t: TaskItem } & Pick<BodyProps, 'p' | 'needs' | 'picking' | 'toggle'>) {
   return (
     <Movable task={t} stages={p.stages}>
@@ -696,6 +697,13 @@ function ListRow({ t, p, needs, picking, toggle }: { t: TaskItem } & Pick<BodyPr
         onClick={picker(toggle, t.id)}
         // opened from its board, as its card is
         data-list={p.id}
+        late={!!t.late}
+        pills={
+          <>
+            {t.reconcile && <Pill>{t.reconcile.line}</Pill>}
+            <Blocks t={t} />
+          </>
+        }
         avatar={<Face actor={t.owner_id} />}
         at={t.stage_since ?? t.updated_at}
       />

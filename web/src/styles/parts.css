@@ -164,9 +164,10 @@ h1{font-family:var(--font-display);font-size:var(--t-title);font-weight:var(--w-
 .stage-head.is-stuck{box-shadow:0 1px 0 var(--line)}
 .stage-head h2{font-family:var(--font-text);font-size:var(--t-sec);font-weight:var(--w-title);line-height:var(--lh-tight);color:var(--ink)}
 .stage-n{font-size:var(--t-sm);color:var(--muted);font-variant-numeric:tabular-nums;position:relative;top:.5px}
-.task{grid-template-columns:24px minmax(0,1fr) auto var(--av-sm) 46px}   /* the age column holds "Nov 17" clear of the face */
+.task{grid-template-columns:24px minmax(0,1fr) fit-content(45%) var(--av-sm) 46px}   /* the age column holds "Nov 17" clear of the face; the pills never take more than 45% from the title */
 .row-mark{display:flex;align-items:center}
-.row-pills{display:flex;gap:6px;padding:0 14px 0 16px}
+.row-pills{display:flex;gap:6px;padding:0 14px 0 16px;min-width:0;overflow:hidden}
+.row-pills>.pill{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .stage-fold{display:flex;flex-wrap:wrap;align-items:center;gap:4px 18px;min-height:var(--row);margin-top:6px;padding:8px 0 0 32px;border-top:1px solid var(--line);font-size:var(--t-sm);color:var(--muted)}
 .fold-label{color:var(--ink-2);font-weight:var(--w-strong)}
 .stage-fold a:hover{color:var(--ink)}
@@ -402,7 +403,7 @@ time{font-size:var(--t-xs);color:var(--muted);white-space:nowrap;font-variant-nu
   .task .row-mark{grid-area:mark;justify-content:flex-start}
   .task .av{grid-area:av}
   .task .row-age{grid-area:age}
-  .task .row-pills{grid-area:pills;padding:0}
+  .task .row-pills{grid-area:pills;padding:0;flex-wrap:wrap;row-gap:var(--s-1)}
   .task .row-pills:empty{display:none}
   .stage-fold{padding-left:8px}
 

@@ -34,6 +34,9 @@ export interface QuestionCardProps {
   /** In a task's Comments, under the message that asks it (R2): no frame and no reply box (the Comments box answers a
       ❓, its ↩ chip naming it), its answers alone, labels only. A held reply says so in one line. */
   bare?: boolean;
+  /** Under a row whose title is its question (For you): the card without its head line (the question, who asks), so
+      the question shows once; its detail, reply box and answers stay. */
+  slim?: boolean;
 }
 
 type State = { at: 'open' | 'sending' | 'sent' } | { at: 'held'; hold: string; why: string };
@@ -44,7 +47,7 @@ const heldReplies = new Map<string, { hold: string; why: string }>();
 /** Whether a reply to this ❓ sent from its card waits on a company rule's reviewer. */
 export const heldReply = (id: string) => heldReplies.has(id);
 
-export function QuestionCard({ id, task = '', thread, line, detail, choices = [], who, bare = false }: QuestionCardProps) {
+export function QuestionCard({ id, task = '', thread, line, detail, choices = [], who, bare = false, slim = false }: QuestionCardProps) {
   const [text, setText] = useState('');
   const [error, setError] = useState('');
   const [state, setNow] = useState<State>(() => {
@@ -115,11 +118,12 @@ export function QuestionCard({ id, task = '', thread, line, detail, choices = []
     return (
       <AskCard
         name={name}
-        note="Held"
+        note={slim ? undefined : 'Held'}
         label="Question"
         who={who}
         target={`question:${id}`}
         whole
+        headless={slim}
         error={error}
         actions={
           withdraw && (
@@ -129,7 +133,14 @@ export function QuestionCard({ id, task = '', thread, line, detail, choices = []
           )
         }
       >
-        <p className="askcard-what">{held.why}</p>
+        {slim ? (
+          <p className="askcard-what askcard-held">
+            <span>Held</span>
+            <span>{held.why}</span>
+          </p>
+        ) : (
+          <p className="askcard-what">{held.why}</p>
+        )}
       </AskCard>
     );
   }
@@ -145,6 +156,7 @@ export function QuestionCard({ id, task = '', thread, line, detail, choices = []
       who={who}
       target={`question:${id}`}
       whole
+      headless={slim}
       error={error}
       actions={
         <>
