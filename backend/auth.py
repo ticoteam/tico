@@ -23,6 +23,7 @@ from . import skill_devices
 from . import team_rules
 from . import read_cache
 from . import report_managers
+from .harnesses import is_external, resolve_harness
 from .store import H, Problem, digest
 from . import bot_settings as BS
 
@@ -176,10 +177,14 @@ def bot_identity(c, actor, *, attempt_id=""):
 
     bot = H.actor_id(actor) if H.is_bot(actor) else None
     record = H.bot(c, bot) if bot else None
-    config = read_cache.one(c, BS.ONE_SQL, (bot,)) if record else None
-    if not record or record["state"] != "active" or not config:
+    if not record or record["state"] != "active":
         raise Problem("identity", "This bot is no longer available", 403)
-    external = agents.external_harness(c, bot)
+    # Resolve one principal by key, even when the shared roster cache is cold.
+    declaration = c.execute(BS.ONE_SQL, (bot,)).fetchone()
+    if declaration is None:
+        raise Problem("identity", "This bot is no longer available", 403)
+    config = H._json(declaration["config"], {}) or {}
+    external = resolve_harness(config) if is_external(config) else None
     credential = agents.row(c, bot)
     active_agent = credential is not None and not credential["revoked_at"]
     # Authentication still marks an active agent credential external while its configured harness changes.
