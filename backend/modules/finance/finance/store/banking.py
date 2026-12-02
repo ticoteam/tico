@@ -238,6 +238,19 @@ def feed_row(c: sqlite3.Connection, money_account_id: str, provider_id: str) -> 
     ).fetchone()
 
 
+def feed_raws(c: sqlite3.Connection, money_account_id: str, provider_ids: Sequence[str]) -> dict[str, Any]:
+    """{provider id: stored raw body} for those of these provider ids a money account holds, and nothing else of the
+    rows: what a re-read page is compared by (brex_sync._unchanged)."""
+    return {
+        str(r[0]): r[1]
+        for part in _chunks(list(dict.fromkeys(provider_ids)))
+        for r in c.execute(
+            f"SELECT provider_id, raw FROM fin_feed_txns WHERE money_account_id=? AND provider_id IN ({_marks(part)})",
+            (money_account_id, *part),
+        )
+    }
+
+
 # What a feed row is judged by when a read only decides whether it shows (tab.private_feed, a line's standing feed row):
 # never `raw`, the provider's whole record, which a read of thousands of rows would hold in memory for nothing.
 FEED_KEYS = "id, money_account_id, card_id, entry_id, request_id"
@@ -1752,10 +1765,14 @@ def withdraw_asks(c: sqlite3.Connection, name: str, subject: str) -> int:
 
 
 # A posted entry that is the bank side of a Stripe payout's clearing: its source id is `stripe:clear:<feed row id>`,
-# and `fresh_source` may add `:<when>` after it. `f` is the feed row of the payout.
+# and `fresh_source` may add `:<when>` after it. `f` is the feed row of the payout and `m` its money account. Two
+# EXISTS, one exact and one a range, so each seeks fin_entries_source: SQLite reads an OR of the two inside one
+# subquery as `source=?` alone and walks every bank entry. Under BINARY collation (source_id declares none) the ids
+# that start with `<base>:` are exactly those from `<base>:` up to, not including, `<base>;` (';' follows ':').
+_CLEARED_ENTRY = "SELECT 1 FROM fin_entries e WHERE e.source='bank' AND e.book_id=m.book_id AND e.status='posted' AND "
 _CLEARED = (
-    "e.source='bank' AND e.status='posted' AND (e.source_id = 'stripe:clear:' || f.id OR "
-    "substr(e.source_id, 1, length('stripe:clear:') + length(f.id) + 1) = 'stripe:clear:' || f.id || ':')"
+    f"(EXISTS ({_CLEARED_ENTRY}e.source_id = 'stripe:clear:' || f.id) OR EXISTS ({_CLEARED_ENTRY}"
+    "e.source_id >= 'stripe:clear:' || f.id || ':' AND e.source_id < 'stripe:clear:' || f.id || ';'))"
 )
 
 
@@ -1763,8 +1780,8 @@ def stripe_cleared(c: sqlite3.Connection, payout_id: str) -> bool:
     """Whether a Stripe payout's transfer to the bank has posted (a deposit cleared it)."""
     return (
         c.execute(
-            f"SELECT 1 FROM fin_feed_txns f JOIN fin_money_accounts m ON m.id=f.money_account_id JOIN "
-            f"fin_entries e ON e.book_id=m.book_id WHERE f.id=? AND {_CLEARED} LIMIT 1",
+            f"SELECT 1 FROM fin_feed_txns f JOIN fin_money_accounts m ON m.id=f.money_account_id "
+            f"WHERE f.id=? AND {_CLEARED} LIMIT 1",
             (payout_id,),
         ).fetchone()
         is not None
@@ -1781,8 +1798,8 @@ def stripe_transit(
         "WHERE m.book_id=? AND m.kind='stripe' AND f.kind='payout' AND f.status='posted' AND "
         "f.txn_date BETWEEN ? AND ? AND (? IS NULL OR json_extract(f.raw, '$.amount')=?) AND NOT EXISTS (SELECT 1 FROM "
         "fin_feed_txns g WHERE g.money_account_id=f.money_account_id AND g.kind IN ('payout_failure', 'payout_cancel') AND "
-        "json_extract(g.raw, '$.link')=json_extract(f.raw, '$.link')) AND NOT EXISTS (SELECT 1 FROM "
-        f"fin_entries e WHERE e.book_id=m.book_id AND {_CLEARED}) ORDER BY f.txn_date, f.id LIMIT ?",
+        "json_extract(g.raw, '$.link')=json_extract(f.raw, '$.link')) AND NOT "
+        f"{_CLEARED} ORDER BY f.txn_date, f.id LIMIT ?",
         (book_id, start, end, amount, amount, most),
     ).fetchall()
 

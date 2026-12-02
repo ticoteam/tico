@@ -26,10 +26,10 @@ stop anything because of it; ad_warnings.py tells the spending bot and no one el
 spend at its rate up to the platform's as_of (month and quarter budgets, once a whole day has passed)."""
 
 import sqlite3
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
-from typing import Any
+from typing import Any, TypeVar
 
 from .context import Ctx, is_set_up, load
 from .core import budgets as B
@@ -45,6 +45,7 @@ from .store import ap as SAP
 from .store import budgets as SB
 from .store import ledger as SL
 
+T = TypeVar("T")
 HOLD_SOURCES = ("run", "video", "card", "payment", "bill", "request", "action", "manual", "purchase_order", "ci")
 TARGET_KINDS = B.TARGETS
 WARN_EVENT, LIMIT_EVENT = "finance.budget.warn", "finance.budget.cutoff"
@@ -106,6 +107,50 @@ class Netted:
 
     view: VW.View
     excluded: bool = False
+    # Reads several budgets share (reads.budgets: one viewer, one snapshot), so the private quarters, settled lines,
+    # allocations and versions that budgets have in common are read once. None: this read keeps nothing.
+    memo: dict[tuple[object, ...], Any] | None = field(default=None, compare=False)
+
+
+def shared_reads(view: VW.View) -> Callable[[], Netted]:
+    """Netted reads for one viewer's budgets in one snapshot: each budget's own `excluded`, one memo between them."""
+    memo: dict[tuple[object, ...], Any] = {}
+    return lambda: Netted(view, memo=memo)
+
+
+def _kept(read: Netted | None, key: tuple[object, ...], fn: Callable[[], T]) -> T:
+    """`fn()` once per read memo (Netted.memo) and key; every time when the read keeps nothing. Keys that hang on the
+    viewer carry the viewer and their view's version."""
+    if read is None or read.memo is None:
+        return fn()
+    if key not in read.memo:
+        read.memo[key] = fn()
+    return read.memo[key]
+
+
+def _cut(read: Netted, key: tuple[object, ...], fn: Callable[[], tuple[int, bool]]) -> int:
+    """A netted amount kept per viewer (`_kept`), with whether it netted something, which marks this read excluded."""
+    amount, netted = _kept(read, ("cut", read.view.viewer, read.view.version, *key), fn)
+    if netted:
+        read.excluded = True
+    return amount
+
+
+def _vendor_keys(ctx: Ctx, vendor: str, read: Netted | None) -> list[str]:
+    return _kept(read, ("vendor_keys", vendor), lambda: SAP.vendor_keys(ctx.c, ctx.book.id, vendor))
+
+
+def _versions(ctx: Ctx, budget_id: str, read: Netted | None) -> list[B.Version]:
+    known: dict[str, list[B.Version]] = _kept(read, ("versions",), dict)
+    if budget_id not in known:
+        known[budget_id] = SB.versions(ctx.c, [budget_id])[budget_id]
+    return known[budget_id]
+
+
+def preload_versions(ctx: Ctx, read: Netted, budget_ids: Sequence[str]) -> None:
+    """Read these budgets' versions in one query into the read's memo, for the states that follow."""
+    if read.memo is not None and budget_ids:
+        read.memo.setdefault(("versions",), {}).update(SB.versions(ctx.c, list(budget_ids)))
 
 
 def actual(
@@ -115,7 +160,7 @@ def actual(
     under it), teammate and vendor. A read passes its `Netted`, and the settled private payroll lines in that scope come
     out of the sum, as they do from the P&L. `live`: an ad budget's covered months take its platform's daily spend in
     place of its posted charges (the module docstring)."""
-    vendors = SAP.vendor_keys(ctx.c, ctx.book.id, b.vendor)
+    vendors = _vendor_keys(ctx, b.vendor, read)
     total = _posted(ctx, b, start, end, teammate, read, vendors)
     if not live:
         return total
@@ -152,20 +197,28 @@ def _settled_in(
 
     if teams is not None and not teams:
         return 0
-    lines = tab.settled_lines(ctx, read.view, dates.day(start), dates.day(end), accounts, "accrual")
-    tags = SL.line_tags(ctx.c, [str(r["id"]) for r in lines])
-    total = 0
-    for r in lines:
-        mine = tags.get(str(r["id"]), {})
-        if teams is not None and mine.get("team", "") not in teams:
-            continue
-        if teammate and mine.get("teammate", "") != teammate:
-            continue
-        if vendors and str(r["contact_id"] or "") not in vendors:
-            continue
-        total += int(r["amount"])
-        read.excluded = True
-    return total
+
+    def lines() -> tuple[list[Any], dict[str, dict[str, str]]]:
+        found = tab.settled_lines(ctx, read.view, dates.day(start), dates.day(end), accounts, "accrual")
+        return found, SL.line_tags(ctx.c, [str(r["id"]) for r in found])
+
+    def cut() -> tuple[int, bool]:
+        found, tags = _kept(read, ("settled", read.view.viewer, read.view.version, start, end, *accounts), lines)
+        total, netted = 0, False
+        for r in found:
+            mine = tags.get(str(r["id"]), {})
+            if teams is not None and mine.get("team", "") not in teams:
+                continue
+            if teammate and mine.get("teammate", "") != teammate:
+                continue
+            if vendors and str(r["contact_id"] or "") not in vendors:
+                continue
+            total += int(r["amount"])
+            netted = True
+        return total, netted
+
+    scope = (None if teams is None else tuple(teams), teammate, tuple(vendors))
+    return _cut(read, ("settled_in", start, end, tuple(accounts), *scope), cut)
 
 
 def _cut_in(
@@ -189,11 +242,11 @@ def _cut_in(
     ) + _private_in(ctx, read, start, end, [a for a in accounts if a in hidden], teams, teammate, vendors)
 
 
-def horizon(ctx: Ctx) -> date:
+def horizon(ctx: Ctx, read: Netted | None = None) -> date:
     """The latest day a read reaches: the later of today and the book's last posting. An open-ended window (a once budget
     runs to 9999-12-31) is held to it, so no read builds a date past the book."""
     today = dates.day(ctx.today)
-    last = SL.last_day(ctx.c, ctx.book.id)
+    last = _kept(read, ("last_day",), lambda: SL.last_day(ctx.c, ctx.book.id))
     return max(today, dates.day(last)) if last else today
 
 
@@ -213,14 +266,37 @@ def _private_in(
     teammate or a vendor) shows none of it. `excluded` is set when a line in the window is not shown to the viewer."""
     if not accounts or (teams is not None and not teams):
         return 0
+    scope = (None if teams is None else tuple(teams), teammate, tuple(vendors))
+    return _cut(
+        read,
+        ("private_in", start, end, tuple(accounts), *scope),
+        lambda: _private_cut(ctx, read, start, end, accounts, teams, teammate, vendors),
+    )
+
+
+def _private_cut(
+    ctx: Ctx,
+    read: Netted,
+    start: str,
+    end: str,
+    accounts: Sequence[str],
+    teams: Sequence[str] | None,
+    teammate: str,
+    vendors: Sequence[str],
+) -> tuple[int, bool]:
+    """`_private_in`'s figure and whether it netted anything. The rollup rows of the whole quarters around the window are
+    read once per read memo: budgets of one period over the same private accounts read the same quarters."""
     fy = ctx.book.fiscal_year_start
     a = dates.day(start)
-    wide_start, z, wide_end = dates.quarters_around(a, dates.day(end), fy, horizon(ctx))
-    wide = (wide_start, wide_end)
+    wide_start, z, wide_end = dates.quarters_around(a, dates.day(end), fy, horizon(ctx, read))
+    wide = (wide_start.isoformat(), wide_end.isoformat())
     cells: list[VW.Cell] = []
     total = 0
     unseen = False
-    for r in SL.rollup_rows(ctx.c, ctx.book.id, wide[0].isoformat(), wide[1].isoformat(), accounts):
+    rows = _kept(
+        read, ("rollup_rows", *wide, *sorted(accounts)), lambda: SL.rollup_rows(ctx.c, ctx.book.id, *wide, accounts)
+    )
+    for r in rows:
         team, mate, vendor = str(r["team"]), str(r["teammate"]), str(r["vendor"])
         if (
             (teams is not None and team not in teams)
@@ -244,18 +320,16 @@ def _private_in(
     shown = VW.suppress(
         read.view,
         ctx.org,
-        SA.private_lines(ctx.c),
+        _kept(read, ("private_lines",), lambda: SA.private_lines(ctx.c)),
         ctx.accounts,
         cells,
         teams is not None or bool(teammate) or bool(vendors),
         window=(a, z),
-        closed=SL.closed_months(ctx.c, ctx.book.id),
+        closed=_kept(read, ("closed_months",), lambda: SL.closed_months(ctx.c, ctx.book.id)),
         fiscal_start=fy,
     )
     kept = sum(cell.amount for cell in shown.cells)
-    if unseen or kept != total:
-        read.excluded = True
-    return total - kept
+    return total - kept, unseen or kept != total
 
 
 def _held(ctx: Ctx, budget_ids: Sequence[str], start: str, end: str, read: Netted | None) -> int:
@@ -275,17 +349,19 @@ def _private_holds(
 
     if not budget_ids or not tab.private_cut(ctx, read.view):
         return 0
-    mine = [
-        r
-        for r in SB.settled_holds(ctx.c, budget_ids, start, end, target)
-        if not r["entry_id"] or (linked and str(r["entry_status"]) == "posted")
-    ]
-    origin = {str(r["id"]): _hold_origin(r) for r in mine}
-    cut = tab.private_origins(ctx, read.view, list(origin.values()))
-    took = [r for r in mine if origin[str(r["id"])] in cut]
-    if took:
-        read.excluded = True
-    return sum(int(r["settled_amount"] or 0) for r in took)
+
+    def cut() -> tuple[int, bool]:
+        mine = [
+            r
+            for r in SB.settled_holds(ctx.c, budget_ids, start, end, target)
+            if not r["entry_id"] or (linked and str(r["entry_status"]) == "posted")
+        ]
+        origin = {str(r["id"]): _hold_origin(r) for r in mine}
+        hidden = tab.private_origins(ctx, read.view, list(origin.values()))
+        took = [r for r in mine if origin[str(r["id"])] in hidden]
+        return sum(int(r["settled_amount"] or 0) for r in took), bool(took)
+
+    return _cut(read, ("private_holds", tuple(budget_ids), start, end, target, linked), cut)
 
 
 def _hold_origin(r: Any) -> str:
@@ -380,7 +456,7 @@ def _owned(ctx: Ctx, group: Sequence[str], tid: str, start: str, end: str, read:
     scopes: dict[str, tuple[frozenset[str], frozenset[str] | None, frozenset[str] | None]] = {}
     for bid in group:
         b = budgets[bid]
-        keys = SAP.vendor_keys(ctx.c, ctx.book.id, b.vendor)
+        keys = _vendor_keys(ctx, b.vendor, read)
         scopes[bid] = (
             frozenset(scope_accounts(ctx, b)),
             frozenset(ctx.org.below(b.team)) if b.team else None,
@@ -425,10 +501,14 @@ def _reserve_detail(
     read, since a line's owner can sit outside `budget_ids`. `overlay` (budget id, target kind, target id, amount) reads one
     allocation as it would stand: it replaces the stored row or adds one, and 0 is no row (reserve_growth)."""
     budgets = ctx.budgets()
-    allocs = [
-        (str(r["budget_id"]), str(r["target_kind"]), str(r["target_id"]), int(r["amount"]))
-        for r in SB.allocations(ctx.c, list(budgets))
-    ]
+    allocs = _kept(
+        read,
+        ("allocations",),
+        lambda: [
+            (str(r["budget_id"]), str(r["target_kind"]), str(r["target_id"]), int(r["amount"]))
+            for r in SB.allocations(ctx.c, list(budgets))
+        ],
+    )
     if overlay is not None:
         allocs = [r for r in allocs if r[:3] != overlay[:3]] + ([overlay] if overlay[3] > 0 else [])
     by_target: dict[str, list[tuple[str, int]]] = {}
@@ -564,7 +644,7 @@ def _state(
     b = ctx.budgets().get(budget_id)
     if b is None:
         raise FinanceError(NOT_FOUND, "no such budget")
-    versions = SB.versions(ctx.c, [b.id])[b.id]
+    versions = _versions(ctx, b.id, read)
     period = _period(ctx, b, at, versions)
     start, end = period[0].isoformat(), period[1].isoformat()
     tree = subtree(ctx, b.id)

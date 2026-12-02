@@ -160,14 +160,23 @@ def _judge(ctx: Ctx, who: str, money: Any, gl_id: str, parsed: SF.Parsed) -> lis
     lo, hi = _day(min(spans), -1), _day(max(spans), 1)
     feed = SS.feed_rows_between(ctx.c, money_id, lo, hi)
     journal = SS.journal_lines_between(ctx.c, ctx.book.id, gl_id, lo, hi)
+    # Candidates by amount, each list in the order the window was read: a row's first match is the one the whole list
+    # would give, so ties go the same way, and a file's row reads only the rows of its own amount.
+    feed_by: dict[int, list[Any]] = {}
+    for f in feed:
+        feed_by.setdefault(int(f["amount"]), []).append(f)
+    lines_by: dict[int, list[tuple[int, Any]]] = {}
+    for i, line in enumerate(journal):
+        lines_by.setdefault(int(line["amount"]), []).append((i, line))
     duplicate: set[str] = set()
     taken_feed: set[str] = set()
     taken_lines: set[int] = set()
+    exact = SS.feed_ids_by_provider(ctx.c, money_id, [UPLOAD_PROVIDER + r.external_id for r in rows])
     for r in rows:
-        hit = SK.feed_row(ctx.c, money_id, UPLOAD_PROVIDER + r.external_id)
+        hit = exact.get(UPLOAD_PROVIDER + r.external_id)
         if hit is not None:
             duplicate.add(r.external_id)
-            taken_feed.add(str(hit["id"]))
+            taken_feed.add(hit)
     for r in rows:
         key = merchant_key(r.description)
         if r.external_id in duplicate:
@@ -175,9 +184,8 @@ def _judge(ctx: Ctx, who: str, money: Any, gl_id: str, parsed: SF.Parsed) -> lis
         feed_hit = next(
             (
                 f
-                for f in feed
+                for f in feed_by.get(r.amount, ())
                 if str(f["id"]) not in taken_feed
-                and int(f["amount"]) == r.amount
                 and _near(r.date, str(f["txn_date"]))
                 and (key in _feed_keys(f) if key else not _feed_keys(f))
             ),
@@ -190,9 +198,8 @@ def _judge(ctx: Ctx, who: str, money: Any, gl_id: str, parsed: SF.Parsed) -> lis
         line_hit = next(
             (
                 i
-                for i, line in enumerate(journal)
+                for i, line in lines_by.get(r.amount, ())
                 if i not in taken_lines
-                and int(line["amount"]) == r.amount
                 and _near(r.date, str(line["entry_date"]))
                 and merchant_key(str(line["memo"] or "")) == key
             ),
@@ -480,40 +487,38 @@ def _tie_out(t: Tie) -> dict[str, Any]:
     }
 
 
-def preview(ctx: Ctx, who: str, p: V.Payload) -> dict[str, Any]:
-    """The review of a statement file (POST /api/v2/finance/statements/preview): every row New or Already in Tico, and
-    the tie-out. It writes nothing but a short-lived token, which a post presents to show it posts what was shown."""
-    V.only(p, ("money_account_id", "file", "file_name", "signs"))
+@dataclass(frozen=True)
+class Review:
+    """A statement file's review, worked out in a read: what the answer shows, and what its token is stored with."""
+
+    money_account_id: str
+    file_hash: str
+    new_digest: str
+    shown: dict[str, Any]
+
+
+def _reviewer(ctx: Ctx, who: str, money_account_id: str) -> Any:
+    """The money account a reviewer may post a statement to, or the refusal: the book right, the account in their view,
+    and its GL line inside what they may write."""
     if not R.has(ctx.org, who, R.BOOK, ctx.rights(who)):  # the owner holds every right without a grant
         raise denied("posting a statement needs the finance.book right")
-    money = _money(ctx, who, V.text(p, "money_account_id", 80))
-    gl = banking.gl_account(ctx, money)
-    if not may_write(ctx, who, gl.id, {}):
+    money = _money(ctx, who, money_account_id)
+    if not may_write(ctx, who, banking.gl_account(ctx, money).id, {}):
         raise denied(OUTSIDE)
+    return money
+
+
+def review(ctx: Ctx, who: str, p: V.Payload) -> Review:
+    """Parse, match and tie out a statement file: reads only, so it runs in a read snapshot and holds no writer however
+    many rows the file and the account's window have. `keep` stores its token."""
+    V.only(p, ("money_account_id", "file", "file_name", "signs"))
+    money = _reviewer(ctx, who, V.text(p, "money_account_id", 80))
+    gl = banking.gl_account(ctx, money)
     raw = _raw(p)
     parsed = _parse(money, raw, _signs(p))
-    file_hash = hashlib.sha256(raw).hexdigest()
     judged = _judge(ctx, who, money, gl.id, parsed)
     tie = _tie(ctx, money, gl.id, parsed, [j.row.amount for j in judged])
-    token = secrets.token_urlsafe(24)
-    expires = (datetime.fromisoformat(ctx.at.replace("Z", "+00:00")) + PREVIEW_TTL).strftime(FORMAT)
-    SS.preview_purge(ctx.c, ctx.at)
-    SS.preview_put(
-        ctx.c,
-        {
-            "token_hash": _token_hash(token),
-            "book_id": ctx.book.id,
-            "money_account_id": str(money["id"]),
-            "file_hash": file_hash,
-            "new_digest": _digest(judged),
-            "created_at": ctx.at,
-            "created_by": who,
-            "expires_at": expires,
-        },
-    )
-    return {
-        "token": token,
-        "expires_at": expires,
+    shown = {
         "money_account_id": str(money["id"]),
         "file_name": V.opt_text(p, "file_name", 200) or "",
         "file_format": parsed.facts.format,
@@ -538,6 +543,38 @@ def preview(ctx: Ctx, who: str, p: V.Payload) -> dict[str, Any]:
             for j in judged
         ],
     }
+    return Review(str(money["id"]), hashlib.sha256(raw).hexdigest(), _digest(judged), shown)
+
+
+def keep(ctx: Ctx, who: str, done: Review) -> dict[str, Any]:
+    """Store a review's short-lived token, in a short write: the reviewer is checked again first (a right or view taken
+    since the read refuses it). A token from an older snapshot is safe: a post works the New rows out again and refuses
+    one whose rows changed (_checked_token)."""
+    _reviewer(ctx, who, done.money_account_id)
+    token = secrets.token_urlsafe(24)
+    expires = (datetime.fromisoformat(ctx.at.replace("Z", "+00:00")) + PREVIEW_TTL).strftime(FORMAT)
+    SS.preview_purge(ctx.c, ctx.at)
+    SS.preview_put(
+        ctx.c,
+        {
+            "token_hash": _token_hash(token),
+            "book_id": ctx.book.id,
+            "money_account_id": done.money_account_id,
+            "file_hash": done.file_hash,
+            "new_digest": done.new_digest,
+            "created_at": ctx.at,
+            "created_by": who,
+            "expires_at": expires,
+        },
+    )
+    return {"token": token, "expires_at": expires, **done.shown}
+
+
+def preview(ctx: Ctx, who: str, p: V.Payload) -> dict[str, Any]:
+    """The review of a statement file (POST /api/v2/finance/statements/preview): every row New or Already in Tico, and
+    the tie-out. It writes nothing but a short-lived token, which a post presents to show it posts what was shown. The
+    route runs `review` in a read and `keep` in a write; this is both on one connection."""
+    return keep(ctx, who, review(ctx, who, p))
 
 
 PLANNERS: dict[str, Planner] = {"statement_post": statement_post, "statement_undo": statement_undo}

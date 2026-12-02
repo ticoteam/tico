@@ -73,7 +73,7 @@ class _Seen:
 
 def _open(c: sqlite3.Connection, viewer: str, at: str | None) -> _Seen:
     ctx = load(c, at)
-    return _Seen(ctx=ctx, view=ctx.view(viewer), private=SA.private_lines(c))
+    return _Seen(ctx=ctx, view=ctx.view(viewer), private=ctx.private())
 
 
 def _window(start: str | None, end: str | None, ctx: Ctx) -> tuple[date, date]:
@@ -1440,8 +1440,19 @@ def budgets(
     carded = SK.budgets_with_cards(c, [b.id for b in seen[:most]])
     rows: list[Row] = []
     netted = False
+    # One memo between the budgets' reads (one viewer, this snapshot): what they have in common is read once, and each
+    # budget still says for itself whether something was netted out of it. Only share across a real read snapshot so an
+    # autocommit caller never mixes allocations and live spend from two different commits.
+    if c.in_transaction:
+        read = budgeting.shared_reads(s.view)
+        budgeting.preload_versions(s.ctx, read(), [b.id for b in seen[:most]])
+    else:
+
+        def read() -> budgeting.Netted:
+            return budgeting.Netted(s.view)
+
     for b in seen[:most]:
-        st = budgeting.state(s.ctx, b.id, day, read=budgeting.Netted(s.view), live=True)
+        st = budgeting.state(s.ctx, b.id, day, read=read(), live=True)
         state_row = _state_row(s, b, st)
         netted = netted or bool(state_row["excluded"])
         rows.append(
@@ -1592,7 +1603,15 @@ def _data_as_of(s: _Seen, money_ids: Sequence[str]) -> tuple[str | None, bool]:
 
 def _cash(s: _Seen, money_id: str | None = None) -> tuple[int, list[Row], list[str]]:
     """Cash on the books in the money accounts that hold cash (bank, Stripe) the viewer sees, total and per account;
-    one money account when `money_id` is given."""
+    one money account when `money_id` is given. Kept in the ctx's memo per viewer: a brief's reads share one ctx
+    (context.shared), and cash and runway then read the balances once."""
+    key = f"reads:cash:{s.view.viewer}:{s.view.version}:{'' if money_id is None else '=' + money_id}"
+    if key not in s.ctx.memo:
+        s.ctx.memo[key] = _cash_read(s, money_id)
+    return s.ctx.memo[key]
+
+
+def _cash_read(s: _Seen, money_id: str | None) -> tuple[int, list[Row], list[str]]:
     rows = [
         r
         for r in SK.money_accounts(s.ctx.c, s.ctx.book.id)

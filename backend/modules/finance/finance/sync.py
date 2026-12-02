@@ -35,6 +35,7 @@ POLL_MINUTES = 15  # how often a connection is read without a webhook
 BACKFILL_PAGES = 4  # /transactions pages per step: the first backfill is paced across steps
 POSTING_LAG_DAYS = 30  # Mercury's `start` reads the day a row was made; one made this long before posting is still read
 EVENTS_PAGES = 4
+INGEST_CHUNK = 100  # rows of a /transactions page taken in per write (_ingest_all)
 INBOX_MOST, OUTBOX_MOST, PAY_MOST = 200, 50, 50
 STATEMENT_HOURS = 24
 RETRY = (60, 300, 1800, 3600)
@@ -437,7 +438,14 @@ def _take(ctx: Any, cid: str, t: F.FeedTxn) -> str | None:
 
 def _ingest_all(store: Any, cid: str, raws: list[dict[str, Any]], now: str, version: int = 0) -> None:
     """A page of transactions, each taken in on its own: one that fails is rolled back and queued in the inbox to try
-    again (a synthetic event naming it), never skipped."""
+    again (a synthetic event naming it), never skipped. A page is up to 500 rows: each INGEST_CHUNK of them commits in
+    its own write, so other writes go between, and the caller keeps the page's cursor only after the last one (a pass
+    cut off in between reads the page again, and the rows already in change nothing)."""
+    for at in range(0, len(raws), INGEST_CHUNK):
+        _ingest_chunk(store, cid, raws[at : at + INGEST_CHUNK], now, version)
+
+
+def _ingest_chunk(store: Any, cid: str, raws: list[dict[str, Any]], now: str, version: int) -> None:
     with store.transaction() as c:
         ctx = load(c, now)
         for raw in raws:
