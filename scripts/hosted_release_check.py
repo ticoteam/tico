@@ -161,6 +161,12 @@ def probe_records(directory):
     return records
 
 
+def one_line(text):
+    """A record's text, printed: names and reasons come from the candidate's tests, so a line break or other control
+    character in them is escaped and can never start a line of its own (a GitHub workflow command)."""
+    return "".join(c if c.isprintable() else repr(c)[1:-1] for c in text)[:2000]
+
+
 def where(record, now):
     """One worker's state in a few words: the test and phase it is in, or the last test it finished."""
     name = f"{record.get('worker')} (pid {record.get('pid')})"
@@ -181,6 +187,7 @@ class ProbeWatch:
         self.read = {}  # events file: bytes already read
         self.said = set()
         self.quiet = None
+        self.down = {}  # pid of a worker xdist reported down: its reason
 
     def events(self):
         for path in sorted(self.directory.glob("events-*.jsonl")) if self.directory.is_dir() else ():
@@ -205,7 +212,10 @@ class ProbeWatch:
                 state = event.get("state")
                 found = where(state, event.get("at", now)) if state else "it left no record"
                 lines.append(f"pytest-probe: worker {event.get('worker')} down ({event['error']}); {found}")
-        records = probe_records(self.directory)
+                if state:
+                    self.down[state.get("pid")] = event["error"]
+        # A worker reported down keeps its last record (for the collect summary), but it is neither stalled nor live.
+        records = [record for record in probe_records(self.directory) if record.get("pid") not in self.down]
         for record in records:
             key = tuple(record.get(name) for name in ("worker", "pid", "test", "phase", "since"))
             if (
@@ -223,13 +233,20 @@ class ProbeWatch:
                 f"pytest-probe: no test progress for {round(now - progress)}s; "
                 + ("; ".join(live) if live else "no test process left running")
             )
-        return [line[:2000] for line in lines]
+        return [one_line(line) for line in lines]
 
 
 def probe_summary(directory, now):
-    """At collect, after a finish or a cancellation: the last state of every test process, newest first."""
+    """At collect, after a finish or a cancellation: the last state of every test process, newest first, with the
+    reason of each worker xdist reported down."""
+    watcher = ProbeWatch(directory)
+    watcher.poll(now)
     records = sorted(probe_records(directory), key=lambda record: record.get("updated_at", 0), reverse=True)
-    return [f"pytest-probe at collect: {where(record, now)}"[:2000] for record in records[:SUMMARY_RECORDS]]
+    lines = []
+    for record in records[:SUMMARY_RECORDS]:
+        down = watcher.down.get(record.get("pid"))
+        lines.append(f"pytest-probe at collect: {where(record, now)}" + (f"; worker down ({down})" if down else ""))
+    return [one_line(line) for line in lines]
 
 
 def watch(directory, stop):
