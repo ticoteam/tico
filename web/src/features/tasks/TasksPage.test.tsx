@@ -199,6 +199,14 @@ it('a board card shows its shots to reconcile apart from its turn and status lin
   expect(within(await screen.findByTitle('Fix the export')).getByText('Reconcile 2 shots')).toBeTruthy();
 });
 
+it('a list row shows its shots to reconcile, as its card does', async () => {
+  serve(() => ({ status: 200, body: {} }));
+  seed([task('a1', 7, 'Fix the export', 's1', { reconcile: { who: 'human:me', line: 'Reconcile 2 shots' } })]);
+  show(<TasksPage pipeline="eng" search={{ view: 'list' }} />, '/tasks/eng?view=list');
+  const row = (await screen.findByTitle('Fix the export')).closest('a') as HTMLElement;
+  expect(row.querySelector('.row-pills')?.textContent).toBe('Reconcile 2 shots');
+});
+
 it('keeps Needs you cached when returning to Tasks, where the live needs topic stays followed', async () => {
   seed([]);
   show(<NeedsYouPage />, '/needs-you');
@@ -267,7 +275,7 @@ describe('Tasks board and list @s0 @s9 @s10', () => {
     expect(row.closest('a')?.getAttribute('href')).toBe('/tasks/eng/7');
   });
 
-  it('a list row is one line: the amber dot only where it waits on you, its title without leading tags, its face and age @P2 @P3', async () => {
+  it('a list row is one line: the amber dot only where it waits on you, its title without leading tags, the card\'s pills, its face and age @P2 @P3', async () => {
     serve(() => ({ status: 200, body: {} }));
     seed([
       task('a1', 7, '(B) (SHIP ASAP) - Fix the export', 's1'),
@@ -280,12 +288,16 @@ describe('Tasks board and list @s0 @s9 @s10', () => {
     await waitFor(() => expect(within(mine).getByRole('img', { name: 'Waits on you' })).toBeTruthy());
     expect(mine.querySelector('.row-title')?.textContent).toBe('Fix the export');
     expect(other.querySelector('.row-title')?.textContent).toBe('[SEC-004] Remove credentials');
-    // one mark, still and amber: no glint, no stopped mark, no Late or Blocks words in the row
+    // one mark, still and amber: no glint, no stopped mark
     const dot = within(mine).getByRole('img', { name: 'Waits on you' });
     expect(dot.className).toBe('dot flow');
     expect([...dot.children].map((c) => c.tagName)).toEqual(['I']);
     expect(other.querySelector('.row-mark')?.childElementCount).toBe(0);
-    expect(within(other).queryByText(/Late|Blocks|Stopped/)).toBeNull();
+    expect(within(other).queryByText(/Stopped/)).toBeNull();
+    // Late and Blocks as the board's card says them, in the row's pills; a task that is neither has none
+    const pills = other.querySelector('.row-pills') as HTMLElement;
+    expect([...pills.children].map((c) => c.textContent)).toEqual(['Late', 'Blocks E613']);
+    expect(mine.querySelector('.row-pills')?.childElementCount).toBe(0);
   });
 
   it('a list row sits in the board’s list, so a press on it opens its task with that list', async () => {
@@ -575,6 +587,28 @@ describe('Tasks: more of the page @s0 @s9 @s10', () => {
       delete document.documentElement.dataset.layout;
       height.mockRestore();
       viewportHeight.mockRestore();
+    }
+  });
+
+  it('an archived row with shots to reconcile keeps them on its one line, in a track of their own', async () => {
+    const fs = (await import(/* @vite-ignore */ 'node:' + 'fs')) as { readFileSync(file: URL, encoding: 'utf8'): string };
+    const style = document.createElement('style');
+    const here = import.meta.url; // not inline: Vite would turn `new URL('…', import.meta.url)` into an asset import
+    style.textContent = fs.readFileSync(new URL('./tasks.css', here), 'utf8');
+    document.head.append(style);
+    try {
+      const done = [task('d1', 1, 'Paid shots', 'sd', { status: 'done', reconcile: { who: 'human:me', line: 'Reconcile 2 shots' } }), task('d2', 2, 'Plain', 'sd', { status: 'done' })];
+      const empty = { tasks: [], cursor: 'c' };
+      show(<ArchivedSections p={PIPE} filters={{}} shelves={{ snoozed: empty, done: { ...empty, tasks: done }, closed: empty }} />, '/tasks/eng');
+      const paid = (await screen.findByTitle('Paid shots')).closest('.task') as HTMLElement;
+      const plain = screen.getByTitle('Plain').closest('.task') as HTMLElement;
+      // jsdom computes no grid: the tracks are the last tasks.css rule that sets them and matches the row
+      const tracks = (row: HTMLElement) =>
+        [...style.sheet!.cssRules].filter((r): r is CSSStyleRule => r instanceof CSSStyleRule && !!r.style.gridTemplateColumns && row.matches(r.selectorText)).at(-1)!.style.gridTemplateColumns.split(' ').length;
+      expect(tracks(paid)).toBe(paid.children.length);
+      expect(tracks(plain)).toBe(plain.children.length);
+    } finally {
+      style.remove();
     }
   });
 
@@ -1076,9 +1110,11 @@ describe('Needs you @s5 @s112', () => {
     // the row says what it asks, without its mark; it opens the task
     const row = await screen.findByTitle('Switch the HeyGen check to the new address?');
     expect(row.closest('a')?.getAttribute('href')).toBe('/task/7');
+    // the card under it holds the rest of the question (slim): never its first line again, nor who asks
     const card = screen.getByRole('region', { name: 'Question' });
-    expect(within(card).getByText('Switch the HeyGen check to the new address?')).toBeTruthy();
-    expect(within(card).getByText('1. Keep the old one as a fallback?')).toBeTruthy(); // the whole question, not its first line
+    expect(card.textContent).not.toContain('Switch the HeyGen check to the new address?');
+    expect(card.querySelector('.askcard-top')).toBeNull();
+    expect(within(card).getByText('1. Keep the old one as a fallback?')).toBeTruthy();
     expect(within(card).getByRole('textbox', { name: 'Reply' })).toBeTruthy();
     fireEvent.click(within(card).getByRole('button', { name: 'Yes' }));
     await waitFor(() => expect(document.querySelector('.flow-item')).toBeNull());
@@ -1144,7 +1180,10 @@ describe('Needs you @s5 @s112', () => {
     // the email's about is its own row's, beside its line; the ❓ on the same task never takes it
     expect(within(rows[0] as HTMLElement).getByText('Email to Dana Price')).toBeTruthy();
     expect(within(rows[2] as HTMLElement).queryByText('Email to Dana Price')).toBeNull();
-    expect(within(rows[2] as HTMLElement).getByRole('region', { name: 'Question' }).textContent).toContain('Cc the landlord too?');
+    // its card answers it under the row that says it, without saying it again
+    const card = within(rows[2] as HTMLElement).getByRole('region', { name: 'Question' });
+    expect(within(card).getByRole('button', { name: 'Yes' })).toBeTruthy();
+    expect(card.textContent).not.toContain('Cc the landlord too?');
   });
 
   it('two asks on one task past the long-list cap are drawn under keys of their own', async () => {
@@ -1189,7 +1228,11 @@ describe('Needs you @s5 @s112', () => {
     for (const name of ['Snoozed', 'Done', 'Hide archive']) expect(screen.queryByRole('button', { name })).toBeNull();
     expect(reads.some((u) => u.includes('/needs-you/sort'))).toBe(false);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Why here for Help with the order' }));
+    // Why here is a quiet ⓘ, always there, named for its row
+    const why = screen.getByRole('button', { name: 'Why here for Help with the order' });
+    expect(why.className).toContain('ib-quiet');
+    expect(why.textContent).toBe('');
+    fireEvent.click(why);
     expect(await within(await screen.findByRole('dialog', { name: 'Why here' })).findByText('Support intake')).toBeTruthy();
   });
 

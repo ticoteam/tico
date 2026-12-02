@@ -333,7 +333,9 @@ test('For you: answer a ❓ by tapping an answer on its card, on Tasks, without 
     const row = forYouTasks(page).and(page.locator(`[href="${taskLink(it.number)}"]`));
     await expect(row).toBeVisible();
     const card = row.locator('xpath=ancestor::div[contains(@class,"flow-item")]').getByRole('region', { name: 'Question' });
-    await expect(card).toContainText('Ship the launch note on Friday?');
+    // the row's title is the question; the card under it holds the numbered lines and the answers, never the question again
+    await expect(row).toContainText('Ship the launch note on Friday?');
+    await expect(card).not.toContainText('Ship the launch note on Friday?');
     await expect(card).toContainText('2. Should the beta list get it too?');
     await expect(card.getByRole('textbox', { name: 'Reply' })).toBeVisible();
     await page.screenshot({ path: test.info().outputPath(`needs-you-question-${options.viewport!.width}.png`), fullPage: true });

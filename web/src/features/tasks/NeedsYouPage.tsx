@@ -5,6 +5,7 @@ import { hearPlaces, heldRow, holdRow } from '@/lib';
 import { QuestionCard, questionLine } from '@/features/task/exports';
 import { Button, FillContext } from '@/kit/Button';
 import { Empty } from '@/kit/Empty';
+import { IconButton } from '@/kit/IconButton';
 import { Popover, useCards } from '@/kit/Popover';
 import { TaskRow } from '@/kit/Row';
 import { Swipe, useSwipeGuard, type SwipeSide } from '@/kit/Swipe';
@@ -73,10 +74,11 @@ function OriginDetails({ it, reason }: { it: FlowItem; reason: string | undefine
     the next one. */
 const answersHere = (row: ForYouRow): boolean => !!row.entry?.question;
 
-/** The card under a ❓'s row: the ❓ whole, with the answers the agent offers and a reply box. Answered, its row
-    leaves For you; the task's other items keep theirs. */
+/** The card under a ❓'s row: the row's title is its question, so the card (slim) holds the rest: its numbered
+    lines, the answers the agent offers and a reply box. Answered, its row leaves For you; the
+    task's other items keep theirs. */
 function RowCard({ it, q }: { it: FlowItem; q: FlowQuestion }) {
-  return <QuestionCard key={q.id} id={q.id} task={it.id} line={q.line} detail={q.detail} choices={q.choices} who={q.by} />;
+  return <QuestionCard key={q.id} id={q.id} task={it.id} line={q.line} detail={q.detail} choices={q.choices} who={q.by} slim />;
 }
 
 /** A task's row, with no mark: a list that is all yours needs none. In For you (`entry`), one item that waits
@@ -101,7 +103,7 @@ function FlowRow({ it, entry, contact, snooze }: { it: FlowItem; entry?: FlowEnt
   return (
     <div className="flow-row">
       {snooze ? <Swipe left={snooze}>{row}</Swipe> : row}
-      <Popover trigger={<Button variant="quiet" aria-label={`Why here for ${title}`}>Why here</Button>} className="flow-why" label="Why here" align="end">
+      <Popover trigger={<IconButton icon="info" label={`Why here for ${title}`} size="sm" quiet className="flow-why-btn" />} className="flow-why" label="Why here" align="end">
         <OriginDetails it={it} reason={entry ? entry.line : it.reason} />
       </Popover>
     </div>
