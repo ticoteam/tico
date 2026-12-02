@@ -27,6 +27,18 @@ function callerOf(shell: Shell, event: AnyEvent, kinds: readonly Kind[]): Caller
 const BOTH: readonly Kind[] = ['main', 'call'];
 const MAIN: readonly Kind[] = ['main'];
 
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** Replaces origins of other configured companies so a company view cannot learn them from the shared app log. */
+export function redactLogLines(lines: readonly string[], otherOrigins: readonly string[]): string[] {
+  const unique = [...new Set(otherOrigins.filter(Boolean))].sort((a, b) => b.length - a.length);
+  if (!unique.length) return [...lines];
+  const pattern = new RegExp(`(?:${unique.map(escapeRegExp).join('|')})(?![A-Za-z0-9._-]|:\\d)`, 'gi');
+  return lines.map((line) => line.replace(pattern, '[redacted]'));
+}
+
 export function registerIpc(shell: Shell, updater: Updater, version: string): void {
   const handle = (channel: string, kinds: readonly Kind[], fn: (caller: Caller, ...args: unknown[]) => unknown) =>
     ipcMain.handle(channel, (event, ...args) => fn(callerOf(shell, event, kinds), ...args));
@@ -75,7 +87,13 @@ export function registerIpc(shell: Shell, updater: Updater, version: string): vo
     const file = logPath();
     if (file) electronShell.showItemInFolder(file);
   });
-  handle('app:log-tail', MAIN, () => ({ version, lines: logTail() }));
+  handle('app:log-tail', MAIN, (c) => ({
+    version,
+    lines: redactLogLines(
+      logTail(),
+      shell.companies.filter((co) => co.id !== c.company.id).map((co) => co.url),
+    ),
+  }));
   handle('app:login-item', MAIN, (_c, on) => {
     const flag = V.optionalBoolArg(on);
     if (flag !== undefined) app.setLoginItemSettings({ openAtLogin: flag });

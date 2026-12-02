@@ -1,6 +1,6 @@
 // The app menu and the Dock menu. Cmd 1 to 9 switch companies here, in the main process, so they work wherever focus
 // is (platforms.md 4.4). The page's own shortcuts live in web/; nothing here takes a key the page uses.
-import { app, Menu, shell as electronShell, type MenuItemConstructorOptions } from 'electron';
+import { app, BrowserWindow, Menu, shell as electronShell, type MenuItemConstructorOptions } from 'electron';
 import { hostOf } from './address';
 import { logPath } from './log';
 import type { Shell } from './shell';
@@ -8,12 +8,15 @@ import type { Updater } from './updater';
 
 export function buildMenus(shell: Shell, updater: Updater): void {
   const mac = process.platform === 'darwin';
-  const activeContents = () => {
-    const id = shell.activeId;
-    return id ? shell.contentsOf(id) : null;
+  const focusedContents = () => {
+    const win = BrowserWindow.getFocusedWindow();
+    if (win && !win.isDestroyed()) {
+      return win.webContents.isDestroyed() ? null : win.webContents;
+    }
+    return shell.visibleContents();
   };
   const zoom = (by: number | null) => {
-    const wc = activeContents();
+    const wc = focusedContents();
     if (wc) wc.setZoomLevel(by === null ? 0 : wc.getZoomLevel() + by);
   };
 
@@ -52,7 +55,7 @@ export function buildMenus(shell: Shell, updater: Updater): void {
     {
       label: 'View',
       submenu: [
-        { label: 'Reload', accelerator: 'CmdOrCtrl+R', click: () => activeContents()?.reload() },
+        { label: 'Reload', accelerator: 'CmdOrCtrl+R', click: () => focusedContents()?.reload() },
         { type: 'separator' },
         { label: 'Actual size', accelerator: 'CmdOrCtrl+0', click: () => zoom(null) },
         { label: 'Zoom in', accelerator: 'CmdOrCtrl+Plus', click: () => zoom(0.5) },
@@ -61,11 +64,14 @@ export function buildMenus(shell: Shell, updater: Updater): void {
         {
           label: 'Full screen',
           accelerator: mac ? 'Ctrl+Cmd+F' : 'F11',
-          click: () => shell.win.setFullScreen(!shell.win.isFullScreen()),
+          click: (_i, w) => {
+            const win = BrowserWindow.getFocusedWindow() ?? w ?? shell.win;
+            if (!win.isDestroyed()) win.setFullScreen(!win.isFullScreen());
+          },
         },
         ...(app.isPackaged
           ? []
-          : [{ label: 'Developer tools', accelerator: 'Alt+CmdOrCtrl+I', click: () => activeContents()?.toggleDevTools() }]),
+          : [{ label: 'Developer tools', accelerator: 'Alt+CmdOrCtrl+I', click: () => focusedContents()?.toggleDevTools() }]),
       ],
     },
     {

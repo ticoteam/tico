@@ -80,7 +80,7 @@ export function hardenSession(ses: Session, origin: string, userAgent: string): 
     permissionAllowed(
       permission,
       {
-        requestingUrl: details.requestingUrl ?? requestingOrigin,
+        requestingUrl: details.requestingUrl || requestingOrigin,
         isMainFrame: details.isMainFrame,
         mediaTypes: details.mediaType && details.mediaType !== 'unknown' ? [details.mediaType] : [],
       },

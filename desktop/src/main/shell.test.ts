@@ -589,4 +589,125 @@ describe('Shell lifecycle: local pages, removal, quitting', () => {
     nativeTheme.emit('updated');
     expect(win.setBackgroundColor).not.toHaveBeenCalled();
   });
+
+  it('caps crash auto-reloads to 3 within 60s, ignores unloaded views, and shows unreachable once exceeded', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+      const shell = makeShell(two());
+      const activeWc = wcOf(shell, 'cbeta');
+      const unloadedWc = wcOf(shell, 'cacme');
+
+      // An unloaded view must never auto-reload on render-process-gone.
+      (shell as unknown as { entries: Map<string, { loaded: boolean }> }).entries.get('cacme')!.loaded = false;
+      unloadedWc.emit('render-process-gone', {}, { reason: 'crashed' });
+      expect(unloadedWc.reload).not.toHaveBeenCalled();
+
+      // Clean exits never auto-reload.
+      activeWc.emit('render-process-gone', {}, { reason: 'clean-exit' });
+      expect(activeWc.reload).not.toHaveBeenCalled();
+
+      // Up to 3 crashes within 60s auto-reload; the 4th stops reloading and shows unreachable.
+      activeWc.emit('render-process-gone', {}, { reason: 'crashed' });
+      activeWc.emit('render-process-gone', {}, { reason: 'crashed' });
+      activeWc.emit('render-process-gone', {}, { reason: 'crashed' });
+      expect(activeWc.reload).toHaveBeenCalledTimes(3);
+      expect(shell.localState).toBeNull();
+
+      activeWc.emit('render-process-gone', {}, { reason: 'crashed' });
+      expect(activeWc.reload).toHaveBeenCalledTimes(3);
+      expect(shell.localState).toEqual({ page: 'unreachable', companyId: 'cbeta' });
+
+      // After the 60s window passes, auto-reload is permitted again.
+      vi.advanceTimersByTime(61_000);
+      activeWc.emit('render-process-gone', {}, { reason: 'crashed' });
+      expect(activeWc.reload).toHaveBeenCalledTimes(4);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('resizes only the currently visible view and sets bounds before showing a view', () => {
+    const shell = makeShell(two());
+    const win = shell.win as unknown as InstanceType<typeof mocks.FakeBaseWindow>;
+    const acmeView = mocks.views.find((v) => v.webContents.id === wcOf(shell, 'cacme').id)!;
+    const betaView = mocks.views.find((v) => v.webContents.id === wcOf(shell, 'cbeta').id)!;
+
+    // Resize while beta is active and no local page is shown: only betaView gets setBounds.
+    acmeView.setBounds.mockClear();
+    betaView.setBounds.mockClear();
+    win.getContentBounds = () => ({ x: 0, y: 0, width: 900, height: 700 });
+    win.emit('resize');
+    expect(betaView.setBounds).toHaveBeenCalledWith({ x: 0, y: 0, width: 900, height: 700 });
+    expect(acmeView.setBounds).not.toHaveBeenCalled();
+
+    // Switching to acme sets bounds right before setVisible(true).
+    acmeView.setBounds.mockClear();
+    const acmeVisibleSpy = vi.spyOn(acmeView, 'setVisible');
+    shell.switchTo('cacme');
+    expect(acmeView.setBounds).toHaveBeenCalledWith({ x: 0, y: 0, width: 900, height: 700 });
+    expect(acmeView.setBounds.mock.invocationCallOrder[0]!).toBeLessThan(acmeVisibleSpy.mock.invocationCallOrder[0]!);
+
+    // Showing local page sets local bounds before setVisible(true); resizing while local is visible only resizes local.
+    shell.showLocal({ page: 'add' });
+    const lv = localView();
+    acmeView.setBounds.mockClear();
+    betaView.setBounds.mockClear();
+    lv.setBounds.mockClear();
+    win.getContentBounds = () => ({ x: 0, y: 0, width: 800, height: 600 });
+    win.emit('resize');
+    expect(lv.setBounds).toHaveBeenCalledWith({ x: 0, y: 0, width: 800, height: 600 });
+    expect(acmeView.setBounds).not.toHaveBeenCalled();
+    expect(betaView.setBounds).not.toHaveBeenCalled();
+
+    // Re-showing local sets bounds before setVisible(true).
+    shell.hideLocal();
+    lv.setBounds.mockClear();
+    const localVisibleSpy = vi.spyOn(lv, 'setVisible');
+    win.getContentBounds = () => ({ x: 0, y: 0, width: 1024, height: 768 });
+    shell.showLocal({ page: 'add' });
+    expect(lv.setBounds).toHaveBeenCalledWith({ x: 0, y: 0, width: 1024, height: 768 });
+    expect(lv.setBounds.mock.invocationCallOrder[0]!).toBeLessThan(localVisibleSpy.mock.invocationCallOrder[0]!);
+  });
+
+  it('clears stale unread count and notifies when unloading an extra company view', () => {
+    let file = C.emptyFile();
+    for (let i = 1; i <= 7; i++) file = C.addCompany(file, `https://c${i}.example`, `c${i}`).file;
+    const changed = vi.fn();
+    const shell = new Shell({ dataDir, version: '0.1.0', userAgent: 'TicoDesktop/3', file, portalSignIn: vi.fn(), changed });
+
+    // c7 is active; c1..c5 and c7 are loaded (c1 has shownAt === 0 and is evicted first).
+    shell.setNeeds('c1', 5);
+    expect(shell.list(null).find((c) => c.id === 'c1')?.needs).toBe(5);
+
+    changed.mockClear();
+    shell.switchTo('c6'); // loads 7th company, evicting c1
+    expect(wcOf(shell, 'c1').loadedUrls.at(-1)).toBe('about:blank');
+    expect(shell.list(null).find((c) => c.id === 'c1')?.needs).toBe(0);
+    expect(changed).toHaveBeenCalled();
+  });
+
+  it('does not overwrite Add Company when a background retry fails for the active company', () => {
+    const shell = makeShell(C.addCompany(C.emptyFile(), 'https://acme.example', 'cacme').file);
+    const wc = wcOf(shell, 'cacme');
+
+    wc.emit('did-fail-load', {}, -106, 'ERR_INTERNET_DISCONNECTED', 'https://acme.example/', true);
+    expect(shell.localState).toEqual({ page: 'unreachable', companyId: 'cacme' });
+
+    shell.showLocal({ page: 'add', prefill: 'https://new.example' });
+    expect(shell.localState).toEqual({ page: 'add', prefill: 'https://new.example' });
+
+    // Background retry for cacme fails again while the user is on Add Company.
+    wc.emit('did-fail-load', {}, -106, 'ERR_INTERNET_DISCONNECTED', 'https://acme.example/', true);
+    expect(shell.localState).toEqual({ page: 'add', prefill: 'https://new.example' });
+  });
+
+  it('exposes the currently visible webContents, including the local page when shown', () => {
+    const shell = makeShell(two());
+    expect(shell.visibleContents()).toBe(wcOf(shell, 'cbeta'));
+    shell.showLocal({ page: 'add' });
+    expect(shell.visibleContents()).toBe(localView().webContents);
+    shell.hideLocal();
+    expect(shell.visibleContents()).toBe(wcOf(shell, 'cbeta'));
+  });
 });

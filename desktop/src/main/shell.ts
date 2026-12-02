@@ -26,6 +26,9 @@ export const BUTTONS_INSET = { left: 92, top: 40 };
 
 /** How often a company whose page could not load is tried again, shown or not (a Mac that woke before its network). */
 const RETRY_MS = 30_000;
+/** Cap automatic crash reloads per company within a rolling window so a broken page stops instead of spinning. */
+const MAX_CRASH_RELOADS = 3;
+const CRASH_WINDOW_MS = 60_000;
 
 const LOCAL_DIR = path.join(__dirname, '..', 'local');
 const LOCAL_PRELOAD = path.join(__dirname, '..', 'localPreload.js');
@@ -42,6 +45,8 @@ type Entry = {
   /** Its page is loaded (memory.ts: past six companies the one shown longest ago is unloaded until it is shown). */
   loaded: boolean;
   shownAt: number;
+  /** Timestamps of recent automatic crash reloads for this company. */
+  crashes: number[];
 };
 
 export type LocalState = { page: 'add'; prefill?: string } | { page: 'unreachable'; companyId: string };
@@ -180,11 +185,19 @@ export class Shell {
     this.win.focus();
   }
 
-  private layout(): void {
+  private contentBounds(): { x: number; y: number; width: number; height: number } {
     const { width, height } = this.win.getContentBounds();
-    const bounds = { x: 0, y: 0, width, height };
-    for (const e of this.entries.values()) e.view.setBounds(bounds);
-    this.local?.view.setBounds(bounds);
+    return { x: 0, y: 0, width, height };
+  }
+
+  private layout(): void {
+    const bounds = this.contentBounds();
+    if (this.localState !== null) {
+      this.local?.view.setBounds(bounds);
+      return;
+    }
+    const active = this.file.active ? this.entries.get(this.file.active) : undefined;
+    active?.view.setBounds(bounds);
   }
 
   preloadArgs(): string[] {
@@ -222,12 +235,21 @@ export class Shell {
     return wc && !wc.isDestroyed() ? wc : null;
   }
 
+  /** The webContents currently visible in the main window: the local page when shown, else the active company's. */
+  visibleContents(): WebContents | null {
+    if (this.localState !== null) {
+      const wc = this.local?.view.webContents;
+      return wc && !wc.isDestroyed() ? wc : null;
+    }
+    return this.file.active ? this.contentsOf(this.file.active) : null;
+  }
+
   private createEntry(company: C.Company, load = true): Entry {
     const view = new WebContentsView({ webPreferences: pageWebPreferences(company.partition, company.url, this.preloadArgs()) });
     view.setBackgroundColor(background());
     const wc = view.webContents;
     hardenSession(wc.session, company.url, this.opts.userAgent);
-    const entry: Entry = { company, view, needs: 0, signedOut: false, filesOrigin: null, failed: false, callLive: false, loaded: load, shownAt: 0 };
+    const entry: Entry = { company, view, needs: 0, signedOut: false, filesOrigin: null, failed: false, callLive: false, loaded: load, shownAt: 0, crashes: [] };
     guardNavigation(wc, {
       context: () => ({ origin: company.url, others: this.others(company.id), filesOrigin: entry.filesOrigin }),
       switchTo: (id, url) => void this.switchTo(id, url),
@@ -247,8 +269,10 @@ export class Shell {
       loadFailed = true;
       entry.failed = true;
       log('warn', `could not load ${company.url} (error ${code})`);
-      // a quiet retry that failed again leaves the page as it is (it never brings the window forward again)
-      if (this.file.active === company.id && !this.showingUnreachable(company.id)) this.showLocal({ page: 'unreachable', companyId: company.id });
+      // a quiet retry that failed again leaves the page as it is (and never wipes Add company)
+      if (this.file.active === company.id && !this.showingUnreachable(company.id) && this.localState?.page !== 'add') {
+        this.showLocal({ page: 'unreachable', companyId: company.id });
+      }
     });
     // Loaded (a retry, Reload, the network back): Cannot reach goes.
     wc.on('did-finish-load', () => {
@@ -269,12 +293,22 @@ export class Shell {
     wc.on('render-process-gone', (_e, details) => {
       entry.callLive = false;
       log('error', `page of ${company.url} stopped: ${details.reason}`);
-      if (details.reason !== 'clean-exit' && !wc.isDestroyed()) wc.reload();
+      if (details.reason === 'clean-exit' || wc.isDestroyed() || !entry.loaded) return;
+      const now = Date.now();
+      entry.crashes = entry.crashes.filter((t) => now - t < CRASH_WINDOW_MS);
+      if (entry.crashes.length < MAX_CRASH_RELOADS) {
+        entry.crashes.push(now);
+        wc.reload();
+        return;
+      }
+      entry.failed = true;
+      if (this.file.active === company.id && !this.showingUnreachable(company.id) && this.localState?.page !== 'add') {
+        this.showLocal({ page: 'unreachable', companyId: company.id });
+      }
     });
     this.entries.set(company.id, entry);
     this.win.contentView.addChildView(view);
     view.setVisible(false);
-    this.layout();
     if (load) void wc.loadURL(company.lastUrl ?? appUrl(company.url)).catch(() => undefined);
     return entry;
   }
@@ -308,7 +342,15 @@ export class Shell {
     if (!entry) throw new Error('No such company.');
     this.file = C.setActive(this.file, id);
     this.persist();
-    for (const e of this.entries.values()) e.view.setVisible(e === entry);
+    const bounds = this.contentBounds();
+    for (const e of this.entries.values()) {
+      if (e === entry) {
+        e.view.setBounds(bounds);
+        e.view.setVisible(true);
+      } else {
+        e.view.setVisible(false);
+      }
+    }
     entry.shownAt = Date.now();
     const wc = entry.view.webContents;
     const to = url && url !== wc.getURL() ? url : entry.loaded ? null : (entry.company.lastUrl ?? appUrl(entry.company.url));
@@ -347,15 +389,20 @@ export class Shell {
       shownAt: e.shownAt,
       inCall: e.callLive || this.call.belongsTo(e.company.id),
     }));
+    let unloaded = false;
     for (const id of viewsToUnload(views, this.file.active)) {
       const e = this.entries.get(id);
       if (!e) continue;
       e.loaded = false;
       e.failed = false;
+      e.needs = 0;
+      e.crashes = [];
+      unloaded = true;
       log('info', `unloaded ${e.company.url} to save memory`);
       // about:blank is never kept as its last place, so it loads again at the page it was on
       void e.view.webContents.loadURL('about:blank').catch(() => undefined);
     }
+    if (unloaded) this.changed();
   }
 
   /**
@@ -623,8 +670,8 @@ export class Shell {
     const file = state.page === 'add' ? 'add.html' : 'unreachable.html';
     // Adding a view it already holds puts it on top.
     this.win.contentView.addChildView(this.local.view);
+    this.local.view.setBounds(this.contentBounds());
     this.local.view.setVisible(true);
-    this.layout();
     void this.local.view.webContents.loadFile(path.join(LOCAL_DIR, file)).catch(() => undefined);
     this.showWindow();
     this.local.view.webContents.focus();
@@ -637,6 +684,7 @@ export class Shell {
     if (!local?.state) return;
     local.view.setVisible(false);
     local.state = null;
+    this.layout();
     void local.view.webContents.loadURL('about:blank').catch(() => undefined);
   }
 
