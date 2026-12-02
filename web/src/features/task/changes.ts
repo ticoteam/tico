@@ -270,7 +270,7 @@ const ESC =
   'if(!e.defaultPrevented)parent.postMessage({ticoVisualKey:"Escape"},"*")})});';
 
 /** The page as a frame draws it: links open a new tab, no refresh, the policy and base styles first. */
-export function frameDoc(doc: Document, marked = false): string {
+export function frameDoc(doc: Document, marked = false, escape = true): string {
   for (const el of doc.querySelectorAll('script, base, link, meta[http-equiv], iframe, frame, object, embed')) el.remove();
   for (const el of doc.querySelectorAll('svg, svg *')) {
     el.removeAttribute('href');
@@ -287,7 +287,7 @@ export function frameDoc(doc: Document, marked = false): string {
     a.setAttribute('target', '_blank');
     a.setAttribute('rel', 'noopener noreferrer');
   }
-  const nonce = randomNonce();
+  const nonce = marked || escape ? randomNonce() : undefined;
   const meta = doc.createElement('meta');
   meta.httpEquiv = 'Content-Security-Policy';
   meta.content = policy(nonce);
@@ -299,9 +299,11 @@ export function frameDoc(doc: Document, marked = false): string {
     marks.textContent = MARKS;
     doc.head.append(marks);
   }
-  const s = doc.createElement('script');
-  s.setAttribute('nonce', nonce);
-  s.textContent = marked ? STEP + ESC : ESC;
-  doc.body.append(s);
+  if (nonce) {
+    const s = doc.createElement('script');
+    s.setAttribute('nonce', nonce);
+    s.textContent = marked ? STEP + ESC : ESC;
+    doc.body.append(s);
+  }
   return '<!DOCTYPE html>' + doc.documentElement.outerHTML;
 }

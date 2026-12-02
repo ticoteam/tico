@@ -49,7 +49,7 @@ export function LibraryPage({ id, search }: { id: string; search: PagesSearch })
     const doc = parsePage(text.data);
     const count = against && prior.data !== undefined ? markChanges(parsePage(prior.data), doc) : undefined;
     const isMarked = count !== undefined;
-    return { html: frameDoc(doc, isMarked), marked: isMarked, noChanges: count === 0 };
+    return { html: frameDoc(doc, isMarked, isMarked), marked: isMarked, noChanges: count === 0 };
   }, [against, prior.data, text.data]);
   // Refused rereads can retain cached data in the suspense query.
   if (error instanceof ApiError && [401, 403, 404].includes(error.status)) throw error;
