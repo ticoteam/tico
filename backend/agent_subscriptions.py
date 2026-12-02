@@ -235,6 +235,26 @@ class Inputs:
     picks: dict[str, dict[str, Row]]
     candidates: dict[tuple[str, str], list[Row]]
     parked: set[tuple[str, str]] = field(default_factory=set)
+    # Each provider's answers in `resolve` (available, probing, its usage windows), asked once however many agents
+    # pick it: 181 agents on one pool asked each member's once per agent. Kept while the connection writes nothing.
+    memo: dict[Any, Any] = field(default_factory=dict, repr=False, compare=False)
+    memo_loads: dict[int, Any] = field(default_factory=dict, repr=False, compare=False)
+    memo_changes: int = field(default=-1, repr=False, compare=False)
+
+    def remembered(self, c: Connection, key: Any, ask: Any, *args: Any, loads: Any = None) -> Any:
+        """`ask(*args)`, once per `(key, loads)` until `c` writes anything."""
+        if self.memo_changes != c.total_changes:
+            self.memo.clear()
+            self.memo_loads.clear()
+            self.memo_changes = c.total_changes
+        lkey: int | None = None
+        if loads is not None:
+            lkey = id(loads)
+            self.memo_loads[lkey] = loads
+        full = (key, lkey)
+        if full not in self.memo:
+            self.memo[full] = ask(*args)
+        return self.memo[full]
 
 
 def prime(c: Connection, bots: list[str], *, legacy: bool = False) -> None:
@@ -379,9 +399,15 @@ def _matches_model(label: str, model: str) -> bool:
     return bool(named) and running[: len(named)] == named
 
 
-def _usage(c: Connection, sub: Row, runtime: str, model: str, context: Row) -> tuple[datetime | None, datetime | None]:
+def _windows(c: Connection, sub: Row, runtime: str) -> list[Window]:
+    """The plan's usage windows, from its reading (`payer_usage`) as `_providers` read it."""
     windows: list[Window] = []
-    MS._plan_usage(c, sub, runtime, context, windows=windows)
+    MS._plan_usage(c, sub, runtime, MS.payer_usage_context(sub), windows=windows)
+    return windows
+
+
+def _usage(windows: list[Window], model: str) -> tuple[datetime | None, datetime | None]:
+    """The next reset among `windows` that apply to `model`, and the reset of one at its limit (it blocks until then)."""
     now = datetime.now(timezone.utc)
     latest: dict[tuple[str, str], Window] = {}
     for window, label, used, reset, reported in windows:
@@ -439,17 +465,41 @@ def resolve(
     for sub in rows:
         if sub["id"] == exclude or MS.KINDS[sub["kind"]]["runtime"] != runtime:
             continue
-        if not MS.available(c, sub, runtime, loads):
-            if (end := H.parse_ts(MS._hold_end(c, sub["id"], runtime, loads))) and end > H.parse_ts(H.now()):
-                resets.append((end, sub["id"]))
+        sid = sub["id"]
+        # Every candidate of one provider is the same provider row beside a different pick: its answers are shared.
+        if not snapshot.remembered(c, ("available", sid, runtime), MS.available, c, sub, runtime, loads, loads=loads):
+            end = H.parse_ts(
+                snapshot.remembered(c, ("hold_end", sid, runtime), MS._hold_end, c, sid, runtime, loads, loads=loads)
+            )
+            if end and end > H.parse_ts(H.now()):
+                resets.append((end, sid))
             continue
-        if (job, sub["id"]) in snapshot.parked:
+        if (job, sid) in snapshot.parked:
             refreshing = True
             continue
-        if HOLD.holding(c, "", HOLD.subscription_login(sub["id"]), runtime, job, loads=loads) == "probing":
+        if (
+            snapshot.remembered(
+                c,
+                ("holding", sid, runtime, job),
+                HOLD.holding,
+                c,
+                "",
+                HOLD.subscription_login(sid),
+                runtime,
+                job,
+                None,
+                loads,
+                loads=loads,
+            )
+            == "probing"
+        ):
             probing = True
             continue
-        next_reset, blocked = _usage(c, sub, runtime, model, MS.payer_usage_context(sub)) if pool else (None, None)
+        if pool:
+            windows = snapshot.remembered(c, ("windows", sid, runtime), _windows, c, sub, runtime)
+            next_reset, blocked = _usage(windows, model)
+        else:
+            next_reset, blocked = None, None
         if blocked:
             resets.append((blocked, ""))
             continue

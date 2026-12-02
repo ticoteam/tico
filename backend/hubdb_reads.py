@@ -613,6 +613,7 @@ def tasks(
     keys_only: Any = False,
     per_stage: Any = False,
     per_stage_limit: int | None = None,
+    leave_out: Any = (),
 ):
     """Tasks, newest work first. `visible` is a WHERE fragment over the task's own columns (from
     `Auth.task_sql`), so a caller's page and its `offset` are cut in the query. `updated_since` is a stored timestamp.
@@ -625,9 +626,12 @@ def tasks(
     `keys_only` answers every match's (id, title, number, status) in order instead (the first `limit`), for a filter
     worked out in Python.
     `per_stage` answers {stage_id: count} of every match instead (None for tasks in no stage), in one grouped read
-    that loads no row: the same selection whatever the page, its order or its keyset start."""
+    that loads no row: the same selection whatever the page, its order or its keyset start.
+    `leave_out` names columns the rows are read without (a list's `body` and `checkpoint`, up to pages of text each,
+    which it never shows): such rows serve this snapshot's slim one-task reads only (waiting_on.SLIM_TASK_SQL)."""
     H = _H()
     sql, args, where = "SELECT * FROM tasks", cast("list[Any]", []), cast("list[Any]", [])
+    columns = _task_columns(conn, leave_out)
     for fragment, values in match:
         where.append("(" + fragment + ")")
         args += list(values)
@@ -733,8 +737,10 @@ def tasks(
         ]
         stage_by_id: dict[Any, Any] = {}
         for part in H.chunks(ids):
-            read = conn.execute(f"SELECT * FROM {H.TASKS} tasks WHERE id IN ({','.join('?' * len(part))})", part)
-            stage_by_id.update((row["id"], row) for row in H._kept_task_rows(conn, read.fetchall()))
+            read = conn.execute(
+                f"SELECT {columns} FROM {H.TASKS} tasks WHERE id IN ({','.join('?' * len(part))})", part
+            )
+            stage_by_id.update((row["id"], row) for row in H._kept_task_rows(conn, read.fetchall(), columns != "*"))
         rows = [stage_by_id[ident] for ident in ids if ident in stage_by_id]
         H.hydrate_task_tags(conn, rows)
         return rows
@@ -750,33 +756,49 @@ def tasks(
         ]
         by_id: dict[Any, Any] = {}
         for part in H.chunks(ids):
-            read = conn.execute(f"SELECT * FROM {H.TASKS} tasks WHERE id IN ({','.join('?' * len(part))})", part)
-            by_id.update((row["id"], row) for row in H._kept_task_rows(conn, read.fetchall()))
+            read = conn.execute(
+                f"SELECT {columns} FROM {H.TASKS} tasks WHERE id IN ({','.join('?' * len(part))})", part
+            )
+            by_id.update((row["id"], row) for row in H._kept_task_rows(conn, read.fetchall(), columns != "*"))
         rows = [by_id[ident] for ident in ids if ident in by_id]
     else:
         read = conn.execute(
-            f"SELECT * FROM {H.TASKS} tasks"
+            f"SELECT {columns} FROM {H.TASKS} tasks"
             + sql[len("SELECT * FROM tasks") :]
             + f" ORDER BY {ordering} LIMIT ? OFFSET ?",
             page,
         )
-        rows = H._kept_task_rows(conn, read.fetchall())
+        rows = H._kept_task_rows(conn, read.fetchall(), columns != "*")
     H.hydrate_task_tags(conn, rows)
     return rows
 
 
-def _kept_task_rows(conn: Any, found: Any):
-    """`found` (full task rows) as dicts, kept for this snapshot's one-task reads of them: a list page's turn and late
+def _task_columns(conn: Any, leave_out: Any) -> str:
+    """The select list of a task row without the columns `leave_out` names: `*` when it names none."""
+    if not leave_out:
+        return "*"
+    left = set(leave_out)
+    return ",".join(f'"{row[1]}"' for row in conn.execute("PRAGMA table_info(tasks)") if row[1] not in left)
+
+
+def _kept_task_rows(conn: Any, found: Any, partial: bool = False):
+    """`found` (task rows) as dicts, kept for this snapshot's one-task reads of them: a list page's turn and late
     columns read each listed task again (waiting_on.prime, one statement for the page), which on TIDY re-read the 500
-    rows just read, 0.7-1.3 s of a busy server's /api/v2/tasks (Nov 19)."""
+    rows just read, 0.7-1.3 s of a busy server's /api/v2/tasks (Nov 19). A `partial` row (read without some columns)
+    answers only the slim read, never a `SELECT *` one, whose callers may read any column."""
     H = _H()
     from .read_cache import cache, prime
 
     if cast(Any, cache)(conn) is not None:
         # A row with no id answers no one-task read (`id=?` never matches NULL).
         kept = {(row["id"],): row for row in found if row["id"] is not None}
-        for statement in H._TASK_ROW_READS:
-            cast(Any, prime)(conn, statement, kept)
+        if partial:
+            from .waiting_on import SLIM_TASK_SQL
+
+            cast(Any, prime)(conn, SLIM_TASK_SQL, kept)
+        else:
+            for statement in H._TASK_ROW_READS:
+                cast(Any, prime)(conn, statement, kept)
     return [dict(row) for row in found]
 
 

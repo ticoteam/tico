@@ -56,7 +56,8 @@ def job_queues(c, who, bots, now=None):
 
 def queue_job_rows(c, bots):
     """Every queued or uncertain job of these bots, oldest first, with whether the claim may hand it out (`free`) and
-    whether a refusal-count hold keeps it (`quarantine_free`)."""
+    whether a refusal-count hold keeps it (`quarantine_free`). Of its message, only the id: the privacy check reads
+    each stored message by it, and a queue of long requests is not copied out for its counts."""
     from .execution import queued_task_sql, unfenced_sql
     from .task_quarantine import free_sql
 
@@ -65,7 +66,7 @@ def queue_job_rows(c, bots):
         marks = ",".join("?" * len(part))
         rows.extend(
             c.execute(
-                f"SELECT m.*, j.id AS job_id, j.bot_id AS job_bot, j.state AS job_state, j.created_at AS job_created, "
+                f"SELECT m.id, j.id AS job_id, j.bot_id AS job_bot, j.state AS job_state, j.created_at AS job_created, "
                 f"j.held AS job_held, j.attempt_id AS job_attempt, {unfenced_sql()} AS free, "
                 f"{free_sql(queued_task_sql())} AS quarantine_free FROM jobs j "
                 "JOIN messages m ON m.id=j.message_id JOIN conversations cv ON cv.id=m.conversation_id "

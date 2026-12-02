@@ -214,6 +214,46 @@ def test_pool_uses_next_reset_with_headroom_and_waits_without_falling_back(api):
         assert paid_by.resolve(c, bot, "codex", "") is None
 
 
+def test_agents_on_one_pool_ask_each_provider_once_until_a_write(api, monkeypatch):
+    """A claim resolves every agent's payer from one read: with most of a team's agents on one person's pool, each
+    member's availability, probe and usage windows were worked out again for every agent (181 on TIDY). They are asked
+    once a provider, give each agent the same answer, and are asked again after a write."""
+    setup(api)
+    first = add(api, name="First")["id"]
+    second = add(api, name="Second")["id"]
+    store, auth = api.app.state.store, api.app.state.auth
+    calls = {"available": 0, "usage": 0}
+    real_available, real_usage = MS.available, MS._plan_usage
+
+    def available(*args, **kwargs):
+        calls["available"] += 1
+        return real_available(*args, **kwargs)
+
+    def usage(*args, **kwargs):
+        calls["usage"] += 1
+        return real_usage(*args, **kwargs)
+
+    monkeypatch.setattr(MS, "available", available)
+    monkeypatch.setattr(MS, "_plan_usage", usage)
+    with store.transaction() as c:
+        bots = [bot_id(c, slug) for slug in ("ops", "cpo", "finance")]
+        owner = Identity("human:ana", "owner")
+        soon = datetime.now(timezone.utc) + timedelta(hours=2)
+        reading(c, first, 99.5, soon)  # at its limit: the pool pays with the other
+        reading(c, second, 10, soon + timedelta(days=1))
+        for bot in bots:
+            paid_by.save(c, auth, owner, bot, {"claude": paid_by.Pick(kind="pool", person="ana")})
+        inputs = paid_by.read(c, bots)
+        calls.update(available=0, usage=0)
+        paid = [paid_by.resolve(c, bot, "claude", "sonnet", inputs=inputs).subscription["id"] for bot in bots]
+        assert paid == [second] * 3
+        assert calls == {"available": 2, "usage": 2}, calls
+        # A write (another provider's hold, say) may change the answers: they are asked again.
+        c.execute("INSERT OR REPLACE INTO registry_metadata(key,value) VALUES('test.write','1')")
+        assert paid_by.resolve(c, bots[0], "claude", "sonnet", inputs=inputs).subscription["id"] == second
+        assert calls == {"available": 4, "usage": 4}, calls
+
+
 def test_removing_last_plan_confirms_and_clears_exact_and_pool_picks(api):
     setup(api)
     plan = add(api)["id"]
@@ -1263,3 +1303,20 @@ def test_revoking_a_converted_parent_fences_a_lease_even_after_the_pick_changes(
     with store.read() as c:
         assert c.execute("SELECT state FROM jobs WHERE id=?", (turn["job_id"],)).fetchone()[0] == "queued"
         assert not paid_by.picks(c, bot)
+
+
+def test_resolve_memo_accepts_unhashable_loads_namespace(api):
+    from types import SimpleNamespace
+
+    setup(api)
+    company(api)
+    first = add(api, name="First")["id"]
+    second = add(api, name="Second")["id"]
+    choose(api, "ops", {"kind": "pool", "person": "ana"})
+    loads = SimpleNamespace(holds={})
+    with api.app.state.store.read() as c:
+        snap = paid_by.read(c, ["ops"])
+        got = paid_by.resolve(c, "ops", "claude", "", inputs=snap, loads=loads)
+        assert got.subscription["id"] in (first, second)
+        again = paid_by.resolve(c, "ops", "claude", "", exclude=got.subscription["id"], inputs=snap, loads=loads)
+        assert again.subscription["id"] in (first, second) and again.subscription["id"] != got.subscription["id"]

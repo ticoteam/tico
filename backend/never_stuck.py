@@ -38,9 +38,10 @@ harmless: every wake has a key made from the task's visit, the level, the try an
 The Heartbeat runs the pass in a read snapshot first (`check_read_first`), where every statement that would write is
 refused. Nearly every pass writes nothing (TIDY, Nov 19: 27 of 3,037 passes did something, each holding the write lock
 about 0.4 s, 5-95 s on a busy host). Such a pass is done: it is the pass a write transaction at that snapshot would have
-run. In a pass that asks to write, only the units that asked (a task, a step) run again under the write lock, each read
-afresh, a few tasks to a transaction: running the whole pass again there held every writer 10-49 s (TIDY, Dec 1). A task
-that has work only because another one moved in the same pass (room in a stage) is found by the next pass.
+run. In a pass that asks to write, only the units that asked (a task, a step, a task under the timer rules) run again
+under the write lock, each read afresh, a few tasks to a transaction: running the whole pass again there held every
+writer 10-49 s (TIDY, Dec 1). A task that has work only because another one moved in the same pass (room in a stage) is
+found by the next pass.
 
 Names and signatures are in docs/dev/pipelines-v3-build.md.
 """
@@ -277,10 +278,17 @@ def check(
         with unit("room"):
             done["moved"] += _step(conn, "room", failures, room)
     # Stage rules whose When is a timer: tables only, no model (backend/stage_rule_timers.py).
+    # Each task under the rules is its own unit, and the managers' wakes another (stage_rule_timers.sweep): a redo
+    # judges only the tasks that asked to write, not every open task under every rule again.
     timers: Any = stage_rule_timers
-    if runs("stage_rules"):
-        with unit("stage_rules"):
-            _step(conn, "stage_rules", failures, lambda: timers.sweep(conn, at))
+    judged = None if redo is None else {step.split(":", 1)[1] for step in redo.steps if step.startswith("stage_rules:")}
+    if runs("stage_rules") or judged:
+        _step(
+            conn,
+            "stage_rules",
+            failures,
+            lambda: timers.sweep(conn, at, unit=unit, only=judged, wakes=runs("stage_rules") or bool(judged)),
+        )
 
     def write_spans() -> int:
         # Every other open task's span. The read pass plans its writes, and a redo makes them against the spans they

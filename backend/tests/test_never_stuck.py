@@ -1114,8 +1114,9 @@ def test_a_step_that_asks_to_write_runs_alone_under_the_lock_without_the_tasks(a
     holds, ran = [], []
     monkeypatch.setattr(NS, "_one", lambda conn, tid, *rest: ran.append((len(holds), tid)))
 
-    def sweep(conn, at):
-        conn.execute("UPDATE tasks SET note='swept' WHERE id=?", (task_id,))
+    def sweep(conn, at, unit=None, **_):
+        with unit("stage_rules") if unit else contextlib.nullcontext():
+            conn.execute("UPDATE tasks SET note='swept' WHERE id=?", (task_id,))
         return {}
 
     monkeypatch.setattr(NS.stage_rule_timers, "sweep", sweep)
@@ -1130,6 +1131,48 @@ def test_a_step_that_asks_to_write_runs_alone_under_the_lock_without_the_tasks(a
     assert holds == [1] and [tid for held, tid in ran if held] == []
     with store.read() as c:
         assert c.execute("SELECT note FROM tasks WHERE id=?", (task_id,)).fetchone()[0] == "swept"
+
+
+def test_a_timer_rule_with_one_task_to_write_judges_only_that_task_under_the_lock(api, monkeypatch):
+    """The timer rules judge every open task in the read pass. Only a task that asked to write is judged again under
+    the write lock, read alone: the whole step, every task under every rule and their last answers, ran there again
+    (the never-stuck pattern #5855 ended for the tasks)."""
+    store = api.app.state.store
+    with store.transaction() as c:
+        X.bot(c, "builder")
+        X.pipeline(c)
+        ids = [X.new_task(c, ANA, f"Write note {n}", assignee=BUILDER)["id"] for n in range(4)]
+    busy, holds, judged, read = ids[1], [], [], []
+    monkeypatch.setattr(NS, "_one", lambda *a: None)
+    rule = {"id": "quiet-rule", "timer_kind": "quiet", "pipeline_id": None, "stages": []}
+    monkeypatch.setattr(NS.stage_rule_timers, "rules", lambda conn: [rule])
+
+    def judge(conn, rule, task, at, done):
+        judged.append((len(holds), task["id"]))
+        if task["id"] == busy:
+            conn.execute("UPDATE tasks SET note='late' WHERE id=?", (task["id"],))
+        return None
+
+    monkeypatch.setattr(NS.stage_rule_timers, "_judge", judge)
+
+    @contextlib.contextmanager
+    def locked():
+        holds.append(1)
+        with store.transaction() as c:
+            c.set_trace_callback(lambda sql: read.append(sql) if "FROM tasks t JOIN visits" in sql else None)
+            try:
+                yield c
+            finally:
+                c.set_trace_callback(None)
+
+    NS.check_read_first(store, locked, H.now(), [])
+    assert holds == [1]
+    assert sorted(tid for held, tid in judged if not held) == sorted(ids)
+    assert [tid for held, tid in judged if held] == [busy]
+    # Under the lock the timer step read only that task's row, by id.
+    assert read and all("json_each" in sql for sql in read if "stage_name" in sql), read
+    with store.read() as c:
+        assert {r[0] for r in c.execute("SELECT id FROM tasks WHERE note='late'")} == {busy}
 
 
 def test_a_private_rows_failure_keeps_its_id_and_words_out_of_service_health(c):
