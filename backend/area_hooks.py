@@ -3,8 +3,8 @@
 `core-imports-app`, and `core-imports-module` for Finance under backend/modules/finance/). Each area registers here what
 Core calls of it (backend/modules/finance/registration.py for Finance, backend/modules/areas/registration.py for Market
 and the lenses, each called by backend/api_routing.py register_modules), and Core reads it with
-`finance()`, `market()` or `lenses()`. Only backend/app.py and backend/store.py, which build and start the app, still
-import an area themselves.
+`finance()`, `market()` or `lenses()`. Only backend/app.py, which builds and starts the app, still imports an area
+itself.
 
 - Finance (backend/modules/finance/finance/ and the Finance Owner, backend/modules/finance/bookkeeper.py): Finance upkeep's reads and the Finance
   Owner's checks, an automation's routine filed in the Finance pipeline,
@@ -23,7 +23,8 @@ import an area themselves.
   (company import), a watched page's read and change (listening's Page sources), and the market pages and writers a
   research request names (the Librarian); the market notes (context search, `/api/company-docs`), the Librarian's
   market history (learnings), a market claim readable in a task (Librarian setup) and when the daily curate routine has
-  nothing to read (routines).
+  nothing to read (routines). Also the Librarian's market routines and the market snapshot a store's start seeds
+  (backend/store.py), reached only after that start's own register_modules.
 - Lenses (backend/lenses.py): a lens's name, for a strategy proposal a lens filed (goal asks, strategy cards).
 
 Every process that serves Core registers first: create_app, `manage.py` commands and the test session. A process that
@@ -350,6 +351,17 @@ class Market(Protocol):
 
     def routine_skip(self, c: Any, settings: Any, schedule: Any, local: Any) -> str | None:
         """Why a run of this routine has nothing to read when it is Market's daily curate as shipped, else None."""
+        ...
+
+    def ensure_curator(self, c: Any) -> Any:
+        """At a start that read a goals file or seeds the market, and at a roster import that read a goals file: the
+        Librarian's market routines, once each, and the old Market Analyst retired. Idempotent; the Librarian's bot
+        row, or None while there is none."""
+        ...
+
+    def seed_snapshot(self, c: Any, registry_dir: Any) -> list[str]:
+        """At a start that seeds the market: the registry's market snapshot (`market.yaml`), each row once by id;
+        the ids it added."""
         ...
 
 

@@ -7,7 +7,8 @@ calls it once a process; calling it again changes nothing. Finance registers its
 - Market: who may post the week's briefing, the post, the page monitors' daily read, the company file's market part
   (backend/modules/market/market_company_file.py), a watched page's read and change (listening), and the market pages and who may
   write them (the Librarian's research requests); the market notes, the Librarian's market history, a claim readable
-  in a task, and when the daily curate routine (as shipped) has nothing to read.
+  in a task, when the daily curate routine (as shipped) has nothing to read, and at a store's start the Librarian's
+  market routines and the market snapshot.
 - Lenses: a lens's name, for a strategy proposal a lens filed.
 
 Each method reads its area's module when it runs, not when it registered, so the function that runs is always the
@@ -111,6 +112,12 @@ class Market:
         ):
             return _market.nothing_to_curate(c, settings, local)
         return None
+
+    def ensure_curator(self, c: Any) -> Any:
+        return _market.ensure_curator(c)
+
+    def seed_snapshot(self, c: Any, registry_dir: Any) -> list[str]:
+        return _market.seed(c, document=_market.load_snapshot(registry_dir))
 
 
 class Lenses:
