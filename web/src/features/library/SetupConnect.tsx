@@ -69,7 +69,8 @@ export function InlineGoogleConnect() {
   // the Workspace key Google has not allowed yet: a first key (`workspace` while none is active), or a replacement
   const waiting = g.pending ?? (g.workspace?.status === 'pending' ? g.workspace : null);
   const app = g.can_admin && g.oauth && g.oauth.source !== 'env' ? g.oauth : undefined;
-  const own = me?.configured ? 'connect' : app ? 'oauth' : null;
+  // their own sign-in's state while it loads is the app's: no Set up flashes before Connect Google
+  const own = (me?.configured ?? g.oauth?.configured) ? 'connect' : app ? 'oauth' : null;
   const workspace = !g.can_admin ? null : waiting ? 'Continue setup' : !g.workspace ? 'Connect Workspace' : null;
   const mailbox = g.me?.mailbox ?? me?.mailbox ?? '';
   return (

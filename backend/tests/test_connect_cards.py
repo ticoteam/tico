@@ -62,7 +62,15 @@ def test_a_bot_s_message_carries_the_connect_google_card_and_nothing_else_it_nam
     sent = card(api)
     assert sent["refs"]["shows"] == [connect_cards.GOOGLE]
     bot(api, "ops")
-    for shows in (["browser:stripe/acct-9"], ["connect:slack"], "connect:google", [], [connect_cards.GOOGLE, "page:1"]):
+    for shows in (
+        ["browser:stripe/acct-9"],
+        ["connect:slack"],
+        "connect:google",
+        [],
+        [connect_cards.GOOGLE, "page:1"],
+        [{}],
+        [[]],
+    ):
         refused = post(
             api, "messages", {"to": "human:cara", "text": "Here.", "refs": {"shows": shows}}, "ops-test", expected=422
         )

@@ -25,7 +25,11 @@ log = logging.getLogger("tico.connect_cards")
 
 def check(values: object) -> None:
     """A client's refs.shows: a short list of the cards in SHOWS. Anything else is refused."""
-    if not isinstance(values, list) or not values or any(value not in SHOWS for value in values):
+    if (
+        not isinstance(values, list)
+        or not values
+        or any(not isinstance(value, str) or value not in SHOWS for value in values)
+    ):
         raise Problem("reference", "shows takes " + ", ".join(sorted(SHOWS)), 422)
 
 
