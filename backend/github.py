@@ -178,6 +178,26 @@ def end_own_snooze(c, task_id, why):
     return True
 
 
+# A burst's key, as a half-open range of registry_metadata's key so the lookup seeks its primary key (a LIKE scans it).
+WAKE_PREFIX = "github-task-wake:"
+WAKE_RANGE = "key>=? AND key<?"
+WAKE_BOUNDS = (WAKE_PREFIX, WAKE_PREFIX[:-1] + chr(ord(WAKE_PREFIX[-1]) + 1))
+
+
+def wakes_due(c, now=None):
+    """Whether any PR burst is due now: a read, so a poll with none due takes no write lock (`flush_wakes` checks each
+    again under it)."""
+    now = now or H.now()
+    for _, value in c.execute(f"SELECT key,value FROM registry_metadata WHERE {WAKE_RANGE}", WAKE_BOUNDS):
+        try:
+            burst = json.loads(value)
+        except ValueError:
+            return True  # unreadable: flush_wakes decides, as it always did
+        if not isinstance(burst, dict) or burst.get("due", "") <= now:
+            return True
+    return False
+
+
 def flush_wakes(c):
     """Send each due PR burst independently; keep a failed or blocked notice for retry. A burst is up to three
     messages: its grouped items, its review notes, and one `pr_checks_done` per head that finished."""
@@ -185,7 +205,7 @@ def flush_wakes(c):
     from .repositories import metadata
 
     sent = []
-    for row in c.execute("SELECT key FROM registry_metadata WHERE key LIKE 'github-task-wake:%'").fetchall():
+    for row in c.execute(f"SELECT key FROM registry_metadata WHERE {WAKE_RANGE}", WAKE_BOUNDS).fetchall():
         with isolated(c, "github_wake", row["key"], private=True):
             burst = metadata(c, row["key"])
             if burst.get("due", "") > H.now():
@@ -1216,6 +1236,13 @@ def _merge_gate(checks):
 
 
 RECOMPUTED_KEY = "github-checks-recomputed-v1"
+
+
+def checks_recomputed(c: Any) -> bool:
+    """Whether `recompute_stored_checks` has run on this install: a read, so a poll takes no write lock for it after."""
+    from . import repositories as R
+
+    return bool(R.metadata(c, RECOMPUTED_KEY))
 
 
 def recompute_stored_checks(c: Any) -> int | None:
