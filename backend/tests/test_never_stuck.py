@@ -1017,6 +1017,92 @@ def test_a_write_the_engine_catches_still_sends_the_pass_to_the_write_lock_and_i
         assert c.execute("SELECT note FROM tasks WHERE id=?", (task_id,)).fetchone()[0] == "checked"
 
 
+def test_a_pass_where_one_task_writes_reads_only_that_task_under_the_write_lock(api, time_machine, monkeypatch):
+    """The read pass finds the one task with work (a bot to wake). Only that task is read again under the write lock:
+    the quiet task and the snoozed one are never read for their waits there, as running the whole pass again under
+    the lock did (TIDY: 10-49 s holds in waiting_on.prime)."""
+    store = api.app.state.store
+    time_machine.move_to(START, tick=False)
+    with store.transaction() as c:
+        X.bot(c, "builder")
+        X.bot(c, "reviewer")
+        X.pipeline(c)
+        due = X.new_task(c, ANA, "Write the launch note", assignee=BUILDER)["id"]
+        X.ran(c, due, BUILDER)
+        aside = X.new_task(c, ANA, "Plan the offsite", assignee=REVIEWER)["id"]
+        E.snooze(c, aside, ANA, "After the launch")
+    time_machine.move_to(START + timedelta(seconds=600), tick=False)
+    with store.transaction() as c:
+        quiet = X.new_task(c, ANA, "Draft the FAQ", assignee=REVIEWER)["id"]
+        X.ran(c, quiet, REVIEWER)
+        NS.check(c)  # the first pass keeps each visit's progress mark; nobody is due yet
+    time_machine.move_to(START + timedelta(seconds=900), tick=False)
+    primed, under_lock = [], []
+    real_prime = W.prime
+
+    def prime(conn, task_ids, **kw):
+        task_ids = list(task_ids)
+        primed.append((bool(under_lock), set(task_ids)))
+        return real_prime(conn, task_ids, **kw)
+
+    monkeypatch.setattr(W, "prime", prime)
+
+    @contextlib.contextmanager
+    def locked():
+        with store.transaction() as c:
+            under_lock.append(1)
+            try:
+                yield c
+            finally:
+                under_lock.clear()
+
+    def wakes():
+        with store.read() as c:
+            sql = "SELECT recipient_id, count(*) FROM messages WHERE wake_key IS NOT NULL GROUP BY recipient_id"
+            return dict(c.execute(sql).fetchall())
+
+    before, failures = wakes(), []
+    done = NS.check_read_first(store, locked, H.now(), failures)
+    assert failures == [] and done["woken"] == 1
+    assert set().union(*(ids for held, ids in primed if held)) <= {due}
+    assert {due, quiet, aside} <= set().union(*(ids for held, ids in primed if not held))
+    after = wakes()
+    assert after.get(BUILDER, 0) == before.get(BUILDER, 0) + 1 and after.get(REVIEWER, 0) == before.get(REVIEWER, 0)
+
+
+def test_a_pass_with_many_tasks_to_write_takes_the_lock_a_few_tasks_at_a_time(api, monkeypatch):
+    """Tasks with work are run again a CHUNK at a time, each chunk its own short write transaction; every task is done
+    once and a quiet task is never run under the lock."""
+    store = api.app.state.store
+    with store.transaction() as c:
+        X.bot(c, "builder")
+        X.pipeline(c)
+        ids = [X.new_task(c, ANA, f"Write note {n}", assignee=BUILDER)["id"] for n in range(6)]
+    busy, holds, touched = set(ids[:5]), [], []
+
+    def touch(conn, tid, *rest):
+        touched.append((len(holds), tid))
+        if tid in busy:
+            conn.execute("UPDATE tasks SET note='checked' WHERE id=?", (tid,))
+
+    monkeypatch.setattr(NS, "_one", touch)
+    monkeypatch.setattr(NS, "CHUNK", 2)
+
+    @contextlib.contextmanager
+    def locked():
+        holds.append(1)
+        with store.transaction() as c:
+            yield c
+
+    NS.check_read_first(store, locked, H.now(), [])
+    assert len(holds) == 3
+    under_lock = [tid for held, tid in touched if held]
+    assert sorted(under_lock) == sorted(busy)
+    with store.read() as c:
+        noted = {row[0] for row in c.execute("SELECT id FROM tasks WHERE note='checked'")}
+    assert noted == busy
+
+
 def test_a_private_rows_failure_keeps_its_id_and_words_out_of_service_health(c):
     """service_health is readable by everyone (sql.py). Work on a task (its id may be a private task's, its error may
     quote the title) records the error type only, under a digest of the row; the row clears it when it next works."""
