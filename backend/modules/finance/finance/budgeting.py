@@ -68,10 +68,7 @@ class HoldDecision:
 # ------------------------------------------------------------------------------------------------ scope and state
 def subtree(ctx: Ctx, budget_id: str) -> list[str]:
     """`budget_id` and every budget under it: holds sit on the deepest budget and reserve in every parent."""
-    kids: dict[str, list[str]] = {}
-    for b in ctx.budgets().values():
-        if b.parent_id:
-            kids.setdefault(b.parent_id, []).append(b.id)
+    kids = _children(ctx)
     out, todo = [budget_id], [budget_id]
     while todo:
         for child in kids.get(todo.pop(), []):
@@ -79,6 +76,20 @@ def subtree(ctx: Ctx, budget_id: str) -> list[str]:
                 out.append(child)
                 todo.append(child)
     return out
+
+
+def _children(ctx: Ctx) -> dict[str, list[str]]:
+    """{parent id: its children's ids}, built once per read of the budgets: a reserve walks subtrees many times over."""
+    budgets = ctx.budgets()
+    built = ctx.memo.get("budgets:children")
+    if built is None or built[0] is not budgets:
+        kids: dict[str, list[str]] = {}
+        for b in budgets.values():
+            if b.parent_id:
+                kids.setdefault(b.parent_id, []).append(b.id)
+        built = (budgets, kids)
+        ctx.memo["budgets:children"] = built
+    return built[1]
 
 
 def scope_accounts(ctx: Ctx, b: B.Budget) -> list[str]:
@@ -529,6 +540,27 @@ def state(
     private payroll the viewer can't see, and the State says so (`excluded`). Enforcement passes none. A read passing
     `live` counts an ad budget's platform spend in its covered months (the module docstring) and says where the spend
     came from (`spent_from`) and how fresh the platforms' figures are (`as_of`)."""
+    return _state(ctx, budget_id, at, target, path, read, live, reserves=True)
+
+
+def spend_state(ctx: Ctx, budget_id: str, at: date) -> B.State:
+    """A budget's spend now (actuals and holds) for enforcement, without what unused allocations reserve: its amount,
+    actual, spent, crossed_warn and at_limit are state's, while held, remaining and pct leave the reserves out. What a
+    claim fits against and what warn and cutoff read, worked out without reading the book's allocations."""
+    return _state(ctx, budget_id, at, reserves=False)
+
+
+def _state(
+    ctx: Ctx,
+    budget_id: str,
+    at: date,
+    target: str = "",
+    path: Sequence[str] = (),
+    read: Netted | None = None,
+    live: bool = False,
+    *,
+    reserves: bool,
+) -> B.State:
     b = ctx.budgets().get(budget_id)
     if b is None:
         raise FinanceError(NOT_FOUND, "no such budget")
@@ -537,8 +569,10 @@ def state(
     start, end = period[0].isoformat(), period[1].isoformat()
     tree = subtree(ctx, b.id)
     mine = set(path)
-    reserve = sum(
-        v for bid, t, v in _reserve(ctx, tree, start, end, read) if not (bid in mine and target and t == target)
+    reserve = (
+        sum(v for bid, t, v in _reserve(ctx, tree, start, end, read) if not (bid in mine and target and t == target))
+        if reserves
+        else 0
     )
     holds = _held(ctx, tree, start, end, read)
     spent = actual(ctx, b, start, end, read=read)
@@ -799,10 +833,19 @@ def crossings(ctx: Ctx, budget_ids: Sequence[str], by: str = SYSTEM) -> None:
         b = ctx.budgets().get(bid)
         if b is None or not b.active:
             continue
-        s = state(ctx, bid, at)
-        if not (s.crossed_warn or s.at_limit):
+        # Warn and cutoff read spend alone, so whether a budget crossed needs no reserves. Its full state (remaining and
+        # pct count what unused allocations keep) is read only for an event not sent yet: this runs in a claim's write.
+        spend = spend_state(ctx, bid, at)
+        if not (spend.crossed_warn or spend.at_limit):
             continue
         version = max((v.version for v in SB.versions(ctx.c, [bid])[bid]), default=0)
+        key = event_key(spend.period_start, version)
+        due = [WARN_EVENT] if spend.crossed_warn else []
+        due += [LIMIT_EVENT] if spend.at_limit and spend.amount is not None else []
+        due = [name for name in due if not SB.event_sent(ctx.c, name, bid, key)]
+        if not due:
+            continue
+        s = state(ctx, bid, at)
         facts: dict[str, object] = {
             "budget_id": bid,
             "name": b.name,
@@ -811,10 +854,8 @@ def crossings(ctx: Ctx, budget_ids: Sequence[str], by: str = SYSTEM) -> None:
             "remaining": s.remaining,
             "pct": str(s.pct) if s.pct is not None else None,
         }
-        if s.crossed_warn:
-            SB.event(ctx.c, WARN_EVENT, bid, event_key(s.period_start, version), facts, by, ctx.at)
-        if s.at_limit and s.amount is not None:
-            SB.event(ctx.c, LIMIT_EVENT, bid, event_key(s.period_start, version), facts, by, ctx.at)
+        for name in due:
+            SB.event(ctx.c, name, bid, key, facts, by, ctx.at)
 
 
 def chain_of(ctx: Ctx, budget_id: str) -> list[str]:
@@ -843,6 +884,9 @@ def decide(ctx: Ctx, leaf_id: str, amount: int, target: str = "", past_reserves:
     """What a new spend of `amount` meets across its budget and every parent, on the budgets the spend sits on (the chain
     of `leaf_id`). `past_reserves` checks against spend, not remaining (see core budgets decide)."""
     at = dates.day(ctx.today)
+    if past_reserves:  # core decide then reads spend alone, which no target's allocations change
+        chain = [(warn_only(ctx, b), spend_state(ctx, b.id, at)) for b in B.chain(ctx.budgets(), leaf_id)]
+        return B.decide(chain, amount, past_reserves)
     spent_on = chain_of(ctx, leaf_id)
     chain = [(warn_only(ctx, b), state(ctx, b.id, at, target, spent_on)) for b in B.chain(ctx.budgets(), leaf_id)]
     return B.decide(chain, amount, past_reserves)
@@ -882,7 +926,7 @@ def place(
     """A hold for a spend. `force` holds it past an ask or hold_payment limit, for a spend someone approved; decline
     still refuses. `moved_from` names a hold the spend takes over part of (an order line a bill bills): that hold
     shrinks by the amount and the new hold takes it in the same step, without a fit check. `past_reserves` fits it
-    against spend alone, so unused allocations do not refuse it (a run claim)."""
+    against spend alone, so unused allocations do not refuse it (a run claim), and its decision gives no `remaining`."""
     money.minor(amount)
     if amount <= 0:
         raise invalid("a hold is for a positive amount")
@@ -930,7 +974,8 @@ def place(
         at=ctx.at,
     )
     crossings(ctx, chain_of(ctx, b.id), by)
-    left = state(ctx, b.id, dates.day(ctx.today), target, chain_of(ctx, b.id)).remaining
+    # A claim fit past reserves reads its decision, not the room left after it: that would read the book's allocations.
+    left = None if past_reserves else state(ctx, b.id, dates.day(ctx.today), target, chain_of(ctx, b.id)).remaining
     return HoldDecision(
         allowed=True,
         action=verdict.action,

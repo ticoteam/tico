@@ -490,6 +490,16 @@ def event(
     )
 
 
+def event_sent(c: sqlite3.Connection, name: str, subject: str, period_key: str) -> bool:
+    """Whether `event` already stored this (name, subject, period): a repeat would insert nothing."""
+    return (
+        c.execute(
+            "SELECT 1 FROM fin_events WHERE name=? AND subject=? AND period_key=?", (name, subject, period_key)
+        ).fetchone()
+        is not None
+    )
+
+
 def unlink_allocation_holds(c: sqlite3.Connection) -> int:
     """Clear every allocation's hold link (a dev copy's scrub, which empties the holds)."""
     return c.execute("UPDATE fin_allocations SET hold_id=NULL WHERE hold_id IS NOT NULL").rowcount
