@@ -30,7 +30,15 @@ vi.mock('livekit-client', () => {
       return this;
     }
   }
-  return { Room, RoomEvent: new Proxy({}, { get: (_t, k) => k }), DisconnectReason: {}, Track: { Source: { Microphone: 'microphone' }, Kind: { Audio: 'audio' } } };
+  return {
+    Room,
+    LocalAudioTrack: class {
+      isMuted = false;
+    },
+    RoomEvent: new Proxy({}, { get: (_t, k) => k }),
+    DisconnectReason: {},
+    Track: { Source: { Microphone: 'microphone' }, Kind: { Audio: 'audio' } },
+  };
 });
 
 beforeAll(() => {
