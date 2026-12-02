@@ -16,8 +16,8 @@ vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: 
 // The conversation itself is tested in its own folder: here, only which one the task's chat opens.
 vi.mock('@/conversation', async (actual) => ({
   ...(await actual<Record<string, unknown>>()),
-  Conversation: ({ id, title, foot, mentionFirst, view, task, compose, canSend, asks, focus, aim, answering, sendChanges }: { id: string; title: string; foot?: ReactNode; mentionFirst?: readonly string[]; view?: unknown; task?: unknown; compose?: string; canSend?: boolean; asks?: StreamAsk[]; focus?: string | null; aim?: Aim | null; answering?: { start: (ask: string) => void; taken: (ask: string) => void }; sendChanges?: (c: AimChanges, note: string) => Promise<boolean> }) => (
-    <section aria-label={`Chat with ${title}`} data-conversation={id} data-mention-first={mentionFirst?.join(' ')} data-view={JSON.stringify(view ?? null)}
+  Conversation: ({ id, title, foot, mentionFirst, view, task, compose, canSend, asks, focus, aim, answering, sendChanges, extra }: { id: string; title: string; foot?: ReactNode; mentionFirst?: readonly string[]; view?: unknown; task?: unknown; compose?: string; canSend?: boolean; asks?: StreamAsk[]; focus?: string | null; aim?: Aim | null; answering?: { start: (ask: string) => void; taken: (ask: string) => void }; sendChanges?: (c: AimChanges, note: string) => Promise<boolean>; extra?: { id: string }[] }) => (
+    <section aria-label={`Chat with ${title}`} data-conversation={id} data-mention-first={mentionFirst?.join(' ')} data-view={JSON.stringify(view ?? null)} data-extra={JSON.stringify((extra ?? []).map((m) => m.id))}
       data-send={JSON.stringify(task ?? null)} data-compose={compose ?? ''} data-can-send={String(canSend ?? true)}
       data-aim={JSON.stringify(aim === undefined ? 'none' : aim && { ...aim, replyTo: aim.replyTo?.id })}
       data-asks={JSON.stringify((asks ?? []).map(({ node: _n, ...a }) => a))} data-focus={focus ?? ''}>
@@ -72,6 +72,8 @@ let said: unknown[] = [];
 let posted: unknown[] = [];
 /** The thread read fails this many times before it answers. */
 let roomFails = 0;
+/** Other tasks' details by id (a "Send:" sub-task). */
+let others: Record<string, Record<string, unknown>> = {};
 
 function show(node: ReactNode, at: string) {
   const root = createRootRoute({
@@ -103,6 +105,7 @@ beforeEach(() => {
   said = [];
   posted = [];
   roomFails = 0;
+  others = {};
   queryClient.clear();
   queryClient.setQueryData(['me'], { id: 'human:me', email: '', role: 'person', slug: null });
   const actors = [
@@ -124,7 +127,10 @@ function serveRoom(room: Record<string, unknown>) {
     }
     if (u.endsWith('/api/v2/threads/c7') && roomFails > 0 && roomFails--)
       return new Response(JSON.stringify({ error: { code: 'refused', detail: 'Refused' } }), { status: 409, headers: { 'Content-Type': 'application/json' } });
-    const body = u.includes('/api/v2/tasks/')
+    const other = Object.keys(others).find((id) => new RegExp(`/api/v2/tasks/${id}(\\?|$)`).test(u));
+    const body = other
+      ? { task: others[other], runs: [], children: [] }
+      : u.includes('/api/v2/tasks/')
       ? { task: detail, runs: [], children: [], comments: [], events: [], messages: [], has_more: false, ...top }
       : u.includes('/api/v2/needs-you/snoozed')
         ? { items: snoozed }
@@ -343,6 +349,53 @@ describe('a question for the person, drawn in Comments where it was asked', () =
     act(() => reviews[1]!.click());
     await waitFor(() => expect(router.state.location.pathname).toBe('/tasks/p1/12/plan-md'));
     expect(router.state.location.search).toMatchObject({ ask: 'r2' });
+  });
+
+  it('flattens the Review › row of the thing open in a computer’s preview to "Reviewing" in place; the others keep Review ›', async () => {
+    const docs = [
+      { file_id: 'f1', name: 'spec.md', title: 'Spec', kind: 'page', version: 1 },
+      { file_id: 'f2', name: 'plan.md', title: 'Plan', kind: 'page', version: 1 },
+    ];
+    detail = { ...task, documents: docs, to_leave: [okOn('r1', { shows: ['page:f1'] }), okOn('r2', { shows: ['page:f2'] })] };
+    show(<TaskChat task="12" />, '/tasks/p1?task=12&task.tab=spec-md');
+    const chat = await screen.findByRole('region', { name: 'Chat with Birch Builder' });
+    await waitFor(() => expect(within(chat).getAllByRole('button', { name: 'Review ›' })).toHaveLength(1));
+    const open = within(chat).getByText('Reviewing').closest('.askcard')!;
+    expect(open.classList.contains('is-current')).toBe(true);
+    expect(open.getAttribute('data-target')).toBe('task-review:spec-md');
+    expect(asksOf(chat).map((a) => a.key)).toEqual(['r1', 'r2']);
+    cleanup();
+    // on a phone the preview covers the chat: every row keeps Review ›
+    document.documentElement.dataset.layout = 'cards';
+    try {
+      show(<TaskChat task="12" />, '/tasks/p1?task=12&task.tab=spec-md');
+      const phone = await screen.findByRole('region', { name: 'Chat with Birch Builder' });
+      await waitFor(() => expect(within(phone).getAllByRole('button', { name: 'Review ›' })).toHaveLength(2));
+      expect(within(phone).queryByText('Reviewing')).toBeNull();
+    } finally {
+      delete document.documentElement.dataset.layout;
+    }
+  });
+
+  it('draws an email OK once, as its Review › row, never again as an approval card; a "Send:" task’s other OK keeps its card', async () => {
+    const send = { id: 't5', number: 15, title: 'Send: Records → lee@acme.example', status: 'open' };
+    detail = { ...task, to_leave: [okOn('r1', { shows: ['email:s1'] })] };
+    top = { children: [send] };
+    others = { t5: { ...task, id: 't5', number: 15, title: send.title, conversation_id: null, to_leave: [okOn('r5')] } };
+    const item = (id: string, rid: string, shows: string[]) => ({
+      kind: 'ask',
+      id: `${id}:${rid}`,
+      task_id: id,
+      line: `OK ${rid}?`,
+      since: '2026-11-30T09:00:00Z',
+      task: { id, number: 12, title: task.title, pipeline_id: 'p1', stage_id: 's2', owner_id: 'bot:a1' },
+      ask: { requirement_id: rid, kind: 'ok', line: `OK ${rid}?`, met: false, asked_by: 'bot:r2', shows, may: ['ok', 'no'] },
+    });
+    needs = [item('t1', 'r1', ['email:s1']), item('t5', 'r5', [])];
+    show(<TaskChat task="12" />, '/tasks/p1?task=12');
+    const chat = await screen.findByRole('region', { name: 'Chat with Birch Builder' });
+    expect(await within(chat).findByRole('button', { name: 'Review ›' })).toBeTruthy();
+    await waitFor(() => expect(JSON.parse(chat.getAttribute('data-extra') ?? '[]')).toEqual(['approval:t5:r5']));
   });
 
   it('keeps an OK’s row while its answer is on its way', async () => {

@@ -12,6 +12,7 @@ import { fmtWhen } from '@/lib/format';
 import { Conversation } from './Conversation';
 import { jumpTo } from './Outline';
 import { Message } from './Message';
+import { YourTurn } from './Stream';
 import { showPageName } from '@/tico/pageName';
 import type { Session } from './Session';
 import { markRead, waitsQuery, type Timeline } from './queries';
@@ -1435,7 +1436,12 @@ describe("a task's Comments (R1 to R4)", () => {
     seedMore([msg(1, 'bot:qa', 'Morning'), msg(2, ME, 'Hi')], false, at(5));
     comments({ lines: [{ key: 'b', at: at(3), icon: '▸', who: 'Builder', text: '2 files', items: [{ key: 'f1', text: 'release-report' }, { key: 'f2', text: 'CI run', href: 'https://ci.acme.example/7' }] }] });
     expect(screen.queryByText('release-report')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: /Builder · 2 files/ }));
+    const bundle = screen.getByRole('button', { name: /Builder 2 files/ });
+    // its parts stand apart by spacing, never a middle dot; its mark a drawn chevron, not a typed one
+    expect(bundle.textContent).not.toMatch(/[·▸▾]/);
+    expect(bundle.querySelector('.stream-ev-ico svg.ico')).toBeTruthy();
+    fireEvent.click(bundle);
+    expect(bundle.getAttribute('aria-expanded')).toBe('true');
     expect(screen.getByText('release-report')).toBeTruthy();
     expect(screen.getByRole('link', { name: 'CI run' }).getAttribute('href')).toBe('https://ci.acme.example/7');
   });
@@ -1452,9 +1458,21 @@ describe("a task's Comments (R1 to R4)", () => {
     expect(screen.getAllByRole('img', { name: 'Your turn' })).toHaveLength(1);
     expect(screen.getByRole('button', { name: 'Existing' })).toBeTruthy();
     expect(screen.queryByText('Which DSN, old?')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: /Asked again below/ }));
+    const again = screen.getByRole('button', { name: /Asked again below/ });
+    expect(again.textContent).not.toMatch(/[·↻]/);
+    fireEvent.click(again);
     expect(screen.getByText('Which DSN, old?')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Old answer' })).toBeTruthy();
+  });
+
+  it('says Your turn with its count and a drawn arrow up, no middle dot or typed arrow', () => {
+    const onGo = vi.fn();
+    render(<YourTurn n={3} onGo={onGo} />);
+    const go = screen.getByRole('button', { name: 'Your turn (3)' });
+    expect(go.textContent).toBe('Your turn3');
+    expect(go.querySelector('svg.ico.flip')).toBeTruthy();
+    fireEvent.click(go);
+    expect(onGo).toHaveBeenCalledOnce();
   });
 
   it('draws an ask no loaded message backs as a row of its own, at the top of the loaded messages when it is older', () => {

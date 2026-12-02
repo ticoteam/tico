@@ -42,7 +42,7 @@ import { answersHere, questionsFor, waitsNow } from './waits';
 import { viewOf } from './shell';
 import { StageCrumb } from './StageSheet';
 import { ChatNotRead, SessionRun, useTaskLive, useTaskReadMark, useThreadRead } from './sessions';
-import { ChatDecision, useCommentRows } from './Comments';
+import { ChatDecision, notDrawn, useCommentRows } from './Comments';
 import { PageAnswers } from './AskCard';
 import './task.css';
 
@@ -615,7 +615,7 @@ export function TaskChat({ task }: TaskChatProps) {
         {owner ? (
           <>
             <Link className="head-face" href={whoHref(owner)} tabIndex={-1} aria-hidden>
-              <Face id={who} size={28} decorative />
+              <Face id={who} size={22} decorative />
             </Link>
             <span className="head-who">
               <b>
@@ -628,7 +628,7 @@ export function TaskChat({ task }: TaskChatProps) {
           </>
         ) : (
           <>
-            <Face id={who} size={28} decorative />
+            <Face id={who} size={22} decorative />
             <span className="head-who">
               <b>{name}</b>
               {sub}
@@ -679,9 +679,9 @@ export function TaskChat({ task }: TaskChatProps) {
 
 /** The task's own thread as its Comments: one conversation of every agent's session and the comments, what waits on
     the person drawn where it was asked (R2), and its history as event lines and bundles (R3, R4). The status line stays
-    over the box while nothing asks the person. */
+    over the box while nothing asks the person. An email OK its Review › row draws is not drawn again as an approval card. */
 function TaskComments({ t, onAsking, canPost, extra }: { t: TaskData; onAsking: (asking: boolean) => void; canPost: boolean; extra?: ChatMessage[] }) {
-  const comments = useCommentRows(t, t.conversation_id, onAsking);
+  const { drawn, ...comments } = useCommentRows(t, t.conversation_id, onAsking);
   const changes = useAction('task.requestChanges');
   // an answer the box sends goes on as a card's does (useAnswering): only one the server took and did not hold
   const answering = { start: (ask: string) => answeringNow(t.id, ask), taken: () => answeredNow() };
@@ -700,7 +700,7 @@ function TaskComments({ t, onAsking, canPost, extra }: { t: TaskData; onAsking: 
   // its asks are rows of a list that draws only what is in view: the page hears each answer, the row there or not
   return (
     <PageAnswers value>
-      <TaskConversation t={t} own foot={!rows.asks.length && <TaskStatus t={t} />} canPost={canPost} extra={extra} card={approvalCard} rows={rows} />
+      <TaskConversation t={t} own foot={!rows.asks.length && <TaskStatus t={t} />} canPost={canPost} extra={extra && notDrawn(extra, drawn)} card={approvalCard} rows={rows} />
     </PageAnswers>
   );
 }

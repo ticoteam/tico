@@ -36,12 +36,14 @@ export interface AskCardProps {
   /** Under what it decides, which names it already (a computer's preview): no head line, its buttons' row alone, whose
       `actions` carry what it still says. */
   slim?: boolean;
+  /** What it is about is open beside it (a computer's preview): drawn flat in place, its `end` saying so. */
+  current?: boolean;
   children?: ReactNode;
 }
 
-export function AskCard({ name, note, who, pill, end, asked, asking, actions, error, href, label = 'The decision', target, whole, slim, children }: AskCardProps) {
+export function AskCard({ name, note, who, pill, end, asked, asking, actions, error, href, label = 'The decision', target, whole, slim, current, children }: AskCardProps) {
   const row = !!slim && !!actions;
-  const className = ['answer askcard', asked && 'is-asked', asking && 'is-asking', href && 'is-link', whole && 'is-whole', row && 'is-slim'].filter(Boolean).join(' ');
+  const className = ['answer askcard', asked && 'is-asked', asking && 'is-asking', href && 'is-link', whole && 'is-whole', row && 'is-slim', current && 'is-current'].filter(Boolean).join(' ');
   // On a computer what answering does sits at the left of the buttons' row while that row ends the card, and goes while
   // "What should change?" is open; on a phone, or with no row, it stays in the top line.
   const cards = useCards();
