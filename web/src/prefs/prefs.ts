@@ -16,13 +16,14 @@ function storage(): Storage | null {
 
 function readRaw(key: string): string | null {
   const k = PREFIX + key;
+  if (memory.has(k)) return memory.get(k)!;
   try {
     const s = storage();
     if (s) return s.getItem(k);
   } catch {
-    // fall through to memory
+    // storage unavailable
   }
-  return memory.get(k) ?? null;
+  return null;
 }
 
 export function readPref<T>(key: string, fallback: T): T {
@@ -40,8 +41,10 @@ export function writePref<T>(key: string, value: T): void {
   const raw = JSON.stringify(value);
   try {
     const s = storage();
-    if (s) s.setItem(k, raw);
-    else memory.set(k, raw);
+    if (s) {
+      s.setItem(k, raw);
+      memory.delete(k);
+    } else memory.set(k, raw);
   } catch {
     // full or blocked: memory keeps it for this tab
     memory.set(k, raw);

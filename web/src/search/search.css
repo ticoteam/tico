@@ -3,7 +3,7 @@
    group's wrapper that leaves the list's layout as the mock draws it, and from paradigms v3.2's search: the kind pills
    under the field, the divider before done and closed tasks, and the one-line foot. The Recent lists' font is .t-label
    (type.css owns the shorthand). Spacing is the mock's, in scale tokens (calc where it sits between steps). */
-.pal{--surface:var(--raised);width:600px;max-height:calc(100vh - 208px);display:flex;flex-direction:column;overflow:hidden;border-radius:var(--r-pane);background:var(--raised);box-shadow:var(--lift-3);color:var(--ink)}
+.pal{--surface:var(--raised);width:600px;max-height:calc(100dvh - 208px);display:flex;flex-direction:column;overflow:hidden;border-radius:var(--r-pane);background:var(--raised);box-shadow:var(--lift-3);color:var(--ink)}
 .pal.is-drop{position:fixed;z-index:var(--z-dialog);top:var(--gap-pane);left:var(--gap-pane);right:var(--gap-pane);width:auto;max-width:600px}
 /* the clear layer that takes a click off the palette (the dim is the sheets' own ::after, so Tico stays lit) */
 .pal-off{position:fixed;inset:0;z-index:var(--z-dialog);background:none}
@@ -44,7 +44,7 @@
 :where(html:not([data-layout="cards"])){
   /* it drops from the menu's head: it starts where the menu starts and covers the menu and the page, which dim;
      Tico at the left stays lit */
-  .pal.is-drop{max-height:calc(100vh - 120px)}
+  .pal.is-drop{max-height:calc(100dvh - 120px)}
   .pal.is-drop .pal-field{height:60px;padding-left:var(--s-5)}
   .shell-frame.is-search>.shell-place:is([data-sheet="menu"],[data-sheet="page"],[data-sheet="stage"])::after{content:"";position:absolute;inset:0;z-index:var(--z-scrim);border-radius:var(--r-pane);background:var(--scrim)}
 }
