@@ -8,7 +8,7 @@ import { run } from '@/actions';
 import { bind } from '@/actions/bind';
 import { ApiError } from '@/api/client';
 import { queryClient } from '@/data';
-import { FilePreview, FileViewerHost } from './FileViewer';
+import { FilePreview, FileViewerHost, Preview } from './FileViewer';
 import { FilesPage } from './FilesPage';
 import { fileQuery, filesQuery, fileVersionsQuery, heldFileQuery } from './queries';
 import { viewing } from './viewing';
@@ -377,5 +377,32 @@ describe('bytes sent only as a download, that did not read', () => {
     });
     const err = await read().catch((e: unknown) => e);
     expect([(err as ApiError).status, (err as ApiError).code]).toEqual([0, 'network']);
+  });
+});
+
+describe('a picture sent only as a download, shown in two places', () => {
+  it('shares one address between its viewers, which goes only with the last, and holds the bytes for a while only', async () => {
+    serve(() => new Response(new Blob([new Uint8Array([137, 80, 78, 71])]), { status: 200, headers: { 'Content-Type': 'application/octet-stream' } }));
+    let made = 0;
+    const revoked: string[] = [];
+    const create = vi.spyOn(URL, 'createObjectURL').mockImplementation(() => `blob:shot-${++made}`);
+    const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation((u: string) => void revoked.push(u));
+    const url = '/api/v2/mail/m1/attachments/a2';
+    const one = <Preview held mime="image/png" title="Shot" url={url} />;
+    const first = render(<QueryClientProvider client={queryClient}>{one}</QueryClientProvider>);
+    const second = render(<QueryClientProvider client={queryClient}>{one}</QueryClientProvider>);
+    await waitFor(() => expect(screen.getAllByAltText('Shot').map((img) => img.getAttribute('src'))).toEqual(['blob:shot-1', 'blob:shot-1']));
+    const held = queryClient.getQueryCache().find({ queryKey: heldFileQuery(url, 'image/png', false).queryKey });
+    expect((held?.state.data as { blob: Blob } | undefined)?.blob.type).toBe('image/png');
+    expect(held?.options.gcTime).toBeLessThanOrEqual(5 * 60_000);
+    first.unmount();
+    await act(async () => {});
+    expect(revoked).toEqual([]);
+    expect(screen.getByAltText('Shot').getAttribute('src')).toBe('blob:shot-1');
+    second.unmount();
+    await act(async () => {});
+    expect([made, revoked]).toEqual([1, ['blob:shot-1']]);
+    create.mockRestore();
+    revoke.mockRestore();
   });
 });

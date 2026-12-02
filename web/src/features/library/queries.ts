@@ -1974,20 +1974,27 @@ export const externalDocAtQuery = (id: string, revision: string) =>
 
 import { answered, ApiError, toError } from '@/api/client';
 
+/** How long bytes read for a preview stay held once no viewer shows them. */
+const HELD_GC_MS = 5 * 60_000;
+
 /** Bytes the server sends only as a download (an email's frozen attachment), read once and held as `mime` so the
-    viewer can show them: an address for a picture, a video, a sound or a PDF, else the words. A frozen file never
-    changes, so what is held is kept for the visit. */
+    viewer can show them: the bytes for a picture, a video, a sound or a PDF (each viewer makes its own address for
+    them, and lets it go, useBlobUrl), else the words. A frozen file never changes, so what is held is never read
+    again while shown, and let go a few minutes after the last viewer closes. */
 export const heldFileQuery = (url: string, mime: string, asText: boolean) =>
   queryOptions({
     queryKey: ['files', 'held', url, mime, asText],
-    queryFn: async ({ signal }) => {
+    queryFn: async ({ signal }): Promise<{ blob: Blob | null; text: string }> => {
       // failed as `api`'s own reads fail: no answer, a stopped company, the server's Problem
       const res = await answered(fetch(url, { credentials: 'same-origin', signal }), signal);
       if (!res.ok) throw await toError(res);
-      const blob = new Blob([await answered(res.arrayBuffer(), signal)], { type: mime });
-      return asText ? { src: '', text: await blob.text() } : { src: URL.createObjectURL(blob), text: '' };
+      const read = await answered(res.blob(), signal);
+      // shown as `mime` whatever the download says it is; the same bytes, not a copy
+      const blob = read.type === mime ? read : new Blob([read], { type: mime });
+      return asText ? { blob: null, text: await blob.text() } : { blob, text: '' };
     },
     staleTime: Infinity,
+    gcTime: HELD_GC_MS,
   });
 
 /** Pages share the Files text index and version reads. */

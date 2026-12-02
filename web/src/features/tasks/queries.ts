@@ -1039,17 +1039,20 @@ export const flowListQuery = (params: ReturnType<typeof flowListParams>) => infi
   refetchInterval: STATUS_BACKSTOP_MS,
 });
 
-const flowCountStatusQuery = queryOptions({
+export const flowCountStatusQuery = queryOptions({
   queryKey: ['flow', 'count'] as const,
   queryFn: async ({ signal }) => {
     const read = await operation('GET /api/v2/needs-you', { query: { count: true } }, { signal });
     // count=true answers the counts alone, one of the two shapes NeedsYou declares
     if (!('flow_count' in read)) throw new Error('Needs you answered without its counts');
-    // every item, as For you draws one row each (useForYouCount), never a task's items as one
-    return {
+    // every item, as For you draws one row each (useForYouCount), never a task's items as one; and every task an item
+    // names, the Dot where the whole list is not read (useNeedsYou)
+    const counted: { count: number; wakeAt: number | null; taskIds?: string[] } = {
       count: read.count,
       wakeAt: read.snooze_refresh_in_ms == null ? null : performance.now() + read.snooze_refresh_in_ms,
     };
+    if (read.task_ids) counted.taskIds = read.task_ids;
+    return counted;
   },
 });
 

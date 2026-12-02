@@ -233,6 +233,12 @@ SCHEMAS.update(
                 obj(
                     {"actor": "s", "count": "i"},
                     flow_count={"type": "integer", "description": "Distinct task rows plus requests in Flow"},
+                    task_ids={
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Every task an item names (its own, and each one a paused item names), once "
+                        "each, in the items' order: the Dot",
+                    },
                     snooze_refresh_in_ms={
                         "type": ["integer", "null"],
                         "description": "Server-calculated milliseconds until the next snoozed ask returns, or null",

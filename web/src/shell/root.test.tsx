@@ -686,6 +686,8 @@ describe('the Agent bar @4857', () => {
     expect(bar()?.dataset.shut).toBe('true');
     cleanup();
     queryClient.clear();
+    // something waits (the menu's count, as each test starts with it): the bar reads what
+    queryClient.setQueryData(['flow', 'count'], { count: 4, wakeAt: null });
     people(MAYA, QA);
     // an ask on a task in Engineering opens Engineering's page, the pipeline's agent being QA
     asks.length = 0;
@@ -981,11 +983,16 @@ describe('Needs you’s read, from the menu', () => {
     expect(shellDraws.n).toBe(before);
   });
 
-  it('is read once where tasks carry the Dot: Tasks with a task over it, a board', async () => {
+  it('is not read by the shell where tasks carry the Dot either (Tasks with a task over it, a board): the count names their tasks', async () => {
+    const counted = () => queryClient.getQueryCache().find({ queryKey: ['flow', 'count'], exact: true });
     for (const at of ['/tasks?task=x1', '/tasks/eng']) {
       queryClient.removeQueries({ queryKey: ['flow'], exact: true });
+      queryClient.setQueryData(['flow', 'count'], { count: 4, wakeAt: null, taskIds: ['x1'] });
       show(at);
-      await waitFor(() => expect(reads()).toBeGreaterThan(0));
+      await waitFor(() => expect(counted()?.getObserversCount()).toBeGreaterThan(0));
+      // only looked at where it is already read (the menu's count beside it), never read for itself
+      const list = queryClient.getQueryCache().find({ queryKey: ['flow'], exact: true });
+      expect([list?.isActive() ?? false, reads()]).toEqual([false, 0]);
       cleanup();
     }
   });

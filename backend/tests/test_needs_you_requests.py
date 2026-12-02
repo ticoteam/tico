@@ -74,6 +74,10 @@ def test_needs_you_lists_each_request_only_to_someone_who_may_settle_it_and_its_
         post(api, f"tasks/{task['id']}/asks", {"to": "ana", "line": line, "kind": "ok"})
     counts = get(api, "needs-you?count=true", "ana-test")
     assert counts["count"] == 5 and counts["flow_count"] == 4
+    # The count names the tasks the whole list does, for the Dot: the invoice once for its two asks.
+    listed = get(api, "needs-you", "ana-test")["items"]
+    assert counts["task_ids"] == list(dict.fromkeys(it["task_id"] for it in listed if it.get("task_id")))
+    assert counts["task_ids"].count(task["id"]) == 1
 
     # Cara can settle none of them: she sees none, and each action refuses her.
     assert requests(api, "cara-test") == {}

@@ -902,20 +902,22 @@ def catch_up(request: Request, deps: Injected, cursor: str | None = None, limit:
     **api_v2(
         "Threads",
         "countThreadCatchUp",
-        "Catch up's badge alone: `count`, how many items GET /api/v2/threads/catch-up lists (at most 99), `ids`, their roots, in its order, and `mentions`, the ones that mention the viewer, in the same order, each with its `audience`, `kind`, `task_id` and, for a 1:1 DM, `with` (the other member's actor); no thread views, cards or shown messages",
+        "Catch up's badge alone: `count`, how many items GET /api/v2/threads/catch-up lists (at most 99), `ids`, their roots, in its order, `mentions`, the ones that mention the viewer, in the same order, each with its `audience`, `kind`, `task_id` and, for a 1:1 DM, `with` (the other member's actor), and `dms`, the viewer's followed DMs whose first other member is a person and that have something unread for them (muted too), each with that member as `with`; no thread views, cards or shown messages",
         "ThreadCatchUpCount",
     ),
 )
 def catch_up_count(request: Request, deps: Injected):
     """Catch up's `count`, the roots it counts (`ids`) and those that mention the viewer (`mentions`): the menu's
-    badge and asks. It makes the same checks Catch up does to decide which roots count, and builds no thread view or
-    card and reads no message to show."""
+    badge and asks, and the DMs from a person with something unread (`dms`), the menu's other asks. It makes the same
+    checks Catch up does to decide which roots count, and builds no thread view or card and reads no message to show."""
     flight.handler_started()
     with flight.part("viewer"):
         v = threads.viewer(deps.auth, request.state.identity)
     with deps.store.read_transaction() as c:
         count, ids, mentions = thread_rail.catch_up_count(c, v)
-    return _timed_json({"count": count, "ids": ids, "mentions": mentions})
+        with flight.part("dms"):
+            dms = thread_rail.human_dm_asks(c, v)
+    return _timed_json({"count": count, "ids": ids, "mentions": mentions, "dms": dms})
 
 
 @router.get(

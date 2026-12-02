@@ -353,6 +353,18 @@ describe('Tasks board and list @s0 @s9 @s10', () => {
     await waitFor(() => expect(result.current && [...result.current]).toEqual(['a1', 'a2']));
   });
 
+  it('with the whole list unread, the Dot is the count\'s tasks (never a read of the list), and an answer takes its task out at once', async () => {
+    seed([]);
+    queryClient.removeQueries({ queryKey: ['flow'], exact: true });
+    queryClient.setQueryData(['flow', 'count'], { count: 2, wakeAt: null, taskIds: ['a1', 'a2'] });
+    const { result } = renderHook(() => useNeedsYou(), { wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider> });
+    await waitFor(() => expect(result.current && [...result.current]).toEqual(['a1', 'a2']));
+    expect(queryClient.getQueryCache().find({ queryKey: ['flow'], exact: true })?.isActive() ?? false).toBe(false);
+    act(() => void leaveNeedsYou('a1'));
+    await waitFor(() => expect(result.current && [...result.current]).toEqual(['a2']));
+    expect(queryClient.getQueryData<{ count: number }>(['flow', 'count'])?.count).toBe(1);
+  });
+
   it('a move shows at once and is taken back with the reason when the server refuses it', async () => {
     let refuse!: () => void;
     const rows = [task('a1', 7, 'Fix the export', 's1'), task('a2', 8, 'Write the notes', 's2')];

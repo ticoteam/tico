@@ -1,4 +1,4 @@
-import { useInfiniteQuery, useQuery, type QueryClient } from '@tanstack/react-query';
+import { useQuery, type QueryClient } from '@tanstack/react-query';
 import { CatchBoundary, Link, Outlet, createRootRouteWithContext, useLocation, useRouter, useRouterState } from '@tanstack/react-router';
 import { Suspense, lazy, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
@@ -37,7 +37,7 @@ import { TaskModal } from '@/features/task/exports';
 import { flowCountQuery, flowQuery, pipelinesQuery, roadmapPipeline, useFlowCountRefresh, useFlowListLive, useForYouCount } from '@/features/tasks/routing';
 import { teammateAccessQuery, validateTeamSearch, whoHref } from '@/features/team/routing';
 import { ChatSheet, MenuThreads, MessagePick } from '@/features/threads/exports';
-import { asksOf, catchUpQuery, threadListQuery, type Asks } from '@/features/threads/routing';
+import { asksOf, catchUpQuery, type Asks } from '@/features/threads/routing';
 import { Avatar } from '@/kit/Avatar';
 import { Button } from '@/kit/Button';
 import { Icon } from '@/kit/Icon';
@@ -515,19 +515,16 @@ const some = (n: number | undefined) => (n ? n : undefined);
 /** A menu row's press: the same action Tico would run. */
 const press = (id: string, input: unknown = {}) => () => void run(id, input, { via: 'click' });
 
-/** The pages that mark tasks with the Dot or list Needs you: Tasks and its boards, Roadmap, Tags. (A task opens over
-    a page; its list beside it reads what it shows.) */
-const DOTTED = /^(?:\/next)?\/(?:tasks|roadmap|tags)(?:\/|$)/;
-
 function AppMenu({ note }: { note: ReactNode }) {
   const { data: me } = useQuery(meQuery);
   const { data: config } = useQuery(configQuery);
   const self = useActor(me?.id);
   // Catch up and Support read whole feeds. Give the first page's loader the connection before warming those caches.
   const badgesEnabled = usePageOpened() && !!me;
+  // Its Dots come from Catch up's count alone (its mentions and DMs from a person); the ranked thread list is read only
+  // where it is drawn (the Threads tab and page).
   const { data: catchUp } = useQuery({ ...catchUpQuery, enabled: badgesEnabled });
-  const { data: list } = useInfiniteQuery(threadListQuery);
-  const asks = asksOf(catchUp, list?.pages.flatMap((p) => p.rows) ?? [], me?.id);
+  const asks = asksOf(catchUp);
   const shape = useDirectoryShape();
   const tree = useMemo(() => (shape ? orgTree(shape, me?.id) : undefined), [shape, me?.id]);
   const asking = useDirectory((d) => askingKey(d, asks)) ?? '';
@@ -537,10 +534,6 @@ function AppMenu({ note }: { note: ReactNode }) {
   const { data: pipelines } = useQuery(pipelinesQuery);
   // one per item, as For you draws them (its pill counts the same rows)
   const flow = useForYouCount();
-  // Needs you's tasks, read once where its Dots or its list show (Tasks, a board, Roadmap, Tags). Elsewhere the menu
-  // reads only its count.
-  const dotted = useLocation({ select: (l) => DOTTED.test(l.pathname) });
-  useQuery({ ...flowQuery, enabled: badgesEnabled && dotted, select: () => null });
   const { data: support } = useQuery({ ...supportUnreadQuery, enabled: badgesEnabled });
   const companies = useCompanies();
   const [calling, setCalling] = useState(false);

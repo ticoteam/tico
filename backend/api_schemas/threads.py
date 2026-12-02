@@ -194,8 +194,24 @@ SCHEMAS.update(
                     "description": "The roots among `ids` that mention the viewer (a mention, an ask or a reply to "
                     "them), in the same order: the menu's asks",
                 },
+                "dms": {
+                    **items(
+                        obj(
+                            {
+                                "id": "s",
+                                "with": {
+                                    "type": "string",
+                                    "description": "Its first other member, a person's actor id",
+                                },
+                            },
+                            required=["id", "with"],
+                        )
+                    ),
+                    "description": "The viewer's followed DMs (muted too) whose first other member is a person and "
+                    "that have something unread for them, by id, at most 99: the menu's asks",
+                },
             },
-            ["count", "ids", "mentions"],
+            ["count", "ids", "mentions", "dms"],
         ),
         "ThreadSearch": obj(
             {

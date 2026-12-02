@@ -1846,7 +1846,7 @@ def my_recent(request: Request, deps: Injected, days: int = 7, limit: int = 10):
     **api_v2(
         "Needs you",
         "getNeedsYou",
-        "What waits on the caller and is theirs to act on (kind task, ask, paused, question, access, key, key_drop, goal: a Goals decision filed for them, in place of its Strategy Owner task's ask; tico_ok: a Confirm card of theirs within its 24 hours; notice: a bot of theirs held by its own spending limit), each with `snoozable`, in Tico's order for them (`sorting` while Tico sorts it in the background; a `needs` event follows), with its `version` and `count`; count=true for the counts alone (`count` for all items and `flow_count` for distinct Flow task rows plus requests), version=<held> answers `unchanged` without items while it holds, ids=<comma list> only those items and their `positions`, limit=<n> (at most 200) a page with `next` to pass as cursor=<next> for the one after it (cut from the build that gave the first page while it is held, about 30 s; a cursor from an older version starts again from the top, with `restart`); without limit or cursor, the whole list",
+        "What waits on the caller and is theirs to act on (kind task, ask, paused, question, access, key, key_drop, goal: a Goals decision filed for them, in place of its Strategy Owner task's ask; tico_ok: a Confirm card of theirs within its 24 hours; notice: a bot of theirs held by its own spending limit), each with `snoozable`, in Tico's order for them (`sorting` while Tico sorts it in the background; a `needs` event follows), with its `version` and `count`; count=true for the counts alone (`count` for all items, `flow_count` for distinct Flow task rows plus requests, and `task_ids`, every task an item names, for the Dot), version=<held> answers `unchanged` without items while it holds, ids=<comma list> only those items and their `positions`, limit=<n> (at most 200) a page with `next` to pass as cursor=<next> for the one after it (cut from the build that gave the first page while it is held, about 30 s; a cursor from an older version starts again from the top, with `restart`); without limit or cursor, the whole list",
         "NeedsYou",
     ),
 )
@@ -1911,6 +1911,7 @@ def _needs_answer(app, store, auth, who, count, ids, version, limit, cursor):
                 "actor": who.actor,
                 "count": len(items),
                 "flow_count": flow_count(items),
+                "task_ids": _needs_task_ids(items),
                 "snooze_refresh_in_ms": _refresh_in(needs_wake(snooze_end, items), at),
             }
         at = H.now()  # sampled before the list, as for the count
@@ -1954,6 +1955,17 @@ def _needs_answer(app, store, auth, who, count, ids, version, limit, cursor):
         "next": None,
         **woken,
     }
+
+
+def _needs_task_ids(items):
+    """Every task the items name, once each, in the items' order: an item's own task and each task a paused item names
+    (`task_ids`). The Dot on a board, Roadmap and Tags reads this from the count, never the whole list."""
+    seen = {}
+    for item in items:
+        for tid in (item.get("task_id"), *(item.get("task_ids") or ())):
+            if tid:
+                seen.setdefault(str(tid), None)
+    return list(seen)
 
 
 def _refresh_in(until, at=None):
