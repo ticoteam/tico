@@ -141,7 +141,7 @@ def test_an_automation_post_without_items_keeps_the_weeks_items_and_bets(seeded,
     hand and the bets they touch stay, and no second event goes out for the same bets. A week with no row gets []."""
     from types import SimpleNamespace
 
-    from backend import market_briefing as MB
+    from backend.modules.market import market_briefing as MB
 
     cited, _ = publish_bets(seeded)
     hand = brief(seeded, items=[item("company/northwind")])["briefing"]
@@ -198,7 +198,7 @@ def test_market_labels_a_briefing_by_how_often_it_is_posted(seeded):
     one posted by a once-a-week schedule is the week's again."""
     from types import SimpleNamespace
 
-    from backend import market_briefing as MB
+    from backend.modules.market import market_briefing as MB
     from backend.tests.helpers.automation_api import NOTE_STEP
 
     assert brief(seeded)["briefing"]["cadence"] == "weekly"

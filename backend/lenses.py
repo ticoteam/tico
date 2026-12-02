@@ -490,9 +490,9 @@ def _market_input(c, the, bets):
 
 
 def _spend_input(c, the):
-    """For a market lens (or one with `market_spend: true`), the market's definition and its segments' sizes (backend/market_spend.py), compact: what the
+    """For a market lens (or one with `market_spend: true`), the market's definition and its segments' sizes (backend/modules/market/market_spend.py), compact: what the
     market is and what each part is worth, how sure, and which one is ours. None when nothing is defined."""
-    from . import market_spend as MS
+    from .modules.market import market_spend as MS
 
     if not the.get("market_spend", the.get("applies_to") == "market"):
         return None

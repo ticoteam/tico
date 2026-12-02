@@ -24,13 +24,13 @@ from datetime import datetime, timezone
 from fastapi import Query, Request
 from pydantic import Field
 
-from . import api_routing
-from . import hubdb as H
+from backend import api_routing
+from backend import hubdb as H
 from . import market as MK
-from . import models as M
-from . import strategy as S
-from .deps import Injected
-from .store import Problem
+from backend import models as M
+from backend import strategy as S
+from backend.deps import Injected
+from backend.store import Problem
 
 WEEK = re.compile(r"^\d{4}-W(?:0[1-9]|[1-4]\d|5[0-3])$")
 KINDS = ("change", "signal", "theme", "size")

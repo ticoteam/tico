@@ -1,7 +1,7 @@
 {
   "version": 0,
   "files": {
-    "backend/market.py": [
+    "backend/modules/market/market.py": [
       {
         "rule": "unsupported-operator",
         "startColumn": 8,

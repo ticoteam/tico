@@ -255,7 +255,7 @@ market reads it, and the tables are readable in hub SQL like the other market ta
 - **Value chain.** `GET /api/v2/market/value-chain` lays the graph out in five layers (suppliers, platforms, us and rivals,
   channels, buyers) from `competes_with`, `integrates_with`, `partners_with`, `distributes_through` and `sells_to` edges around
   `company/self`; at most 40 nodes a layer.
-- **Sources.** `backend/market_sources/catalog.yaml` lists where to look: for each source what it covers (sizing, players,
+- **Sources.** `backend/modules/market/market_sources/catalog.yaml` lists where to look: for each source what it covers (sizing, players,
   buyers, pricing, signals, value chain), whether it is free, needs the team's key or goes through the gateway, and how far to
   trust it (primary, secondary, estimate, signal). A team adds its own with `tico market sources --add-file`; one with a shipped
   id replaces it.

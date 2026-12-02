@@ -44,7 +44,7 @@
       "backend/tests/test_hub_command_tree.py::test_hub_command_tree"
     ],
     "changed_files": [
-      "backend/market_watch.py",
+      "backend/modules/market/market_watch.py",
       "backend/migrations/20261106222404_market_watch_signal_id.py",
       "backend/models.py",
       "backend/providers_routes.py",
@@ -261,7 +261,7 @@
       "backend/tests/test_market_watch.py::test_a_copyright_year_change_files_nothing"
     ],
     "changed_files": [
-      "backend/market_watch.py",
+      "backend/modules/market/market_watch.py",
       "backend/migrations/20261106222404_market_watch_signal_id.py",
       "backend/models.py",
       "backend/providers_routes.py",
@@ -591,7 +591,7 @@
       "backend/tests/test_e2e_cli.py::test_every_hub_command_in_templates_and_skills_runs_or_is_its_recorded_refusal"
     ],
     "changed_files": [
-      "backend/market_watch.py",
+      "backend/modules/market/market_watch.py",
       "backend/migrations/20261106222404_market_watch_signal_id.py",
       "backend/models.py",
       "backend/providers_routes.py",
@@ -2017,9 +2017,9 @@
       "backend/lenses.py",
       "backend/lifecycle.py",
       "backend/maintenance_health.py",
-      "backend/market.py",
-      "backend/market_briefing.py",
-      "backend/market_watch.py",
+      "backend/modules/market/market.py",
+      "backend/modules/market/market_briefing.py",
+      "backend/modules/market/market_watch.py",
       "backend/meetings_schema.py",
       "backend/memory_history.py",
       "backend/message_links.py",

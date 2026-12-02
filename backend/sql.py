@@ -1318,7 +1318,7 @@ def guarded(c, auth, who, inner, function, columns=None, unseen=None, private=No
         "market_evidence": "1",
         "market_citations": "1",
         "market_insights": "1",
-        # Page monitors and the weekly briefings (backend/market_watch.py, backend/market_briefing.py): public pages the
+        # Page monitors and the weekly briefings (backend/modules/market/market_watch.py, backend/modules/market/market_briefing.py): public pages the
         # team watches and what the Librarian wrote about them, the market's to read.
         "entity_watches": "1",
         "market_briefings": "1",

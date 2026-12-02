@@ -1,10 +1,10 @@
 # pyright: strict
 """How Core reaches Finance, Market and the lenses, Non-Core areas, without importing them (scripts/landmines.py
-`core-imports-app`, and `core-imports-module` for Finance under backend/modules/finance/). Each area registers here what
-Core calls of it (backend/modules/finance/registration.py for Finance, backend/modules/areas/registration.py for Market
-and the lenses, each called by backend/api_routing.py register_modules), and Core reads it with
-`finance()`, `market()` or `lenses()`. Only backend/app.py, which builds and starts the app, still imports an area
-itself.
+`core-imports-app`, and `core-imports-module` for Finance and Market under backend/modules/). Each area registers here
+what Core calls of it (backend/modules/finance/registration.py for Finance, backend/modules/market/registration.py for
+Market, backend/modules/areas/registration.py for the lenses, each called by backend/api_routing.py register_modules),
+and Core reads it with `finance()`, `market()` or `lenses()`. Only backend/app.py, which builds and starts the app,
+still imports an area itself (the lenses; Finance's and Market's routes it imports as a registrar).
 
 - Finance (backend/modules/finance/finance/ and the Finance Owner, backend/modules/finance/bookkeeper.py): Finance upkeep's reads and the Finance
   Owner's checks, an automation's routine filed in the Finance pipeline,
@@ -18,7 +18,7 @@ itself.
   changes, which Finance's view grants follow (backend/org_hooks.py, spec 7.5).
   Also Finance's setup at each start (backend/app.py). Its jobs and upkeep run in its own lifespan
   (backend/module_lifespans.py), so no Core file imports Finance's actions any more.
-- Market (backend/market.py, market_briefing.py, market_watch.py, modules/market/): who may post the week's
+- Market (backend/modules/market/: market.py, market_briefing.py, market_watch.py and the rest): who may post the week's
   briefing from an automation, the post itself, the page monitors' daily read, the company file's market part
   (company import), a watched page's read and change (listening's Page sources), and the market pages and writers a
   research request names (the Librarian); the market notes (context search, `/api/company-docs`), the Librarian's

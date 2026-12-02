@@ -7,7 +7,8 @@ import sqlite3
 
 import pytest
 
-from backend import groups, kpis, market, observability, risk, shared_bots, task_documents, tool_services
+from backend import groups, kpis, observability, risk, shared_bots, task_documents, tool_services
+from backend.modules.market import market
 from backend.company_file import draft
 from backend.entities import store as entities
 from backend.slugs import slugify

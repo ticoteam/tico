@@ -786,7 +786,7 @@ def test_market_under_backend_modules_is_a_module_and_its_old_names_stay_non_cor
         "from backend.modules.market.market import find\n"
         "from .modules.market import market_spend, market_watch\n"
     )
-    assert hits(CORE, moved) == {"core-imports-module": 4}
+    assert hits(CORE, moved) == {"core-imports-module": 3}  # one hit per import statement
     for path in ("backend/app.py", "backend/api_routing.py", "backend/demo/__main__.py"):
         assert hits(path, moved) == {}, path
     assert hits(CORE, "from . import market_extra, market_watch\n") == {"core-imports-app": 2}

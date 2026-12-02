@@ -166,7 +166,7 @@ class GoalWhy(Contract):
     why: str = Field(default="", max_length=1000)  # "" clears it: the goal is not tied to the vision
 
 
-# Market (backend/market.py). Reporters send prose. The Librarian (the curator) and the owner write the graph.
+# Market (backend/modules/market/market.py). Reporters send prose. The Librarian (the curator) and the owner write the graph.
 class MarketReport(Contract):
     kind: Literal["new-entity", "edge", "property-change", "correction", "question", "other"]
     about: str = Field(default="", max_length=300)

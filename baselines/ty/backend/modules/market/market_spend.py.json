@@ -1,7 +1,7 @@
 {
   "version": 0,
   "files": {
-    "backend/market_spend.py": [
+    "backend/modules/market/market_spend.py": [
       {
         "rule": "missing-union-attribute",
         "startColumn": 30,

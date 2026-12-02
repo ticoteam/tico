@@ -1,7 +1,7 @@
 """Helpers that other tests share, moved out of test_market.py so they import no test file."""
 
 from pathlib import Path
-from backend import market as M
+from backend.modules.market import market as M
 from backend.store import H
 from backend import bot_settings as BS
 

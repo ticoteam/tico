@@ -156,7 +156,7 @@ export const strategyVersionQuery = (n: number) =>
     staleTime: Infinity,
   });
 // Market: the latest briefing, the market's spend and players, its value chain, and Listening's posts a day. None of
-// the market reads is in the schema; these are their shapes as backend/market_spend.py, market.py and
+// the market reads is in the schema; these are their shapes as backend/modules/market/market_spend.py, market.py and
 // market_briefing.py send them (the fields the pages read).
 export interface MarketItem {
   text: string;
