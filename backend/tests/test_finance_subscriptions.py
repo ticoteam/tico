@@ -433,3 +433,21 @@ def test_the_attribution_of_the_latest_charge_decides_who_sees_a_subscription(bo
         assert act(c, OWNER, "attribute", {"line_id": line, "splits": [to_team]}, at=WATCH_AT).status == "committed"
         assert [r["attribution"] for r in seen("human:eve")] == [[{"to": "web", "share": 100.0}]]
         assert seen("bot:seller") == []
+
+
+def test_the_subscription_read_looks_up_every_latest_charge_in_one_pass(books: Store):
+    _two_subscriptions(books)
+    with books.transaction() as c:
+        for r in rows_of(c):  # the latest charges posted, so each has an entry and an expense line to read
+            got = act(c, OWNER, "categorize", {"feed_id": r["last_charge_id"], "account_id": account(c, "6100")})
+            assert got.status == "committed", got.reason
+        reads: list[str] = []
+        c.set_trace_callback(reads.append)
+        try:
+            for who in (OWNER, "human:eve"):
+                SUB.read(c, who, at=WATCH_AT)
+        finally:
+            c.set_trace_callback(None)
+    for table in ("fin_feed_txns", "fin_attributions"):
+        # one read of each for both subscriptions, per reader: not one per subscription
+        assert sum(1 for s in reads if f"FROM {table}" in s) == 2, [s for s in reads if f"FROM {table}" in s]

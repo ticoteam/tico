@@ -217,9 +217,10 @@ def _statuses(kind: str, status: str | None) -> list[str]:
 
 def aging_summary(c: sqlite3.Connection, ctx: Ctx, kind: str, cut: set[str]) -> Row:
     """What open documents owe, in total and by aging bucket."""
-    rows = SAP.open_docs(c, kind, ctx.book.id, OPEN_MOST + 1)
+    rows = SAP.open_doc_amounts(c, kind, ctx.book.id, OPEN_MOST + 1)
     more = len(rows) > OPEN_MOST
-    kept, _ = keep_docs(c, kind, rows[:OPEN_MOST], cut)
+    # Only a viewer with accounts cut needs each document's lines; the others keep every open document.
+    kept = keep_docs(c, kind, rows[:OPEN_MOST], cut)[0] if cut else rows[:OPEN_MOST]
     today = dates.day(ctx.today)
     buckets: dict[str, int] = dict.fromkeys(AP.AGING, 0)
     total = 0

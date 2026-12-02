@@ -419,6 +419,11 @@ describe('Shell lifecycle: local pages, removal, quitting', () => {
     new Shell({ dataDir, version: '0.1.0', userAgent: 'TicoDesktop/3', file, portalSignIn: vi.fn(), changed: vi.fn() });
   const two = () => C.addCompany(C.addCompany(C.emptyFile(), 'https://acme.example', 'cacme').file, 'https://beta.example', 'cbeta').file;
   const wcOf = (shell: Shell, id: string) => shell.contentsOf(id) as unknown as FakeWc;
+  /** The company on screen finished its first load: the others kept live start loading. */
+  const started = (shell: Shell) => {
+    wcOf(shell, shell.activeId!).emit('did-stop-loading');
+    return shell;
+  };
   const localView = () => mocks.views.find((v) => v.webContents.session.partition === 'tico-local')!;
 
   it('a hidden Cannot reach page is unloaded and can no longer reload the company', () => {
@@ -504,7 +509,7 @@ describe('Shell lifecycle: local pages, removal, quitting', () => {
   it("a company's beforeunload cannot hold the app's quit or its unloading", () => {
     let file = C.emptyFile();
     for (let i = 1; i <= 7; i++) file = C.addCompany(file, `https://c${i}.example`, `c${i}`).file;
-    const shell = makeShell(file); // c7 active and six loaded
+    const shell = started(makeShell(file)); // c7 active and six loaded
     shell.switchTo('c6'); // the seventh: the one shown longest ago unloads
     const unloaded = [1, 2, 3, 4, 5, 7].map((i) => wcOf(shell, `c${i}`)).find((wc) => wc.loadedUrls.at(-1) === 'about:blank');
     expect(unloaded).toBeDefined();
@@ -578,7 +583,7 @@ describe('Shell lifecycle: local pages, removal, quitting', () => {
   });
 
   it('skips a destroyed page or window on full screen, dom-ready and a theme change', () => {
-    const shell = makeShell(two());
+    const shell = started(makeShell(two()));
     const gone = wcOf(shell, 'cacme');
     gone.close();
     expect(() => shell.win.emit('enter-full-screen')).not.toThrow();
@@ -594,7 +599,7 @@ describe('Shell lifecycle: local pages, removal, quitting', () => {
     vi.useFakeTimers();
     try {
       vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
-      const shell = makeShell(two());
+      const shell = started(makeShell(two()));
       const activeWc = wcOf(shell, 'cbeta');
       const unloadedWc = wcOf(shell, 'cacme');
 
@@ -628,7 +633,7 @@ describe('Shell lifecycle: local pages, removal, quitting', () => {
   });
 
   it('resizes only the currently visible view and sets bounds before showing a view', () => {
-    const shell = makeShell(two());
+    const shell = started(makeShell(two()));
     const win = shell.win as unknown as InstanceType<typeof mocks.FakeBaseWindow>;
     const acmeView = mocks.views.find((v) => v.webContents.id === wcOf(shell, 'cacme').id)!;
     const betaView = mocks.views.find((v) => v.webContents.id === wcOf(shell, 'cbeta').id)!;
@@ -674,7 +679,7 @@ describe('Shell lifecycle: local pages, removal, quitting', () => {
     let file = C.emptyFile();
     for (let i = 1; i <= 7; i++) file = C.addCompany(file, `https://c${i}.example`, `c${i}`).file;
     const changed = vi.fn();
-    const shell = new Shell({ dataDir, version: '0.1.0', userAgent: 'TicoDesktop/3', file, portalSignIn: vi.fn(), changed });
+    const shell = started(new Shell({ dataDir, version: '0.1.0', userAgent: 'TicoDesktop/3', file, portalSignIn: vi.fn(), changed }));
 
     // c7 is active; c1..c5 and c7 are loaded (c1 has shownAt === 0 and is evicted first).
     shell.setNeeds('c1', 5);
@@ -730,5 +735,120 @@ describe('Shell lifecycle: local pages, removal, quitting', () => {
     expect(onSignedIn).toHaveBeenCalledTimes(1);
     shell.reportSelf('cacme', { name: 'Acme', email: 'a@acme.example', signedOut: false });
     expect(onSignedIn).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('Shell start and memory: the company on screen first, at most MAX_LIVE pages', () => {
+  let dataDir: string;
+
+  beforeEach(() => {
+    mocks.reset();
+    dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tico-shell-test-'));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  type FakeWc = InstanceType<typeof mocks.FakeWebContents>;
+  const many = (n: number, active?: string) => {
+    let file = C.emptyFile();
+    for (let i = 1; i <= n; i++) file = C.addCompany(file, `https://c${i}.example`, `c${i}`).file;
+    return active ? C.setActive(file, active) : file;
+  };
+  const makeShell = (file: C.CompaniesFile, changed = vi.fn()) =>
+    new Shell({ dataDir, version: '0.1.0', userAgent: 'TicoDesktop/3', file, portalSignIn: vi.fn(), changed });
+  const wcOf = (shell: Shell, id: string) => shell.contentsOf(id) as unknown as FakeWc | null;
+  const pages = () => mocks.views.filter((v) => v.webContents.session.partition !== 'tico-local');
+  const live = () => pages().filter((v) => v.webContents.loadedUrls.length && v.webContents.getURL() !== 'about:blank');
+
+  it('loads the company on screen alone, then the others up to the cap, and makes no view for the rest', () => {
+    const shell = makeShell(many(9, 'c5'));
+    expect(pages()).toHaveLength(1);
+    expect(wcOf(shell, 'c5')!.loadedUrls).toEqual(['https://c5.example/']);
+    expect(wcOf(shell, 'c1')).toBeNull();
+
+    wcOf(shell, 'c5')!.emit('did-stop-loading');
+    // the active one, then the others in list order: six loaded, three never given a view
+    expect(live().map((v) => v.webContents.getURL())).toEqual(['https://c5.example/', ...[1, 2, 3, 4, 6].map((i) => `https://c${i}.example/`)]);
+    expect(pages()).toHaveLength(6);
+    for (const id of ['c7', 'c8', 'c9']) expect(wcOf(shell, id)).toBeNull();
+
+    // a company with no view yet gets one, loads where it was, and the one shown longest ago unloads
+    shell.switchTo('c9');
+    expect(wcOf(shell, 'c9')!.loadedUrls).toEqual(['https://c9.example/']);
+    expect(live()).toHaveLength(6);
+    expect(shell.visibleContents()).toBe(shell.contentsOf('c9'));
+  });
+
+  it('starts the others when the first load fails, and after a while when it never reports an end', () => {
+    const failed = makeShell(many(3, 'c1'));
+    wcOf(failed, 'c1')!.emit('did-fail-load', {}, -106, 'ERR_INTERNET_DISCONNECTED', 'https://c1.example/', true);
+    expect(wcOf(failed, 'c2')!.loadedUrls).toEqual(['https://c2.example/']);
+
+    mocks.reset();
+    vi.useFakeTimers();
+    const stuck = makeShell(many(3, 'c1'));
+    expect(wcOf(stuck, 'c2')).toBeNull();
+    vi.advanceTimersByTime(15_000);
+    expect(wcOf(stuck, 'c2')!.loadedUrls).toEqual(['https://c2.example/']);
+    expect(wcOf(stuck, 'c3')!.loadedUrls).toEqual(['https://c3.example/']);
+    // a later end of the first load starts nothing twice
+    wcOf(stuck, 'c1')!.emit('did-stop-loading');
+    expect(wcOf(stuck, 'c2')!.loadedUrls).toHaveLength(1);
+  });
+
+  it('a Cloud sign-in that picks many servers loads no more than the cap, each signed in before its first page', async () => {
+    const shell = makeShell(many(1, 'c1'));
+    const loads = vi.spyOn(mocks.FakeWebContents.prototype, 'loadURL');
+    const issuer = 'https://portal.acme.example';
+    const from = new mocks.FakeSession('portal');
+    from.cookies.get.mockResolvedValue([{ domain: 'portal.acme.example', hostOnly: true, name: 'sid', value: 'v', path: '/' }] as never);
+    const servers = Array.from({ length: 9 }, (_, i) => `https://s${i + 1}.example`);
+
+    await shell.addPicks({ issuer, servers }, from as never);
+
+    const added = shell.companies.filter((c) => c.url.startsWith('https://s'));
+    expect(added).toHaveLength(9);
+    expect(shell.activeId).toBe(added[0]!.id);
+    expect(live()).toHaveLength(6); // c1 and five picks; at no point more (each add checks the cap before loading)
+    for (const c of added) {
+      const cookie = mocks.sessions.get(c.partition)!.cookies.set;
+      expect(cookie).toHaveBeenCalledWith(expect.objectContaining({ name: 'sid', url: `${issuer}/` }));
+      const wc = wcOf(shell, c.id);
+      if (!wc) continue; // past the cap: no view and no page until it is shown
+      const first = loads.mock.contexts.findIndex((ctx) => ctx === wc);
+      expect(cookie.mock.invocationCallOrder[0]!).toBeLessThan(loads.mock.invocationCallOrder[first]!);
+    }
+    expect(wcOf(shell, added[0]!.id)!.getURL()).toBe('https://s1.example/');
+    expect(added.filter((c) => wcOf(shell, c.id) === null)).toHaveLength(4);
+
+    // one waiting past the cap loads, signed in, when it is shown
+    const waiting = added.find((c) => wcOf(shell, c.id) === null)!;
+    shell.switchTo(waiting.id);
+    expect(wcOf(shell, waiting.id)!.getURL()).toBe(`${waiting.url}/`);
+    expect(live()).toHaveLength(6);
+  });
+
+  it('a new count reaches only loaded pages on their own origin and leaves the menus alone', () => {
+    const changed = vi.fn();
+    const shell = makeShell(many(9, 'c1'), changed);
+    wcOf(shell, 'c1')!.emit('did-stop-loading');
+    wcOf(shell, 'c2')!.setURL('https://provider.example/consent'); // a provider's page it reached: never told
+    const list = vi.spyOn(shell, 'list');
+    changed.mockClear();
+
+    shell.setNeeds('c3', 4);
+
+    // c1 and c3..c6 hear of it: one list each, none built for c2 or for the three never loaded
+    expect(list.mock.calls.map((c) => c[0]).sort()).toEqual(['c1', 'c3', 'c4', 'c5', 'c6']);
+    expect(changed).not.toHaveBeenCalled();
+    const sent = wcOf(shell, 'c4')!.sent.filter(([ch]) => ch === 'companies:changed');
+    expect((sent.at(-1)![1] as Array<{ id: string; needs: number }>).find((r) => r.id === 'c3')?.needs).toBe(4);
+
+    shell.reportSelf('c1', { name: 'Acme', email: 'a@c1.example', signedOut: false });
+    expect(changed).toHaveBeenCalledTimes(1); // a name can change what the menus show
   });
 });

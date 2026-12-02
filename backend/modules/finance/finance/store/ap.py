@@ -7,7 +7,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from . import contacts as SC
-from .banking import LIVE_PAYMENT, like
+from .banking import FEED_SLIM_COLUMNS, LIVE_PAYMENT, like
 from ..core.ledger import name_key
 from ..core.merchant import merchant_key
 from .ledger import new_id, tagset
@@ -186,6 +186,18 @@ def open_docs(c: sqlite3.Connection, kind: str, book_id: str, most: int = 5000) 
         f"SELECT d.*, k.name AS contact_name FROM {table} d LEFT JOIN fin_contacts k ON k.id=d.{contact} "
         f"WHERE d.book_id=? AND d.status IN ({_marks(statuses)}) "
         "ORDER BY COALESCE(d.due_date, '9999-12-31'), d.id LIMIT ?",
+        (book_id, *statuses, most),
+    ).fetchall()
+
+
+def open_doc_amounts(c: sqlite3.Connection, kind: str, book_id: str, most: int = 5000) -> list[Any]:
+    """`open_docs` with only what the aging totals read (no contact, memo or provider fields), in the same order."""
+    table, _, _, _, _ = DOCS[kind]
+    statuses = ("open", "scheduled") if kind == "bill" else ("sent", "partial")
+    off = "written_off" if kind == "invoice" else "0 AS written_off"
+    return c.execute(
+        f"SELECT id, status, due_date, total, amount_paid, {off} FROM {table} "
+        f"WHERE book_id=? AND status IN ({_marks(statuses)}) ORDER BY COALESCE(due_date, '9999-12-31'), id LIMIT ?",
         (book_id, *statuses, most),
     ).fetchall()
 
@@ -605,6 +617,10 @@ def unmatched_files(c: sqlite3.Connection, book_id: str, most: int, by: str = ""
     ).fetchall()
 
 
+# A feed row's columns without its provider body: what the receipt and category lists show and test.
+_FEED_SLIM = ", ".join("f." + k for k in FEED_SLIM_COLUMNS)
+
+
 def card_rows_without_receipt(
     c: sqlite3.Connection, money_ids: Sequence[str], card_ids: Sequence[str], since: str, most: int
 ) -> list[Any]:
@@ -620,7 +636,7 @@ def card_rows_without_receipt(
     if not scopes:
         return []
     return c.execute(
-        f"SELECT f.* FROM fin_feed_txns f JOIN fin_money_accounts m ON m.id=f.money_account_id WHERE "
+        f"SELECT {_FEED_SLIM} FROM fin_feed_txns f JOIN fin_money_accounts m ON m.id=f.money_account_id WHERE "
         f"({' OR '.join(scopes)}) AND m.kind='card_program' AND f.txn_date>=? AND f.amount<0 AND f.status='posted' "
         "AND f.pending=0 AND NOT EXISTS (SELECT 1 FROM fin_attachments a WHERE a.subject_kind='feed' AND "
         "a.subject_id=f.id) ORDER BY f.txn_date DESC, f.id DESC LIMIT ?",
@@ -656,7 +672,7 @@ def uncategorized(
         else ""
     )
     return c.execute(
-        f"SELECT f.* FROM fin_feed_txns f WHERE ({' OR '.join(scopes)}) AND f.pending=0 "
+        f"SELECT {_FEED_SLIM} FROM fin_feed_txns f WHERE ({' OR '.join(scopes)}) AND f.pending=0 "
         f"AND f.txn_date>=? AND f.txn_date<=? AND (f.status='new' {other}) "
         "ORDER BY f.txn_date DESC, f.id DESC LIMIT ?",
         (*args, start, end, *other_ids, most),

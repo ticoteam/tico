@@ -226,19 +226,39 @@ def _window(center: date) -> tuple[str, str]:
     return (center - timedelta(days=WINDOW_DAYS)).isoformat(), (center + timedelta(days=WINDOW_DAYS)).isoformat()
 
 
-def _scored(c: sqlite3.Connection, book_id: str, row: Row) -> list[tuple[float, str]]:
-    """Every candidate row a receipt could match, best first (score, then feed id), taken or not."""
-    if row.get("read_amount") is None or not row.get("read_date"):
-        return []
-    day = str(row["read_date"])
-    first, last = _window(date.fromisoformat(day))
-    out: list[tuple[float, str]] = []
-    for feed in RS.candidates(c, book_id, first, last):
-        points = score_of(int(row["read_amount"]), str(row.get("read_vendor_key") or ""), day, feed)
-        if points > 0:
-            out.append((points, str(feed["id"])))
-    out.sort(key=lambda x: (-x[0], x[1]))
-    return out
+class _Scores:
+    """Each receipt's scored candidates, read once per match pass: the closure and the greedy pick share them, and
+    receipts read on the same day share one window of candidate rows. A pass writes nothing until both are done."""
+
+    def __init__(self, c: sqlite3.Connection, book_id: str) -> None:
+        self.c = c
+        self.book_id = book_id
+        self._windows: dict[tuple[str, str], list[Row]] = {}
+        self._receipts: dict[str, list[tuple[float, str]]] = {}
+
+    def of(self, row: Row) -> list[tuple[float, str]]:
+        """Every candidate row a receipt could match, best first (score, then feed id), taken or not."""
+        rid = str(row["id"])
+        got = self._receipts.get(rid)
+        if got is None:
+            got = self._receipts[rid] = self._score(row)
+        return got
+
+    def _score(self, row: Row) -> list[tuple[float, str]]:
+        if row.get("read_amount") is None or not row.get("read_date"):
+            return []
+        day = str(row["read_date"])
+        window = _window(date.fromisoformat(day))
+        feeds = self._windows.get(window)
+        if feeds is None:
+            feeds = self._windows[window] = RS.candidates(self.c, self.book_id, *window)
+        out: list[tuple[float, str]] = []
+        for feed in feeds:
+            points = score_of(int(row["read_amount"]), str(row.get("read_vendor_key") or ""), day, feed)
+            if points > 0:
+                out.append((points, str(feed["id"])))
+        out.sort(key=lambda x: (-x[0], x[1]))
+        return out
 
 
 def _qualify(cands: Sequence[tuple[float, str]]) -> tuple[float, str] | None:
@@ -260,7 +280,7 @@ def _threshold(c: sqlite3.Connection) -> float | None:
         return None
 
 
-def _closure(c: sqlite3.Connection, book_id: str, seeds: Sequence[Row], exclude: frozenset[str]) -> list[Row]:
+def _closure(scores: _Scores, seeds: Sequence[Row], exclude: frozenset[str]) -> list[Row]:
     """The seed receipts, plus every open receipt suggested on a row one of them could match: the ones it competes with."""
     members: dict[str, Row] = {}
     frontier: list[Row] = []
@@ -272,8 +292,8 @@ def _closure(c: sqlite3.Connection, book_id: str, seeds: Sequence[Row], exclude:
     while frontier:
         nxt: list[Row] = []
         for r in frontier:
-            feeds = [fid for _, fid in _scored(c, book_id, r)]
-            for holder in RS.holding(c, book_id, feeds):
+            feeds = [fid for _, fid in scores.of(r)]
+            for holder in RS.holding(scores.c, scores.book_id, feeds):
                 hid = str(holder["id"])
                 if hid not in members and hid not in exclude:
                     members[hid] = holder
@@ -282,31 +302,44 @@ def _closure(c: sqlite3.Connection, book_id: str, seeds: Sequence[Row], exclude:
     return list(members.values())
 
 
-def _settle(
-    c: sqlite3.Connection, book_id: str, rows: Sequence[Row], at: str, no_auto: frozenset[str] = frozenset()
-) -> int:
-    """Give each receipt its match: greedily, the highest-scoring qualifying pair first, a row taken once. A receipt in
-    `no_auto` is never attached on its own. Writes only the receipts whose status, match or confidence moved. How many."""
-    threshold = _threshold(c)
+def _pick(rows: Sequence[Row], scores: _Scores) -> dict[str, tuple[str, float]]:
+    """{receipt id: (feed id, points)}: repeatedly the best qualifying pair (most points, then the lower receipt id),
+    each feed row taken once. A pick changes only the receipts that could match the row it took, so only theirs are
+    qualified again."""
     scored: dict[str, list[tuple[float, str]]] = {}
+    wanting: dict[str, list[str]] = {}
     for r in rows:
+        rid = str(r["id"])
         refused = set(RS.rejected(r))
-        scored[str(r["id"])] = [x for x in _scored(c, book_id, r) if x[1] not in refused]
-    taken: set[str] = set()
+        scored[rid] = [x for x in scores.of(r) if x[1] not in refused]
+        for _, fid in scored[rid]:
+            wanting.setdefault(fid, []).append(rid)
+    order = sorted(scored)
+    qualified = {rid: _qualify(scored[rid]) for rid in order}
     picks: dict[str, tuple[str, float]] = {}
     while True:
         best: tuple[float, str, str] | None = None
-        for rid in sorted(scored):
-            if rid in picks:
-                continue
-            q = _qualify([x for x in scored[rid] if x[1] not in taken])
+        for rid in order:
+            q = qualified.get(rid)
             if q is not None and (best is None or q[0] > best[0] or (q[0] == best[0] and rid < best[1])):
                 best = (q[0], rid, q[1])
         if best is None:
-            break
+            return picks
         points, rid, feed_id = best
         picks[rid] = (feed_id, points)
-        taken.add(feed_id)
+        qualified.pop(rid)
+        for other in wanting.get(feed_id, []):
+            if other in qualified:
+                scored[other] = [x for x in scored[other] if x[1] != feed_id]
+                qualified[other] = _qualify(scored[other])
+
+
+def _settle(scores: _Scores, rows: Sequence[Row], at: str, no_auto: frozenset[str] = frozenset()) -> int:
+    """Give each receipt its match: greedily, the highest-scoring qualifying pair first, a row taken once. A receipt in
+    `no_auto` is never attached on its own. Writes only the receipts whose status, match or confidence moved. How many."""
+    c, book_id = scores.c, scores.book_id
+    threshold = _threshold(c)
+    picks = _pick(rows, scores)
     moved = 0
     for r in rows:
         rid = str(r["id"])
@@ -353,7 +386,8 @@ def _refresh(
     live = [r for r in seeds if str(r["id"]) not in exclude and r["status"] in RS.OPEN and r.get("read_date")]
     if not live:
         return 0
-    return _settle(c, book_id, _closure(c, book_id, live, exclude), at, no_auto)
+    scores = _Scores(c, book_id)
+    return _settle(scores, _closure(scores, live, exclude), at, no_auto)
 
 
 def _around(

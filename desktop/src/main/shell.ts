@@ -14,7 +14,7 @@ import { guardNavigation, hardenSession, pageWebPreferences } from './contents';
 import { parseDeepLink } from './deeplink';
 import { checkServer, type Health } from './health';
 import { log } from './log';
-import { loadAtStart, viewsToUnload } from './memory';
+import { loadAtStart, MAX_LIVE, viewsToUnload } from './memory';
 import { issuerCookie, type Picks } from './portal';
 import { onOwnOrigin } from './validate';
 import { loadWindowState, MIN_HEIGHT, MIN_WIDTH, restoreFrame, saveWindowState } from './windowState';
@@ -29,13 +29,16 @@ const RETRY_MS = 30_000;
 /** Cap automatic crash reloads per company within a rolling window so a broken page stops instead of spinning. */
 const MAX_CRASH_RELOADS = 3;
 const CRASH_WINDOW_MS = 60_000;
+/** The other companies load once the one on screen has; this long at most when its first load never reports an end. */
+const WARM_AFTER_MS = 15_000;
 
 const LOCAL_DIR = path.join(__dirname, '..', 'local');
 const LOCAL_PRELOAD = path.join(__dirname, '..', 'localPreload.js');
 
 type Entry = {
   company: C.Company;
-  view: WebContentsView;
+  /** Made when its page first loads: a company never opened since launch holds no native view or page. */
+  view: WebContentsView | null;
   needs: number;
   signedOut: boolean;
   /** The page has reported a signed-in state since creation or last sign-out; drives one post-sign-in update recheck. */
@@ -100,14 +103,21 @@ export class Shell {
       quitting: () => this.quitting,
       filesOrigin: (id) => this.entries.get(id)?.filesOrigin ?? null,
     });
+    const active = this.file.active;
     const first = loadAtStart(
       this.file.companies.map((c) => c.id),
-      this.file.active,
+      active,
     );
-    for (const company of this.file.companies) this.createEntry(company, first.has(company.id));
-    const active = this.file.active;
-    if (active) this.switchTo(active);
-    else this.showLocal({ page: 'add' });
+    for (const company of this.file.companies) this.createEntry(company, false);
+    // The company on screen loads alone; the others it keeps live start once its page has loaded (or failed to).
+    const rest = [...first].filter((id) => id !== active);
+    if (active) {
+      this.switchTo(active);
+      this.afterFirstLoad(active, () => this.warm(rest));
+    } else {
+      this.showLocal({ page: 'add' });
+      this.warm(rest);
+    }
     setInterval(() => this.retryFailed(), RETRY_MS).unref();
     powerMonitor.on('resume', () => this.retryFailed());
   }
@@ -200,7 +210,7 @@ export class Shell {
       return;
     }
     const active = this.file.active ? this.entries.get(this.file.active) : undefined;
-    active?.view.setBounds(bounds);
+    active?.view?.setBounds(bounds);
   }
 
   preloadArgs(): string[] {
@@ -210,7 +220,10 @@ export class Shell {
   }
 
   private sendFrame(fullscreen: boolean): void {
-    for (const e of this.entries.values()) if (!e.view.webContents.isDestroyed()) e.view.webContents.send('frame:fullscreen', fullscreen);
+    for (const e of this.entries.values()) {
+      const wc = e.view?.webContents;
+      if (wc && !wc.isDestroyed()) wc.send('frame:fullscreen', fullscreen);
+    }
   }
 
   // ------------------------------------------------------------------------------------------------ companies
@@ -234,7 +247,7 @@ export class Shell {
   }
 
   contentsOf(id: string): WebContents | null {
-    const wc = this.entries.get(id)?.view.webContents;
+    const wc = this.entries.get(id)?.view?.webContents;
     return wc && !wc.isDestroyed() ? wc : null;
   }
 
@@ -247,12 +260,69 @@ export class Shell {
     return this.file.active ? this.contentsOf(this.file.active) : null;
   }
 
-  private createEntry(company: C.Company, load = true): Entry {
+  private createEntry(company: C.Company, load: boolean): Entry {
+    const entry: Entry = { company, view: null, needs: 0, signedOut: false, signedInReported: false, filesOrigin: null, failed: false, callLive: false, loaded: false, shownAt: 0, crashes: [] };
+    this.entries.set(company.id, entry);
+    if (load) this.loadEntry(entry, company.lastUrl ?? appUrl(company.url));
+    return entry;
+  }
+
+  /** Loads a company's page (making its view first when it has none) and counts it as loaded. */
+  private loadEntry(entry: Entry, url: string): void {
+    entry.loaded = true;
+    void this.viewOf(entry)
+      .webContents.loadURL(url)
+      .catch(() => undefined);
+  }
+
+  /** How many companies hold a loaded page. */
+  private loadedCount(): number {
+    let n = 0;
+    for (const e of this.entries.values()) if (e.loaded) n++;
+    return n;
+  }
+
+  /** Loads these companies where they were, in order, while fewer than MAX_LIVE are loaded. */
+  private warm(ids: readonly string[]): void {
+    for (const id of ids) {
+      const entry = this.entries.get(id);
+      if (!entry || entry.loaded) continue;
+      if (this.loadedCount() >= MAX_LIVE) return;
+      this.loadEntry(entry, entry.company.lastUrl ?? appUrl(entry.company.url));
+    }
+  }
+
+  /** Runs `then` once, when the company's first load ends however it ends, or after WARM_AFTER_MS. */
+  private afterFirstLoad(id: string, then: () => void): void {
+    const wc = this.contentsOf(id);
+    let done = false;
+    const once = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      if (!this.quitting) then();
+    };
+    const timer = setTimeout(once, WARM_AFTER_MS);
+    timer.unref?.();
+    if (!wc) {
+      once();
+      return;
+    }
+    wc.once('did-stop-loading', once);
+    wc.once('did-fail-load', once);
+    wc.once('render-process-gone', once);
+    wc.once('destroyed', once);
+  }
+
+  /** The company's view, made (hidden, its session hardened, its page guarded) the first time it is needed. */
+  private viewOf(entry: Entry): WebContentsView {
+    if (entry.view) return entry.view;
+    const company = entry.company;
     const view = new WebContentsView({ webPreferences: pageWebPreferences(company.partition, company.url, this.preloadArgs()) });
+    entry.view = view;
     view.setBackgroundColor(background());
     const wc = view.webContents;
     hardenSession(wc.session, company.url, this.opts.userAgent);
-    const entry: Entry = { company, view, needs: 0, signedOut: false, signedInReported: false, filesOrigin: null, failed: false, callLive: false, loaded: load, shownAt: 0, crashes: [] };
     guardNavigation(wc, {
       context: () => ({ origin: company.url, others: this.others(company.id), filesOrigin: entry.filesOrigin }),
       switchTo: (id, url) => void this.switchTo(id, url),
@@ -309,11 +379,9 @@ export class Shell {
         this.showLocal({ page: 'unreachable', companyId: company.id });
       }
     });
-    this.entries.set(company.id, entry);
     this.win.contentView.addChildView(view);
     view.setVisible(false);
-    if (load) void wc.loadURL(company.lastUrl ?? appUrl(company.url)).catch(() => undefined);
-    return entry;
+    return view;
   }
 
   private persistTimer: NodeJS.Timeout | null = null;
@@ -346,16 +414,12 @@ export class Shell {
     this.file = C.setActive(this.file, id);
     this.persist();
     const bounds = this.contentBounds();
-    for (const e of this.entries.values()) {
-      if (e === entry) {
-        e.view.setBounds(bounds);
-        e.view.setVisible(true);
-      } else {
-        e.view.setVisible(false);
-      }
-    }
+    const shown = this.viewOf(entry);
+    for (const e of this.entries.values()) if (e !== entry) e.view?.setVisible(false);
+    shown.setBounds(bounds);
+    shown.setVisible(true);
     entry.shownAt = Date.now();
-    const wc = entry.view.webContents;
+    const wc = shown.webContents;
     const to = url && url !== wc.getURL() ? url : entry.loaded ? null : (entry.company.lastUrl ?? appUrl(entry.company.url));
     if (to) {
       entry.failed = false;
@@ -375,8 +439,8 @@ export class Shell {
 
   /** Loads a company whose page failed again, where it was; nothing while a load is under way. */
   private retry(entry: Entry): void {
-    const wc = entry.view.webContents;
-    if (wc.isDestroyed() || wc.isLoading()) return;
+    const wc = entry.view?.webContents;
+    if (!wc || wc.isDestroyed() || wc.isLoading()) return;
     void wc.loadURL(entry.company.lastUrl ?? appUrl(entry.company.url)).catch(() => undefined);
   }
 
@@ -403,7 +467,7 @@ export class Shell {
       unloaded = true;
       log('info', `unloaded ${e.company.url} to save memory`);
       // about:blank is never kept as its last place, so it loads again at the page it was on
-      void e.view.webContents.loadURL('about:blank').catch(() => undefined);
+      void e.view?.webContents.loadURL('about:blank').catch(() => undefined);
     }
     if (unloaded) this.changed();
   }
@@ -436,7 +500,9 @@ export class Shell {
     const added = C.addCompany(this.file, origin, candidate.id);
     if (!added.existed) {
       this.file = { ...added.file, active: show ? added.file.active : this.file.active };
-      this.createEntry(added.company, !(show && at));
+      // One shown now loads (at its sign-in link when it has one, by switchTo); one added in the background loads only
+      // while fewer than MAX_LIVE are, so a sign-in that picks many servers starts no more pages than a launch does.
+      this.createEntry(added.company, show ? !at : this.loadedCount() < MAX_LIVE);
       this.persist();
       log('info', `added ${origin}`);
     } else if (beforeLoad) {
@@ -523,8 +589,10 @@ export class Shell {
     if (response !== 0 || this.entries.get(id) !== entry) return;
     // Destroyed, not closed: a close can be held by its page and would outlive the session cleared below.
     if (this.call.belongsTo(id)) this.call.destroy();
-    this.win.contentView.removeChildView(entry.view);
-    entry.view.webContents.close();
+    if (entry.view) {
+      this.win.contentView.removeChildView(entry.view);
+      entry.view.webContents.close();
+    }
     this.entries.delete(id);
     this.file = C.removeCompany(this.file, id);
     this.persist();
@@ -571,7 +639,8 @@ export class Shell {
     const entry = this.entries.get(id);
     if (!entry || entry.needs === needs) return;
     entry.needs = needs;
-    this.changed();
+    // The menus show no counts: only the pages and the badge hear of a new one.
+    this.changed(false);
   }
 
   setCallLive(id: string, live: boolean): void {
@@ -591,7 +660,7 @@ export class Shell {
 
   /** Which company page is calling: one of the company views, or the call window. */
   callerOf(wc: WebContents): Caller | null {
-    for (const e of this.entries.values()) if (e.view.webContents.id === wc.id) return { company: e.company, kind: 'main' };
+    for (const e of this.entries.values()) if (e.view?.webContents.id === wc.id) return { company: e.company, kind: 'main' };
     const owner = this.call.ownerOf(wc.id);
     return owner ? { company: owner, kind: 'call' } : null;
   }
@@ -602,10 +671,14 @@ export class Shell {
     this.call.open(company, callId);
   }
 
-  /** Sends to a company's view only while it shows the company's own page: never to a provider's page it reached. */
+  /** A company's page while it shows the company's own origin: never a provider's page it reached, nor none. */
+  private ownPage(e: Entry): WebContents | null {
+    const wc = e.view?.webContents;
+    return wc && !wc.isDestroyed() && onOwnOrigin(wc.getURL(), e.company.url) ? wc : null;
+  }
+
   private sendToPage(e: Entry, channel: string, value: unknown): void {
-    const wc = e.view.webContents;
-    if (!wc.isDestroyed() && onOwnOrigin(wc.getURL(), e.company.url)) wc.send(channel, value);
+    this.ownPage(e)?.send(channel, value);
   }
 
   private notifyCall(companyId: string, state: CallWindowState): void {
@@ -615,9 +688,12 @@ export class Shell {
     if (state === 'return' && entry) this.switchTo(companyId);
   }
 
-  /** Tells every page the list changed (each sees itself marked), and updates the badge and the menus. */
-  changed(): void {
-    for (const [id, e] of this.entries) this.sendToPage(e, 'companies:changed', this.list(id));
+  /**
+   * Tells every page the list changed (each sees itself marked), and updates the badge and, unless `menus` is false,
+   * the menus. A list is built only for a page that will receive it: at most the loaded ones.
+   */
+  changed(menus = true): void {
+    for (const [id, e] of this.entries) this.ownPage(e)?.send('companies:changed', this.list(id));
     const badge = badgeFor([...this.entries.values()]);
     if (badge.text !== this.lastBadge && !this.win.isDestroyed()) {
       this.lastBadge = badge.text;
@@ -625,7 +701,7 @@ export class Shell {
       else if (process.platform === 'win32') this.win.setOverlayIcon(badge.count ? overlayIcon() : null, badge.count ? `${badge.count} waiting` : '');
       else app.setBadgeCount(badge.count);
     }
-    this.opts.changed();
+    if (menus) this.opts.changed();
   }
 
   // ------------------------------------------------------------------------------------------------ local pages
@@ -715,7 +791,7 @@ export class Shell {
     if (!entry?.failed || !entry.loaded) return;
     entry.failed = false;
     this.hideLocal();
-    void entry.view.webContents.loadURL(entry.company.lastUrl ?? appUrl(entry.company.url)).catch(() => undefined);
+    this.loadEntry(entry, entry.company.lastUrl ?? appUrl(entry.company.url));
   }
 
   cancelLocal(): void {
