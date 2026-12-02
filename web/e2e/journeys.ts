@@ -809,28 +809,22 @@ test("startup: Tasks with Tico folded reads no thread list and no full assistant
   expect(at('/api/v2/threads').map(String), "the ranked thread list is the Threads tab's and page's, never the shell's").toEqual([]);
   expect(at('/api/v2/assistant').map(String), "Tico's 200 messages are its chat's to read, never the shell's").toEqual([]);
 
-  // Off Tasks with Tico folded, Needs you is the menu's count: its whole list is For you's, an open Tico's and an agent
-  // bar's, and Learned (Tico's own page) has none of them. The seed's list fits in one page, so a list read here gets a
-  // first page that names a next one: a read that pages on would follow it.
-  const offered: string[] = [];
-  await page.route(
-    (url) => url.pathname === '/api/v2/needs-you' && !url.searchParams.has('count') && !url.searchParams.has('cursor'),
-    async (route) => {
-      const response = await route.fetch();
-      if (response.status() !== 200) return route.fulfill({ response });
-      const json = (await response.json()) as { next?: string | null };
-      offered.push(route.request().url());
-      return route.fulfill({ response, json: { ...json, next: json.next || 'e2e-next-page' } });
-    },
-  );
+  // Off Tasks with Tico folded, Needs you is the menu's count (?count=true) only: its full list belongs to For you,
+  // an open Tico, and agent bars, and Learned (Tico's own page) has none of them.
   const from = reads.length;
+  const needsCount = page.waitForResponse((r) => {
+    const url = new URL(r.url());
+    return r.request().method() === 'GET' && url.pathname === '/api/v2/needs-you' && url.searchParams.get('count') === 'true' && r.status() === 200;
+  });
   await page.goto(`${hub.url}/learned`);
   await expect(page.locator('.pk-head h1')).toHaveText('Learned');
+  await needsCount;
   const since = (path: string) => reads.slice(from).filter((u) => u.pathname === path);
-  await expect.poll(() => since('/api/v2/needs-you').length, "the menu's Needs you count").toBeGreaterThan(0);
   await expect.poll(() => since('/api/v2/events').length).toBeGreaterThan(0);
-  expect(since('/api/v2/needs-you').filter((u) => u.searchParams.has('cursor')).map(String), `Needs you paged on after ${offered.join(', ') || 'no list read'}`).toEqual([]);
-  await page.unrouteAll({ behavior: 'ignoreErrors' });
+  expect(
+    since('/api/v2/needs-you').filter((u) => u.searchParams.get('count') !== 'true').map(String),
+    'off Tasks with Tico folded, Needs you is read only as count=true, never as a paged list',
+  ).toEqual([]);
 
   // A board's list: the app's own read again with the tag it got answers 304 with no body (backend/task_list_routes.py),
   // so a read the stream asks for again costs nothing while the list is unchanged.
