@@ -776,8 +776,11 @@ test("Library: an app page an agent made is marked App in Pages; it opens as a p
   await expect(row.locator('.tag', { hasText: 'App' })).toBeVisible();
   await row.click();
   await expect(page).toHaveURL(new RegExp(`[?&]file=${made.file_id}`));
-  // the page itself, framed: its own heading inside the frame, under the page's title
-  await expect(page.frameLocator('iframe[title="Creative library"]').getByRole('heading', { name: 'Creative library' })).toBeVisible();
+  // the page itself, framed: visible and carrying its own heading in the scriptless sandboxed srcdoc
+  // (avoiding frameLocator here, since Playwright evaluating inside a scriptless srcdoc logs Chromium's blocked-script console error)
+  const frame = page.locator('iframe[title="Creative library"]');
+  await expect(frame).toBeVisible();
+  await expect(frame).toHaveAttribute('srcdoc', /<h1>Creative library<\/h1>/);
   await page.goBack();
   await expect(page.locator('.page-line').filter({ hasText: 'Creative library' })).toBeVisible();
   clean(page);
