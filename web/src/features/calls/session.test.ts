@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryClient } from '@/data';
 import { connectionChanged } from '@/data/held';
+import type { Ctx } from '@/actions';
 
 // Regression tests for call session state machine:
 // - Bug 1 (P0): active call & live microphone tear down on 401 signed-out
@@ -12,6 +13,7 @@ type Handler = (...a: unknown[]) => void;
 
 const mocks = vi.hoisted(() => ({
   joinCall: vi.fn(),
+  startCall: vi.fn(),
   leaveCall: vi.fn(async (..._a: unknown[]) => undefined),
   freshCall: vi.fn(),
   clearStage: vi.fn(async (..._a: unknown[]) => undefined),
@@ -24,8 +26,8 @@ class FakeRoom {
   localParticipant = {
     identity: 'human:me',
     audioLevel: 0,
-    publishTrack: vi.fn(async () => undefined),
-    setMicrophoneEnabled: vi.fn(async () => undefined),
+    publishTrack: vi.fn(async (): Promise<void> => undefined),
+    setMicrophoneEnabled: vi.fn(async (): Promise<void> => undefined),
     setScreenShareEnabled: vi.fn(async (): Promise<void> => undefined),
     getTrackPublication: vi.fn(() => undefined),
   };
@@ -57,6 +59,18 @@ class FakeRoom {
 
 const fakeLiveKitModule = {
   Room: FakeRoom,
+  LocalAudioTrack: class {
+    isMuted = false;
+    constructor(readonly mediaStreamTrack: ReturnType<typeof makeTrack>) {}
+    async mute() {
+      this.isMuted = true;
+      this.mediaStreamTrack.enabled = false;
+    }
+    async unmute() {
+      this.isMuted = false;
+      this.mediaStreamTrack.enabled = true;
+    }
+  },
   RoomEvent: {
     ParticipantConnected: 'ParticipantConnected',
     ParticipantDisconnected: 'ParticipantDisconnected',
@@ -89,18 +103,22 @@ vi.mock('@/conversation', () => ({
   ticoRoomQuery: { queryKey: ['assistant', 'room'] },
 }));
 
+vi.mock('@/actions', async () => import('@/actions/types'));
+
 vi.mock('./queries', () => ({
   callKeys: { one: (id: string) => ['calls', id] },
   clearStage: (...a: unknown[]) => mocks.clearStage(...a),
   freshCall: (...a: unknown[]) => mocks.freshCall(...a),
   joinCall: (...a: unknown[]) => mocks.joinCall(...a),
+  startCall: (...a: unknown[]) => mocks.startCall(...a),
   leaveCall: (...a: unknown[]) => mocks.leaveCall(...a),
 }));
 
-import { callState, forget, isActive, join, leave, loadLiveKit, prime, resetCall, shareScreen } from './session';
+import { joinCallAction, startCallAction } from './actions';
+import { callState, forget, isActive, join, leave, loadLiveKit, prime, resetCall, setMuted, shareScreen } from './session';
 
 function makeTrack() {
-  return { kind: 'audio', stop: vi.fn() };
+  return { kind: 'audio', enabled: true, stop: vi.fn() };
 }
 function makeStream(track = makeTrack()) {
   return {
@@ -127,6 +145,7 @@ beforeEach(() => {
   queryClient.clear();
   mocks.rooms.length = 0;
   mocks.failLiveKit = false;
+  mocks.startCall.mockReset();
   mocks.joinCall.mockReset();
   mocks.joinCall.mockResolvedValue({ token: 'tok', url: 'wss://lk.invalid', call: { bots: [], thread_id: null } });
   mocks.leaveCall.mockReset();
@@ -143,11 +162,126 @@ afterEach(() => {
 });
 
 describe('call session state machine', () => {
+  it('publishes a muted microphone when mute is pressed during connection', async () => {
+    await loadLiveKit();
+    const mic = makeStream();
+    getUserMedia.mockResolvedValueOnce(mic);
+    const attempt = prime('c1');
+    const r = mocks.rooms.at(-1)!;
+    const connection = deferred<void>();
+    r.connect.mockReturnValueOnce(connection.promise);
+    const joining = join('c1', attempt);
+    await vi.waitFor(() => expect(r.connect).toHaveBeenCalled());
+    await setMuted(true);
+    let enabledAtPublish: boolean | undefined;
+    r.localParticipant.publishTrack.mockImplementationOnce(async () => {
+      enabledAtPublish = mic.track.enabled;
+    });
+
+    connection.resolve();
+    await joining;
+
+    expect(enabledAtPublish).toBe(false);
+    expect(callState()).toMatchObject({ phase: 'live', muted: true });
+  });
+
+  it.each([false, true])('applies a mute toggle during publication (initially muted: %s)', async (initiallyMuted) => {
+    await loadLiveKit();
+    const mic = makeStream();
+    getUserMedia.mockResolvedValueOnce(mic);
+    const attempt = prime('c1');
+    const r = mocks.rooms.at(-1)!;
+    const publication = deferred<void>();
+    r.localParticipant.publishTrack.mockReturnValueOnce(publication.promise);
+    await setMuted(initiallyMuted);
+    const joining = join('c1', attempt);
+    await vi.waitFor(() => expect(r.localParticipant.publishTrack).toHaveBeenCalled());
+
+    expect(mic.track.enabled).toBe(!initiallyMuted);
+    await setMuted(!initiallyMuted);
+    publication.resolve();
+    await joining;
+
+    expect(mic.track.enabled).toBe(initiallyMuted);
+    expect(callState()).toMatchObject({ phase: 'live', muted: !initiallyMuted });
+  });
+
+  it('ignores a rejected mute operation from a superseded room', async () => {
+    await join('c1', prime('c1'));
+    const mute = deferred<void>();
+    mocks.rooms.at(-1)!.localParticipant.setMicrophoneEnabled.mockReturnValueOnce(mute.promise);
+    const unmuting = setMuted(false);
+    await join('c2', prime('c2'));
+
+    mute.reject(new Error('old room disconnected'));
+    await unmuting;
+
+    expect(callState()).toMatchObject({ callId: 'c2', phase: 'live', muted: false });
+  });
+
+  it('keeps a superseded join and cleanup away from the newer primed room', async () => {
+    await loadLiveKit();
+    const oldMic = makeStream();
+    const newMic = makeStream();
+    getUserMedia.mockResolvedValueOnce(oldMic).mockResolvedValueOnce(newMic);
+    const old = prime(null);
+    const current = prime('c2');
+
+    await join('c1', old);
+    await leave(old);
+    expect(callState()).toMatchObject({ callId: 'c2', phase: 'joining' });
+    expect(newMic.track.stop).not.toHaveBeenCalled();
+
+    await join('c2', current);
+    expect(oldMic.track.stop).toHaveBeenCalled();
+    expect(mocks.joinCall.mock.calls).toEqual([['c2']]);
+    expect(callState()).toMatchObject({ callId: 'c2', phase: 'live' });
+  });
+
+  it.each(['resolves', 'rejects'])('keeps an incoming Answer when the previous Start %s late', async (result) => {
+    const create = deferred<{ id: string }>();
+    mocks.startCall.mockReturnValueOnce(create.promise);
+    const navigation = deferred<void>();
+    const navigate = vi.fn().mockReturnValueOnce(navigation.promise);
+    const ctx = { queryClient, router: { state: { location: { pathname: '/', searchStr: '' } }, navigate } } as unknown as Ctx;
+
+    const start = startCallAction.run(ctx, { with: [] });
+    const answer = joinCallAction.run(ctx, { id: 'incoming' });
+    if (result === 'resolves') {
+      create.resolve({ id: 'outgoing' });
+      await start;
+    } else {
+      create.reject(new Error('call could not be started'));
+      await expect(start).rejects.toThrow('call could not be started');
+    }
+    expect(callState()).toMatchObject({ callId: 'incoming', phase: 'joining' });
+    expect(navigate.mock.calls).toEqual([[{ to: '/call/$room', params: { room: 'incoming' } }]]);
+
+    navigation.resolve();
+    await answer;
+    expect(mocks.joinCall.mock.calls).toEqual([['incoming']]);
+    expect(callState()).toMatchObject({ callId: 'incoming', phase: 'live' });
+  });
+
+  it('leaves the server call if connect emits Disconnected and then rejects', async () => {
+    await loadLiveKit();
+    const attempt = prime('c1');
+    const r = mocks.rooms.at(-1)!;
+    r.connect.mockImplementationOnce(async () => {
+      r.emit('Disconnected');
+      throw new Error('network down');
+    });
+
+    await join('c1', attempt);
+
+    expect(callState().phase).toBe('lost');
+    expect(mocks.leaveCall.mock.calls).toEqual([['c1']]);
+  });
+
   it('tears down an active call and stops the live microphone on 401 signed-out', async () => {
     const micStream = makeStream();
     getUserMedia.mockResolvedValueOnce(micStream);
-    prime('c1');
-    await join('c1');
+    await join('c1', prime('c1'));
     expect(callState().phase).toBe('live');
     expect(isActive(callState())).toBe(true);
     const r = mocks.rooms.at(-1)!;
@@ -182,10 +316,10 @@ describe('call session state machine', () => {
     const fresh = await import('./session');
     const granted2 = makeStream();
     getUserMedia.mockResolvedValueOnce(granted2);
-    fresh.prime('c2');
+    const attempt = fresh.prime('c2');
     await Promise.resolve();
     await Promise.resolve();
-    await fresh.join('c2');
+    await fresh.join('c2', attempt);
     expect(granted2.track.stop).toHaveBeenCalled();
     fresh.resetCall();
     vi.doMock('livekit-client', () => fakeLiveKitModule);
@@ -194,13 +328,11 @@ describe('call session state machine', () => {
   it('does not tell the server to leave a call the person has already started joining again', async () => {
     const pendingJoin = deferred<{ token: string; url: string; call: { bots: string[]; thread_id: null } }>();
     mocks.joinCall.mockReturnValueOnce(pendingJoin.promise);
-    prime('c1');
-    const stale = join('c1');
+    const stale = join('c1', prime('c1'));
     await vi.waitFor(() => expect(mocks.joinCall).toHaveBeenCalledTimes(1));
     await leave();
     // The person presses join again on the same call before the first answer comes back.
-    prime('c1');
-    const again = join('c1');
+    const again = join('c1', prime('c1'));
     pendingJoin.resolve({ token: 't', url: 'wss://lk.invalid', call: { bots: [], thread_id: null } });
     await stale;
     await again;
@@ -212,12 +344,10 @@ describe('call session state machine', () => {
     const firstJoin = deferred<{ token: string; url: string; call: { bots: string[]; thread_id: null } }>();
     const secondJoin = deferred<{ token: string; url: string; call: { bots: string[]; thread_id: null } }>();
     mocks.joinCall.mockReturnValueOnce(firstJoin.promise).mockReturnValueOnce(secondJoin.promise);
-    prime('c1');
-    const stale = join('c1');
+    const stale = join('c1', prime('c1'));
     await vi.waitFor(() => expect(mocks.joinCall).toHaveBeenCalledTimes(1));
     await leave();
-    prime('c1');
-    const again = join('c1');
+    const again = join('c1', prime('c1'));
     await vi.waitFor(() => expect(mocks.joinCall).toHaveBeenCalledTimes(2));
     // The first answer lands while the second start is still waiting for its own: the server has us joined.
     firstJoin.resolve({ token: 't', url: 'wss://lk.invalid', call: { bots: [], thread_id: null } });
@@ -233,8 +363,7 @@ describe('call session state machine', () => {
   it('stops microphone tracks if leave() or another prime() races with pending getUserMedia', async () => {
     const firstMic = deferred<ReturnType<typeof makeStream>>();
     getUserMedia.mockReturnValueOnce(firstMic.promise);
-    prime('c1');
-    const joining = join('c1');
+    const joining = join('c1', prime('c1'));
 
     // Leave while getUserMedia is still pending
     await leave();
@@ -250,10 +379,8 @@ describe('call session state machine', () => {
     const slowMic = deferred<ReturnType<typeof makeStream>>();
     const fastMic = makeStream();
     getUserMedia.mockReturnValueOnce(slowMic.promise).mockResolvedValueOnce(fastMic);
-    prime('c2');
-    const j2 = join('c2');
-    prime('c3');
-    await join('c3');
+    const j2 = join('c2', prime('c2'));
+    await join('c3', prime('c3'));
     const staleStream = makeStream();
     slowMic.resolve(staleStream);
     await j2;
@@ -268,8 +395,7 @@ describe('call session state machine', () => {
     // Case A: leave() while joinCall() is in flight -> stale joinCall resolution immediately sends leaveCall
     const pendingJoin = deferred<{ token: string; url: string; call: { bots: string[]; thread_id: null } }>();
     mocks.joinCall.mockReturnValueOnce(pendingJoin.promise);
-    prime('c-race-1');
-    const j1 = join('c-race-1');
+    const j1 = join('c-race-1', prime('c-race-1'));
     await vi.waitFor(() => expect(mocks.joinCall).toHaveBeenCalledWith('c-race-1'));
     await leave();
     expect(mocks.leaveCall).not.toHaveBeenCalled();
@@ -280,8 +406,7 @@ describe('call session state machine', () => {
     // Case B: leave() during 'joining' after joinCall succeeded (while r.connect() is pending)
     mocks.leaveCall.mockClear();
     const pendingConnect = deferred<void>();
-    prime('c-race-2');
-    const j2 = join('c-race-2');
+    const j2 = join('c-race-2', prime('c-race-2'));
     await vi.waitFor(() => expect(mocks.rooms.length).toBeGreaterThanOrEqual(2));
     const r2 = mocks.rooms.at(-1)!;
     r2.connect.mockReturnValueOnce(pendingConnect.promise);
@@ -298,8 +423,7 @@ describe('call session state machine', () => {
   });
 
   it('guards TrackSubscribed Audio with mine(), clears sink & room listeners on teardown, and disables screen share on stale room', async () => {
-    prime('c1');
-    await join('c1');
+    await join('c1', prime('c1'));
     const r1 = mocks.rooms.at(-1)!;
 
     // Attach an audio track to the active room -> goes into hidden sink
@@ -327,8 +451,7 @@ describe('call session state machine', () => {
     // Stale room emitting TrackSubscribed for Audio (even if a listener survived) must be ignored
     const staleAttach = vi.fn(() => document.createElement('audio'));
     const r2Before = mocks.rooms.length;
-    prime('c2');
-    await join('c2');
+    await join('c2', prime('c2'));
     expect(mocks.rooms.length).toBeGreaterThan(r2Before);
     const r2 = mocks.rooms.at(-1)!;
     // Capture the TrackSubscribed handler before teardown strips it, to verify mine() guard directly
@@ -349,8 +472,7 @@ describe('call session state machine', () => {
     const pendingMic = deferred<ReturnType<typeof makeStream>>();
     getUserMedia.mockReturnValueOnce(pendingMic.promise);
 
-    mod.prime('c-fail');
-    await mod.join('c-fail');
+    await mod.join('c-fail', mod.prime('c-fail'));
     expect(mod.callState().phase).toBe('lost');
 
     pendingMic.resolve(leaked);
@@ -367,11 +489,9 @@ describe('call session state machine', () => {
   it('ignores concurrent join() and duplicate join() for the same active callId', async () => {
     const pendingJoin = deferred<{ token: string; url: string; call: { bots: string[]; thread_id: null } }>();
     mocks.joinCall.mockReturnValueOnce(pendingJoin.promise);
-    prime('c-dup');
-    const j1 = join('c-dup');
+    const j1 = join('c-dup', prime('c-dup'));
     // Second prime + join while first join is still in flight
-    prime('c-dup');
-    const j2 = join('c-dup');
+    const j2 = join('c-dup', prime('c-dup'));
 
     await vi.waitFor(() => expect(mocks.joinCall).toHaveBeenCalledTimes(1));
     pendingJoin.resolve({ token: 'tok', url: 'wss://lk.invalid', call: { bots: [], thread_id: null } });
@@ -384,8 +504,7 @@ describe('call session state machine', () => {
     expect(callState().phase).toBe('live');
 
     // Calling prime + join again while already live must also be a no-op
-    prime('c-dup');
-    await join('c-dup');
+    await join('c-dup', prime('c-dup'));
     expect(mocks.joinCall).toHaveBeenCalledTimes(1);
     expect(r.connect).toHaveBeenCalledTimes(1);
     expect(r.localParticipant.publishTrack).toHaveBeenCalledTimes(1);
@@ -393,10 +512,10 @@ describe('call session state machine', () => {
 
   it('calls leaveCall and clears joinedOnServer when connect fails or forget() runs with a ghost server join', async () => {
     // Case A: joinCall succeeds, then r.connect() rejects -> catch must notify server leaveCall
-    prime('c-fail-connect');
+    const failed = prime('c-fail-connect');
     const r = mocks.rooms.at(-1)!;
     r.connect.mockRejectedValueOnce(new Error('network down'));
-    await join('c-fail-connect');
+    await join('c-fail-connect', failed);
     expect(callState().phase).toBe('lost');
     expect(mocks.leaveCall).toHaveBeenCalledTimes(1);
     expect(mocks.leaveCall).toHaveBeenCalledWith('c-fail-connect');
@@ -405,15 +524,13 @@ describe('call session state machine', () => {
     mocks.leaveCall.mockClear();
     const firstJoin = deferred<{ token: string; url: string; call: { bots: string[]; thread_id: null } }>();
     mocks.joinCall.mockReturnValueOnce(firstJoin.promise);
-    prime('c-ghost');
-    const stale = join('c-ghost');
+    const stale = join('c-ghost', prime('c-ghost'));
     await vi.waitFor(() => expect(mocks.joinCall).toHaveBeenCalledTimes(2));
     await leave();
 
     const secondMic = deferred<ReturnType<typeof makeStream>>();
     getUserMedia.mockReturnValueOnce(secondMic.promise);
-    prime('c-ghost');
-    const second = join('c-ghost');
+    const second = join('c-ghost', prime('c-ghost'));
     // Stale join resolves while second start is active -> sets joinedOnServer = 'c-ghost'
     firstJoin.resolve({ token: 't', url: 'wss://lk.invalid', call: { bots: [], thread_id: null } });
     await stale;

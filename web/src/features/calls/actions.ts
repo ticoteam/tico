@@ -237,24 +237,29 @@ export const makeMeetingTask = defineAction({
 
 // The microphone opens only from the person's own press: these are never Tico's. prime() runs before the first await,
 // so it is still inside the press when the browser asks.
+async function openAndJoin(ctx: Ctx, id: string, attempt: number): Promise<void> {
+  if (!claim(id, attempt)) return;
+  await openCall(ctx, id);
+  await join(id, attempt);
+}
+
+async function startVoiceCall(ctx: Ctx, create: () => Promise<Call>): Promise<Call> {
+  const attempt = prime(null);
+  const call = await create().catch((e: unknown) => {
+    void leave(attempt);
+    throw e;
+  });
+  await openAndJoin(ctx, call.id, attempt);
+  return call;
+}
+
 export const startCallAction = defineAction({
   id: 'calls.start',
   title: 'Start a call',
   kind: 'change',
   tico: false,
   input: z.strictObject({ with: z.array(person).check(z.maxLength(50)) }),
-  run: async (ctx, input) => {
-    prime(null);
-    // No call came of it: let the microphone go again.
-    const call = await startCall(input.with).catch((e: unknown) => {
-      void leave();
-      throw e;
-    });
-    claim(call.id);
-    await openCall(ctx, call.id);
-    await join(call.id);
-    return call;
-  },
+  run: (ctx, input) => startVoiceCall(ctx, () => startCall(input.with)),
   did: () => 'Started the call',
 });
 
@@ -301,16 +306,10 @@ export const startInThreadAction = defineAction({
       });
       return call;
     }
-    prime(null);
-    const bots = agents.filter((a) => a.startsWith('bot:')).map((a) => a.slice(4));
-    const call = await startInThread(thread, 'tico', bots).catch((e: unknown) => {
-      void leave();
-      throw e;
+    return startVoiceCall(ctx, () => {
+      const bots = agents.filter((a) => a.startsWith('bot:')).map((a) => a.slice(4));
+      return startInThread(thread, 'tico', bots);
     });
-    claim(call.id);
-    await openCall(ctx, call.id);
-    await join(call.id);
-    return call;
   },
   did: () => 'Started the call',
 });
@@ -339,9 +338,8 @@ export const joinCallAction = defineAction({
   run: async (ctx, { id }) => {
     const known = ctx.queryClient.getQueryData<Call>(callKeys.one(id));
     if (known?.provider === 'google_meet') return intoMeet(blankTab(), () => joinCall(id), known.join_url);
-    prime(id);
-    await openCall(ctx, id);
-    await join(id);
+    const attempt = prime(id);
+    await openAndJoin(ctx, id, attempt);
   },
   did: () => 'Joined the call',
 });
@@ -620,17 +618,7 @@ export const startNowAction = defineAction({
   kind: 'change',
   tico: false,
   input: z.strictObject({ with: callWith, title: z.optional(z.string().check(z.maxLength(200))) }),
-  run: async (ctx, i) => {
-    prime(null);
-    const call = await startTitled(i.with, i.title?.trim() ?? '').catch((e: unknown) => {
-      void leave();
-      throw e;
-    });
-    claim(call.id);
-    await openCall(ctx, call.id);
-    await join(call.id);
-    return call;
-  },
+  run: (ctx, i) => startVoiceCall(ctx, () => startTitled(i.with, i.title?.trim() ?? '')),
   did: () => 'Started the call',
 });
 

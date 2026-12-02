@@ -74,6 +74,9 @@ vi.mock('livekit-client', () => {
   }
   return {
     Room,
+    LocalAudioTrack: class {
+      isMuted = false;
+    },
     RoomEvent: new Proxy({}, { get: (_t, k) => k }),
     DisconnectReason: { ROOM_DELETED: 'room_deleted' },
     Track: { Source: { Microphone: 'microphone', ScreenShare: 'screen_share' }, Kind: { Audio: 'audio', Video: 'video' } },
