@@ -226,21 +226,24 @@ def _full_pass_due(store: Any) -> None:
         )
 
 
-def test_a_start_with_planner_statistics_already_taken_writes_nothing_even_with_the_full_pass_due(api, monkeypatch):
+def test_a_start_analyses_only_what_is_stale_and_never_the_full_pass_due(api, monkeypatch):
     store = api.app.state.store
     planner_stats.refresh(store, min_bytes=0, start=True)  # a first start: what was never analysed
     _full_pass_due(store)
+    with store.read() as c:
+        # What this SQLite still names after a pass: nothing on 3.50 and later (the images run 3.54). SQLite 3.45
+        # (Ubuntu 24.04's) gives an empty partial index no sqlite_stat1 row, so its table is named on every pass.
+        left = planner_stats.stale(c)
     writes = Writes(store, monkeypatch)
     with writes.measured():
         analysed = planner_stats.refresh(store, min_bytes=0, start=True)
-    writes.none(
-        f"planner_stats.refresh(start=True) with every table analysed and the weekly full pass due ({analysed} "
-        "tables analysed)",
-        "A start analyses only stale tables (never analysed, an index with no sqlite_stat1 row, or PRAGMA optimize's "
-        "tenfold change); the weekly full pass waits for an hourly pass and never runs on a start "
-        "(planner_stats.refresh: `every = every or (not start and _full_due(...))`).",
+    assert analysed == len(left) and writes.transactions == writes.begun() == len(left), (
+        f"Idle zero-write invariant: planner_stats.refresh(start=True) with the weekly full pass due analysed "
+        f"{analysed} tables in {writes.begun()} write transactions ({writes.transactions} through store.transaction()) "
+        f"where only {len(left)} were stale ({left}). A start analyses only stale tables (never analysed, an index "
+        "with no sqlite_stat1 row, or PRAGMA optimize's tenfold change); the weekly full pass waits for an hourly "
+        "pass and never runs on a start (planner_stats.refresh: `every = every or (not start and _full_due(...))`)."
     )
-    assert analysed == 0
     with writes.measured():
         assert planner_stats.refresh(store, min_bytes=0) > 0
     assert writes.transactions > 0, "the hourly pass still runs the full pass when it is due"
