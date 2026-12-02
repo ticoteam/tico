@@ -84,6 +84,8 @@ _SERVICE_REASONS = frozenset(("SERVICE_DISABLED", "ACCESS_NOT_CONFIGURED"))
 _APPROVAL_REASONS = frozenset(("MissingRequiredClientCapability", "UserDeniedAction"))
 _RESULT_TYPES = frozenset(("complete", "input_required"))
 _MISSING_CLIENT_CAPABILITY = -32021
+# Failures that, in auto mode, send one call to REST without turning MCP off for the mailbox.
+_CALL_FALLBACKS = frozenset(("unavailable", "tool_error", "unknown_tool_error"))
 
 # A numeric code in a Google error: gRPC codes (0-16) and the HTTP statuses Google maps them to.
 _STATUS_BY_CODE = {
@@ -129,6 +131,7 @@ _STATUS_TEXT = (
     ("precondition check failed", "FAILED_PRECONDITION"),
     ("invalid_argument", "INVALID_ARGUMENT"),
     ("invalid argument", "INVALID_ARGUMENT"),
+    ("bad request", "INVALID_ARGUMENT"),
     ("unauthenticated", "UNAUTHENTICATED"),
     ("resource_exhausted", "RESOURCE_EXHAUSTED"),
     ("resource exhausted", "RESOURCE_EXHAUSTED"),
@@ -493,8 +496,8 @@ def _tool_call(
     """Call an MCP tool and return the unpacked result, handling mode and fallback logic.
 
     Only a confirmed service-wide refusal is cached. ``fallback_on_transport_error=False`` keeps a transport failure,
-    5xx, or ambiguous error text from falling back to REST (for writes like send_message, where a retry could
-    double-send)."""
+    5xx, tool error or ambiguous error text from falling back to REST (for writes like send_message, where a retry
+    could double-send)."""
     m = mode()
     if m == "off":
         raise McpFallback()
@@ -517,8 +520,10 @@ def _tool_call(
     kind = failure.classification
     if kind == "service_disabled":
         _record_fallback(service, identity)
+    # A transport failure or a tool error that names no policy, approval, missing item or quota is retried over REST
+    # for this call only: one tool failing (get_message while list_labels works) leaves MCP on for the rest.
     if m == "auto" and (
-        kind in ("service_disabled", "auth") or (kind == "unavailable" and fallback_on_transport_error)
+        kind in ("service_disabled", "auth") or (kind in _CALL_FALLBACKS and fallback_on_transport_error)
     ):
         raise McpFallback()
     if transport is not None:
