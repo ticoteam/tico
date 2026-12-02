@@ -2,12 +2,12 @@
 // Run: `npm run test:bundle` (node's own test runner; vitest's include is src/ only).
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { checkBudget, htmlRefs } from './check-bundle-budget.mjs';
+import { checkBudget, DEFAULT_BUDGET, htmlRefs } from './check-bundle-budget.mjs';
 
 const SCRIPT = fileURLToPath(new URL('./check-bundle-budget.mjs', import.meta.url));
 const BUDGET = {
@@ -173,6 +173,20 @@ test('a forbidden library made eager fails: by its chunk name, by its module pat
     files: { 'assets/pdf.worker.min-IIII8888.mjs': 'worker' },
   });
   assert.ok(checkBudget(preloaded, BUDGET).failures.some((f) => f.kind === 'forbidden' && f.message.startsWith('pdfjs-dist')));
+});
+
+test("the real budget: each library's own code folded into a shared first-load chunk is caught", () => {
+  const real = JSON.parse(readFileSync(DEFAULT_BUDGET, 'utf8'));
+  const signed = real.forbidden.filter((rule) => rule.text);
+  assert.ok(signed.some((rule) => rule.what.startsWith('Mermaid')) && signed.some((rule) => rule.what.startsWith('Shiki')));
+  for (const rule of signed) {
+    const dir = build({ files: { 'assets/router-BBBB2222.js': `${noise(300, 8)};throw new Error(${JSON.stringify(rule.text)})` } });
+    const failed = checkBudget(dir, { ...real, js: {}, css: {}, stylesheets: null }).failures;
+    assert.deepEqual(
+      failed.map((f) => f.message),
+      [`${rule.what}: assets/router-BBBB2222.js carries its code ("${rule.text}")`],
+    );
+  }
 });
 
 test('a first-load file missing from the build fails rather than counting as nothing', () => {
