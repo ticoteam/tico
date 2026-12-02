@@ -111,11 +111,12 @@ def changed(c, after, visible_sql):
         if kind == "bulk":  # one change to many tasks (events.FAN_CAP): read in full
             return None
         if subject:
-            was.setdefault(subject, [])
+            if subject not in was:
+                if len(was) == CAP:  # past CAP the answer is a full read whatever the rest says
+                    return None
+                was[subject] = []
             if ref and not was[subject]:
                 was[subject].append(ref)
-    if len(was) > CAP:
-        return None
     return was, f"{newest}.{tag}"
 
 
@@ -666,9 +667,14 @@ def status_moved(
         r[0]
         for r in c.execute(
             "SELECT id FROM tasks WHERE status='open' AND owner_id IN (SELECT value FROM json_each(?1)) UNION "
-            "SELECT v.task_id FROM requirements r JOIN visits v ON v.left_at IS NULL AND (v.id = r.visit_id OR "
-            "v.stage_id = r.stage_id) JOIN tasks t ON t.id = v.task_id AND t.status = 'open' "
-            "WHERE r.person_id IN (SELECT value FROM json_each(?1)) AND r.withdrawn_at IS NULL",
+            + " UNION ".join(
+                # A requirement sits on a visit or on a stage, one branch each: an OR of the two joins stepped
+                # through every open visit inside the writer.
+                "SELECT v.task_id FROM requirements r JOIN visits v ON v.left_at IS NULL AND " + join + " "
+                "JOIN tasks t ON t.id = v.task_id AND t.status = 'open' "
+                "WHERE r.person_id IN (SELECT value FROM json_each(?1)) AND r.withdrawn_at IS NULL"
+                for join in ("v.id = r.visit_id", "v.stage_id = r.stage_id")
+            ),
             (actors,),
         )
     ]
