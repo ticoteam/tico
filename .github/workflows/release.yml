@@ -33,9 +33,9 @@ on:
         type: string
         default: ''
       latest:
-        description: Make it the latest release and move the images' latest tags (the release train passes false and do it once the canary is healthy)
+        description: Make it the latest release and move the images' latest tags (default false; the release train marks latest after stable promotes)
         type: boolean
-        default: true
+        default: false
 
 # Read-only by default; only the jobs that write to the GitHub release (release and the *-assets jobs) get contents: write.
 permissions:
@@ -171,7 +171,7 @@ jobs:
       RUN: ${{ needs.validated.outputs.run }}
       VERSION: ${{ needs.validated.outputs.version }}
       DRY_RUN: ${{ needs.validated.outputs.dry_run }}
-      LATEST: ${{ github.event_name != 'workflow_dispatch' || inputs.latest }}
+      LATEST: ${{ github.event_name == 'workflow_dispatch' && inputs.latest == true }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

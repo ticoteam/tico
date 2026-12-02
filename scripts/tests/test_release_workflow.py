@@ -474,10 +474,11 @@ def test_the_train_starts_release_yml_on_the_tag_with_inputs_it_declares():
     sent = re.findall(r'dispatch\("release\.yml", version, (\{[^}]*\})\)', inspect.getsource(release_train))
     assert sent and all(set(eval(literal)) <= declared for literal in sent)
     assert all(eval(literal)["latest"] == "false" for literal in sent)
-    # latest=false: published, but neither the latest release nor the images' latest tags until the canary is healthy.
+    # latest defaults to false and only marks latest on explicit workflow_dispatch with latest=true;
+    # the release train marks latest after stable promotes.
     release = JOBS["release"]
-    assert release["env"]["LATEST"] == "${{ github.event_name != 'workflow_dispatch' || inputs.latest }}"
-    assert on["workflow_dispatch"]["inputs"]["latest"]["default"] is True
+    assert release["env"]["LATEST"] == "${{ github.event_name == 'workflow_dispatch' && inputs.latest == true }}"
+    assert on["workflow_dispatch"]["inputs"]["latest"]["default"] is False
     steps = {step.get("name"): step.get("run", "") for step in release["steps"]}
     assert (
         '[ "$LATEST" = false ] || tags+=(-t "ghcr.io/ticoteam/$image:latest")'
@@ -493,8 +494,9 @@ def test_the_train_starts_release_yml_on_the_tag_with_inputs_it_declares():
 
 
 def test_train_workflow_has_no_release_shots_and_runs_only_on_linux():
-    train, _ = _workflow("train.yml")
+    train, on = _workflow("train.yml")
     assert set(train["jobs"]) == {"guard", "train"}
+    assert on["push"]["branches"] == ["main"]
     assert not (ROOT / ".github" / "workflows" / "release-shots.yml").exists()
     assert all("macos" not in str(job.get("runs-on", "")) for job in train["jobs"].values())
 
