@@ -20,6 +20,7 @@ from .store import tico
 from .store import usage as SU
 
 DRAIN_MOST = 200
+DRAIN_CHUNK = 25  # events one write transaction of Finance upkeep drains, up to DRAIN_MOST a pass (lifespan.py)
 PERIOD_WORDS = {"month": "month", "quarter": "quarter", "year": "year", "once": "budget"}
 CAP_KEY = "gateway_cap"  # what the Gateway cap worker last pushed, and when it may try again
 
@@ -157,24 +158,39 @@ CASH_EVENT, READY_EVENT = "finance.cash.below", "finance.period.ready"
 CASH_STATE = "finance_cash_below_state"  # whether cash was under the floor at the last look, and how many crossings
 
 
-def watch(c: sqlite3.Connection, at: str | None = None) -> int:
+def watch_reads(c: sqlite3.Connection, at: str | None = None) -> tuple[int | None, list[str]] | None:
+    """The hourly look's long reads, the company's cash (only with a floor set) and the months ready to close, for a
+    read snapshot before `watch`'s write transaction (Finance upkeep). None before Finance is set up."""
+    if not is_set_up(c):
+        return None
+    from . import reads
+    from .payments import CASH_BELOW_KEY
+
+    floor = SL.setting(c, CASH_BELOW_KEY)
+    return (reads.company_cash(c, at) if isinstance(floor, int) and floor > 0 else None), reads.ready_months(c, at)
+
+
+def watch(c: sqlite3.Connection, at: str | None = None, found: tuple[int | None, list[str]] | None = None) -> int:
     """The hourly look (spec §7.3): pay the scheduled bills whose day has come; raise each bill's due-soon and each
     invoice's overdue stage once; finance.cash.below once per crossing under the owner's floor (it re-arms when cash
     is back over it); finance.period.ready once per month whose close checklist is ready; and the cards a budget's cutoff
-    froze lift once their budgets have room again. How many it raised, paid or lifted."""
+    froze lift once their budgets have room again. How many it raised, paid or lifted. `found` is `watch_reads`, read
+    before this write transaction; each event is raised once per month or crossing however late it is read."""
     if not is_set_up(c):
         return 0
-    from . import delivery, documents, receipts, reads
+    from . import delivery, documents, receipts
     from .banking import event
     from .payments import CASH_BELOW_KEY
 
+    found = found or watch_reads(c, at)
     n = documents.pay_due(load(c, at))
     ctx = load(c, at)
     n += documents.watch(ctx)
     n += receipts.sweep(ctx)
     n += delivery.watch(ctx)
     floor = SL.setting(c, CASH_BELOW_KEY)
-    cash = reads.company_cash(c, at) if isinstance(floor, int) and floor > 0 else None
+    # The floor as it is now: a floor taken away since the read raises nothing.
+    cash = found[0] if found and isinstance(floor, int) and floor > 0 else None
     was = cast(dict[str, object], SL.setting(c, CASH_STATE) or {})
     crossings = int(cast(int, was.get("n") or 0))
     if cash is not None and isinstance(floor, int):
@@ -186,7 +202,7 @@ def watch(c: sqlite3.Connection, at: str | None = None) -> int:
             n += 1
         if below != bool(was.get("below")):
             SL.set_setting(c, CASH_STATE, {"below": below, "n": crossings}, SYSTEM, ctx.at)
-    for month in reads.ready_months(c, at):
+    for month in found[1] if found else []:
         event(ctx, READY_EVENT, month, {"month": month})
         n += 1
     from . import cards
