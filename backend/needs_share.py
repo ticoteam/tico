@@ -19,13 +19,17 @@ while it is being built wait for that build.
 - A list is kept TTL seconds from when its build began, at most MAX_ENTRIES at once (oldest out first).
 - Not shared: a caller whose connection has written in its open transaction (its own writes are not committed, so
   their mark is not one anyone else reads), a connection the store did not hand out, and a build inside a build.
-- Every caller gets its own copy: a caller may change its items (needs_lines, sorting, paging).
+- Every caller gets its own copy: a caller may change its items (needs_lines, sorting, paging). Items are JSON-shaped
+  (dicts, lists and plain values), so the copy walks dicts and lists alone (`_copy`), not copy.deepcopy's memo.
+- A caller waits on another's build at most WAIT seconds, and not at all on one begun more than WAIT ago: it builds its
+  own. The wait does not hold the WAL back further than the build it waits on: the waiter's snapshot began after the
+  builder's, at the same mark, and the waiter returns as that build ends. Its snapshot is kept open meanwhile, since
+  callers read before and after the list in one snapshot (events.Baselines reads its change number first).
 
 This keeps one person's list across requests for up to TTL seconds, the one exception to backend/read_cache.py's
 "no permission result outlives a request": keyed by what the caller may read, and dropped by any write that moves the
 mark (spec "Build Needs you once per change", OK'd 2026-11-20)."""
 
-import copy
 import sqlite3
 import threading
 import time
@@ -36,7 +40,7 @@ from typing import Any
 
 TTL = 5.0  # seconds a build serves the callers at its mark
 MAX_ENTRIES = 256  # lists held at once, for every person together (about 100 active people)
-WAIT = 30.0  # seconds a caller waits on another's build before it builds its own
+WAIT = 6.0  # seconds a caller waits on another's build before it builds its own (a build takes about one)
 
 clock: Callable[[], float] = time.monotonic
 
@@ -66,7 +70,7 @@ Key = tuple[Any, ...]
 
 _lock = threading.Lock()
 _held: "OrderedDict[Key, tuple[float, Items]]" = OrderedDict()
-_building: dict[Key, "Future[Items]"] = {}
+_building: dict[Key, tuple[float, "Future[Items]"]] = {}  # each build's start and its answer
 _local = threading.local()
 
 # How many lists were built through here (tests and the bench count builds with it).
@@ -113,14 +117,19 @@ def items(
         kept = _held.get(key)
         if kept is not None:
             _held.move_to_end(key)
-            return copy.deepcopy(kept[1])
-        pending = _building.get(key)
-        mine = pending is None
-        if pending is None:
-            pending = _building[key] = Future()
-    if not mine:
+            return _copy(kept[1])
+        found = _building.get(key)
+        if found is None:
+            pending: "Future[Items]" = Future()
+            _building[key] = (now, pending)
+    if found is not None:
+        started, pending = found
+        left = WAIT - (now - started)
+        if left <= 0:
+            # A build begun long ago is stuck behind something: waiting on it would only hold this caller too.
+            return _counted(alone)
         try:
-            return copy.deepcopy(pending.result(timeout=WAIT))
+            return _copy(pending.result(timeout=left))
         except TimeoutError:
             # Its build took too long: this caller builds on its own, as before sharing. A build that failed fails
             # each caller that waited on it, as their own build would have.
@@ -139,7 +148,17 @@ def items(
         while len(_held) > MAX_ENTRIES:
             _held.popitem(last=False)
     pending.set_result(built)
-    return copy.deepcopy(built)
+    return _copy(built)
+
+
+def _copy(value: Any) -> Any:
+    """A copy of a JSON-shaped value: every dict and list new, the rest shared (strings, numbers, None and tuples,
+    which no caller changes in place)."""
+    if isinstance(value, dict):
+        return {k: _copy(v) for k, v in value.items()}  # pyright: ignore[reportUnknownVariableType] - JSON-shaped
+    if isinstance(value, list):
+        return [_copy(v) for v in value]  # pyright: ignore[reportUnknownVariableType] - JSON-shaped
+    return value
 
 
 def _counted(build: Callable[[], Items]) -> Items:

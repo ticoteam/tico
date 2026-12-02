@@ -782,3 +782,17 @@ def test_a_default_for_a_window_after_a_bots_own_last_one_reads_no_spend_in_it(a
     when = usage_limits.bounds(usage_limits.clock())
     assert asked == [[when["daily"][1:]]], asked
     assert held == {"daily": over} and over["period"] == "daily"
+
+
+def test_ask_snoozes_seeks_the_askers_messages_by_conversation_and_sender(api):
+    """Every Needs you read asks whether the bot that asked wrote on the task's thread after a snooze
+    (waiting_on._ASK_SNOOZES). It seeks the asker's messages on messages_conv_sender_created, not each later message of
+    the whole thread on messages_conversation tested for its sender."""
+    from backend import waiting_on
+
+    with api.app.state.store.read_transaction() as c:
+        plan = [row[3] for row in c.execute("EXPLAIN QUERY PLAN " + waiting_on._ASK_SNOOZES, ("2026-01-01",))]
+    assert any(
+        line.startswith("SEARCH m USING COVERING INDEX messages_conv_sender_created (conversation_id=? AND sender_id=?")
+        for line in plan
+    ), plan
