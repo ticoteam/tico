@@ -478,14 +478,19 @@ def open_feed_rows(c: sqlite3.Connection, book_id: str) -> list[Any]:
 
 def row_effects(
     c: sqlite3.Connection, book_id: str, money_account_id: str, gl_account_id: str, through: str
-) -> list[Any]:
+) -> list[dict[str, Any]]:
     """This money account's rows no done reconciliation cleared, each with what its entries moved on the account's GL
     line: `through`, every entry ever posted for it (originals, their reversals, replacements, a shared transfer, and
     the entry the row took for a payment marked paid from the account, expected_match) dated through that day; `live`,
     its current posted entry, whatever its date. A Stripe row in a day's summary shares
     its entry with the day's other rows, so it counts its own amount (its net) rather than the whole entry's line. A row
     that left its summary keeps that summary's amount through the days before the summary was reversed (`summary_entry`),
-    since the closed period it was booked in still holds it."""
+    since the closed period it was booked in still holds it.
+
+    A row's entries are found by key, each counted once however many ways it belongs to the row: its entry, that entry's
+    reversals, a bank or card entry whose source is the row (or a repost of it, `<row id>:...`), and a transfer entry
+    whose source names the row. This runs in a reconciliation's write, so no row walks the book's ledger history."""
+    params = {"gl": gl_account_id, "book": book_id, "through": through, "money": money_account_id}
     summary = "json_extract(f.raw, '$.summary')=1"
     left = "json_extract(f.raw, '$.summary_entry')"
     left_share = (
@@ -493,22 +498,74 @@ def row_effects(
         f"e.entry_date<=:through) AND NOT EXISTS (SELECT 1 FROM fin_entries r WHERE r.reverses_id={left} AND "
         "r.status='posted' AND r.entry_date<=:through) THEN f.amount ELSE 0 END"
     )
-    return c.execute(
-        f"SELECT f.id, (CASE WHEN {summary} THEN CASE WHEN EXISTS (SELECT 1 FROM fin_entries e WHERE e.id=f.entry_id "
-        "AND e.status='posted' AND e.entry_date<=:through) THEN f.amount ELSE 0 END ELSE "
-        "COALESCE((SELECT SUM(l.amount) FROM fin_entries e JOIN fin_lines l ON l.entry_id=e.id AND "
-        "l.account_id=:gl WHERE e.book_id=:book AND e.entry_date<=:through AND (e.id=f.entry_id OR "
-        "e.reverses_id=f.entry_id OR (e.source IN ('bank','card') AND (e.source_id=f.id OR "
-        "substr(e.source_id, 1, length(f.id) + 1)=f.id || ':' OR (e.source_id LIKE 'transfer:%' "
-        "AND instr(e.source_id, f.id)>0))))), 0) END) + "
-        f"{left_share} AS through_amount, "
+    rows = c.execute(
+        f"SELECT f.id, CASE WHEN {summary} THEN 1 ELSE 0 END AS summary, CASE WHEN {summary} THEN CASE WHEN EXISTS "
+        "(SELECT 1 FROM fin_entries e WHERE e.id=f.entry_id AND e.status='posted' AND e.entry_date<=:through) "
+        f"THEN f.amount ELSE 0 END ELSE 0 END + {left_share} AS through_base, "
         f"CASE WHEN {summary} THEN CASE WHEN EXISTS (SELECT 1 FROM fin_entries e WHERE e.id=f.entry_id "
         "AND e.status='posted') THEN f.amount ELSE 0 END ELSE "
         "COALESCE((SELECT SUM(l.amount) FROM fin_lines l JOIN fin_entries e ON e.id=l.entry_id AND e.status='posted' "
         "WHERE l.entry_id=f.entry_id AND l.account_id=:gl), 0) END AS live_amount "
         "FROM fin_feed_txns f WHERE f.money_account_id=:money AND f.reconciliation_id IS NULL",
-        {"gl": gl_account_id, "book": book_id, "through": through, "money": money_account_id},
+        params,
     ).fetchall()
+    moved = {str(r["id"]): 0 for r in rows if not r["summary"]}
+    if moved:
+        # Each branch seeks its own key from each row (CROSS JOIN keeps the row outermost); a repost's `<row id>:`
+        # prefix is the range [`<row id>:`, `<row id>;`), which holds exactly the source ids that start with it.
+        linked = (
+            "WITH feed AS MATERIALIZED (SELECT id, entry_id FROM fin_feed_txns WHERE money_account_id=:money AND "
+            "reconciliation_id IS NULL), hit(fid, eid) AS ("
+            "SELECT f.id, e.id FROM feed f CROSS JOIN fin_entries e ON e.id=f.entry_id "
+            "UNION SELECT f.id, e.id FROM feed f CROSS JOIN fin_entries e ON e.reverses_id=f.entry_id "
+            "UNION SELECT f.id, e.id FROM feed f CROSS JOIN fin_entries e ON e.source IN ('bank','card') AND "
+            "e.source_id=f.id "
+            "UNION SELECT f.id, e.id FROM feed f CROSS JOIN fin_entries e ON e.source IN ('bank','card') AND "
+            "e.source_id>=f.id || ':' AND e.source_id<f.id || ';') "
+            "SELECT h.fid, h.eid FROM hit h CROSS JOIN fin_entries e ON e.id=h.eid WHERE e.book_id=:book AND "
+            "e.entry_date<=:through"
+        )
+        pairs = {(str(r[0]), str(r[1])) for r in c.execute(linked, params)}
+        # Only an entry with a line on the account moves it, so the transfers are read from the account's lines.
+        transfers = c.execute(
+            "SELECT DISTINCT e.id, e.source_id FROM fin_lines l CROSS JOIN fin_entries e ON e.id=l.entry_id "
+            "WHERE l.account_id=:gl AND e.book_id=:book AND e.entry_date<=:through AND e.source IN ('bank','card') "
+            "AND e.source_id LIKE 'transfer:%'",
+            params,
+        ).fetchall()
+        # A transfer names its rows inside its source id: every stretch of it as long as some row id is looked up.
+        widths = {len(fid) for fid in moved}
+        for eid, sid in transfers:
+            sid = str(sid)
+            for width in widths:
+                for at in range(len(sid) - width + 1):
+                    if sid[at : at + width] in moved:
+                        pairs.add((sid[at : at + width], str(eid)))
+        on_line = _gl_totals(c, gl_account_id, sorted({eid for _, eid in pairs}))
+        for fid, eid in pairs:
+            if fid in moved:
+                moved[fid] += on_line.get(eid, 0)
+    return [
+        {
+            "id": str(r["id"]),
+            "through_amount": int(r["through_base"]) + moved.get(str(r["id"]), 0),
+            "live_amount": int(r["live_amount"]),
+        }
+        for r in rows
+    ]
+
+
+def _gl_totals(c: sqlite3.Connection, gl_account_id: str, entry_ids: Sequence[str]) -> dict[str, int]:
+    """{entry id: what it moved on this GL line} for the entries with a line on it."""
+    out: dict[str, int] = {}
+    for part in _chunks(list(entry_ids)):
+        for r in c.execute(
+            f"SELECT entry_id, SUM(amount) FROM fin_lines WHERE account_id=? AND entry_id IN ({_marks(part)}) "
+            "GROUP BY entry_id",
+            [gl_account_id, *part],
+        ):
+            out[str(r[0])] = int(r[1])
+    return out
 
 
 def holding(kind: str) -> str:
@@ -937,13 +994,17 @@ def _settle_transfer(c: sqlite3.Connection, transfer_id: str, out_feed: str, in_
 
 
 def payment_by_request(c: sqlite3.Connection, request_id: str) -> Any:
-    return c.execute("SELECT * FROM fin_payments WHERE provider_request_id=?", (request_id,)).fetchone()
+    """The payment for a Mercury request: the first one stored when two share it."""
+    return c.execute(
+        "SELECT * FROM fin_payments WHERE provider_request_id=? ORDER BY rowid LIMIT 1", (request_id,)
+    ).fetchone()
 
 
 def direct_payment(c: sqlite3.Connection, transaction_id: str) -> Any:
     """The direct send whose Mercury transaction is this bank row (a direct send has no approval request)."""
     return c.execute(
-        "SELECT * FROM fin_payments WHERE mode='direct' AND provider_request_id=?", (transaction_id,)
+        "SELECT * FROM fin_payments WHERE mode='direct' AND provider_request_id=? ORDER BY rowid LIMIT 1",
+        (transaction_id,),
     ).fetchone()
 
 

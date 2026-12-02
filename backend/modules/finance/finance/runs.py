@@ -80,7 +80,7 @@ def hold(c: sqlite3.Connection, bot: str, job_id: str, at: str | None = None) ->
         past_reserves=True,
     )
     if not decision.allowed and decision.action == "decline" and decision.limit_budget_id and decision.budget_id:
-        room = _room(load(c, at), bot, decision.budget_id)
+        room = _room(load(c, at), decision.budget_id)
         if room is not None and 0 < room < amount:
             decision = budgeting.hold_place(
                 c,
@@ -135,15 +135,14 @@ def expire(c: sqlite3.Connection, at: str, most: int = 500) -> int:
     return budgeting.holds_expire(c, at, most)
 
 
-def _room(ctx: Ctx, bot: str, leaf_id: str) -> int | None:
-    """The spend room a claim has along the bot's whole budget path: the least any budget on it has left under its
+def _room(ctx: Ctx, leaf_id: str) -> int | None:
+    """The spend room a claim has along its whole budget path: the least any budget on it has left under its
     amount, counting actuals and holds only (unused allocations do not count, a claim fits past them), or None when no
     budget on it has an amount."""
-    path = budgeting.chain_of(ctx, leaf_id)
     today = dates.day(ctx.today)
     rooms = [
         s.amount - s.spent
-        for s in (budgeting.state(ctx, bid, today, scope_target(bot), path) for bid in path)
+        for s in (budgeting.spend_state(ctx, bid, today) for bid in budgeting.chain_of(ctx, leaf_id))
         if s.amount is not None
     ]
     return min(rooms, default=None)
