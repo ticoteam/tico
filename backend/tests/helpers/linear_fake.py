@@ -1,8 +1,12 @@
 """A fake Linear GraphQL API at the network edge (`item_sources.linear.TRANSPORT`), and a Linear record integration
 bound to its workspace, shared by the Linear tests and the issue sync conformance suite's Linear flavor.
 
-The fake keeps issues by identifier (`ENG-7`), each with a UUID made from it, answers the operations Tico sends by
-name (LinearViewer, LinearTenant, LinearIssue, LinearIssues, LinearStates, LinearIssueUpdate) and records each call.
+The fake keeps issues by identifier (`ENG-7`), each with a UUID made from it (or set in `ids`: an issue moved to another
+team keeps its UUID under its new identifier), answers the operations Tico sends by name (LinearViewer, LinearTenant,
+LinearIssue, LinearIssues, LinearStates, LinearIssueUpdate) and records each call. As Linear's own API does, `issue(id:)`
+takes a UUID or an identifier, while the batch filter `issues(filter: { id: { in } })` (an IDComparator) matches UUIDs
+only: an identifier there matches nothing. A write is recorded under the identifier of the issue it found, as the
+conformance suite's fake records it.
 Its viewer is a workspace app unless a test says otherwise; `answers` queues raw answers for the next calls."""
 
 import ipaddress
@@ -64,19 +68,24 @@ class FakeLinear:
     now: float = 0.0  # a clock a test may read as Linear's (`item_sources.linear.CLOCK`)
     per_call: float = 0.0  # seconds each call takes on that clock
     before_look: Callable[[], object] | None = None  # runs as Linear is asked for one issue (a test's "meanwhile")
+    ids: dict[str, str] = field(default_factory=dict)  # an identifier's UUID when not the one made from it (a move)
 
     def writes(self):
         return [c for c in self.calls if c[0] in ("set_title", "set_status")]
 
-    def _find(self, ref: str) -> tuple[str, Issue] | None:
+    def id_of(self, key: str) -> str:
+        """The issue's UUID: the one made from its identifier, or the one it kept when it moved team."""
+        return self.ids.get(key) or uuid_of(key)
+
+    def _find(self, ref: str, uuid_only: bool = False) -> tuple[str, Issue] | None:
         for key, issue in self.issues.items():
-            if ref.upper() == key or ref.lower() == uuid_of(key):
+            if (ref.upper() == key and not uuid_only) or ref.lower() == self.id_of(key):
                 return key, issue
         return None
 
     def node(self, key: str, issue: Issue) -> dict[str, Any]:
         return {
-            "id": uuid_of(key),
+            "id": self.id_of(key),
             "identifier": key,
             "url": f"https://linear.app/{self.url_key}/issue/{key}",
             "title": issue.title,
@@ -130,7 +139,7 @@ class FakeLinear:
             self.calls.append(("read", tuple(ids)))
             if self.fail_page and sum(c[0] == "read" for c in self.calls) == self.fail_page:
                 return httpx.Response(200, json={"data": None, "errors": [{"extensions": {"code": "INTERNAL_ERROR"}}]})
-            matched = [found for i in ids if (found := self._find(i))]
+            matched = [found for i in ids if (found := self._find(i, uuid_only=True))]  # IDComparator: UUIDs only
             start = int(variables.get("after") or 0)
             most = min(int(variables["first"]), self.page_most)
             page = matched[start : start + most]
@@ -164,7 +173,8 @@ class FakeLinear:
 
     def _update(self, ref: str, given: dict[str, Any]) -> httpx.Response:
         what, value = ("set_title", given["title"]) if "title" in given else ("set_status", given["stateId"])
-        self.calls.append((what, ref, value))
+        named = self._find(ref)
+        self.calls.append((what, named[0] if named else ref, value))
         if self.write_answers:
             queued = self.write_answers.pop(0)
             if isinstance(queued, Exception):
