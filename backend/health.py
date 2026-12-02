@@ -2045,7 +2045,12 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
         )
     # The Tico AI Gateway's word on the company's key, for the owner who manages the connection: 80% of the month's cap
     # used, the cap reached, or the key revoked (backend/gateway_connection.py).
-    if kind == "owner" and (gateway := gateway_connection.health(c, settings)):
+    from .queue_refusals import gateway_credit_hold
+    from clients.gateway import PAUSED_MESSAGE
+
+    if kind == "owner" and gateway_credit_hold(c):
+        checks.append(_check("gateway", "Tico AI Gateway", "bad", PAUSED_MESSAGE, _credit_fixes(c, kind)))
+    elif kind == "owner" and (gateway := gateway_connection.health(c, settings)):
         checks.append(
             _check(
                 "gateway",

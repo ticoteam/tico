@@ -155,12 +155,17 @@ fn secretish_re() -> &'static Regex {
 /// A request too large to send (HTTP 413, hosts::failure::too_large) is never a limit, whatever its body says: the
 /// same request fails the same way after any wait.
 pub fn is_limit(text: &str) -> bool {
-    limit_re().is_match(text) && !is_edge_outage(text) && !failure::too_large(text)
+    (limit_re().is_match(text) || failure::credit_refusal(text))
+        && !is_edge_outage(text)
+        && !failure::too_large(text)
 }
 
 /// Whether a limit notice is the provider's temporary model capacity: quota or billing words in it win.
 pub fn is_capacity(text: &str) -> bool {
-    capacity_re().is_match(text) && !quota_re().is_match(text) && !is_edge_outage(text)
+    capacity_re().is_match(text)
+        && !quota_re().is_match(text)
+        && !failure::credit_refusal(text)
+        && !is_edge_outage(text)
 }
 
 fn edge_re() -> &'static Regex {
