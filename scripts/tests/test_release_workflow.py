@@ -436,7 +436,7 @@ def test_train_triggers_match_the_script_and_every_acting_job_shares_one_lane():
     assert set(guard["permissions"].values()) == {"read"}
     hotfix, hotfix_on = _workflow("hotfix.yml")
     for job in (train["jobs"]["train"], hotfix["jobs"]["hotfix"]):
-        assert job["concurrency"] == {"group": "release-train", "cancel-in-progress": False}
+        assert job["concurrency"] == {"group": "release-train", "queue": "max"}
         assert job["environment"] == "release"
         assert "github.ref == 'refs/heads/main'" in job["if"]
         # Read access to pull requests and checks is for the release notes an approval issue carries.
