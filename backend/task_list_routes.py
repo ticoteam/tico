@@ -415,6 +415,11 @@ def tasks(
             if changed_after is not None or offset:
                 raise Problem("after", "after is a page's start: not with changed_after or offset", 422)
             filters["after"] = _keyset_start(after, sort)
+        if brief:
+            # A brief row leaves out its criteria (`brief_rows`): they are not read. Its public text and size stay
+            # read: files.readable_page_refs hides the whole row when one of its plain fields names a page the
+            # reader may not open.
+            filters["leave_out"] = (*LIST_LEAVE_OUT, "acceptance")
 
         def candidates_of(restrict=None, more=(), first=None):
             """Every row the filters other than the search and Waiting on leave (all of the view's, or `restrict`'s),
@@ -1047,6 +1052,11 @@ def task_labels(request: Request, response: Response, deps: Injected):
 LIST_TAG_FIELDS = ("id", "key", "label", "kind", "owner", "metadata")
 
 
+# The task columns a list row never shows, each up to pages of text: `body` is a server column (SERVER_COLUMNS) and
+# `checkpoint` is the full task view's alone. A list page reads its rows without them.
+LIST_LEAVE_OUT = ("body", "checkpoint")
+
+
 def readers(auth):
 
     # The columns of a task's row that are the server's own, never in a view. `prefix` is read as the task's label
@@ -1358,6 +1368,7 @@ def readers(auth):
         `ids_only`, the ids of every task they select, in queue order (a priority list's, ordered in Python)."""
         auth.domain(who)
         visible_sql = visible_sql or auth.task_sql(c, who)
+        more.setdefault("leave_out", LIST_LEAVE_OUT)
         selection: dict[str, Any] = dict(
             owner=owner,
             requester=requester,
