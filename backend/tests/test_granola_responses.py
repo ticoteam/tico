@@ -7,7 +7,7 @@ import httpx
 import pytest
 
 from backend.modules.channels.calls.granola_mcp import GranolaError, GranolaMCP
-from backend.tests.helpers.granola_mcp import BASE, Provider, headers  # noqa: F401
+from backend.tests.helpers.granola_mcp import BASE, Provider, headers, rpc_reply  # noqa: F401
 
 
 GET_MEETINGS = '''<meetings_data from="Feb 4, 2026" to="Feb 4, 2026" count="1">
@@ -99,17 +99,17 @@ def test_documented_free_and_paid_sync_with_broken_meeting(api, paid):
                 raw = raw.replace(
                     '</meetings_data>', '<meeting id="outside-window" date="Jan 1, 2026"/></meetings_data>'
                 )
-                return httpx.Response(200, json={"result": text_result(raw)})
+                return rpc_reply(request, {"result": text_result(raw)})
             if name == "get_meetings":
                 assert "outside-window" not in json.loads(request.content)["params"]["arguments"]["meeting_ids"]
                 # Several notes ensure a free-tier denial stops after the first request.
                 raw = GET_MEETINGS.replace(
                     '</meetings_data>', '<meeting id="second"><summary>Shared notes</summary></meeting></meetings_data>'
                 )
-                return httpx.Response(200, json={"result": text_result(raw)})
+                return rpc_reply(request, {"result": text_result(raw)})
             if name == "get_meeting_transcript":
                 transcript_calls.append(request)
-                return httpx.Response(200, json={"result": text_result(PAID_TRANSCRIPT) if paid else FREE_TRANSCRIPT})
+                return rpc_reply(request, {"result": text_result(PAID_TRANSCRIPT) if paid else FREE_TRANSCRIPT})
         return previous(request)
 
     provider.service.transport = httpx.MockTransport(handle)
@@ -149,9 +149,9 @@ def test_failures_name_the_step_and_log_only_a_fixed_code(api, caplog, step):
             body = json.loads(request.content)
             name = body.get("params", {}).get("name") or body["method"]
             if name == step:
-                return httpx.Response(
-                    200,
-                    json={"result": {"content": [{"type": "text", "text": "fake-access-sensitive"}]}}
+                return rpc_reply(
+                    request,
+                    {"result": {"content": [{"type": "text", "text": "fake-access-sensitive"}]}}
                     if step in ("list_meetings", "get_meetings")
                     else {"result": []},
                 )

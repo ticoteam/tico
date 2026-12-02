@@ -10,7 +10,7 @@ import pytest
 
 from backend.auth import Identity
 from backend.modules.channels.calls.granola_mcp import GranolaMCP
-from backend.tests.helpers.granola_mcp import Provider, headers  # noqa: F401
+from backend.tests.helpers.granola_mcp import Provider, headers, rpc_reply  # noqa: F401
 
 
 def metadata(provider, **changes):
@@ -82,7 +82,7 @@ def test_transient_transcript_failure_never_infers_free_plan(api, failure):
                 return httpx.Response(429, headers={"Retry-After": "1"}, json={})
             if failure == "server":
                 return httpx.Response(503, json={})
-            return httpx.Response(200, json={"result": {"isError": True}})
+            return rpc_reply(request, {"result": {"isError": True}})
         return original(request)
 
     provider.service.transport = httpx.MockTransport(handle)
@@ -159,9 +159,9 @@ def test_regenerated_summary_keeps_human_notes_and_other_fields(api):
 
     def handle(request):
         if request.url.path == "/mcp" and json.loads(request.content).get("params", {}).get("name") == "get_meetings":
-            return httpx.Response(
-                200,
-                json={
+            return rpc_reply(
+                request,
+                {
                     "result": {
                         "structuredContent": {
                             "meetings": [
@@ -212,21 +212,21 @@ def answer_with(provider, summary=None, transcript=None):
         tool = json.loads(request.content).get("params", {}).get("name") if request.url.path == "/mcp" else None
         meeting = {"id": "not_12345678901234", "title": "Planning", "date": "2026-10-01T00:00:00Z"}
         if tool == "list_meetings":
-            return text_answer({"meetings": [meeting]})
+            return text_answer(request, {"meetings": [meeting]})
         if tool == "get_meetings" and summary is not None:
-            return httpx.Response(
-                200,
-                json={"result": {"structuredContent": {"meetings": [{**meeting, "summary_markdown": summary}]}}},
+            return rpc_reply(
+                request,
+                {"result": {"structuredContent": {"meetings": [{**meeting, "summary_markdown": summary}]}}},
             )
         if tool == "get_meeting_transcript" and transcript is not None:
-            return text_answer({"transcript": transcript})
+            return text_answer(request, {"transcript": transcript})
         return original(request)
 
     provider.service.transport = httpx.MockTransport(handle)
 
 
-def text_answer(value):
-    return httpx.Response(200, json={"result": {"content": [{"type": "text", "text": json.dumps(value)}]}})
+def text_answer(request, value):
+    return rpc_reply(request, {"result": {"content": [{"type": "text", "text": json.dumps(value)}]}})
 
 
 def stored_meeting(api):

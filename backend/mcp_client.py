@@ -59,6 +59,30 @@ def headers(token: str = "", session: dict[str, str] | None = None, scheme: str 
     return out
 
 
+def _reply(value: object, request_id: object) -> Json | None:
+    if not isinstance(value, dict):
+        return None
+    reply = cast(Json, value)
+    reply_id: object = reply.get("id")
+    if (
+        reply.get("jsonrpc") != "2.0"
+        or request_id is None
+        or type(reply_id) is not type(request_id)
+        or reply_id != request_id
+    ):
+        return None
+    if "method" in reply or ("result" in reply) == ("error" in reply):
+        return None
+    if "error" in reply:
+        error: object = reply["error"]
+        if not isinstance(error, dict):
+            return None
+        fields = cast(Json, error)
+        if type(fields.get("code")) is not int or not isinstance(fields.get("message"), str):
+            return None
+    return reply
+
+
 def message(text: str | None, content_type: str | None, request_id: object) -> Json:
     """The JSON-RPC answer to `request_id` in an MCP answer's body: the JSON itself, or the `data:` of the server-sent
     event that carries it. AnswerError when there is none."""
@@ -71,16 +95,18 @@ def message(text: str | None, content_type: str | None, request_id: object) -> J
                 candidate: object = json.loads(data)
             except ValueError:
                 continue
-            if isinstance(candidate, dict) and cast(Json, candidate).get("id") == request_id:
-                return cast(Json, candidate)
+            reply = _reply(candidate, request_id)
+            if reply is not None:
+                return reply
         raise AnswerError()
     try:
         value: object = json.loads(text or "")
     except ValueError:
         raise AnswerError() from None
-    if not isinstance(value, dict):
+    reply = _reply(value, request_id)
+    if reply is None:
         raise AnswerError()
-    return cast(Json, value)
+    return reply
 
 
 def challenge(value: str | None) -> dict[str, str]:
