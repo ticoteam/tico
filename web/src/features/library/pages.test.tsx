@@ -86,4 +86,30 @@ describe('Pages list', () => {
     expect(within(plain).getByRole('img', { name: /Writer/ })).toBeTruthy();
     expect(plain.querySelector('time.row-age')?.getAttribute('datetime')).toBe('2026-11-30T10:00:00.000Z');
   });
+
+  it('draws a row whose times a Date cannot read (an import\'s compact ISO) without an age instead of failing', async () => {
+    const pages = [page({ updated_at: '20261130T100000Z', writers: [{ actor: 'bot:writer', name: 'Writer', versions: 1, last_at: '20261130T100000Z' }] })];
+    vi.stubGlobal('fetch', async () => new Response(JSON.stringify({ pages, next_cursor: null, tags: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    at('/library/pages', <PagesPage search={{}} />);
+    const row = (await screen.findByText('Launch report')).closest('.page-line') as HTMLElement;
+    expect(row.querySelector('time')).toBeNull();
+    expect(within(row).getByRole('img', { name: /Writer/ })).toBeTruthy();
+  });
+
+  it('names who wrote the current version when searching, as the list does', async () => {
+    // the search read has no updated_by: its writers come newest first, whatever form their times take
+    const results = [{
+      id: 'f1', title: 'Launch report', kind: 'html', library_kind: 'page', bot: 'bot:writer', bot_name: 'Writer', version: 4,
+      updated_at: '2026-11-30T10:00:00Z', url: null, page: true, excerpt: '', score: 1,
+      writers: [
+        { actor: 'bot:editor', name: 'Editor', versions: 1, last_at: '2026-11-30T10:00:00Z' },
+        { actor: 'bot:writer', name: 'Writer', versions: 3, last_at: '20261201T100000Z' },
+      ],
+    }];
+    vi.stubGlobal('fetch', async () => new Response(JSON.stringify({ results, pages: [], next_cursor: null, tags: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    at('/library/pages?q=launch', <PagesPage search={{ q: 'launch' }} />);
+    const row = (await screen.findByText('Launch report')).closest('.page-line') as HTMLElement;
+    expect(within(row).getByRole('img', { name: /Editor/ })).toBeTruthy();
+    expect(row.querySelector('time')?.getAttribute('datetime')).toBe('2026-11-30T10:00:00.000Z');
+  });
 });

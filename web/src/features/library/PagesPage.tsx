@@ -15,7 +15,7 @@ import { Menu, MenuItem, MenuSub } from '@/kit/Menu';
 import { Row } from '@/kit/Row';
 import { VirtualList } from '@/kit/VirtualList';
 import { FilterRow, List } from '@/pagekinds';
-import { Face, Find, Foot, KindGlyph } from './parts';
+import { Face, Find, Foot, KindGlyph, validAt } from './parts';
 import { LibraryPage } from './LibraryPage';
 import { pageHref, pageKinds, pagesListQuery, pagesSearchQuery, type PageFilters, type PageKind, type PagesSearch } from './queries';
 import './library.css';
@@ -114,13 +114,14 @@ type PageLineRow = Pick<Page, 'file_id' | 'title' | 'live' | 'has_app' | 'approv
 /** A row of the list, from either the list read or the search read (which returns these fields only). */
 type PageListRow = PageLineRow & Pick<Page, 'links'>;
 
-/** Who wrote the current version and when: the list read says so; a search row has only its writers. */
+/** Who wrote the current version and when. The list read says so; a search row has only its writers, which the server
+    orders newest first, and the current version is always the newest, so the first wrote it. */
 function lastWrite(page: PageLineRow) {
-  const latest = [...(page.writers ?? [])].sort((a, b) => b.last_at.localeCompare(a.last_at))[0];
+  const current = page.writers?.[0];
   return {
-    actor: page.updated_by ?? latest?.actor ?? null,
-    name: page.updated_by_name ?? latest?.name ?? null,
-    at: page.updated_at ?? latest?.last_at ?? null,
+    actor: page.updated_by ?? current?.actor ?? null,
+    name: page.updated_by_name ?? current?.name ?? null,
+    at: validAt(page.updated_at ?? current?.last_at),
   };
 }
 

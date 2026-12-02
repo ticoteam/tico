@@ -82,7 +82,7 @@ describe('LibraryPage sandbox', () => {
     const shown = queryClient.getQueryData(libraryPageQuery('p1').queryKey) as { page: Record<string, unknown> };
     queryClient.setQueryData(libraryPageQuery('p1').queryKey, { ...shown, page: { ...shown.page, archived: true } } as never);
     const router = at('/library/pages?file=p1', <LibraryPage id="p1" search={{ file: 'p1' }} />);
-    const pick = await screen.findByRole('button', { name: 'Versions' });
+    const pick = await screen.findByRole('button', { name: 'v2, versions' });
     const head = pick.closest('header')!;
     expect(head.textContent).not.toContain('·');
     expect(pick.textContent).toBe('v2');
@@ -92,5 +92,33 @@ describe('LibraryPage sandbox', () => {
     fireEvent.click(pick);
     fireEvent.click(await screen.findByRole('menuitem', { name: /v1/ }));
     await waitFor(() => expect(router.state.location.search).toMatchObject({ file: 'p1', v: 1 }));
+  });
+
+  it('draws a page whose times a Date cannot read (an import\'s compact ISO) without an age instead of failing', async () => {
+    seedPage();
+    const shown = queryClient.getQueryData(libraryPageQuery('p1').queryKey) as { page: Record<string, unknown> };
+    queryClient.setQueryData(libraryPageQuery('p1').queryKey, { ...shown, page: { ...shown.page, updated_at: '20261130T100000Z' } } as never);
+    const versions = queryClient.getQueryData(fileVersionsQuery('p1').queryKey)!;
+    queryClient.setQueryData(fileVersionsQuery('p1').queryKey, versions.map((v) => ({ ...v, created_at: '20261130T100000Z' })));
+    at('/library/pages?file=p1', <LibraryPage id="p1" search={{ file: 'p1' }} />);
+    const pick = await screen.findByRole('button', { name: 'v2, versions' });
+    expect(pick.closest('header')!.querySelector('time')).toBeNull();
+    fireEvent.click(pick);
+    expect(await screen.findByRole('menuitem', { name: /v1/ })).toBeTruthy();
+  });
+
+  describe('on a phone', () => {
+    beforeEach(() => { document.documentElement.dataset.layout = 'cards'; });
+    afterEach(() => { delete document.documentElement.dataset.layout; });
+
+    it('keeps Latest and Close changes in Page actions, so the head has room for the menu', async () => {
+      seedPage();
+      const router = at('/library/pages?file=p1&v=1', <LibraryPage id="p1" search={{ file: 'p1', v: 1 }} />);
+      const menu = await screen.findByRole('button', { name: 'Page actions' });
+      expect(screen.queryByRole('button', { name: 'Latest' })).toBeNull();
+      fireEvent.click(menu);
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Latest' }));
+      await waitFor(() => expect(router.state.location.search).toEqual({ file: 'p1' }));
+    });
   });
 });

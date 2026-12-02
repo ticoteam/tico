@@ -13,9 +13,10 @@ import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
 import { Menu, MenuItem, MenuRule, MenuSub } from '@/kit/Menu';
 import { Pill } from '@/kit/Pill';
+import { useCards } from '@/kit/Popover';
 import { Document, ReadFault } from '@/pagekinds';
 import { FileGet } from './FileViewer';
-import { Face, when } from './parts';
+import { Face, validAt, when } from './parts';
 import { PageActionDialog, type PageAction } from './PageActionDialog';
 import { fileUrl, fileVersionsQuery, libraryPageQuery, pageHref, type FileVersion, type PagesSearch } from './queries';
 
@@ -47,6 +48,11 @@ export function LibraryPage({ id, search }: { id: string; search: PagesSearch })
   const leave = () => router.navigate({ href: pageHref({ ...search, file: undefined, v: undefined, vs: undefined }), replace: true });
   const navigateTo = (file: string) => router.navigate({ href: pageHref({ file }) });
   const latest = versions.find((v) => v.version === version);
+  const writtenAt = validAt(latest?.created_at) ?? validAt(page.updated_at);
+  // A phone's head has room for the version, Download and the menu only: Latest and Close changes go in the menu.
+  const cards = useCards();
+  const toLatest = current ? undefined : () => replace({ v: undefined, vs: undefined });
+  const closeChanges = against ? () => replace({ vs: undefined }) : undefined;
   const { html, marked, noChanges } = useMemo(() => {
     if (text.data === undefined || (against && prior.data === undefined)) return {};
     const doc = parsePage(text.data);
@@ -65,7 +71,7 @@ export function LibraryPage({ id, search }: { id: string; search: PagesSearch })
         className="lib lib-page"
         sub={
           <span className="page-meta">
-            <Ago at={latest?.created_at ?? page.updated_at} />
+            {writtenAt && <Ago at={writtenAt} />}
             {page.archived && <Pill>Archived</Pill>}
           </span>
         }
@@ -73,8 +79,8 @@ export function LibraryPage({ id, search }: { id: string; search: PagesSearch })
         onBack={openedFromThread ? undefined : () => void leave()}
         actions={
           <>
-            {!current && <Button data-phone onClick={() => replace({ v: undefined, vs: undefined })}>Latest</Button>}
-            {against && <Button data-phone onClick={() => replace({ vs: undefined })}>Close changes</Button>}
+            {!cards && toLatest && <Button onClick={toLatest}>Latest</Button>}
+            {!cards && closeChanges && <Button onClick={closeChanges}>Close changes</Button>}
             <FileGet url={fileUrl(id, version)} link="" />
           </>
         }
@@ -85,6 +91,8 @@ export function LibraryPage({ id, search }: { id: string; search: PagesSearch })
             retryHistory={history.isError ? () => void history.refetch() : undefined}
             onOpen={setAction}
             onCompare={(v) => replace({ vs: v })}
+            onLatest={cards ? toLatest : undefined}
+            onCloseChanges={cards ? closeChanges : undefined}
           />
         }
         framed
@@ -124,7 +132,7 @@ function VersionPick({ id, versions, version, onVersion }: { id: string; version
     <Menu
       align="start"
       trigger={
-        <button type="button" className="btn btn-quiet ver-pick" title="Versions" aria-label="Versions" data-target={`page-version:${id}`}>
+        <button type="button" className="btn btn-quiet ver-pick" title="Versions" aria-label={`v${version}, versions`} data-target={`page-version:${id}`}>
           v{version}
           <Icon name="chevdown" />
         </button>
@@ -136,17 +144,23 @@ function VersionPick({ id, versions, version, onVersion }: { id: string; version
 }
 
 function PageMenu({
-  data, compare, retryHistory, onOpen, onCompare,
+  data, compare, retryHistory, onOpen, onCompare, onLatest, onCloseChanges,
 }: {
   data: PageShown;
   compare: number[];
   retryHistory?: () => void;
   onOpen: (action: PageAction) => void;
   onCompare: (version: number) => void;
+  /** On a phone, in the menu instead of the head. */
+  onLatest?: () => void;
+  onCloseChanges?: () => void;
 }) {
   const { page } = data;
   return (
     <Menu trigger={<IconButton icon="more" label="Page actions" />}>
+      {onLatest && <MenuItem label="Latest" onSelect={onLatest} />}
+      {onCloseChanges && <MenuItem label="Close changes" onSelect={onCloseChanges} />}
+      {(onLatest || onCloseChanges) && <MenuRule />}
       {data.can_manage && <MenuItem label="Who can see it" onSelect={() => onOpen('access')} />}
       {retryHistory && <MenuItem label="Reload version history" icon="refresh" onSelect={retryHistory} />}
       {compare.length === 1 && <MenuItem label="What’s changed" icon="refresh" onSelect={() => onCompare(compare[0]!)} />}
