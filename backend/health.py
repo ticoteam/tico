@@ -50,7 +50,7 @@ def _harness_name(runtime):
     return HARNESS_NAMES.get(runtime) or str(runtime).title()
 
 
-from .store import H, Problem, readiness_document
+from .store import H, Problem
 from .views import roster
 from . import bot_settings as BS
 from .api_contract import api_v2, error as answer_error
@@ -223,12 +223,45 @@ ACTIVE_CONFIGS_SQL = (
 )
 
 
+RUNNER_READINESS_SQL = "SELECT readiness FROM runners_with_state WHERE id=?"
+
+
+def prime_runner_documents(c, runner_ids):
+    """Read each uncached computer's readiness in one batched query into the snapshot's cache so Health stays O(1)
+    statements across any number of computers."""
+    values = read_cache.cache(c)
+    if values is None:
+        return
+    wanted = [
+        rid
+        for rid in dict.fromkeys(str(r) for r in runner_ids if r)
+        if ("one", RUNNER_READINESS_SQL, (rid,)) not in values
+    ]
+    if not wanted:
+        return
+    found = {(rid,): None for rid in wanted}
+    for start in range(0, len(wanted), 500):
+        part = wanted[start : start + 500]
+        marks = ",".join("?" for _ in part)
+        for row in c.execute(f"SELECT id,readiness FROM runners_with_state WHERE id IN ({marks})", part):
+            found[(str(row["id"]),)] = row
+    read_cache.prime(c, RUNNER_READINESS_SQL, found)
+
+
+def runner_document(c, runner_id):
+    """Computer `runner_id`'s readiness document, read and parsed once a snapshot and shared, so the caller must not
+    change it ({} for no such computer). Health asks for it per assigned bot: selecting the document beside each
+    assignment copied one computer's whole document once per bot it hosts."""
+    row = read_cache.one(c, RUNNER_READINESS_SQL, (runner_id,))
+    return read_cache.readiness(c, runner_id, row["readiness"]) if row else {}
+
+
 def _mail_key_exposed(c):
     """Labels of the computers that report holding the mail key where their bots can read it."""
     return [
         r["label"]
-        for r in c.execute("SELECT label,readiness FROM runners_with_state WHERE revoked_at IS NULL ORDER BY label")
-        if readiness_document(r["readiness"]).get("mail_key") == "exposed"
+        for r in c.execute("SELECT id,label,readiness FROM runners_with_state WHERE revoked_at IS NULL ORDER BY label")
+        if read_cache.readiness(c, r["id"], r["readiness"]).get("mail_key") == "exposed"
     ]
 
 
@@ -245,14 +278,15 @@ def _missing_tool_credentials(c, online_ids):
     online = [
         row
         for row in c.execute(
-            "SELECT a.bot,r.id,r.label,r.readiness FROM assignments a JOIN runners_with_state r ON r.id=a.runner_id "
+            "SELECT a.bot,r.id,r.label FROM assignments a JOIN runners_with_state r ON r.id=a.runner_id "
             "JOIN bots b ON b.id=a.bot WHERE b.state<>'archived' AND r.revoked_at IS NULL"
         )
         if row["id"] in online_ids
     ]
     prime_granted(c, ["bot:" + row["bot"] for row in online])  # every bot's grants in one read, not one each
+    prime_runner_documents(c, (row["id"] for row in online))
     for row in online:
-        report = (read_cache.readiness(c, row["id"], row["readiness"]).get("bots") or {}).get(row["bot"]) or {}
+        report = (runner_document(c, row["id"]).get("bots") or {}).get(row["bot"]) or {}
         for tool in granted(c, row["bot"], report.get("tools") or []):
             if tool.get("credential") == "missing":
                 out.add((service_name(tool.get("service")), row["label"]))
@@ -740,45 +774,35 @@ def _unreviewed_runs(c, who, auth):
     from . import task_privacy as privacy
     from .execution import HELD_UNREVIEWED
 
-    slugs = [
-        row[0]
-        for row in c.execute(
-            "SELECT DISTINCT j.bot_id FROM jobs j LEFT JOIN attempts a ON a.id=j.attempt_id WHERE j.state='uncertain' "
-            "AND coalesce(a.finished_at,j.created_at)<=? ORDER BY j.bot_id",
-            (H.shift(H.now(), seconds=-HELD_UNREVIEWED),),
-        )
-    ]
-    readable = auth.bot_accesses(c, who, slugs) if slugs else {}
+    # One narrow read of every held run (ids and times, never the messages' text), kept only for the bots `who` may
+    # read; then the same per-run visibility check unreviewed does for one bot, primed once for them all.
+    held = {}
+    for row in c.execute(
+        "SELECT j.bot_id,j.message_id,j.attempt_id,coalesce(a.finished_at,j.created_at) AS since FROM jobs j "
+        "JOIN messages m ON m.id=j.message_id LEFT JOIN attempts a ON a.id=j.attempt_id "
+        "WHERE j.state='uncertain' AND coalesce(a.finished_at,j.created_at)<=? "
+        "AND NOT EXISTS(SELECT 1 FROM job_recovery r WHERE r.job_id=j.id AND r.attempt_id=j.attempt_id) "
+        "ORDER BY since",
+        (H.shift(H.now(), seconds=-HELD_UNREVIEWED),),
+    ):
+        held.setdefault(row["bot_id"], []).append(row)
+    readable = auth.bot_accesses(c, who, sorted(held)) if held else {}
+    slugs = [slug for slug in sorted(held) if readable.get(slug, auth.FULL)["read"]]
+    rows = [row for slug in slugs for row in held[slug]]
+    reader = privacy.actor(who)
+    shown = {m["id"] for m in privacy.readable_messages(c, reader, [{"id": row["message_id"]} for row in rows])}
+    privacy.prime_attempts(c, [row["attempt_id"] for row in rows if row["message_id"] in shown and row["attempt_id"]])
     names = _bot_names(c, slugs) if slugs else {}
     items = []
-    # One read of every held run, then the same per-run visibility check unreviewed does for one bot.
-    held = {}
-    if slugs:
-        cutoff = H.shift(H.now(), seconds=-HELD_UNREVIEWED)
-        marks = ",".join("?" * len(slugs))
-        for row in c.execute(
-            "SELECT m.*,j.bot_id,j.attempt_id,coalesce(a.finished_at,j.created_at) AS since FROM jobs j "
-            "JOIN messages m ON m.id=j.message_id LEFT JOIN attempts a ON a.id=j.attempt_id "
-            f"WHERE j.bot_id IN ({marks}) AND j.state='uncertain' AND coalesce(a.finished_at,j.created_at)<=? "
-            "AND NOT EXISTS(SELECT 1 FROM job_recovery r WHERE r.job_id=j.id AND r.attempt_id=j.attempt_id) "
-            "ORDER BY since",
-            (*slugs, cutoff),
-        ):
-            held.setdefault(row["bot_id"], []).append(row)
-        privacy.prime_messages(c, [row for rows in held.values() for row in rows])
-        privacy.prime_attempts(c, [row["attempt_id"] for rows in held.values() for row in rows])
     for slug in slugs:
-        if not readable.get(slug, auth.FULL)["read"]:
-            continue
         count, oldest, seen = 0, None, set()
-        for row in held.get(slug, []):
-            if not (
-                privacy.message_readable(c, privacy.actor(who), row)
-                and (not row["attempt_id"] or privacy.attempt_readable(c, privacy.actor(who), row["attempt_id"]))
+        for row in held[slug]:
+            if row["message_id"] not in shown or (
+                row["attempt_id"] and not privacy.attempt_readable(c, reader, row["attempt_id"])
             ):
                 continue
             # Per stopped run: requests folded into one run share its attempt.
-            key = row["attempt_id"] or row["id"]
+            key = row["attempt_id"] or row["message_id"]
             if key in seen:
                 continue
             seen.add(key)

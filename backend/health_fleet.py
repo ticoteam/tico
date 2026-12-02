@@ -687,9 +687,9 @@ def _waiting(
         )
     }
     assigned = {
-        r["bot"]: (r["runner_id"], r["label"], r["readiness"])
+        r["bot"]: (r["runner_id"], r["label"])
         for r in c.execute(
-            "SELECT a.bot, a.runner_id, r.label, r.readiness FROM assignments a JOIN runners_with_state r ON r.id=a.runner_id "
+            "SELECT a.bot, a.runner_id, r.label FROM assignments a JOIN runners_with_state r ON r.id=a.runner_id "
             "WHERE r.revoked_at IS NULL"
         )
     }
@@ -717,9 +717,11 @@ def _waiting(
     from . import start_places
 
     held_now, live_now = cast(Any, start_places).held_totals(c), cast(Any, start_places).live_totals(c)
+    live_runners = list(c.execute("SELECT * FROM runners_with_state WHERE revoked_at IS NULL"))
+    HE.read_cache.prime(c, HE.RUNNER_READINESS_SQL, {(str(r["id"]),): r for r in live_runners})
     full = {
         r["id"]
-        for r in c.execute("SELECT * FROM runners_with_state WHERE revoked_at IS NULL")
+        for r in live_runners
         if held_now.get(r["id"], 0) >= cast(Any, start_places).turn_limit(r)
         or live_now.get(r["id"], 0) >= cast(Any, start_places).live_limit(r)
     }
@@ -737,16 +739,12 @@ def _waiting(
         r["id"]
         for r in c.execute("SELECT id FROM runners_with_state WHERE restart_since IS NOT NULL AND revoked_at IS NULL")
     }
-    documents: dict[
-        Any, Any
-    ] = {}  # one parse per computer, and only for bots with queued work: Health is polled by every tab
 
     def report_for(slug: Any, where: Any) -> Any:
         if not where:
             return cast("dict[Any, Any]", {})
-        if where[0] not in documents:
-            documents[where[0]] = HE.readiness_document(where[2])
-        document = documents[where[0]]
+        # One read and parse per computer a snapshot, and only for bots with queued work: Health is polled by every tab.
+        document = HE.runner_document(c, where[0])
         report = (document.get("bots") or cast("dict[Any, Any]", {})).get(slug)
         if not isinstance(report, dict):
             return cast("dict[Any, Any]", {})

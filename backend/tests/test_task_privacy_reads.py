@@ -1071,3 +1071,34 @@ def test_a_task_number_search_finds_a_private_finished_task_only_for_who_may_rea
         assert [t["id"] for t in cara["tasks"]] == [hidden["id"]]
         ben = get(api, "tasks?number=98765" + brief, "ben-test")
         assert ben["tasks"] == [] and "Private plan" not in json.dumps(ben)
+
+
+def test_messages_primed_once_a_snapshot_are_not_walked_again_until_a_write(api, monkeypatch):
+    """Two readers' checks of the same stored messages (a status page's job list, then each reader's counts) prime
+    their provenance once a snapshot: the second prime reads and walks nothing, and a write in the snapshot makes the
+    next prime read it again. What each reader is shown is unchanged."""
+    store = api.app.state.store
+    with store.transaction() as c:
+        hidden = H.task_create(c, "human:cara", "Private plan", "Secret", "human:cara", private=True, lint=False)
+        plan = H.task_create(c, "human:ana", "Release", "Checklist", "bot:ops", lint=False)
+        secret = H.task_comment(c, "human:cara", hidden["id"], "Secret input", wake=False)
+        first = H.task_comment(c, "human:ana", plan["id"], "Please do it", wake=False)
+        reply = H.task_comment(
+            c, "bot:ops", plan["id"], "Did it", wake=False, extra_refs={"see": "task:" + hidden["id"]}
+        )
+    ids = [secret["id"], first["id"], reply["id"]]
+    walks, read, real, fetch = [], [], H.prime_message_rows, H.prime_messages
+    monkeypatch.setattr(H, "prime_message_rows", lambda c, rows: walks.append(1) or real(c, rows))
+    monkeypatch.setattr(H, "prime_messages", lambda c, wanted: read.append(1) or fetch(c, wanted))
+    ana, cara = (task_privacy.actor(store.settings.test_identities[t]) for t in ("ana-test", "cara-test"))
+    with store.read_transaction() as c:  # no trace in it: setting one starts the snapshot's reads again
+        rows = [dict(row) for row in c.execute("SELECT * FROM messages WHERE id IN (?,?,?)", ids)]
+        shown = {m["id"] for m in task_privacy.readable_messages(c, ana, rows)}
+        assert (len(walks), len(read)) == (1, 2)  # the messages, then their provenance
+        task_privacy.prime_messages(c, rows)
+        hers = {m["id"] for m in task_privacy.readable_messages(c, cara, rows)}
+        assert (len(walks), len(read)) == (1, 3)  # her check reads the stored rows by id, and primes nothing again
+        c.execute("CREATE TEMP TABLE written(x)")  # any write drops what the snapshot read
+        task_privacy.prime_messages(c, rows)
+        assert len(walks) == 2
+    assert shown == {first["id"]} and hers == set(ids)

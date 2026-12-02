@@ -1186,7 +1186,7 @@ def bot_claimable(
         return values if with_job else values[:3]
 
     # Diagnostics skip a held lane to explain the oldest job that could use another lane.
-    from .read_cache import one, rows  # pyright: ignore[reportUnknownVariableType] - untyped module
+    from .read_cache import one, readiness, rows  # pyright: ignore[reportUnknownVariableType] - untyped module
     from .shared_bots import follow  # pyright: ignore[reportUnknownVariableType] - untyped module
 
     runner = cast(Any, one)(c, E.RUNNER_SQL, (runner_id,))
@@ -1196,7 +1196,8 @@ def bot_claimable(
     if not row:
         return result("config")  # the claim reads only bots with a configuration
     held_bots, held_lanes = E.claimed_busy(runner_id)
-    ready = E.readiness_document(runner["readiness"])
+    # Parsed once a snapshot for every bot asked about on this computer; the claim's checks only read it.
+    ready = cast(Any, readiness)(c, runner_id, runner["readiness"])
     why, config = E.claim_refusal(
         c,
         settings,
@@ -1247,7 +1248,7 @@ def queued_reasons(
     """Each queued job with its own claim reason; common bot fences are read once. `ignore_refusals`: last-boot holds
     to look past, as bot_claimable takes it."""
     E = _E()
-    from .read_cache import one, rows  # pyright: ignore[reportUnknownVariableType] - untyped module
+    from .read_cache import one, readiness, rows  # pyright: ignore[reportUnknownVariableType] - untyped module
     from .shared_bots import follow  # pyright: ignore[reportUnknownVariableType] - untyped module
 
     runner = cast(Any, one)(c, E.RUNNER_SQL, (runner_id,))
@@ -1257,7 +1258,8 @@ def queued_reasons(
     if loads is None and E.agent_subscriptions.picks(c, bot):
         loads = E.claim_loads.read(c, settings, {runner_id: runner}, [bot])
     held_bots, held_lanes = E.claimed_busy(runner_id)
-    ready = E.readiness_document(runner["readiness"])
+    # Shared with bot_claimable and Health's other asks of this computer in the snapshot; read only.
+    ready = cast(Any, readiness)(c, runner_id, runner["readiness"])
     why, config = (
         E.claim_refusal(
             c,

@@ -457,3 +457,30 @@ def test_a_bots_open_asks_count_in_its_needs_human_only_on_tasks_the_reader_may_
             for token in ("ana-test", "ben-test")
         }
     assert seen == {"ana-test": 2, "ben-test": 1}
+
+
+def test_a_status_naming_its_task_counts_without_checking_its_finished_private_tasks(api, monkeypatch):
+    """A bot's open and waiting counts are of its open tasks: a finished private task of its decides only an unnamed
+    focus, so a status that names its task never checks those again (a busy team's bots hold hundreds, on every poll)."""
+    store = api.app.state.store
+    with store.transaction() as c:
+        bot = X.bot(c, "scribe")
+        live = H.task_create(c, "human:ana", "Write the notes", "Draft them.", bot, lint=False)
+        done = [
+            H.task_create(c, "human:ana", f"Old notes {n}", "Old.", bot, private=True, lint=False) for n in range(3)
+        ]
+        for task in done:
+            H.task_close(c, "human:ana", task["id"], "Not needed.")
+    who = store.settings.test_identities["ana-test"]
+    row = {"bot": "scribe", "task_id": live["id"], "focus": "Writing", "last_result": "", "reason": ""}
+    checked, real = [], privacy.task_readable
+    monkeypatch.setattr(privacy, "task_readable", lambda c, who, task: checked.append(task["id"]) or real(c, who, task))
+    with store.read_transaction() as c:
+        inputs = privacy.status_inputs(c, ["scribe"])["scribe"]
+        assert {task["id"] for task in done} <= {task["id"] for task in inputs["tasks"]}
+        shown = privacy.status(c, who, {**row, "open_tasks": 0, "needs_human": 0}, **inputs)
+        assert not {task["id"] for task in done} & set(checked), checked
+        plain = privacy.status(c, who, {**row, "focus": "Unnamed", "task_id": None}, **inputs)
+    assert shown["focus"] == "Writing" and shown["open_tasks"] == 1 and shown["needs_human"] == 0
+    # An unnamed focus still checks every private task, finished ones too.
+    assert plain["focus"] == "Unnamed" and {task["id"] for task in done} <= set(checked)

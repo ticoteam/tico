@@ -1659,7 +1659,12 @@ def _lists(
     # What each task's linked PRs' reviews covered (task_requirements._new_heads, which a page's ask reads): Needs you's
     # lists alone, where every candidate is read; a pass that reads no page would pay for it.
     R.prime_reviews(conn, task_ids)
-    read = prime(conn, task_ids)
+    # The engine's slim rows: no body, acceptance or checkpoint, which no wait reads. An entry names its task by number
+    # and title, read beside them in one statement.
+    read = prime(conn, task_ids, slim=True)
+    names = _numbers_and_titles(conn, task_ids)
+    # Each Paused entry's bots and tasks, as sets beside its ordered lists: a cause many tasks share is looked up once.
+    members: dict[tuple[str, str], tuple[set[str], set[str]]] = {}
     for task_id in task_ids:
         row = read[str(task_id)] if str(task_id) in read else E.task(conn, task_id)
         if row is None:  # the query lists only tasks on the engine
@@ -1695,8 +1700,8 @@ def _lists(
                     {
                         "kind": "ask" if wait.ask else "task",
                         "task_id": task_id,
-                        "number": row.get("number"),
-                        "title": row.get("title"),
+                        "number": names.get(str(task_id), row).get("number"),
+                        "title": names.get(str(task_id), row).get("title"),
                         "pipeline_id": row["pipeline_id"],
                         "stage_id": row["stage_id"],
                         "requirement_id": wait.requirement_id if wait.ask else None,
@@ -1735,9 +1740,12 @@ def _lists(
             if wait.fix or wait.href:
                 fresh["href"] = wait.fix or wait.href
             entry = paused.setdefault(fixer, {}).setdefault(wait.line, fresh)
-            if wait.who not in entry["bots"]:
+            bots, tasks = members.setdefault((fixer, wait.line), (set(), set()))
+            if wait.who not in bots:
+                bots.add(wait.who)
                 entry["bots"].append(wait.who)
-            if task_id not in entry["tasks"]:
+            if task_id not in tasks:
+                tasks.add(task_id)
                 entry["tasks"].append(task_id)
             entry["since"] = min(entry["since"], wait.since or "")
     for fixer, entries in paused.items():
@@ -1748,6 +1756,17 @@ def _lists(
     return {
         person: sorted(items, key=lambda item: (item["since"] or "", item.get("task_id") or "", item["line"]))
         for person, items in out.items()
+    }
+
+
+def _numbers_and_titles(conn: "sqlite3.Connection", task_ids: list[str]) -> dict[str, Row]:
+    """{task id: {"number", "title"}} for these tasks, one statement: what a Needs you entry names its task by."""
+    return {
+        str(row[0]): {"number": row[1], "title": row[2]}
+        for row in conn.execute(
+            "SELECT id,number,title FROM tasks WHERE id IN (SELECT value FROM json_each(?))",
+            (json.dumps([str(task_id) for task_id in task_ids]),),
+        )
     }
 
 

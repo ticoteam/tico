@@ -471,19 +471,30 @@ def prime_rooms(c, cids):
     H.prime_tasks(c, {row.get("task_id") for row in rows}, with_tags=False)
 
 
+_PRIMED_MESSAGES = ("task_privacy.prime_messages",)  # the messages whose provenance this snapshot has primed
+
+
 def prime_messages(c, messages):
     """Before checking each of these stored messages: look up the tasks their refs name, the messages they reply to
     and answer, their rooms and meeting provenance, and the runs behind them together, so a long task's comments are
-    not a few queries per comment."""
-    messages = [dict(m) for m in messages]
+    not a few queries per comment. A message this snapshot primed already, as given or as another's ancestor, is
+    skipped: what it primed stays until a write drops it with the rest of the read cache."""
+    values = read_cache.cache(c)
+    done = values.setdefault(_PRIMED_MESSAGES, set()) if values is not None else set()
+    messages = [m for m in map(dict, messages) if not m.get("id") or m["id"] not in done]
+    if not messages:
+        return
     refs = [H._json(m.get("refs"), {}) or {} for m in messages]
     # The walks read each message's parents by id, and on a long task those are mostly the page's own messages,
     # given here as views: they are read as stored with the rest of their ancestry.
-    parents = set().union(*(_parent_ids(m, r) for m, r in zip(messages, refs))) if messages else set()
+    parents = set().union(*(_parent_ids(m, r) for m, r in zip(messages, refs)))
     # Views and joins may carry extra columns. Only rows fetched from messages seed its stored-row cache.
     stored = H.prime_messages(c, parents | {m.get("id") for m in messages})
     ancestry_rows = [dict(row) for row in H.prime_message_rows(c, stored.values())]
     ancestry = [H._json(row["refs"], {}) or {} for row in ancestry_rows]
+    # A given message that is stored is among its ancestry rows as stored: its given copy is not parsed a second time.
+    given = [(m, r) for m, r in zip(messages, refs, strict=True) if m.get("id") not in stored]
+    messages, refs = [m for m, _ in given], [r for _, r in given]
     from .files import prime_page_references
 
     # The pages their words name too; their refs' are among them, so prime_references finds them looked up.
@@ -512,6 +523,7 @@ def prime_messages(c, messages):
         if isinstance(r, dict)
     }
     _task_rows(c, about - {None, ""})
+    done.update(m["id"] for m in messages + ancestry_rows if m.get("id"))  # once every read above is kept
 
 
 # Events whose target is a run and whose `tasks` the run took in: carried tasks, and the tasks
@@ -1610,10 +1622,11 @@ def status_inputs(c, bots):
     for part in H.chunks(out):
         # An f-string, not "+": basedpyright sometimes infers the unannotated H.chunks as Unknown | None.
         actors = [f"bot:{bot}" for bot in part]
+        asked = set(actors)
         marks = " IN (" + ",".join("?" * len(actors)) + ")"
         for t in status_tasks(c, marks, actors * 5):
             for party in {t["owner_id"], t["requester_id"], *json.loads(t.get("markers") or "[]")}:
-                if party in actors:
+                if party in asked:
                     out[H.actor_id(party)]["tasks"].append(t)
         for bot, message in direct_marks(c, marks, actors):
             out[H.actor_id(bot)]["direct"].append(message)
@@ -1630,13 +1643,14 @@ def _prime_focus(c, bots, inputs):
     if read_cache.cache(c) is None:
         return
     marks = ",".join("?" * len(bots))
+    live = {bot: {t["id"] for t in inputs[bot]["tasks"]} for bot in bots}
     named = sorted(
         {
             row["task_id"]
             for row in c.execute(
                 f"SELECT bot,task_id FROM bot_status WHERE bot IN ({marks}) AND task_id IS NOT NULL", bots
             )
-            if not any(t["id"] == row["task_id"] for t in inputs[row["bot"]]["tasks"])
+            if row["task_id"] not in live[row["bot"]]
         }
     )
     if not named:
@@ -1678,7 +1692,11 @@ def status(c, who, row, *, tasks=None, direct=None):
         private = [t for t in tasks if H.task_private(c, t)]
     if any(not task_readable(c, who, t) for t in private):
         row.update(task_id=None, focus="", last_result="", reason="")
-    tasks = [t for t in tasks if task_readable(c, who, t)]
+    if "open_tasks" not in row and "needs_human" not in row:
+        return row
+    # Both counts are of open tasks only: a finished private row decides the focus above, never a count, so it is not
+    # checked again here (a busy team's bots hold hundreds of them).
+    tasks = [t for t in tasks if t["status"] in H.ACTIVE_STATUSES and task_readable(c, who, t)]
     if "open_tasks" in row:
         row["open_tasks"] = sum(
             t["owner_id"] == "bot:" + row["bot"] and t["status"] in H.ACTIVE_STATUSES for t in tasks
