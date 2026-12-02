@@ -260,8 +260,8 @@ def _internal_date_ms(raw) -> int | None:
     return ms if -(2**63) <= ms < 2**63 else None
 
 
-def message(c, mailbox, message_id, *, include_provider_time=False):
-    if _use_mcp():
+def message(c, mailbox, message_id, *, include_provider_time=False, require_original_headers=False):
+    if not require_original_headers and _use_mcp():
         try:
             token = _token(c, mailbox)
             result = google_mcp.gmail(
@@ -740,12 +740,12 @@ _ORIGINAL_SEND_CALL = send_call
 _MCP_ATTACHMENT_MAX = 25 * 1024 * 1024  # 25 MB per Gmail
 
 
-def _parse_mime_for_mcp(raw_b64, *, mailbox=""):
+def _parse_mime_for_mcp(raw_b64, *, mailbox="", preserve_headers=False):
     """Parse base64url MIME into MCP send_message / create_draft args.
 
     Returns a dict of {to, cc, bcc, subject, body, htmlBody, attachments} or raises McpFallback
     when the MIME uses features MCP cannot express (custom From alias, inline CID references without
-    an attachment)."""
+    an attachment). Sends can require the original headers to survive conversion."""
     import email
     import email.policy
     import email.utils
@@ -756,6 +756,19 @@ def _parse_mime_for_mcp(raw_b64, *, mailbox=""):
     except (ValueError, TypeError):
         raise google_mcp.McpFallback() from None
     msg = email.message_from_bytes(mime_bytes, policy=email.policy.default)
+    if preserve_headers:
+        represented = {
+            "from",
+            "to",
+            "cc",
+            "bcc",
+            "subject",
+            "mime-version",
+            "content-type",
+            "content-transfer-encoding",
+        }
+        if any(name.lower() not in represented for name in msg.keys()):
+            raise google_mcp.McpFallback()
     if mailbox and msg["From"]:
         from_pairs = email.utils.getaddresses([str(msg["From"])])
         if from_pairs:
@@ -847,21 +860,22 @@ def send(mailbox, token, raw, thread_id=""):
     A provider refusal is failed. Without confirmation, delivery is unknown and is never retried."""
     if _use_mcp_send():
         try:
-            args = _parse_mime_for_mcp(raw, mailbox=mailbox)
+            args = _parse_mime_for_mcp(raw, mailbox=mailbox, preserve_headers=True)
             if thread_id:
                 args["replyThreadId"] = thread_id
             result = google_mcp.gmail(
                 "send_message", args, token=token, identity=mailbox, fallback_on_transport_error=False
             )
-            if isinstance(result, dict) and result.get("id"):
+            message_id = result.get("id") if isinstance(result, dict) else None
+            if isinstance(message_id, str) and message_id.strip():
                 confirmed = result.get("threadId")
                 return (
                     "sent",
-                    str(result["id"])[:200],
+                    message_id[:200],
                     "sent",
                     confirmed if isinstance(confirmed, str) else "",
                 )
-            raise google_mcp.McpFallback()
+            return "unknown", "", "Gmail did not confirm delivery", ""
         except Problem:
             return "unknown", "", "Gmail did not confirm delivery", ""
         except google_mcp.McpFallback:

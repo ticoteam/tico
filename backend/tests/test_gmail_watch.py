@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 import time_machine
 
-from backend import automations, drains, gmail_live, gmail_watch, google_workspace, outside_intake, threads
+from backend import automations, drains, gmail_live, gmail_watch, google_mcp, google_workspace, outside_intake, threads
 from backend.modules.channels.mail import mailbox_access as MA
 from backend.entities import store as ES
 from backend.store import H
@@ -440,7 +440,32 @@ def test_intake_stale_claim_and_failed_handoff_requeue_the_same_run_once(watched
         assert c.execute("SELECT count(*) FROM tasks WHERE occurrence_step='triage'").fetchone()[0] == 1
 
 
-def test_intake_verifies_exact_sender_and_keeps_unverified_mail_in_owner_triage(watched):
+@pytest.fixture
+def mcp_intake_mode(request, watched, monkeypatch):
+    if not request.param:
+        return
+    _, gmail, _ = watched
+    monkeypatch.setenv("TICO_GOOGLE_MCP", "on")
+
+    def tool(name, args, **kwargs):
+        if name != "get_message":
+            raise google_mcp.McpFallback()
+        item = gmail.box(BOX)["messages"][args["messageId"]]
+        return {
+            "id": item["id"],
+            "threadId": item["threadId"],
+            "labelIds": item["labelIds"],
+            "internalDate": item["internalDate"],
+            "sender": gmail._header(item, "from"),
+            "ccRecipients": gmail._header(item, "cc").split(", ") if gmail._header(item, "cc") else [],
+            "subject": gmail._header(item, "subject"),
+        }
+
+    monkeypatch.setattr(google_mcp, "gmail", tool)
+
+
+@pytest.mark.parametrize("mcp_intake_mode", [False, True], indirect=True, ids=["rest", "mcp-enabled"])
+def test_intake_verifies_exact_sender_and_keeps_unverified_mail_in_owner_triage(watched, mcp_intake_mode):
     api, gmail, ordinary = watched
     store = api.app.state.store
     with store.transaction() as c:
@@ -482,7 +507,8 @@ def test_intake_verifies_exact_sender_and_keeps_unverified_mail_in_owner_triage(
             assert not c.execute(f"SELECT 1 FROM {table} WHERE message_id=?", (two["id"],)).fetchone()
 
 
-def test_intake_ignores_machines_and_does_not_suggest_public_mail_domains(watched):
+@pytest.mark.parametrize("mcp_intake_mode", [False, True], indirect=True, ids=["rest", "mcp-enabled"])
+def test_intake_ignores_machines_and_does_not_suggest_public_mail_domains(watched, mcp_intake_mode):
     api, gmail, ordinary = watched
     store = api.app.state.store
     with store.transaction() as c:

@@ -8,6 +8,14 @@ from backend.tests.helpers.api import headers
 BASE = "/api/v2/meetings/granola"
 
 
+def rpc_reply(request, payload, *, headers=None):
+    headers = httpx.Headers(headers)
+    headers.pop("content-length", None)
+    return httpx.Response(
+        200, headers=headers, json={"jsonrpc": "2.0", "id": json.loads(request.content)["id"], **payload}
+    )
+
+
 class Provider:
     def __init__(self, api):
         self.api = api
@@ -88,8 +96,8 @@ class Provider:
             if self.unauthorized:
                 self.unauthorized = False
                 return httpx.Response(401, json={})
-            return httpx.Response(
-                200, headers={"Mcp-Session-Id": "session"}, json={"result": {"protocolVersion": "2025-03-26"}}
+            return rpc_reply(
+                request, {"result": {"protocolVersion": "2025-03-26"}}, headers={"Mcp-Session-Id": "session"}
             )
         assert request.headers["Mcp-Session-Id"] == "session"
         if method == "notifications/initialized":
@@ -112,7 +120,7 @@ class Provider:
                         "inputSchema": {"properties": {"meeting_id": {}}, "required": ["meeting_id"]},
                     }
                 )
-            return httpx.Response(200, json={"result": {"tools": tools}})
+            return rpc_reply(request, {"result": {"tools": tools}})
         tool = body["params"]["name"]
         if tool == "list_meetings":
             assert set(body["params"]["arguments"]) == {"since", "until"}
@@ -132,9 +140,9 @@ class Provider:
         else:
             assert tool == "get_meeting_transcript"
             if self.transcript_denied:
-                return httpx.Response(
-                    200,
-                    json={
+                return rpc_reply(
+                    request,
+                    {
                         "result": {
                             "isError": True,
                             "content": [{"type": "text", "text": "Paid plan required: permission denied"}],
@@ -142,7 +150,7 @@ class Provider:
                     },
                 )
             value = {"transcript": "Ana: Ship it"}
-        return httpx.Response(200, json={"result": {"content": [{"type": "text", "text": json.dumps(value)}]}})
+        return rpc_reply(request, {"result": {"content": [{"type": "text", "text": json.dumps(value)}]}})
 
     def connect(self, token="ana-test"):
         response = self.api.post(BASE + "/connect", headers=headers(token))

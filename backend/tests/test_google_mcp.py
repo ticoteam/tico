@@ -4,6 +4,7 @@ import json
 import os
 import time
 
+import httpx
 import pytest
 
 from backend import google_mcp, google_tokens, mcp_client
@@ -61,6 +62,25 @@ class TestMcpClientMessage:
         )
         parsed = mcp_client.message(lines, "text/event-stream", "mine")
         assert parsed["result"]["found"] is True
+
+    @pytest.mark.parametrize(
+        "reply",
+        [
+            {"jsonrpc": "2.0", "id": "other", "result": {"tools": []}},
+            {"jsonrpc": "2.0", "result": {}},
+            {"jsonrpc": "2.0", "id": "mine", "method": "notifications/message"},
+            {"jsonrpc": "2.0", "id": "mine", "result": {}, "error": {"code": -32603, "message": "internal error"}},
+            {"jsonrpc": "2.0", "id": "mine", "error": "internal error"},
+            {"jsonrpc": "1.0", "id": "mine", "result": {}},
+        ],
+    )
+    def test_json_rejects_unrelated_or_invalid_envelopes(self, reply):
+        with pytest.raises(mcp_client.AnswerError):
+            mcp_client.message(json.dumps(reply), "application/json", "mine")
+
+    def test_json_accepts_correlated_error(self):
+        reply = {"jsonrpc": "2.0", "id": "mine", "error": {"code": 403, "message": "forbidden"}}
+        assert mcp_client.message(json.dumps(reply), "application/json", "mine") == reply
 
     def test_bad_json_raises(self):
         with pytest.raises(mcp_client.AnswerError):
@@ -779,6 +799,49 @@ class TestGmailMcpDraftRaw:
 
 
 class TestGmailMcpSendSafety:
+    @pytest.mark.parametrize(
+        "reply, matching_id, expected",
+        [
+            ({"result": {"content": []}}, True, "unknown"),
+            ({"result": {"structuredContent": {"id": " "}}}, True, "unknown"),
+            ({"result": {"structuredContent": {"id": ["not-a-message-id"]}}}, True, "unknown"),
+            ({"result": {"structuredContent": {"id": "unrelated"}}}, False, "unknown"),
+            (
+                {"result": {"isError": True, "content": [{"type": "text", "text": "permission denied"}]}},
+                True,
+                "unknown",
+            ),
+            ({"error": {"code": -32603, "message": "confirmation not enabled"}}, True, "unknown"),
+            ({"error": {"code": 403, "message": "forbidden"}}, True, "sent"),
+        ],
+    )
+    def test_mcp_send_only_falls_back_after_definitive_refusal(self, monkeypatch, reply, matching_id, expected):
+        import base64
+
+        from backend import outbound_http
+
+        calls = []
+
+        def send(method, url, *, content, **kwargs):
+            calls.append(url)
+            if url == google_mcp.GMAIL_MCP:
+                body = json.loads(content)
+                assert body["params"]["name"] == "send_message"
+                response = {"jsonrpc": "2.0", "id": body["id"] if matching_id else "other", **reply}
+            else:
+                assert url.endswith("/messages/send")
+                response = {"id": "rest-id"}
+            return outbound_http.Reply(
+                200, httpx.Headers({"content-type": "application/json"}), json.dumps(response).encode()
+            )
+
+        monkeypatch.setattr(outbound_http, "send", send)
+        raw = base64.urlsafe_b64encode(b"To: bob@acme.example\r\n\r\nHello").decode()
+        result = G.send(BOX, "mcp-token", raw)
+        assert result[:2] == (expected, "rest-id" if expected == "sent" else "")
+        assert len(calls) == (2 if expected == "sent" else 1)
+        assert calls[0] == google_mcp.GMAIL_MCP
+
     def test_send_transport_error_no_double_send(self, monkeypatch, minted):
         """A transport error on send_message returns unknown instead of falling back to REST."""
         monkeypatch.setenv("TICO_GOOGLE_MCP", "on")
@@ -822,17 +885,29 @@ class TestGmailMcpAddressParsing:
         send_call = next(c for c in mcp_gmail if c["tool"] == "send_message")
         assert send_call["args"]["to"] == ["bob@acme.example", "alice@acme.example"]
 
-    def test_custom_from_alias_falls_back(self, mcp_gmail, gmail_http):
-        import email.mime.text
+    @pytest.mark.parametrize(
+        "header, value",
+        [("From", "alias@other.example"), ("Reply-To", "team@acme.example"), ("Message-ID", "<frozen@acme.example>")],
+    )
+    def test_mime_mcp_cannot_represent_goes_directly_to_rest(self, mcp_gmail, monkeypatch, header, value):
         import base64
+        import email.mime.text
 
         msg = email.mime.text.MIMEText("Hello")
         msg["To"] = "bob@acme.example"
-        msg["From"] = "alias@other.example"
-        msg["Subject"] = "Test"
+        msg[header] = value
         raw = base64.urlsafe_b64encode(msg.as_bytes()).rstrip(b"=").decode()
-        state, mid, detail, tid = G.send(BOX, "mcp-token", raw)
-        assert state in ("sent", "failed", "unknown")
+        rest_calls = []
+
+        def rest_send(url, *, body, **kwargs):
+            rest_calls.append(url)
+            assert json.loads(body)["raw"] == raw
+            return 200, {"id": "rest-id"}
+
+        monkeypatch.setattr(G, "send_call", rest_send)
+        assert G.send(BOX, "mcp-token", raw)[:2] == ("sent", "rest-id")
+        assert not mcp_gmail
+        assert len(rest_calls) == 1 and rest_calls[0].endswith("/messages/send")
 
 
 class TestGmailMcpAttachments:

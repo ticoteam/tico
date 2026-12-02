@@ -296,7 +296,7 @@ def mcp_call(url: str, *, token: str, body: Json, timeout: float = TIMEOUT, max_
     except outbound_http.Failed:
         raise Problem("google_mcp_unavailable", "Google MCP did not answer; try again", 502, retryable=True) from None
     status = reply.status
-    if status in (401, 403, 404, 429) or status >= 500:
+    if status >= 400:
         google_status, google_reason, _service = _http_words(reply.content)
         # A 403 or 404 means MCP is off for this identity, unless the body names a policy, approval or quota refusal.
         refused = status in (403, 404) and google_status != "RESOURCE_EXHAUSTED"
@@ -338,11 +338,11 @@ def _http_failure(err: _McpHttpError) -> _Failure:
     return _Failure(kind, http_status=err.status, google_status=err.google_status, google_reason=reason)
 
 
-def _classify(response: Json) -> _Failure | None:
+def _classify(response: Json, *, allow_text: bool = True) -> _Failure | None:
     """The failure a ``tools/call`` answer carries, or None when it is a result to unpack.
 
     ``input_required`` is never a result; a JSON-RPC ``error`` and an ``isError`` result are read for their Google
-    ``google.com/error`` metadata first and their text second."""
+    ``google.com/error`` metadata first and their text second (unless ``allow_text=False`` for writes)."""
     result = _dict(response.get("result"))
     result_type = _allowed(result.get("resultType"), _RESULT_TYPES)
     if result_type == "input_required":
@@ -351,14 +351,15 @@ def _classify(response: Json) -> _Failure | None:
         error = _dict(response.get("error"))
         data = _dict(error.get("data"))
         rpc_code = _int(error.get("code"))
-        status, reason, service = _words(
-            [_dict(data.get("google.com/error")), data, error], [_str(error.get("message")), _str(data.get("message"))]
-        )
+        texts = [_str(error.get("message")), _str(data.get("message"))] if allow_text else []
+        status, reason, service = _words([_dict(data.get("google.com/error")), data, error], texts)
         kind = _kind(status, reason, service, rpc_code=rpc_code, is_rpc=True)
         return _Failure(kind, rpc_code=rpc_code, result_type=result_type, google_status=status, google_reason=reason)
     if result.get("isError"):
         meta = _dict(_dict(result.get("_meta")).get("google.com/error"))
-        texts = [_str(_dict(item).get("text")) for item in _list(result.get("content"))[:_TEXT_ITEMS]]
+        texts = (
+            [_str(_dict(item).get("text")) for item in _list(result.get("content"))[:_TEXT_ITEMS]] if allow_text else []
+        )
         status, reason, service = _words([meta], texts)
         kind = _kind(status, reason, service, rpc_code=None, is_rpc=False)
         return _Failure(kind, result_type=result_type, google_status=status, google_reason=reason)
@@ -385,9 +386,9 @@ def _kind(status: str | None, reason: str | None, service: bool, *, rpc_code: in
     return "tool_error" if status or reason else "unknown_tool_error"
 
 
-def _is_fallback_error(response: Json) -> bool:
+def _is_fallback_error(response: Json, *, allow_text: bool = True) -> bool:
     """Whether the JSON-RPC response is a confirmed service-wide refusal: MCP not enabled or an unflagged client."""
-    failure = _classify(response)
+    failure = _classify(response, allow_text=allow_text)
     return failure is not None and failure.classification == "service_disabled"
 
 
@@ -491,8 +492,9 @@ def _tool_call(
 ) -> Any:
     """Call an MCP tool and return the unpacked result, handling mode and fallback logic.
 
-    Only a confirmed service-wide refusal is cached. ``fallback_on_transport_error=False`` keeps a transport failure or
-    5xx from falling back to REST (for writes like send_message, where a retry could double-send)."""
+    Only a confirmed service-wide refusal is cached. ``fallback_on_transport_error=False`` keeps a transport failure,
+    5xx, or ambiguous error text from falling back to REST (for writes like send_message, where a retry could
+    double-send)."""
     m = mode()
     if m == "off":
         raise McpFallback()
@@ -508,7 +510,7 @@ def _tool_call(
     except Problem as problem:
         failure, transport = _Failure("unavailable"), problem
     else:
-        failure = _classify(response)
+        failure = _classify(response, allow_text=fallback_on_transport_error)
         if failure is None:
             return _payload(response)
     _report(failure, service, tool, started)
@@ -542,7 +544,7 @@ def gmail(
         identity=identity,
         service="gmail",
         timeout=timeout,
-        fallback_on_transport_error=fallback_on_transport_error,
+        fallback_on_transport_error=fallback_on_transport_error and tool != "send_message",
     )
 
 
