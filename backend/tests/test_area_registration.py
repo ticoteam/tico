@@ -166,7 +166,9 @@ def test_the_finance_hooks_the_rest_of_core_reaches_call_each_module_as_it_is_wh
         post_run=lambda c, book, at, **kw: f"entry:{kw['github_run_id']}:{kw['cost_cents']}",
     )
     monkeypatch.setattr(finance_reg, "_finance_ci", ci)
-    monkeypatch.setattr(finance_reg, "_finance_brief", SimpleNamespace(for_turn=lambda c, reader: {"reader": reader}))
+    monkeypatch.setattr(
+        finance_reg, "_finance_brief", SimpleNamespace(turn_start=lambda store, reader, also=None: {"reader": reader})
+    )
     monkeypatch.setattr(
         finance_reg,
         "_finance_reads",

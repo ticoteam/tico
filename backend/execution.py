@@ -1082,11 +1082,14 @@ class Execution:
     maintenance_due = _picking.maintenance_due
     maintain = _picking.maintain
 
-    def claim(self, c, who, body, selected=None, *, prepared=False, maintained=False, failed=None):
+    def claim(self, c, who, body, selected=None, *, prepared=False, maintained=False, failed=None, finance_for=None):
         """`maintained`: the claim route ran `maintain` in its own write before its read snapshot chose `selected`,
         so a job that expiry requeued was there to choose, and this write rechecks only that job.
         `failed`: the read snapshot's ClaimFaults (see candidate): the jobs and bots that raised there. They are held
-        first; the claim then chooses under the lock as usual."""
+        first; the claim then chooses under the lock as usual.
+        `finance_for`: a list that gets the reader of the handed-out turn's Finance brief. The brief reads the ledger
+        and bank feeds, seconds to minutes on a big company, so the claim route works it out after this write commits
+        (brief.turn_start) and the attempt's `finance` is None here."""
         failed = ClaimFaults() if failed is None else failed
         self.hold_failed(c, failed)
         runner = self.runner(c, who)
@@ -1235,6 +1238,7 @@ class Execution:
             payer_wait = answer.pop("payer_wait", "")
             burst_wait = answer.pop("burst_wait", False)
             finance_refused = answer.pop("finance_refused", False)
+            finance_reader = answer.pop("finance_reader", None)
             if payer_wait or burst_wait:
                 c.execute("ROLLBACK TO claim_start")
             elif finance_refused:
@@ -1260,6 +1264,8 @@ class Execution:
                     bot_stops.clear_job(c, hold, "Its held run started.", how="probe_passed")
                 if failed.open_holds.get((holds.CLAIM_ERROR, "bot", bot, bot)):
                     holds.release(c, holds.CLAIM_ERROR, "bot", bot, actor=H.TICO_ACTOR, how="probe_passed")
+                if finance_for is not None and finance_reader and not (payer_wait or burst_wait or finance_refused):
+                    finance_for.append(finance_reader)
             return answer
 
     def start_claimed(self, c, who, body, runner, row):
@@ -1982,9 +1988,9 @@ class Execution:
                     # (backend/learned.py; rendered by runner-rs/src/prompt.rs). Outside their own chat only
                     # `strategy`, the team's live strategy, which every turn carries (backend/strategy.py).
                     "learned": {} if relationship else learned.for_turn(c, self.store.settings, conv, row["bot_id"]),
-                    # What changed in Finance for whoever this turn is for: the person in their own Assistant turn, else the
-                    # bot (backend/modules/finance/finance/brief.py). Standing lines in the prompt, so a resumed thread gets them when they change.
-                    "finance": None if relationship else area_hooks.finance().turn_brief(c, (acting or bot_who).actor),
+                    # What changed in Finance for this turn's reader (`finance_reader` below): the claim route fills
+                    # it in after this write commits (Execution.claim `finance_for`).
+                    "finance": None,
                     "task_context": task_context.for_turn(c, self.auth, acting or bot_who, make_page_task or task),
                     # The task's pipeline and stage notes, each a text the runner sends once per session (backend/pipeline_notes.py,
                     # runner-rs/src/prompt.rs): in the turn's message, never the instructions, so the cached prefix stays.
@@ -2007,7 +2013,10 @@ class Execution:
                     # Moved by any clear or reset of this bot: the runner starts the bot's shared thread anew.
                     "bot_session_epoch": bot_epoch[0] if bot_epoch else 0,
                 },
-            )
+            ),
+            # Whose Finance brief the turn gets: the person in their own Assistant turn, else the bot; none for a
+            # relationship run. `claim` pops it, so it never reaches the wire or the saved answer.
+            "finance_reader": None if relationship else (acting or bot_who).actor,
         }
 
     def moved_history(self, c, who, job, current_id, conversation, root, config, lane, previous, deferred_ids):

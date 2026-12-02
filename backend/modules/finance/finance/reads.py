@@ -3017,7 +3017,9 @@ def _charges(c: sqlite3.Connection, viewer: str, at: str, days: int = WATCH_HIST
     cursor: str | None = None
     for _ in range(WATCH_PAGES):
         try:
-            page = transactions(c, viewer, start=start, end=today.isoformat(), limit=200, cursor=cursor)
+            # Feed rows only: the entry stream (every line and the feed rows standing for them) would be read and
+            # dropped.
+            page = transactions(c, viewer, source="feed", start=start, end=today.isoformat(), limit=200, cursor=cursor)
         except FinanceError:
             break
         for row in cast(list[Row], page.get("rows") or []):
