@@ -153,7 +153,7 @@ describe("Tico's head", () => {
     }
     const page = await show(() => <Framed />, false, 'room1');
     // Tico's status row in its room: working on a step
-    act(() => void shown.setQueryData(waitsQuery('room1').queryKey, { bots: [{ actor: 'bot:assistant', name: 'Tico', state: 'working', detail: 'Reading Finance', message_id: 'm1', run_id: 'r1' }] }));
+    act(() => void shown.setQueryData(waitsQuery('room1').queryKey, { bots: [{ actor: 'bot:assistant', name: 'Tico', state: 'working', detail: 'Reading Finance', message_id: 'm1', run_id: 'r1', since: '2026-10-20T00:00:00Z' }] }));
     await waitFor(() => expect(set).toHaveBeenCalledWith('work'));
     expect(read.filter((p) => p.endsWith('/timeline'))).toEqual([]);
     act(() => fold('open'));
