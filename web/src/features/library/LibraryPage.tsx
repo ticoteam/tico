@@ -6,10 +6,13 @@ import type { PageShown } from '@/api/schema';
 import { liveSrc, LIVE_SANDBOX } from '@/conversation';
 import { APP_SANDBOX, configQuery, useAppBridge, type AppPage } from '@/data';
 import { frameDoc, markChanges, parsePage, pageVersionQuery } from '@/features/task/routing';
+import { Ago } from '@/kit/Ago';
 import { Button } from '@/kit/Button';
 import { Empty } from '@/kit/Empty';
+import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
 import { Menu, MenuItem, MenuRule, MenuSub } from '@/kit/Menu';
+import { Pill } from '@/kit/Pill';
 import { Document, ReadFault } from '@/pagekinds';
 import { FileGet } from './FileViewer';
 import { Face, when } from './parts';
@@ -60,7 +63,13 @@ export function LibraryPage({ id, search }: { id: string; search: PagesSearch })
         title={page.title}
         path={pageHref({ file: id })}
         className="lib lib-page"
-        sub={<span>{latest ? when(latest.created_at) : when(page.updated_at)} · v{version}{page.archived ? ' · Archived' : ''}</span>}
+        sub={
+          <span className="page-meta">
+            <Ago at={latest?.created_at ?? page.updated_at} />
+            {page.archived && <Pill>Archived</Pill>}
+          </span>
+        }
+        after={<VersionPick id={id} versions={versions} version={version} onVersion={(v) => replace({ v: v === page.version ? undefined : v, vs: undefined })} />}
         onBack={openedFromThread ? undefined : () => void leave()}
         actions={
           <>
@@ -72,12 +81,9 @@ export function LibraryPage({ id, search }: { id: string; search: PagesSearch })
         more={
           <PageMenu
             data={data}
-            versions={versions}
-            version={version}
             compare={before.map((v) => v.version)}
             retryHistory={history.isError ? () => void history.refetch() : undefined}
             onOpen={setAction}
-            onVersion={(v) => replace({ v: v === page.version ? undefined : v, vs: undefined })}
             onCompare={(v) => replace({ vs: v })}
           />
         }
@@ -85,15 +91,17 @@ export function LibraryPage({ id, search }: { id: string; search: PagesSearch })
         body={
           <div className="page-body-frame">
             {noChanges && <p className="page-no-change">No text changes</p>}
-            {live && !against ? (
-              <HostedPage key={`${id}@${version}`} src={live} title={page.title} app={app} />
-            ) : text.isError || prior.isError ? (
-              <ReadFault what="This version" reads={[text, prior]} />
-            ) : html ? (
-              <iframe key={`${version}:${against ?? ''}`} srcDoc={html} sandbox={marked ? markedSandbox : sandbox} referrerPolicy="no-referrer" title={page.title} />
-            ) : (
-              <Empty title="Loading page…" />
-            )}
+            <div className="frame is-inset">
+              {live && !against ? (
+                <HostedPage key={`${id}@${version}`} src={live} title={page.title} app={app} />
+              ) : text.isError || prior.isError ? (
+                <ReadFault what="This version" reads={[text, prior]} />
+              ) : html ? (
+                <iframe key={`${version}:${against ?? ''}`} srcDoc={html} sandbox={marked ? markedSandbox : sandbox} referrerPolicy="no-referrer" title={page.title} />
+              ) : (
+                <Empty title="Loading page…" />
+              )}
+            </div>
           </div>
         }
       />
@@ -109,16 +117,31 @@ function HostedPage({ src, title, app }: { src: string; title: string; app: AppP
   return <iframe ref={frame} src={initialSrc} sandbox={app ? APP_SANDBOX : LIVE_SANDBOX} referrerPolicy="no-referrer" title={title} />;
 }
 
+/** The version shown, and the others to switch to (DocPage's and FilesPage's `.ver-pick`); one version is just its number. */
+function VersionPick({ id, versions, version, onVersion }: { id: string; versions: FileVersion[]; version: number; onVersion: (version: number) => void }) {
+  if (versions.length < 2) return <span className="ver-pick">v{version}</span>;
+  return (
+    <Menu
+      align="start"
+      trigger={
+        <button type="button" className="btn btn-quiet ver-pick" title="Versions" aria-label="Versions" data-target={`page-version:${id}`}>
+          v{version}
+          <Icon name="chevdown" />
+        </button>
+      }
+    >
+      {versions.map((v) => <MenuItem key={v.version} label={`v${v.version}`} meta={when(v.created_at)} lead={<Face actor={v.actor} />} on={v.version === version} onSelect={() => onVersion(v.version)} />)}
+    </Menu>
+  );
+}
+
 function PageMenu({
-  data, versions, version, compare, retryHistory, onOpen, onVersion, onCompare,
+  data, compare, retryHistory, onOpen, onCompare,
 }: {
   data: PageShown;
-  versions: FileVersion[];
-  version: number;
   compare: number[];
   retryHistory?: () => void;
   onOpen: (action: PageAction) => void;
-  onVersion: (version: number) => void;
   onCompare: (version: number) => void;
 }) {
   const { page } = data;
@@ -126,11 +149,6 @@ function PageMenu({
     <Menu trigger={<IconButton icon="more" label="Page actions" />}>
       {data.can_manage && <MenuItem label="Who can see it" onSelect={() => onOpen('access')} />}
       {retryHistory && <MenuItem label="Reload version history" icon="refresh" onSelect={retryHistory} />}
-      {versions.length > 1 && (
-        <MenuSub label="Versions" icon="clock">
-          {versions.map((v) => <MenuItem key={v.version} label={`v${v.version}`} meta={when(v.created_at)} lead={<Face actor={v.actor} />} on={v.version === version} onSelect={() => onVersion(v.version)} />)}
-        </MenuSub>
-      )}
       {compare.length === 1 && <MenuItem label="What’s changed" icon="refresh" onSelect={() => onCompare(compare[0]!)} />}
       {compare.length > 1 && (
         <MenuSub label="What’s changed" icon="refresh">

@@ -4,6 +4,7 @@ import { useState } from 'react';
 import type { Page } from '@/api/schema';
 import { useIdentities } from '@/data/directory';
 import { tagsQuery } from '@/features/tasks/routing';
+import { Ago } from '@/kit/Ago';
 import { Button } from '@/kit/Button';
 import { Dialog } from '@/kit/Dialog';
 import { Empty } from '@/kit/Empty';
@@ -14,7 +15,7 @@ import { Menu, MenuItem, MenuSub } from '@/kit/Menu';
 import { Row } from '@/kit/Row';
 import { VirtualList } from '@/kit/VirtualList';
 import { FilterRow, List } from '@/pagekinds';
-import { Find, Foot } from './parts';
+import { Face, Find, Foot, KindGlyph } from './parts';
 import { LibraryPage } from './LibraryPage';
 import { pageHref, pageKinds, pagesListQuery, pagesSearchQuery, type PageFilters, type PageKind, type PagesSearch } from './queries';
 import './library.css';
@@ -108,13 +109,28 @@ function PagesList({ filters }: { filters: PageFilters }) {
   );
 }
 
-type PageLineRow = Pick<Page, 'file_id' | 'title' | 'live' | 'has_app' | 'approved' | 'stale_days'>;
+type PageLineRow = Pick<Page, 'file_id' | 'title' | 'live' | 'has_app' | 'approved' | 'stale_days' | 'writers'> &
+  Partial<Pick<Page, 'updated_at' | 'updated_by' | 'updated_by_name'>>;
 /** A row of the list, from either the list read or the search read (which returns these fields only). */
-type PageListRow = PageLineRow & Pick<Page, 'writers' | 'links'>;
+type PageListRow = PageLineRow & Pick<Page, 'links'>;
+
+/** Who wrote the current version and when: the list read says so; a search row has only its writers. */
+function lastWrite(page: PageLineRow) {
+  const latest = [...(page.writers ?? [])].sort((a, b) => b.last_at.localeCompare(a.last_at))[0];
+  return {
+    actor: page.updated_by ?? latest?.actor ?? null,
+    name: page.updated_by_name ?? latest?.name ?? null,
+    at: page.updated_at ?? latest?.last_at ?? null,
+  };
+}
 
 function PageLine({ page, href }: { page: PageLineRow; href: string }) {
+  const by = lastWrite(page);
   return (
     <Row className="lrow page-line" title={page.title} href={href} target={`page:${page.file_id}`}>
+      <span className="lead" title={page.has_app ? 'App' : 'Page'}>
+        <KindGlyph kind={page.has_app ? 'app' : 'page'} />
+      </span>
       <span className="row-title">{page.title}</span>
       <span className="page-marks">
         {page.has_app && <span className="tag">App</span>}
@@ -122,6 +138,8 @@ function PageLine({ page, href }: { page: PageLineRow; href: string }) {
         {page.stale_days !== null && <span className="tag">Stale</span>}
         {page.approved && <span className="tag" title="Approved"><Icon name="check" /><span className="sr-only">Approved</span></span>}
       </span>
+      <Face actor={by.actor} name={by.name} />
+      {by.at ? <Ago at={by.at} className="row-age" /> : <span />}
     </Row>
   );
 }

@@ -1,9 +1,18 @@
+/* a page row is the library row (library.css .frow): its kind as the lead, so the title starts on the heading's edge
+   and under the rule, then its marks, who wrote it last and when */
 .lib .page-line {
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: 32px minmax(0, 1fr) auto var(--av-sm) 52px;
 }
 
 .page-marks {
   display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  padding-right: var(--s-4);
+}
+
+.page-meta {
+  display: inline-flex;
   align-items: center;
   gap: var(--s-2);
 }
@@ -15,10 +24,17 @@
   flex-direction: column;
 }
 
-.page-body-frame iframe {
+/* the page lies on the desk as paper (parts.css .frame.is-inset) */
+.page-body-frame > .frame {
   flex: 1;
-  width: 100%;
-  border: 0;
+}
+
+.page-no-change {
+  margin: 0;
+  padding: var(--s-2) var(--page-x);
+  font-size: var(--t-sm);
+  color: var(--muted);
+  background: var(--well);
 }
 
 .page-audience {

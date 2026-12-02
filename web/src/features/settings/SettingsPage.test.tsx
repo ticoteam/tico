@@ -728,6 +728,8 @@ describe('Settings › Providers @s710', () => {
     const gateway = await screen.findByRole('region', { name: 'Tico Gateway' });
     expect(within(gateway).getByRole('link', { name: 'Limits' }).getAttribute('href')).toBe('/company/usage?view=limits');
     expect(within(gateway).queryByRole('switch')).toBeNull();
+    // the pools are one flush section before it, so the sections' hairline (.stage+.stage) divides them, not a card
+    expect(gateway.previousElementSibling?.matches('.stage.provider-pools')).toBe(true);
   });
 });
 

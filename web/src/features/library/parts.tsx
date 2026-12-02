@@ -202,7 +202,7 @@ export function ToolGlyph({ kind }: { kind: string }) {
 }
 
 /* A file's kinds as the Files mock draws them (files.js KIND): a sheet, a picture, a framed page, a play mark, a page of
-   text. */
+   text; an app is the framed page with tiles in it. */
 const box = <rect x="4" y="5" width="16" height="14" rx="2" />;
 const FILE_GLYPH: Record<string, ReactNode> = {
   data: svg(
@@ -222,6 +222,12 @@ const FILE_GLYPH: Record<string, ReactNode> = {
     <>
       {box}
       <path d="M4 9h16M7 7h.1M9.5 7h.1" />
+    </>,
+  ),
+  app: svg(
+    <>
+      {box}
+      <path d="M4 9h16M7 7h.1M9.5 7h.1M8 12h3v3.5H8ZM13 12h3v3.5h-3Z" />
     </>,
   ),
   media: svg(

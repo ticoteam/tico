@@ -1,6 +1,6 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider } from '@tanstack/react-router';
-import { cleanup, render, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configQuery, queryClient } from '@/data';
@@ -75,5 +75,22 @@ describe('LibraryPage sandbox', () => {
     const marked = document.querySelector('iframe[title="Launch report"]')!;
     expect(marked.getAttribute('sandbox')).toContain('allow-scripts');
     expect(marked.getAttribute('srcdoc')).toMatch(/<script nonce="[a-z0-9]+">/);
+  });
+
+  it('says when without middle dots, offers its versions in the head, and marks an archived page', async () => {
+    seedPage();
+    const shown = queryClient.getQueryData(libraryPageQuery('p1').queryKey) as { page: Record<string, unknown> };
+    queryClient.setQueryData(libraryPageQuery('p1').queryKey, { ...shown, page: { ...shown.page, archived: true } } as never);
+    const router = at('/library/pages?file=p1', <LibraryPage id="p1" search={{ file: 'p1' }} />);
+    const pick = await screen.findByRole('button', { name: 'Versions' });
+    const head = pick.closest('header')!;
+    expect(head.textContent).not.toContain('·');
+    expect(pick.textContent).toBe('v2');
+    expect(head.querySelector('time')?.getAttribute('datetime')).toBe('2026-11-02T00:00:00.000Z');
+    expect(screen.getByText('Archived').classList.contains('pill')).toBe(true);
+
+    fireEvent.click(pick);
+    fireEvent.click(await screen.findByRole('menuitem', { name: /v1/ }));
+    await waitFor(() => expect(router.state.location.search).toMatchObject({ file: 'p1', v: 1 }));
   });
 });

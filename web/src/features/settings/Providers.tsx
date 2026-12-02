@@ -508,7 +508,7 @@ export function Providers({ open }: { open?: string }) {
   );
   return (
     <>
-      <div className="provider-pools" data-target="setting:subscriptions">
+      <div className="stage provider-pools" data-target="setting:subscriptions">
         <SectionHead name="Providers" actions={add} />
         <Pool name="Your pool" list={mine} admin={admin} own pooled open={open} exit={exits.get(me?.id ?? '')} />
         {[...other].sort(([, a], [, b]) => a.name.localeCompare(b.name)).map(([id, pool]) => (
