@@ -289,3 +289,22 @@ def test_a_batch_started_while_another_start_was_reading_is_resumed_never_double
     started = post(api, "batch", {})
     assert started["resumed"] and started["id"] == raced[0]
     assert _open_batches(api) == raced
+
+
+def test_a_retried_start_replays_its_answer_without_reading_the_fleet_or_the_candidates(api, monkeypatch):
+    """A retry of a start already answered (the same Idempotency-Key) is replayed from its saved answer: it read the
+    fleet's alerts (every open task) and the candidates again first, only for `mutate` to throw them away."""
+    from backend import views
+    from backend.tests.helpers.api import post
+
+    _asked(api)
+    first = post(api, "batch", {}, key="start-once")
+    assert first["total"] >= 1 and not first["resumed"]
+
+    def refused(*_args, **_kw):
+        raise AssertionError("a replay reads the fleet or the candidates")
+
+    monkeypatch.setattr(views, "fleet_snapshot", refused)
+    monkeypatch.setattr(B, "prepare", refused)
+    assert post(api, "batch", {}, key="start-once") == first
+    assert _open_batches(api) == [first["id"]]
