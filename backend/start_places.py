@@ -298,7 +298,7 @@ def at_turn_limit(c, bot):
 
 def held_counts(c, bots):
     """{bot: the turns it holds on every computer} for every bot in `bots`, in set queries: bot_held's predicate,
-    grouped by bot."""
+    grouped by bot, its redundant IN included."""
     from .hubdb import chunks
 
     now = H.now()
@@ -306,7 +306,8 @@ def held_counts(c, bots):
     for part in chunks(bots):
         for bot, count in c.execute(
             "SELECT a.bot_id,count(*) FROM attempts a WHERE a.bot_id IN (" + ",".join("?" * len(part)) + ") "
-            "AND (a.state='running' OR (a.state='leased' AND a.lease_until>?)) GROUP BY a.bot_id",
+            "AND a.state IN ('leased','running') AND (a.state='running' OR (a.state='leased' AND a.lease_until>?)) "
+            "GROUP BY a.bot_id",
             (*part, now),
         ):
             counts[bot] = count
@@ -336,10 +337,11 @@ def over_limits(c):
 def bot_held(c, bot, exclude=None):
     """Turns the bot holds on every computer together: what its "Turns at once" is checked against. A turn holds its
     place from its claim until it ends, whether it is starting, parked on a wait or running: a parked turn still
-    belongs to the bot, so the bot's next one cannot start beside it. `exclude` leaves out one attempt."""
+    belongs to the bot, so the bot's next one cannot start beside it. `exclude` leaves out one attempt. The redundant
+    IN lets the read seek the bot's live attempts (attempts_bot_state), not walk every attempt it ever ran."""
     return c.execute(
-        "SELECT count(*) FROM attempts a WHERE a.bot_id=? AND a.id IS NOT ? AND (a.state='running' "
-        "OR (a.state='leased' AND a.lease_until>?))",
+        "SELECT count(*) FROM attempts a WHERE a.bot_id=? AND a.id IS NOT ? AND a.state IN ('leased','running') "
+        "AND (a.state='running' OR (a.state='leased' AND a.lease_until>?))",
         (bot, exclude, H.now()),
     ).fetchone()[0]
 

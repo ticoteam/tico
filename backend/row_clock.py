@@ -130,14 +130,16 @@ def _clock(c, name):
     return counters(c, values)[name]
 
 
-def _shared(c, name, statement, build):
+def _written(c):
+    return getattr(c, "write_transaction", False) or c.total_changes != getattr(c, "provenance_changes", None)
+
+
+def _shared(c, name, statement, build, writer_reads=False):
     cache = getattr(c, "row_cache", None)
-    if (
-        cache is None
-        or getattr(c, "write_transaction", False)
-        or c.total_changes != getattr(c, "provenance_changes", None)
-    ):
+    if cache is None:
         return build(c, statement)
+    if _written(c):
+        return _writer_read(c, cache, name, statement, build) if writer_reads else build(c, statement)
     try:
         clock = _clock(c, name)
     except (sqlite3.OperationalError, TypeError, KeyError):
@@ -172,6 +174,20 @@ def _shared(c, name, statement, build):
                 cache.values[name] = (clock, flight.found)
         flight.done.set()
     return flight.found
+
+
+def _writer_read(c, cache, name, statement, build):
+    """A connection that has written reads a shared entry only at the clock its own snapshot sees, and never shares
+    its own read. Shared entries are committed rows. The triggers move the counter inside its own transaction when it
+    changes a row the read names, and no other connection commits while it holds uncommitted changes, so that change
+    puts its counter past every shared entry; at an equal clock it sees the entry's committed rows."""
+    try:
+        clock = _clock(c, name)
+    except (sqlite3.OperationalError, TypeError, KeyError):
+        return build(c, statement)
+    with cache.lock:
+        hit = cache.values.get(name)
+    return hit[1] if hit is not None and hit[0] == clock else build(c, statement)
 
 
 def _rows(c, statement):
@@ -210,5 +226,6 @@ def bots(c):
 
 def page_copies(c, build):
     """counsel.page_copies' value, `build(c)`, shared until a rule read or what it reads changes. Callers must not
-    change it."""
-    return _shared(c, "copies", "page_copies", lambda conn, _statement: build(conn))
+    change it. A write transaction reads the shared value too (_writer_read): every task readability check in a write
+    asks for it, and the snapshot cache clears at each change the write makes."""
+    return _shared(c, "copies", "page_copies", lambda conn, _statement: build(conn), writer_reads=True)

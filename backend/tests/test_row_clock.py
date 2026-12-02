@@ -305,3 +305,30 @@ def test_rows_read_outside_a_snapshot_after_a_change_are_not_shared_as_the_older
         assert not c.in_transaction
         assert parties(c)["secret"]["requester_id"] == "bot:later"
     assert "parties" not in store.row_cache.values and not store.row_cache.building
+
+
+def test_a_write_reads_shared_page_copies_at_its_own_clock_and_its_own_rule_read_after_changing_one(store):
+    # Every task readability check inside a write asks for counsel's page copies: the write reads the shared
+    # committed value while it has changed none of their rows, its own rows once it has, and shares neither.
+    store.row_cache = row_clock.Cache()
+    reads = []
+
+    def build(conn):
+        reads.append(conn)
+        return tuple(r[0] for r in conn.execute("SELECT task_id FROM rule_reads ORDER BY task_id"))
+
+    shared = request(store, lambda c: row_clock.page_copies(c, build))
+    assert shared == () and len(reads) == 1
+    with pytest.raises(RuntimeError):
+        with store.transaction() as writer:
+            writer.execute("UPDATE tasks SET title='Renamed' WHERE id='plain'")
+            assert writer.write_transaction
+            assert row_clock.page_copies(writer, build) is shared and len(reads) == 1
+            writer.execute(
+                "INSERT INTO rule_reads(task_id,file_id,version,requested_by,created_at) "
+                "VALUES('plain','f1',1,'human:ana',?)",
+                (H.now(),),
+            )
+            assert row_clock.page_copies(writer, build) == ("plain",) and len(reads) == 2
+            raise RuntimeError("roll back")
+    assert request(store, lambda c: row_clock.page_copies(c, build)) is shared and len(reads) == 2
