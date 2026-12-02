@@ -5,7 +5,7 @@ import json
 import os
 import sqlite3
 import weakref
-from contextlib import closing
+from contextlib import ExitStack, closing
 
 import pytest
 
@@ -48,6 +48,38 @@ def test_reads_reuse_a_connection_left_clean(tmp_path):
         assert second is first and not second.in_transaction
         assert second.execute("SELECT x FROM t").fetchone()["x"] == 3
         assert second.read_cache == {}
+
+
+def test_after_a_burst_a_read_takes_a_connection_that_kept_its_page_cache(tmp_path, monkeypatch):
+    """Past POOL_WARM idle, a connection given back hands back its page cache. The next read takes a warm one, not the
+    cold one given back last, and giving it back again keeps its cache: the warm ones stay the working set."""
+    from backend import store as store_module
+
+    s = store(tmp_path)
+    given = []
+    give = s._give
+    monkeypatch.setattr(s, "_give", lambda c: (given.append(c), give(c)))
+    with ExitStack() as burst:
+        for _ in range(store_module.POOL_WARM + 4):
+            burst.enter_context(s.read())
+    warm = set(given[: store_module.POOL_WARM])
+    with s.read() as first:
+        pass
+    with s.read() as second:
+        pass
+    assert first in warm and second is first
+    assert sum(1 for c in s.pool if c.pool_warm) == store_module.POOL_WARM
+
+
+def test_each_connections_page_cache_is_configurable(tmp_path, monkeypatch):
+    s = store(tmp_path)
+    with s.read() as c:
+        assert c.execute("PRAGMA cache_size").fetchone()[0] == -8 * 1024
+    for value, mib in (("2", 2), ("junk", 8)):
+        monkeypatch.setenv("TICO_SQLITE_CACHE_MIB", value)
+        s.retire_pool()
+        with s.read() as c:
+            assert c.execute("PRAGMA cache_size").fetchone()[0] == -mib * 1024
 
 
 def test_transaction_control_with_a_semicolon_clears_the_reads(tmp_path):

@@ -1987,7 +1987,10 @@ def wake(store: Any) -> tuple[list[str], bool]:
     and whether a sweep is due (the log was pruned past the cursor, a bulk change named no task, or no cursor yet)."""
     with store.read() as c:
         cursor = _cursor(c, "changes")
-        low, high = c.execute("SELECT COALESCE(MIN(seq), 0), COALESCE(MAX(seq), 0) FROM changes").fetchone()
+        # Two seeks on the rowid: MIN and MAX in one aggregate walk the whole log, on every turn of an idle server.
+        low, high = c.execute(
+            "SELECT COALESCE((SELECT MIN(seq) FROM changes), 0), COALESCE((SELECT MAX(seq) FROM changes), 0)"
+        ).fetchone()
         live = c.execute("SELECT 1 FROM issue_sync_pairs WHERE state='active' LIMIT 1").fetchone()
         if cursor is None or not live:
             rows: list[Row] = []
@@ -1999,6 +2002,8 @@ def wake(store: Any) -> tuple[list[str], bool]:
                 (int(cursor["seq"]), WAKE_PAGE),
             )
     if cursor is None or not live:
+        if cursor is not None and int(cursor["seq"]) == int(high):
+            return [], False  # nothing new in the log: an idle turn writes nothing
         with store.transaction() as c:
             if cursor is None:  # what the log kept since each consent, before the cursor skips past it
                 for pair in _rows(c, "SELECT * FROM issue_sync_pairs WHERE state='active'", ()):
@@ -2012,6 +2017,8 @@ def wake(store: Any) -> tuple[list[str], bool]:
     bulk = any(r["kind"] == "bulk" for r in rows)
     to = int(rows[-1]["seq"]) if len(rows) == WAKE_PAGE else max(int(high), seen)
     touched = sorted({str(r["subject_id"]) for r in rows if r["subject_id"]})
+    if not touched and to == seen:
+        return [], gap or bulk
     out: list[str] = []
     with store.transaction() as c:
         pairs = _rows(
@@ -2099,8 +2106,10 @@ def sweep(store: Any) -> tuple[int, bool]:
         ]
     done = reconcile(store, ids)
     more = len(ids) == SWEEP_PAGE
-    with store.transaction() as c:
-        _set_cursor(c, "sweep", 0, ids[-1] if more else "")
+    after_next = ids[-1] if more else ""
+    if at is None or int(at["seq"]) != 0 or after != after_next:
+        with store.transaction() as c:
+            _set_cursor(c, "sweep", 0, after_next)
     return done, more
 
 

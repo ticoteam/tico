@@ -1382,6 +1382,8 @@ def _install_request_guard(
                             raise Problem("too_large", "Request exceeds the upload limit", 413)
                         chunks.append(chunk)
                     request._body = b"".join(chunks)
+                    # The pieces are a second copy of the body, kept for as long as the route runs below this frame.
+                    del chunks
                     # A key in task text is refused before any route reads the body (backend/task_text_keys.py).
                     if task_text_keys.scope(request.method, request.url.path):
                         await asyncio.to_thread(

@@ -42,6 +42,9 @@ from .store import H, Problem
 
 # Rows and seconds per query; `max_rows` in the request may only lower the cap.
 LIMITS = {"owner": (5000, 20.0), "human": (500, 5.0), "bot": (500, 5.0)}
+# The most one answer's rows may take as JSON, base64 included, whatever the row cap: wide values stop it sooner.
+ANSWER_BYTES = 16 << 20
+FETCH_ROWS = 100  # rows read and converted at a time
 # Readable as they are, by everyone: nothing personal, nothing secret, plus the schema.
 OPEN = {"rate_limits", "service_health", "learnings", "sqlite_master"}
 # A message's own read rule (guarded), as a view of the unfiltered messages that no caller reads by name: the views of
@@ -2208,10 +2211,30 @@ def json_value(value):
     return value
 
 
+def _wire_bytes(value):
+    """About how many bytes a converted value takes in the JSON answer."""
+    if isinstance(value, str):
+        return len(value) + 3
+    return 9 if value is None else 24
+
+
 def run(conn, sql, params, cap, seconds):
-    """Execute one read statement; returns the response body or raises a Problem with SQLite's words."""
+    """Execute one read statement; returns the response body or raises a Problem with SQLite's words. Rows are read and
+    converted a batch at a time, and the answer stops before the row that would take it past ANSWER_BYTES."""
     deadline = time.monotonic() + seconds
     interrupted = False
+    kind = STATEMENT.match(sql)
+    explain = bool(kind and kind[1].lower().startswith("explain"))
+    blobs = False
+
+    def convert(row):
+        out = []
+        for value in row:
+            value = json_value(value)
+            if isinstance(value, str) and explain:
+                value = value.replace(conn.private_prefix, "").replace(conn._fn_prefix, "")
+            out.append(value)
+        return out
 
     def progress():
         nonlocal interrupted
@@ -2220,9 +2243,28 @@ def run(conn, sql, params, cap, seconds):
 
     conn.set_progress_handler(progress, 2000)
     started = time.monotonic()
+    rows: list[list] = []
+    more = oversize = False
+    size = 0
     try:
         cursor = conn.execute(sql, params)
-        rows = cursor.fetchmany(cap + 1)
+        while not oversize and len(rows) < cap:
+            want = min(FETCH_ROWS, cap - len(rows))
+            batch = cursor.fetchmany(want)
+            for row in batch:
+                converted = convert(row)
+                size += sum(_wire_bytes(value) for value in converted) + 2
+                if size > ANSWER_BYTES:
+                    oversize = True
+                    break
+                blobs = blobs or any(isinstance(value, bytes) for value in row)
+                rows.append(converted)
+            if len(batch) < want:
+                break
+            if time.monotonic() > deadline:  # converting is Python work the progress handler does not see
+                interrupted = True
+                raise sqlite3.OperationalError("interrupted")
+        more = oversize or (len(rows) == cap and bool(cursor.fetchmany(1)))
     except sqlite3.OperationalError as exc:
         # SQLite wraps an interrupt from a nested SELECT inside a Python UDF
         # as "user-defined function raised exception". Preserve its cause.
@@ -2238,26 +2280,20 @@ def run(conn, sql, params, cap, seconds):
     finally:
         conn.set_progress_handler(None, 0)
     ms = round((time.monotonic() - started) * 1000)
-    blobs = any(isinstance(value, bytes) for row in rows for value in row)
-    kind = STATEMENT.match(sql)
-    explain = bool(kind and kind[1].lower().startswith("explain"))
     result = {
         "columns": [d[0] for d in cursor.description or ()],
-        "rows": [
-            [
-                json_value(value).replace(conn.private_prefix, "").replace(conn._fn_prefix, "")
-                if isinstance(value, str) and explain
-                else json_value(value)
-                for value in row
-            ]
-            for row in rows[:cap]
-        ],
-        "row_count": min(len(rows), cap),
-        "truncated": len(rows) > cap,
+        "rows": rows,
+        "row_count": len(rows),
+        "truncated": more,
         "ms": ms,
     }
-    if blobs:
-        result["note"] = "BLOB values are base64"
+    notes = ["BLOB values are base64"] if blobs else []
+    if oversize:
+        notes.append(
+            f"Stopped at {len(rows)} rows: the answer reached its {ANSWER_BYTES >> 20} MiB limit; select fewer or narrower rows"
+        )
+    if notes:
+        result["note"] = "; ".join(notes)
     return result
 
 
