@@ -2258,11 +2258,11 @@ def run(conn, sql, params, cap, seconds):
                     break
                 blobs = blobs or any(isinstance(value, bytes) for value in row)
                 rows.append(converted)
+            if len(batch) < want:
+                break
             if time.monotonic() > deadline:  # converting is Python work the progress handler does not see
                 interrupted = True
                 raise sqlite3.OperationalError("interrupted")
-            if len(batch) < want:
-                break
         more = oversize or (len(rows) == cap and bool(cursor.fetchmany(1)))
     except sqlite3.OperationalError as exc:
         # SQLite wraps an interrupt from a nested SELECT inside a Python UDF
@@ -2278,7 +2278,11 @@ def run(conn, sql, params, cap, seconds):
         raise Problem("sql", str(exc), 422) from exc
     finally:
         conn.set_progress_handler(None, 0)
-    ms = round((time.monotonic() - started) * 1000)
+    finished = time.monotonic()
+    if finished > deadline:
+        conn._tainted = True
+        raise Problem("timeout", f"Query stopped after {seconds:g} s; narrow it or add a LIMIT", 422)
+    ms = round((finished - started) * 1000)
     result = {
         "columns": [d[0] for d in cursor.description or ()],
         "rows": rows,
