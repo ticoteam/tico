@@ -1465,7 +1465,7 @@ def _run_windows(app, rid, *, final=False):
     when the transcript has passed its end, or when no chunk has arrived for a window's length (+ QUIET_GRACE_MS) since
     its last one: a question followed by silence is routed without waiting for the next words. Returns the seconds
     until the open window closes that way if nothing else arrives (Routing waits that long), else None."""
-    with app.state.store.read() as c:
+    with app.state.store.read_transaction() as c:
         meeting = _meeting(c, rid)
         if meeting["state"] == "paused" or meeting["state"] == "ended" and not final:
             return

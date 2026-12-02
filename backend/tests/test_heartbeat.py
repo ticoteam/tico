@@ -559,7 +559,8 @@ def test_a_hung_livekit_sweep_or_model_call_never_holds_up_the_beat_or_another_l
     assert {s.key: s.lane for s in HB.STEPS if s.lane and s.lane != HB.GITHUB} == LANES
     release = threading.Event()
     stuck = {key: threading.Event() for key in ("call_sweeps", "related_input")}
-    real = {key: HB.BY_KEY[key].run for key in stuck}
+    gh_ran = threading.Event()
+    real = {key: HB.BY_KEY[key].run for key in (*stuck, "github_sync")}
 
     def hang(key):
         def run(ctx):
@@ -569,7 +570,18 @@ def test_a_hung_livekit_sweep_or_model_call_never_holds_up_the_beat_or_another_l
 
         return run
 
-    steps = [dataclasses.replace(s, run=hang(s.key)) if s.key in stuck else s for s in HB.STEPS]
+    def mark_gh(ctx):
+        try:
+            return real["github_sync"](ctx)
+        finally:
+            gh_ran.set()
+
+    steps = [
+        dataclasses.replace(s, run=hang(s.key))
+        if s.key in stuck
+        else (dataclasses.replace(s, run=mark_gh) if s.key == "github_sync" else s)
+        for s in HB.STEPS
+    ]
     monkeypatch.setattr(HB, "STEPS", steps)
     monkeypatch.setattr(HB, "BY_KEY", {s.key: s for s in steps})
     answers["deferred"] = ("1 deferred run started", False)
@@ -591,6 +603,7 @@ def test_a_hung_livekit_sweep_or_model_call_never_holds_up_the_beat_or_another_l
         assert calls.running and models.running and calls.passes == 0 and models.passes == 0, "one stuck pass each"
         assert "call_prep" not in ran, "behind its own lane's stuck sweep only"
         assert ran.count("jev_verdicts") == 1 and ran.count("idea_checks") == 1, "ahead of the stuck call, once"
+        assert gh_ran.wait(5), "GitHub's lane ran while both other lanes stayed held"
         assert ran.count("github_sync") >= 1, "GitHub's lane is not held up by either"
     finally:
         release.set()
