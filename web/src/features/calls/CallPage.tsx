@@ -22,6 +22,7 @@ import { endsOnLeave, Face, hangUp, inCall, press, SMALL_WINDOW, useCards, useMe
 import { PeoplePick } from './PeoplePick';
 import { callItemsQuery, callQuery, itemKey, notesQuery } from './queries';
 import { callState, forget, isActive, levelOf, useCall, type CallState, type Phase } from './session';
+import './threadCall.css';
 import './calls.css';
 
 export interface CallPageProps {

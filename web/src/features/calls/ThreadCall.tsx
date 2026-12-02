@@ -15,7 +15,7 @@ import { callCount, callFaces, callLength, callWhen, running } from './model';
 import { LiveMark, press, useInCall, useMe, useNow, useTicoMeet, Who } from './parts';
 import { PickRow } from './PeoplePick';
 import { callQuery, threadCallsQuery, threadLiveQuery } from './queries';
-import './calls.css';
+import './threadCall.css';
 
 /** A thread with more people than this rings nobody (backend/modules/channels/calls/call_ring.py RING_MAX). */
 const RING_MAX = 8;

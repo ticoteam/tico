@@ -45,3 +45,35 @@ describe('prefs', () => {
     expect(readPref('quota.v1', 'default')).toBe('from-storage');
   });
 });
+
+describe('pref subscriptions', () => {
+  it('a write tells only that pref\'s readers; another tab\'s change and a cleared storage still reach them', () => {
+    let a = 0;
+    let b = 0;
+    const one = renderHook(() => (a++, usePref('one.v1', 0)));
+    const two = renderHook(() => (b++, usePref('two.v1', 0)));
+    const [a0, b0] = [a, b];
+
+    // the old fan-out read every pref back on any write; now two.v1 is not even read
+    const reads = vi.spyOn(Storage.prototype, 'getItem');
+    act(() => writePref('one.v1', 1));
+    expect(one.result.current[0]).toBe(1);
+    expect(reads.mock.calls.some(([k]) => k === 'tico-next:two.v1')).toBe(false);
+    expect(b).toBe(b0);
+    reads.mockRestore();
+
+    // another tab wrote two.v1: only its reader draws again
+    localStorage.setItem('tico-next:two.v1', '2');
+    const a1 = a;
+    act(() => void window.dispatchEvent(new StorageEvent('storage', { key: 'tico-next:two.v1' })));
+    expect(two.result.current[0]).toBe(2);
+    expect(a).toBe(a1);
+
+    // another tab cleared storage: every reader reads its default again
+    localStorage.clear();
+    act(() => void window.dispatchEvent(new StorageEvent('storage', { key: null })));
+    expect(one.result.current[0]).toBe(0);
+    expect(two.result.current[0]).toBe(0);
+    expect(a).toBeGreaterThan(a0);
+  });
+});
