@@ -1,0 +1,5 @@
+{
+  "backend/dream.py": {
+    "no-wide-select-star": 1
+  }
+}

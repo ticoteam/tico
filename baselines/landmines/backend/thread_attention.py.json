@@ -1,0 +1,5 @@
+{
+  "backend/thread_attention.py": {
+    "no-wide-select-star": 1
+  }
+}

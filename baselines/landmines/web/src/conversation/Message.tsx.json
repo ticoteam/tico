@@ -1,0 +1,5 @@
+{
+  "web/src/conversation/Message.tsx": {
+    "no-volatile-use-actor": 3
+  }
+}

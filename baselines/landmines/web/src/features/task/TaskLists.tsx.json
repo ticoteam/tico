@@ -1,0 +1,5 @@
+{
+  "web/src/features/task/TaskLists.tsx": {
+    "no-volatile-use-actor": 2
+  }
+}

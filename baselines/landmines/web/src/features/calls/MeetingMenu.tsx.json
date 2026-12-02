@@ -1,0 +1,5 @@
+{
+  "web/src/features/calls/MeetingMenu.tsx": {
+    "no-volatile-use-actor": 1
+  }
+}
