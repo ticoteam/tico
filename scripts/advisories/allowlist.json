@@ -2,22 +2,19 @@
   {
     "id": "GHSA-g3hv-75wg-m249",
     "package": "minimatch",
-    "sources": ["desktop/package-lock.json"],
+    "sources": [
+      "desktop/package-lock.json"
+    ],
     "reason": "Build tooling only: electron-builder's packaging steps pull minimatch 9 and 10 (npm ls --omit=dev shows none in the shipped app), and the glob patterns it matches are our own build config, not input from users. No patched release exists yet; bump when one does.",
     "expires": "2027-02-19"
   },
   {
     "id": "GHSA-c859-jr93-m5j4",
     "package": "minimatch",
-    "sources": ["desktop/package-lock.json"],
+    "sources": [
+      "desktop/package-lock.json"
+    ],
     "reason": "Build tooling only: electron-builder's packaging steps pull minimatch 9 and 10 (npm ls --omit=dev shows none in the shipped app), and the glob patterns it matches are our own build config, not input from users. No patched v9/v10 release exists yet; bump when one does.",
-    "expires": "2027-02-28"
-  },
-  {
-    "id": "GHSA-25mm-r35j-6hgm",
-    "package": "tar",
-    "sources": ["desktop/package-lock.json"],
-    "reason": "Build tooling only: electron-builder / dev tooling pulls tar 7.5.x (npm ls --omit=dev shows none in the shipped app), and UnpackSync is never invoked on untrusted user archives. No patched v7 release exists yet (7.5.24 is still affected); bump when electron-builder moves to tar 8 or a v7 patch lands.",
     "expires": "2027-02-28"
   }
 ]
