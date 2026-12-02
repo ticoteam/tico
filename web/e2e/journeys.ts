@@ -60,7 +60,7 @@ const titleWhole = (page: Page) =>
     return words.getBoundingClientRect().width <= h.getBoundingClientRect().width + 0.5;
   });
 
-test('sign in; old and /next links still work; the Tasks title fits when Search opens from More', async ({ browser, hub }) => {
+test('sign in; old and /next links still work; the pipeline title fits when Search opens from More', async ({ browser, hub }) => {
   const [draft] = hub.facts.board.tasks;
   const page = await open(browser, hub, '/');
   // signed in: home is Tasks, and the menu names Dana
