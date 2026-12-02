@@ -16,12 +16,12 @@ async function call<T = unknown>(hub: Seeded, path: string, method = 'GET'): Pro
   return (await r.json()) as T;
 }
 const api = <T = unknown>(hub: Seeded, path: string) => call<T>(hub, `/api/v2/${path}`);
-/** A POST to the API as Dana: a JSON body, or a form (a file). */
-async function post<T = unknown>(hub: Seeded, path: string, body: unknown): Promise<T> {
+/** A POST to the API as Dana or another seeded identity: a JSON body, or a form (a file). */
+async function post<T = unknown>(hub: Seeded, path: string, body: unknown, actor = 'dana'): Promise<T> {
   const form = body instanceof FormData;
   const r = await fetch(`${hub.url}/api/v2/${path}`, {
     method: 'POST',
-    headers: { Authorization: `Bearer ${hub.tokens.dana}`, 'Idempotency-Key': `e2e-${path}-${Date.now()}`, ...(!form && { 'Content-Type': 'application/json' }) },
+    headers: { Authorization: `Bearer ${hub.tokens[actor]}`, 'Idempotency-Key': `e2e-${path}-${Date.now()}`, ...(!form && { 'Content-Type': 'application/json' }) },
     body: form ? body : JSON.stringify(body),
   });
   expect(r.ok, `POST ${path}: ${r.status}`).toBe(true);
@@ -764,21 +764,65 @@ test('phone: a task opens full screen over its board; its list pulls up from the
   clean(page);
 });
 
-test("Library: an app page an agent made is marked App in Pages; it opens as a page, and Back returns to the list", async ({ browser, hub }) => {
-  // the shape of an agent's library page (a Creative Library): an app that reads files and keeps notes in its store
-  const text =
-    '<!doctype html><html><head><title>Creative library</title></head><body><h1>Creative library</h1>' +
-    '<p>Winners first, then the tired ones.</p></body></html>';
-  const { page: made } = await post<{ page: { file_id: string } }>(hub, 'pages', { name: 'creative-library.html', title: 'Creative library', text, app: 'reads=files,store' });
+test('Library: an agent’s app reads and stores data in a sealed frame, asks before tagging a file, and returns to Pages', async ({ browser, hub }) => {
+  const writer = 'engineering-manager';
+  const { file } = await post<{ file: { id: string } }>(hub, 'files/uploads', {
+    name: 'beach-cut.txt', title: 'Beach clean cut', text: 'Wide shot first.', scope: 'bot',
+  }, writer);
+  await post(hub, 'tags', { key: 'winner', label: 'Winner' });
+  const text = `<!doctype html><html><head><title>Creative library</title></head><body>
+    <h1>Creative library</h1>
+    <p id="viewer"></p>
+    <p id="creative"></p>
+    <p id="note"></p>
+    <button disabled>Tag as winner</button>
+    <p id="action"></p>
+    <script type="module">
+      const { name } = await window.tico.me();
+      document.querySelector('#viewer').textContent = name;
+      const { rows: files } = await window.tico.query('files', { limit: 10 });
+      const creative = files.find((file) => file.title === 'Beach clean cut');
+      document.querySelector('#creative').textContent = creative.title;
+      const notes = window.tico.store('notes');
+      await notes.set('n1', { text: 'Winner hook' });
+      const { rows } = await notes.list();
+      document.querySelector('#note').textContent = rows.find((row) => row.id === 'n1').data.text;
+      const button = document.querySelector('button');
+      button.addEventListener('click', async () => {
+        const { status } = await window.tico.act('tag', { file: creative.id, tag: 'winner' });
+        document.querySelector('#action').textContent = status;
+      });
+      button.disabled = false;
+    </script>
+  </body></html>`;
+  const { page: made } = await post<{ page: { file_id: string } }>(hub, 'pages', {
+    name: 'creative-library.html', title: 'Creative library', text, scope: 'bot', app: 'reads=files,store writes=store:notes,tag',
+  }, writer);
   const page = await open(browser, hub, '/library/pages');
   const row = page.locator('.page-line').filter({ hasText: 'Creative library' });
   await expect(row).toBeVisible();
   await expect(row.locator('.tag', { hasText: 'App' })).toBeVisible();
   await row.click();
   await expect(page).toHaveURL(new RegExp(`[?&]file=${made.file_id}`));
-  // the page itself, framed: its own heading inside the frame, under the page's title
-  await expect(page.frameLocator('iframe[title="Creative library"]').getByRole('heading', { name: 'Creative library' })).toBeVisible();
+  const iframe = page.locator('iframe[title="Creative library"]');
+  await expect(iframe).toHaveAttribute('src', /^http:\/\/localhost:\d+\/visuals\//);
+  const frame = iframe.contentFrame();
+  await expect(frame.getByRole('heading', { name: 'Creative library' })).toBeVisible();
+  expect(await frame.locator('html').evaluate(() => window.origin)).toBe('null');
+  await expect(frame.locator('#viewer')).toHaveText('Dana');
+  await expect(frame.locator('#creative')).toHaveText('Beach clean cut');
+  await expect(frame.locator('#note')).toHaveText('Winner hook');
+
+  await frame.getByRole('button', { name: 'Tag as winner' }).click();
+  const sheet = page.getByRole('alertdialog', { name: 'Creative library asks to' });
+  await expect(sheet.getByText('Tag Beach clean cut with winner', { exact: true })).toBeVisible();
+  const tags = () => sql(hub, `SELECT tags.key FROM file_tags JOIN tags ON tags.id = file_tags.tag_id WHERE file_tags.file_id = '${file.id}'`);
+  expect(await tags()).toEqual([]);
+  await sheet.getByRole('button', { name: 'Confirm', exact: true }).click();
+  await expect(frame.locator('#action')).toHaveText('done');
+  expect(await tags()).toEqual([{ key: 'winner' }]);
   await page.goBack();
-  await expect(page.locator('.page-line').filter({ hasText: 'Creative library' })).toBeVisible();
+  await expect(page).toHaveURL(`${hub.url}/library/pages`);
+  await expect(row).toBeVisible();
   clean(page);
 });

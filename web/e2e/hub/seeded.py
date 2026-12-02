@@ -34,6 +34,7 @@ import uvicorn
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
 
+from backend.visuals import check_origin
 from evals.redesign.harness import Org
 from evals.redesign.seeds import SEEDS
 
@@ -95,8 +96,12 @@ def main(argv=None):
     try:
         settings = world.app.state.auth.settings
         sock = bound_socket()
+        visual_sock = bound_socket()
         port = sock.getsockname()[1]
         settings.public_url = f"http://127.0.0.1:{port}"
+        # A different port alone would still share the app's hostname and cookies.
+        settings.visual_origin = f"http://localhost:{visual_sock.getsockname()[1]}"
+        settings.visual_origin = check_origin(settings)
         settings.web_dir = web_dir
         token_file = world.tmp / "local-owner.token"
         token_file.write_text(LOCAL_TOKEN)
@@ -113,7 +118,7 @@ def main(argv=None):
                 world.app, host="127.0.0.1", port=port, log_level="warning", lifespan="off", timeout_graceful_shutdown=1
             )
         )
-        thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+        thread = threading.Thread(target=server.run, kwargs={"sockets": [sock, visual_sock]}, daemon=True)
         thread.start()
         for _ in range(600):  # a count, not a clock: the world's clock is frozen
             if server.started or not thread.is_alive():
