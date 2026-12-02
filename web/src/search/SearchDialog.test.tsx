@@ -222,6 +222,29 @@ describe('Search @s1209', () => {
     );
   });
 
+  it('draws a person as a circle and an agent as a rounded square, beside a name that already says who', async () => {
+    const people: Group = {
+      name: 'People',
+      hits: [
+        { key: 'human:ann', title: 'Ann Lee', lead: { face: { initials: 'AL', hue: 40, name: 'Ann Lee' } }, run: { id: 'shell.goTo', input: { to: '/team/ann' } } },
+        { key: 'bot:qa', title: 'QA Owner', lead: { face: { initials: 'QO', hue: 200, bot: true, name: 'QA Owner' } }, run: { id: 'shell.goTo', input: { to: '/team/qa' } } },
+      ],
+    };
+    await vi.mocked(results.gather).withImplementation(
+      async () => [people],
+      async () => {
+        render(<SearchDialog />);
+        act(() => openSearch('a'));
+        fireEvent.click(await screen.findByRole('button', { name: 'People 2' }));
+        const face = (name: RegExp) => screen.getByRole('option', { name }).querySelector('.av')!;
+        await screen.findByRole('option', { name: /Ann Lee/ });
+        expect(face(/Ann Lee/).className).toBe('av av-22 is-person');
+        expect(face(/QA Owner/).className).toBe('av av-22 is-agent');
+        expect(face(/QA Owner/).getAttribute('aria-hidden')).toBe('true');
+      },
+    );
+  });
+
   it('restores focus to the real pre-catcher opener element on close instead of dropping to body or catcher', async () => {
     render(
       <>

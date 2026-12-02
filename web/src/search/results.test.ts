@@ -184,6 +184,23 @@ describe('search', () => {
     ]);
   });
 
+  it('marks a Recent views row by where it opens, a clock where the menu has no mark for it', () => {
+    const views = [
+      { key: 'task:7', to: '/tasks/product?task=7', trail: ['Tasks', 'Product', 'Frost dates'] },
+      { key: 'page:/threads/th1', to: '/threads/th1', trail: ['Threads', 'Launch'] },
+      { key: 'page:/library/d2', to: '/library/d2', trail: ['Library', 'Pricing'] },
+      { key: 'page:/settings/people', to: '/settings/people', trail: ['Settings', 'People'] },
+      { key: 'page:/team/qa', to: '/team/qa', trail: ['QA Owner'] },
+    ];
+    expect(empty(views, [])[0]!.hits.map((h) => h.lead)).toEqual([
+      { icon: 'tasks' },
+      { icon: 'threads' },
+      { icon: 'file' },
+      { icon: 'gear' },
+      { icon: 'clock' },
+    ]);
+  });
+
   describe('task rows', () => {
     const task = (n: number, title: string, more: Partial<SearchHit> = {}): SearchHit => ({
       key: `task:${n}`,

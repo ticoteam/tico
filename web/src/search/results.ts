@@ -1,6 +1,7 @@
 import * as z from 'zod/mini';
 import type { AnyAction, Ctx } from '@/actions';
 import { isGoneView, isOffView, pageKey, recentViewsNow, recentWho, viewKey, type RecentView } from '@/data';
+import type { IconName } from '@/kit/Icon';
 import { stripTitleTags } from '@/lib/titleTags';
 import type { SearchHit, SearchProvider } from './providers';
 
@@ -170,7 +171,7 @@ export function actionHits(q: string, actions: Iterable<AnyAction>, ctx: Ctx | n
       } catch {
         continue;
       }
-      out.push({ key: `${a.id}:${JSON.stringify(row.input)}`, title, run: { id: a.id, input: row.input } });
+      out.push({ key: `${a.id}:${JSON.stringify(row.input)}`, title, lead: { icon: 'spark' }, run: { id: a.id, input: row.input } });
     }
   }
   return out;
@@ -248,11 +249,28 @@ export async function gather(
   return groups();
 }
 
+/** A Recent view's icon, by the first part of its address: the menu's own mark where there is one, else a clock. */
+const VIEW_ICONS: Record<string, IconName> = {
+  task: 'tasks',
+  tasks: 'tasks',
+  'needs-you': 'tasks',
+  threads: 'threads',
+  library: 'file',
+  settings: 'gear',
+  calendar: 'calendar',
+  company: 'company',
+};
+export function viewIcon(v: RecentView): IconName {
+  if (v.key.startsWith('task:')) return 'tasks';
+  const top = new URL(v.to, 'http://x').pathname.split('/')[1] ?? '';
+  return VIEW_ICONS[top] ?? 'clock';
+}
+
 /** A Recent views row as a Search row: it opens the view as it was last seen. */
 export const viewHit = (v: RecentView): SearchHit => ({
   key: `view:${v.key}`,
   title: v.trail.join(' › '),
-  lead: { icon: 'clock' },
+  lead: { icon: viewIcon(v) },
   run: { id: 'shell.openView', input: { to: v.to } },
 });
 export const isViewHit = (h: SearchHit) => h.key.startsWith('view:');
