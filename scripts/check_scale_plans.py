@@ -10,10 +10,11 @@ an empty test file.
 Each check calls the production function (or runs the production SQL constant), traces the statements it runs and
 reads their EXPLAIN QUERY PLAN. A check fails when a plan scans a table (a virtual table such as json_each, a CTE or a
 constant row excepted, and the one index walk a check names), runs a correlated subquery (unless the check names it as
-a bounded per-row seek), sorts in a temporary B-tree for ORDER BY, or does not use the index the check needs; or when
-the call runs no matching statement at all (the code moved, so the check must follow it). Writes run inside a savepoint
-that is rolled back. Each call is also timed (best of three) against a generous ceiling at full size; --fast only
-reports times. Prints a markdown table (and appends it to $GITHUB_STEP_SUMMARY when set); exit status 1 on any failure.
+a bounded per-row seek), sorts all or part of its ORDER BY in a temporary B-tree, or does not use the index the check
+needs; or when the call runs no matching statement at all (the code moved, so the check must follow it). Writes run
+inside a savepoint that is rolled back. Each call's time (best of three) is printed, never checked: a shared runner's
+noise would fail a sound plan. Prints a markdown table (and appends it to $GITHUB_STEP_SUMMARY when set); exit status
+1 when a plan fails.
 """
 
 import argparse
@@ -52,9 +53,6 @@ FULL = {
     "fin_payments": 500,
 }
 FAST_DIVISOR = 5
-# A hot call at full size takes a few milliseconds; a regressed plan still often fits under this at this size, which is
-# why the plan is the guard and the ceiling only catches a call that went pathological.
-CEILING_MS = 250.0
 SEED = 4
 END = datetime(2026, 12, 1, tzinfo=UTC)
 LIVE_BOTS = 40  # bots with a turn out now: one leased or running attempt each
@@ -435,6 +433,8 @@ class Result:
 
 _SCAN = re.compile(r"^SCAN (\S+)")
 _HARMLESS_SCAN = ("VIRTUAL TABLE", "CONSTANT ROW")
+# The whole ORDER BY, or its last terms ("LAST TERM OF ORDER BY", "LAST 2 TERMS OF ORDER BY", "RIGHT PART OF ...").
+_SORT = re.compile(r"^USE TEMP B-TREE FOR (?:.+ )?ORDER BY$")
 
 
 def problems_in(check: Check, plans: list[tuple[str, list[str]]]) -> list[str]:
@@ -449,7 +449,7 @@ def problems_in(check: Check, plans: list[tuple[str, list[str]]]) -> list[str]:
                 out.append(f"table scan: {line!r} in {_short(sql)}")
             elif "CORRELATED" in line and not check.correlated:
                 out.append(f"correlated subquery: {line!r} in {_short(sql)}")
-            elif "USE TEMP B-TREE FOR ORDER BY" in line:
+            elif _SORT.match(line):
                 out.append(f"sort in a temp B-tree: {line!r} in {_short(sql)}")
     used = " | ".join(line for _, lines in plans for line in lines)
     out += [
@@ -539,10 +539,6 @@ def checks() -> list[Check]:
         for action in (*EVENT_NOISE_ACTIONS, *EVENT_SWEEP_ACTIONS):
             c.execute(EVENT_TIER_SQL, (action, "", H.shift(H.now(), days=-7), 500)).fetchall()
 
-    def payments(c):
-        banking.payment_by_request(c, "mreq-3")
-        banking.direct_payment(c, "mreq-4")
-
     week_ago = END - timedelta(days=7)
     return [
         Check(
@@ -615,10 +611,18 @@ def checks() -> list[Check]:
             correlated="each step seeks the next room with history on messages_legacy_audience",
         ),
         Check(
-            "finance payments by request",
-            payments,
-            lambda s: "FROM fin_payments WHERE" in s and "provider_request_id=" in s,
+            "finance payment_by_request",
+            lambda c: banking.payment_by_request(c, "mreq-3"),
+            lambda s: "FROM fin_payments WHERE provider_request_id=" in s,
             need=["fin_payments_request"],
+        ),
+        Check(
+            "finance direct_payment",
+            lambda c: banking.direct_payment(c, "mreq-4"),
+            lambda s: "FROM fin_payments WHERE mode='direct' AND provider_request_id=" in s,
+            need=["fin_payments_request"],
+            # SQLite before the images' 3.54 sorts by rowid the payments the one request id found (one, rarely two).
+            allow=[r"^USE TEMP B-TREE FOR ORDER BY$"],
         ),
         Check(
             "finance payments_by_requests",
@@ -637,7 +641,7 @@ def checks() -> list[Check]:
         Check(
             "finance waiting_credits",
             lambda c: banking.waiting_credits(c, BANK),
-            lambda s: "FROM fin_feed_txns WHERE money_account_id=" in s,
+            lambda s: "FROM fin_feed_txns" in s and "money_account_id=" in s and "amount>0" in s,
             need=["fin_feed_txns_waiting_credit"],
         ),
         Check(
@@ -665,27 +669,25 @@ def _first_payout(c: sqlite3.Connection) -> str:
     return found[0] if found else ""
 
 
-def table(results: Sequence[Result], ceiling: float | None) -> str:
+def table(results: Sequence[Result]) -> str:
     lines = ["| Check | Plan | ms | Verdict |", "| --- | --- | ---: | --- |"]
     for r in results:
         plan = "; ".join(line for _, steps in r.plans for line in steps) or "-"
         ms = f"{r.ms:.1f}" if r.ms is not None else "-"
         verdict = "ok" if r.ok else "FAIL: " + "; ".join(r.problems)
-        if r.ok and ceiling is not None and r.ms is not None and r.ms > ceiling:
-            verdict = f"FAIL: {r.ms:.0f} ms is over the {ceiling:.0f} ms ceiling"
         lines.append(f"| {r.name} | {_short(plan, 300).replace('|', '/')} | {ms} | {verdict.replace('|', '/')} |")
     return "\n".join(lines)
 
 
-def failed(results: Sequence[Result], ceiling: float | None) -> list[Result]:
-    return [r for r in results if not r.ok or (ceiling is not None and r.ms is not None and r.ms > ceiling)]
+def failed(results: Sequence[Result]) -> list[Result]:
+    """The checks whose plans failed. Times never fail a check."""
+    return [r for r in results if not r.ok]
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--fast", action="store_true", help="a fifth of the size; times reported, not checked")
+    parser.add_argument("--fast", action="store_true", help="a fifth of the size")
     parser.add_argument("--db", type=Path, help="build the database here and keep it")
-    parser.add_argument("--ceiling-ms", type=float, default=CEILING_MS)
     args = parser.parse_args(argv)
     with tempfile.TemporaryDirectory() as tmp:
         path = args.db or Path(tmp) / "scale.sqlite"
@@ -695,21 +697,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         counts = build(path, fast=args.fast)
         built = time.perf_counter() - began
         results = audit(path, checks())
-    ceiling = None if args.fast else args.ceiling_ms
     report = (
         f"### Scale plans ({'fast' if args.fast else 'full'} size, built in {built:.1f} s)\n\n"
         + ", ".join(f"{k} {v}" for k, v in counts.items())
         + "\n\n"
-        + table(results, ceiling)
+        + table(results)
         + "\n"
     )
     print(report)
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
             out.write(report)
-    bad = failed(results, ceiling)
+    bad = failed(results)
     for r in bad:
-        print(f"::error::{r.name}: " + ("; ".join(r.problems) or f"{r.ms:.0f} ms over the ceiling"), file=sys.stderr)
+        print(f"::error::{r.name}: " + "; ".join(r.problems), file=sys.stderr)
     return 1 if bad else 0
 
 

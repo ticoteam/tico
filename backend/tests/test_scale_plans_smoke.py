@@ -3,6 +3,7 @@ ANALYZE statistics, and each guard fails, naming the bad plan, when the index it
 a scan, a sort or a correlated subquery. Release validation runs the full size."""
 
 import importlib.util
+import re
 import shutil
 import sqlite3
 from contextlib import closing
@@ -39,7 +40,7 @@ def company(tmp_path_factory):
 
 def test_every_hot_call_seeks_on_a_company_with_statistics(company):
     results = S.audit(company, S.checks(), repeat=1)
-    assert not S.failed(results, None), S.table(results, None)
+    assert not S.failed(results), S.table(results)
     assert all(r.plans for r in results)
 
 
@@ -69,7 +70,7 @@ def test_each_guard_fails_when_the_index_it_needs_is_gone(company, tmp_path):
 
 
 def test_a_correlated_or_unindexed_read_fails_with_its_plan_named(company):
-    old_people, unindexed, gone = S.audit(
+    old_people, unindexed, partly_sorted, gone = S.audit(
         company,
         [
             S.Check("old ACTIVE_PEOPLE_SQL", lambda c: c.execute(OLD_ACTIVE_PEOPLE_SQL).fetchall(), lambda s: True),
@@ -77,6 +78,13 @@ def test_a_correlated_or_unindexed_read_fails_with_its_plan_named(company):
                 "events by detail, newest target first",
                 lambda c: c.execute("SELECT id FROM events WHERE detail=? ORDER BY target LIMIT 5", ("{}",)).fetchall(),
                 lambda s: "FROM events" in s,
+            ),
+            S.Check(
+                "new feed rows by day, then amount",  # fin_feed_txns_status seeks and orders the day, not the amount
+                lambda c: c.execute(
+                    "SELECT id FROM fin_feed_txns WHERE status='new' ORDER BY txn_date, amount LIMIT 5"
+                ).fetchall(),
+                lambda s: "FROM fin_feed_txns" in s,
             ),
             S.Check("a read that moved", lambda c: None, lambda s: True, need=["events_action_ts"]),
         ],
@@ -87,6 +95,10 @@ def test_a_correlated_or_unindexed_read_fails_with_its_plan_named(company):
     )
     assert any(p.startswith("table scan: 'SCAN events") for p in unindexed.problems), unindexed.problems
     assert any(p.startswith("sort in a temp B-tree") for p in unindexed.problems), unindexed.problems
+    # SQLite 3.54 says "LAST TERM OF ORDER BY", 3.45 (CI's Python) "RIGHT PART OF ORDER BY": both sort part of it.
+    partial = re.compile(r"^sort in a temp B-tree: 'USE TEMP B-TREE FOR (?:LAST TERM|RIGHT PART) OF ORDER BY'")
+    assert any(partial.match(p) for p in partly_sorted.problems), partly_sorted.plans
+    assert "SEARCH fin_feed_txns USING INDEX fin_feed_txns_status" in partly_sorted.plans[0][1][0]
     assert gone.problems == ["the call ran no statement this check reads: follow the code to its new SQL"]
-    report = S.table([old_people, unindexed, gone], None)
-    assert report.count("| FAIL: ") == 3 and "SCAN events" in report
+    report = S.table([old_people, unindexed, partly_sorted, gone])
+    assert report.count("| FAIL: ") == 4 and "SCAN events" in report

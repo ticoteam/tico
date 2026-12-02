@@ -419,8 +419,12 @@ def transfer_candidates(
 
 def waiting_credits(c: sqlite3.Connection, money_account_id: str) -> list[Any]:
     """Settled, unposted money-in rows on this money account with no card or request: a card payment's side, maybe."""
+    # The predicate is the partial index's own, so the hint always applies. Without it, an SQLite older than the
+    # images' (3.45, CI's Python) read `entry_id IS NULL` as a two-row seek of fin_feed_txns_entry, since posted rows
+    # each have their own entry, and walked every unposted row of the book, then sorted them.
     return c.execute(
-        "SELECT * FROM fin_feed_txns WHERE money_account_id=? AND status='new' AND entry_id IS NULL AND "
+        "SELECT * FROM fin_feed_txns INDEXED BY fin_feed_txns_waiting_credit WHERE money_account_id=? AND status='new' "
+        "AND entry_id IS NULL AND "
         "pending=0 AND amount>0 AND card_id IS NULL AND (request_id IS NULL OR request_id='') AND "
         "reconciliation_id IS NULL ORDER BY txn_date, id",
         (money_account_id,),
