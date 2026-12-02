@@ -13,14 +13,28 @@ from backend import api_routing, area_hooks
 def test_each_area_hook_holds_its_registration_once_however_often_it_registers():
     from backend.modules.areas import registration as areas
     from backend.modules.finance import registration as finance_reg
+    from backend.modules.market import registration as market_reg
 
     api_routing.register_modules()
     api_routing.register_modules()
     assert (
         area_hooks.finance_of(None) is finance_reg.FINANCE
     )  # finance() reaches it per store: backend/tests/test_store_hooks.py
-    assert area_hooks.market() is areas.MARKET
+    assert area_hooks.market() is market_reg.MARKET
     assert area_hooks.lenses() is areas.LENSES
+
+
+def test_market_registers_itself_and_the_areas_registration_keeps_only_the_lenses(monkeypatch):
+    """M-2: Market's hook class lives in Market's own package (backend/modules/market/registration.py), as Finance's
+    does (A-4), and is always registered (no module_state); backend/modules/areas/registration.py keeps the lenses."""
+    from backend.modules.areas import registration as areas
+    from backend.modules.market import registration as market_reg
+
+    assert not hasattr(areas, "Market") and not hasattr(areas, "MARKET") and not hasattr(areas, "_market")
+    assert market_reg.Market.__module__ == "backend.modules.market.registration"
+    monkeypatch.setattr(area_hooks, "_market", None)  # a process before register_modules
+    api_routing.register_modules()
+    assert area_hooks.market() is market_reg.MARKET
 
 
 def test_an_area_nobody_registered_is_an_error_not_a_quiet_default(monkeypatch):
