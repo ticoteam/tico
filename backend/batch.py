@@ -308,12 +308,20 @@ def candidates(c, actor, reader=None):
     return rows, notes, reports
 
 
-def start(c, actor, snapshot, scope=None, reader=None):
+def prepare(c, actor, reader=None):
+    """What `start` reads before it writes: the candidates and their line-up, `(rows, notes, reports, line)`. Read in
+    a snapshot before the write transaction (POST /api/v2/batch), so the write lock is held only for the write."""
+    rows, notes, reports = candidates(c, actor, reader)
+    return rows, notes, reports, lineup(c, actor, notes + rows)
+
+
+def start(c, actor, snapshot, scope=None, reader=None, found=None):
     """The open batch if there is one (resume), otherwise a new one from Needs you: the whole list, or one group of it
     when `scope` names a bot or `next`. `reader` is the privacy actor the person reads with (task_privacy.actor): only
-    the tasks it may read are in it."""
-    rows, notes, reports = candidates(c, actor, reader)
-    line = lineup(c, actor, notes + rows)
+    the tasks it may read are in it. `found` is what `prepare` read before the write; it is not changed, so a write
+    that runs again starts from it as it was."""
+    rows, notes, reports, line = found or prepare(c, actor, reader)
+    rows, notes = [dict(r) for r in rows], [dict(n) for n in notes]
     open_ = current(c, actor)
     if open_:
         return {**view(c, open_, resumed=True), "lineup": line}
