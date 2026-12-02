@@ -263,6 +263,12 @@ const STEP =
   'addEventListener("message",function(e){var n=e.data&&e.data.tico_change;var el=typeof n==="number"&&m[n];' +
   'if(el)el.scrollIntoView({block:"center",behavior:matchMedia("(prefers-reduced-motion: reduce)").matches?"auto":"smooth"})});';
 
+/** Esc the page leaves unhandled goes to the frame around it, as a served page's does (backend/visual-reporter.js):
+    looked at once the key's handlers have all run, so one the page adds later still wins. */
+const ESC =
+  'addEventListener("keydown",function(e){if(e.key==="Escape")setTimeout(function(){' +
+  'if(!e.defaultPrevented)parent.postMessage({ticoVisualKey:"Escape"},"*")})});';
+
 /** The page as a frame draws it: links open a new tab, no refresh, the policy and base styles first. */
 export function frameDoc(doc: Document, marked = false): string {
   for (const el of doc.querySelectorAll('script, base, link, meta[http-equiv], iframe, frame, object, embed')) el.remove();
@@ -292,10 +298,10 @@ export function frameDoc(doc: Document, marked = false): string {
     const marks = doc.createElement('style');
     marks.textContent = MARKS;
     doc.head.append(marks);
-    const s = doc.createElement('script');
-    s.setAttribute('nonce', nonce);
-    s.textContent = STEP;
-    doc.body.append(s);
   }
+  const s = doc.createElement('script');
+  s.setAttribute('nonce', nonce);
+  s.textContent = marked ? STEP + ESC : ESC;
+  doc.body.append(s);
   return '<!DOCTYPE html>' + doc.documentElement.outerHTML;
 }

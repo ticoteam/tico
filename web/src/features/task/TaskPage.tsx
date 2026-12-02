@@ -20,7 +20,7 @@ import { FilePreview } from '@/features/library/exports';
 import { flowQuery, flowSnoozedAsksQuery } from '@/features/tasks/routing';
 import { whoHref } from '@/features/team/routing';
 import { changeWords, closeTask, FROM_NEEDS_YOU, NEEDS_YOU, nextInList, openedFromNeedsYou, openOf, type TaskWords } from '@/lib';
-import { answered as answeredNow, answering as answeringNow, onAnswered } from './answered';
+import { answered as answeredNow, answering as answeringNow, onAnswered, onAnswering } from './answered';
 import { Decision } from './Answer';
 import { AddMenu, Details, type Adding } from './Details';
 import { EmailSource, Email as EmailView } from './Email';
@@ -59,6 +59,10 @@ export interface TaskPageProps {
   file?: string;
   /** Under the task modal's own head (TaskHead): the page names itself but draws no crumb or ⋯ of its own. */
   bare?: boolean;
+  /** A computer's preview over the whole window (⤢), held by the task modal, whose Esc takes it back first; without
+      `onFull` the page holds it itself. */
+  full?: boolean;
+  onFull?: (full: boolean) => void;
 }
 
 /** The address's task, read once and kept current by the stream while it is open. `opens`: the task's page, which
@@ -84,8 +88,9 @@ function useTask(param: string, opens = false) {
   useEffect(() => (opens && id ? () => taskMoved(id) : undefined), [opens, id]);
   useFollow(ref.data ? { task: ref.data } : null);
   const error = ref.error ?? detail.error;
-  // a refusal hides the task read before too (faultHides): the page then says why
-  return { t: faultHides(detail) ? undefined : detail.data, error, reads: ref.isError ? [ref] : [detail] };
+  // a refusal hides the task read before too (faultHides): the page then says why; `fresh` once no read made as it
+  // opened is still on its way (a copy from before is not yet what the task is)
+  return { t: faultHides(detail) ? undefined : detail.data, error, reads: ref.isError ? [ref] : [detail], fresh: detail.isFetchedAfterMount || !detail.isFetching };
 }
 
 function stateOf(error: unknown): PageState {
@@ -102,8 +107,8 @@ export function TaskPage(props: TaskPageProps) {
   return <OneTask key={props.task} {...props} />;
 }
 
-function OneTask({ task, tab, file, bare }: TaskPageProps) {
-  const { t, error, reads } = useTask(task, true);
+function OneTask({ task, tab, file, bare, full, onFull }: TaskPageProps) {
+  const { t, error, reads, fresh } = useTask(task, true);
   if (!t) {
     const path = `/task/${task}`;
     return (
@@ -120,7 +125,7 @@ function OneTask({ task, tab, file, bare }: TaskPageProps) {
       />
     );
   }
-  return <TaskView key={t.id} t={t} tab={tab} file={file} bare={bare} />;
+  return <TaskView key={t.id} t={t} tab={tab} file={file} bare={bare} fresh={fresh} full={full} onFull={onFull} />;
 }
 
 /** On the person's own task the box is theirs to write on: never "Message <their own name>". */
@@ -217,7 +222,13 @@ function requirementFor(t: TaskData, x: Tab, me: string | undefined, ask: string
   return (t.to_leave ?? []).find((r) => !r.met && about(r) && open(r))?.requirement_id ?? null;
 }
 
-function TaskView({ t, tab, file, bare = false }: { t: TaskData; tab?: string; file?: string; bare?: boolean }) {
+interface TaskViewProps extends Pick<TaskPageProps, 'tab' | 'file' | 'bare' | 'full' | 'onFull'> {
+  t: TaskData;
+  /** The task as read since it opened (useTask's `fresh`). */
+  fresh: boolean;
+}
+
+function TaskView({ t, tab, file, bare = false, fresh, full, onFull }: TaskViewProps) {
   const navigate = useNavigate();
   const search = useTaskWords();
   // The ask a card opened it for (`?ask=`): its thing, at the version it pinned, and its Approve in the preview.
@@ -290,20 +301,31 @@ function TaskView({ t, tab, file, bare = false }: { t: TaskData; tab?: string; f
     [t, me, client, close, navigate, list, stillOpen, router],
   );
   /* On a computer, a task opened with nothing named (no tab, ask, file or session) whose page or file waits on the
-     person opens that thing in place of Details as it is first read, so what to review is in sight beside Comments.
-     Once per task shown, never later: an ask that arrives while Comments is read, or the next one after an answer
-     (`seek` opens that), leaves the pane alone. Never an email: landing on Send unasked is not a review. In place, so
-     one Back still leaves the task; Details or ✕ writes `tab=details`, so a reload or Back does not open it again. */
+     person opens that thing in place of Details as it is first read (the read made as it opened, not a copy from
+     before), so what to review is in sight beside Comments. Once per task shown, never later: an ask that arrives
+     while Comments is read, or the next one after an answer (`seek` opens that), leaves the pane alone, and an answer
+     started before it opened (in Comments, say) leaves the rest to that answer. Never an email: landing on Send
+     unasked is not a review. Named by its ask too, as Review › opens it, so the thing and its version hold while its
+     answer settles. In place, so one Back still leaves the task; Details or ✕ writes `tab=details`, so a reload or
+     Back does not open it again. */
   const cards = useCards();
   const autoOpened = useRef<string | null>(null);
+  useEffect(
+    () =>
+      onAnswering((task) => {
+        if (answersHere(t, task)) autoOpened.current = t.id;
+      }),
+    [t],
+  );
   useEffect(() => {
-    if (!settled || autoOpened.current === t.id) return;
+    if (!settled || !fresh || autoOpened.current === t.id) return;
     autoOpened.current = t.id;
     if (cards || tab || file || search.tab || search.ask || search.file || search.session || !stillOpen()) return;
     const first = tabs.find((x) => x.mark === 'ask' && !x.chat && x.slug !== DETAILS && !x.email && !x.wait);
-    if (!first || !requirementFor(t, first, me, undefined)) return;
-    void navigate({ to: router.latestLocation.pathname, search: changeWords((w) => ({ ...w, tab: first.slug })) as never, replace: true });
-  }, [settled, t, cards, tab, file, search, tabs, me, navigate, router, stillOpen]);
+    const rid = first && requirementFor(t, first, me, undefined);
+    if (!first || !rid) return;
+    void navigate({ to: router.latestLocation.pathname, search: changeWords((w) => ({ ...w, tab: first.slug, ask: rid })) as never, replace: true });
+  }, [settled, fresh, t, cards, tab, file, search, tabs, me, navigate, router, stillOpen]);
   const [adding, setAdding] = useState<Adding | null>(null);
 
   const versions = useVersions(current?.doc, search.v, search.vs, current?.version);
@@ -328,16 +350,18 @@ function TaskView({ t, tab, file, bare = false }: { t: TaskData; tab?: string; f
   // card for a thing opened from it. On a computer it takes Details' place beside Comments, under a crumb back to
   // Details; its Details, its ✕ or Esc goes back to Details and names it (`tab=details`), so nothing opens it again by
   // itself. In place either way: one Back still closes the task.
-  const [full, setFull] = useState<string | null>(null);
-  const closePreview = () => {
-    setFull(null);
+  const [ownFull, setOwnFull] = useState(false);
+  const isFull = onFull ? !!full : ownFull;
+  const setFull = onFull ?? setOwnFull;
+  const closePreview = useCallback(() => {
+    setFull(false);
     const details = !cards || (router.latestLocation.state as unknown as Record<string, unknown> | undefined)?.[FROM_DETAILS] === true;
     void navigate({
       to: router.latestLocation.pathname,
       search: changeWords(({ tab: _t, ask: _a, v: _v, vs: _vs, part: _p, ...rest }) => (details ? { ...rest, tab: DETAILS } : rest)) as never,
       replace: true,
     });
-  };
+  }, [setFull, navigate, router, cards]);
   const thing = !current ? (
     files.isError ? (
       <ReadFault what="This file" reads={[files]} />
@@ -419,20 +443,55 @@ function TaskView({ t, tab, file, bare = false }: { t: TaskData; tab?: string; f
   );
   const showing = !!preview && !video && (!!current || !settled);
   const target = current ? `task-tab:${current.slug}` : undefined;
-  // a phone's sheet, or a computer's ⤢: the thing and its decision on the full-screen layer
-  const layered = showing && (cards || full === preview);
-  const sheet = layered && (
-    <Viewer open onClose={cards ? closePreview : () => setFull(null)} title={current?.label ?? 'Preview'} actions={tools}>
-      <div className="tv tv-layer tv-preview" data-target={target}>
+  // ⤢ on a computer: the same preview over the whole window, never a second copy, so what is typed in its decision
+  // (Request changes' note), the version it pinned and an answer on its way all stay through ⤢ and back
+  const wide = showing && !cards && isFull;
+  if (isFull && !showing && !onFull) setOwnFull(false);
+  const box = useRef<HTMLElement | null>(null);
+  // Esc pressed inside the page's own frame never reaches the task: the frame passes on what it left unhandled
+  // (backend/visual-reporter.js, frameDoc), and from a frame of this preview it goes back as Esc outside it does
+  useEffect(() => {
+    if (!showing) return;
+    const hear = (e: MessageEvent) => {
+      if ((e.data as { ticoVisualKey?: unknown } | null)?.ticoVisualKey !== 'Escape') return;
+      const frames = box.current?.querySelectorAll('iframe') ?? [];
+      if (![...frames].some((f) => f.contentWindow === e.source)) return;
+      if (wide) setFull(false);
+      else closePreview();
+    };
+    window.addEventListener('message', hear);
+    return () => window.removeEventListener('message', hear);
+  }, [showing, wide, setFull, closePreview]);
+  const sheet = showing && cards && (
+    <Viewer open onClose={closePreview} title={current?.label ?? 'Preview'} actions={tools}>
+      <div ref={(el) => void (box.current = el)} className="tv tv-layer tv-preview" data-target={target}>
         <div className="tv-view">{thing}</div>
         {foot && <footer className="tv-preview-foot">{foot}</footer>}
       </div>
     </Viewer>
   );
-  // the version a file or a pinned page shows, where no version picker says it
-  const shownVersion = versions ? (versions.list.length < 2 ? versions.shown : null) : current ? (search.v ?? current.version ?? null) : null;
+  // the version shown, where no version picker says it: a page's one version, the one an ask pinned, a file's current
+  const shownVersion = versions
+    ? versions.list.length < 2
+      ? versions.shown
+      : null
+    : current
+      ? (search.v ?? current.version ?? current.file?.current_version ?? current.file?.versions.at(-1)?.n ?? null)
+      : null;
+  const label = current?.label ?? 'Preview';
   const pane = showing && !cards && (
-    <section className="tv-pane" aria-label={`${current?.label ?? 'Page'} preview`} data-target={target}>
+    <section
+      ref={(el) => void (box.current = el)}
+      className={wide ? 'tv-pane is-full' : 'tv-pane'}
+      {...(wide ? { role: 'dialog', 'aria-modal': true, 'aria-label': label } : { 'aria-label': `${label} preview` })}
+      data-target={target}
+      onKeyDown={(e) => {
+        // what is in it takes Esc first (a field, a menu); outside the task modal nothing else would take it back
+        if (e.key !== 'Escape' || !wide || e.defaultPrevented || !e.currentTarget.contains(e.target as Node)) return;
+        e.preventDefault();
+        setFull(false);
+      }}
+    >
       <div className="tv-crumb">
         <button type="button" className="tv-crumb-back" onClick={closePreview}>
           Details
@@ -441,21 +500,20 @@ function TaskView({ t, tab, file, bare = false }: { t: TaskData; tab?: string; f
         <span className="tv-crumb-what">
           {current?.mark === 'ask' && <FlowMark size={8} />}
           <Icon name={current?.email ? 'mail' : current?.doc ? 'file' : 'attach'} />
-          <span className="tv-crumb-name">{current?.label ?? 'Preview'}</span>
+          <span className="tv-crumb-name">{label}</span>
           {shownVersion ? <Pill>v{shownVersion}</Pill> : null}
         </span>
         <span className="grow" />
-        {!layered && tools}
-        <IconButton icon="expand" label="Full screen" size="sm" quiet onClick={() => setFull(preview ?? null)} />
+        {tools}
+        {wide ? (
+          <IconButton icon="shrink" label="Exit full screen" size="sm" quiet onClick={() => setFull(false)} />
+        ) : (
+          <IconButton icon="expand" label="Full screen" size="sm" quiet onClick={() => setFull(true)} />
+        )}
         <IconButton icon="close" label="Close preview" size="sm" quiet onClick={closePreview} />
       </div>
-      {/* on the full-screen layer while ⤢ is on: one copy of the thing and its decision, never two */}
-      {!layered && (
-        <>
-          <div className="tv-view">{thing}</div>
-          {foot && <footer className="tv-preview-foot">{foot}</footer>}
-        </>
-      )}
+      <div className="tv-view">{thing}</div>
+      {foot && <footer className="tv-preview-foot">{foot}</footer>}
     </section>
   );
 

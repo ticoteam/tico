@@ -120,8 +120,8 @@ interface AnswerProps {
 /** Snooze's choices as the toast says them: a day for the first two, a stretch for the others. */
 const SNOOZED: Record<string, string> = { Tomorrow: 'until tomorrow', 'Next week': 'until next week', 'In two weeks': 'for two weeks', 'In a month': 'for a month' };
 
-/** The decision itself: the thing's name, who asks, what Approve does, then Snooze and Close (icons), Request changes
-    and Approve. Slim: the row alone, Snooze and Close at its start, saying only Changed. */
+/** The decision itself: the thing's name, who asks, what Approve does, then Snooze, Close, Request changes and Approve.
+    Slim: the row alone, Snooze and Close as icons at its start, saying only Changed. */
 export function Answer({ t, r, onAsking, hold, slim = false }: AnswerProps) {
   const approve = useAction('task.approve');
   const request = useAction('task.requestChanges');
@@ -134,6 +134,10 @@ export function Answer({ t, r, onAsking, hold, slim = false }: AnswerProps) {
   const asking = open === 'changes';
   const setAsking = (on: boolean) => setOpen(on ? 'changes' : null);
   const [why, setWhy] = useState('');
+  const closeAsk = () => {
+    setWhy('');
+    setOpen('close');
+  };
   const [snoozing, setSnoozing] = useState(false);
   const [note, setNote] = useState('');
   const [askedOn, setAskedOn] = useState<AnswerKey | undefined>(undefined);
@@ -280,25 +284,31 @@ export function Answer({ t, r, onAsking, hold, slim = false }: AnswerProps) {
         ) : (
           <>
             {t.visit_id && (
-              <Menu align="start" trigger={<IconButton icon="clock" label="Snooze" quiet className="askcard-icon" disabled={busy} />}>
+              <Menu
+                align="start"
+                trigger={
+                  slim ? (
+                    <IconButton icon="clock" label="Snooze" quiet className="askcard-icon" disabled={busy} />
+                  ) : (
+                    <Button variant="quiet" disabled={busy}>
+                      Snooze
+                    </Button>
+                  )
+                }
+              >
                 {snoozeChoices().map(([label, at]) => (
                   <MenuItem key={label} label={label} onSelect={() => void onSnooze(label, at)} />
                 ))}
               </Menu>
             )}
-            {closable && (
-              <IconButton
-                icon="close"
-                label="Close"
-                quiet
-                className="askcard-icon"
-                disabled={busy}
-                onClick={() => {
-                  setWhy('');
-                  setOpen('close');
-                }}
-              />
-            )}
+            {closable &&
+              (slim ? (
+                <IconButton icon="close" label="Close" quiet className="askcard-icon" disabled={busy} onClick={closeAsk} />
+              ) : (
+                <Button variant="quiet" disabled={busy} onClick={closeAsk}>
+                  Close
+                </Button>
+              ))}
             {slim && (
               <>
                 <span className="grow" />

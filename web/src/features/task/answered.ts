@@ -34,5 +34,15 @@ export const answered = (a?: Answered | null): void => {
 export const answering = (task: string, wait: string | null): Answered => {
   given = { task, more: needsYouLeft(task, wait).length > 0 };
   holdList();
+  for (const h of starting) h(task);
   return given;
 };
+
+const starting = new Set<(task: string) => void>();
+
+/** Hears each answer as it starts, on the task it answers: an open task's page leaves what follows it to `onAnswered`
+    from then on. The returned function stops it. */
+export function onAnswering(h: (task: string) => void): () => void {
+  starting.add(h);
+  return () => void starting.delete(h);
+}

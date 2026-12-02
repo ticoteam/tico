@@ -296,7 +296,8 @@ describe('the thing opens in the preview sheet', () => {
     shown = task({ title: 'Search warrant', to_leave: [req(), req({ requirement_id: 'r2', shows: ['file:f9@1'], line: 'Sign the declaration' })] });
     reply = (url) =>
       url.endsWith('/files?all=true') ? { body: { files: [pdf] } } : url.endsWith('/oks/r2') ? { body: { subject: 'file:f9@1', shown_hash: 'h-v1', content: { file: 'f9', version: 1 } } } : null;
-    show(<Modal />, '/tasks/p1/12');
+    // on Details, as the person left it (a task opened with nothing named opens what waits, and names its ask)
+    show(<Modal />, '/tasks/p1/12/details');
     // the email's OK came first, and the file waits on the person too: a Review › each, the email's first
     const cards = await screen.findAllByRole('region', { name: 'Waits on you' });
     expect(cards.map((c) => c.querySelector('.an-name')?.textContent)).toEqual(['Email', 'declaration']);
@@ -1156,9 +1157,23 @@ describe('Close and Snooze beside Approve', () => {
     const box = await decision();
     await ready(box);
     expect(names(box).filter((n) => ['Snooze', 'Close', 'Request changes', 'Approve'].includes(n ?? ''))).toEqual(['Snooze', 'Close', 'Request changes', 'Approve']);
-    // Snooze and Close are icons alone, named for a screen reader and on hover
+    // under a computer's preview, Snooze and Close are icons alone, named for a screen reader and on hover
     for (const name of ['Snooze', 'Close']) expect(within(box).getByRole('button', { name }).textContent).toBe('');
     expect(within(box).getAllByRole('button').filter((b) => b.classList.contains('btn-fill')).map((b) => b.textContent)).toEqual(['Approve']);
+  });
+
+  it('on a phone, its sheet keeps Snooze and Close in words @approvals', async () => {
+    document.documentElement.dataset.layout = 'cards';
+    try {
+      shown = specTask();
+      reply = quietReads;
+      show(<TaskPage task="12" tab="file" />, '/tasks/p1/12/file');
+      const box = await decision();
+      await ready(box);
+      for (const name of ['Snooze', 'Close']) expect(within(box).getByRole('button', { name }).textContent).toBe(name);
+    } finally {
+      delete document.documentElement.dataset.layout;
+    }
   });
 
   it('Close with an empty note closes the task, answers nothing and offers Undo, which gives back the visit it closed @approvals', async () => {

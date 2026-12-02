@@ -17,6 +17,7 @@ import { TaskHead } from './TaskHead';
 import { Inline } from './Fact';
 import { Viewer } from '@/kit/Viewer';
 import { run } from '@/actions';
+import { answering } from './answered';
 
 /* The task open over a page (plan: the task modal): Comments | Details on a phone, an old tab link's preview sheet, what Esc closes first, the keyboard on a
    phone, what it lets go once closed, and the page under it left alone. */
@@ -297,7 +298,8 @@ describe('on a computer, the preview in place of Details', () => {
     const router = show('/tasks?task=12');
     const entries = router.history.length;
     const view = await pane();
-    expect(open(router)?.words.tab).toBe('packing-list');
+    // named by its ask too, as Review › opens it: the thing and its version hold while its answer settles
+    expect(open(router)?.words).toEqual(expect.objectContaining({ tab: 'packing-list', ask: 'r1' }));
     expect(router.history.length).toBe(entries);
     // in Details' place, Comments still beside it: no layer over the task
     expect(modal()!.querySelector('.tmd-task')!.contains(view)).toBe(true);
@@ -347,22 +349,87 @@ describe('on a computer, the preview in place of Details', () => {
     await waitFor(() => expect(open(router)).toBeNull());
   });
 
-  it('⤢ shows it full screen with its one decision; closing that comes back to it in place', async () => {
+  it('⤢ shows the same preview full screen: its one decision, and the note typed in it, kept through ⤢ and back', async () => {
     shown = asked();
     const router = show('/tasks?task=12&task.tab=packing-list');
-    fireEvent.click(within(await pane()).getByRole('button', { name: 'Full screen' }));
-    const layer = await screen.findByRole('dialog', { name: 'Packing list' });
-    expect(within(layer).getByRole('region', { name: 'The decision' })).toBeTruthy();
+    const view = await pane();
+    const changes = within(view).getByRole('button', { name: 'Request changes' });
+    await waitFor(() => expect((changes as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(changes);
+    const field = within(view).getByRole('textbox', { name: 'What should change?' });
+    fireEvent.change(field, { target: { value: 'Add the batteries' } });
+    const note = () => (within(view).getByRole('textbox', { name: 'What should change?' }) as HTMLTextAreaElement).value;
+    fireEvent.click(within(view).getByRole('button', { name: 'Full screen' }));
+    // the same preview over the whole window, never drawn again
+    expect(screen.getByRole('dialog', { name: 'Packing list' })).toBe(view);
     expect(screen.getAllByRole('region', { name: 'The decision' })).toHaveLength(1);
-    // its own Esc closes it, not the preview under it nor the task
-    esc(layer);
+    expect(note()).toBe('Add the batteries');
+    // its own Esc brings it back in place, not to Details nor closing the task
+    esc(view);
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Packing list' })).toBeNull());
+    expect(await pane()).toBe(view);
+    expect(note()).toBe('Add the batteries');
+    expect(open(router)?.words.tab).toBe('packing-list');
+    // and Esc from outside it, or Exit full screen
+    fireEvent.click(within(view).getByRole('button', { name: 'Full screen' }));
+    esc(document.body);
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Packing list' })).toBeNull());
     expect(open(router)?.words.tab).toBe('packing-list');
-    expect(within(await pane()).getByRole('region', { name: 'The decision' })).toBeTruthy();
-    fireEvent.click(within(await pane()).getByRole('button', { name: 'Full screen' }));
-    fireEvent.click(within(await screen.findByRole('dialog', { name: 'Packing list' })).getByRole('button', { name: 'Close' }));
+    fireEvent.click(within(view).getByRole('button', { name: 'Full screen' }));
+    fireEvent.click(within(view).getByRole('button', { name: 'Exit full screen' }));
+    expect(screen.queryByRole('dialog', { name: 'Packing list' })).toBeNull();
+    expect(note()).toBe('Add the batteries');
+  });
+
+  it('Esc inside the page’s own frame goes back as Esc outside it does: full screen first, then Details', async () => {
+    shown = asked();
+    const router = show('/tasks?task=12&task.tab=packing-list');
+    const view = await pane();
+    const frame = view.appendChild(document.createElement('iframe'));
+    const from = (source: Window | null) => act(() => void window.dispatchEvent(new MessageEvent('message', { data: { ticoVisualKey: 'Escape' }, source })));
+    fireEvent.click(within(view).getByRole('button', { name: 'Full screen' }));
+    // another window's Esc is not the preview's
+    from(window);
+    expect(screen.getByRole('dialog', { name: 'Packing list' })).toBe(view);
+    from(frame.contentWindow);
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Packing list' })).toBeNull());
     expect(open(router)?.words.tab).toBe('packing-list');
+    from(frame.contentWindow);
+    await waitFor(() => expect(open(router)?.words.tab).toBe('details'));
+    expect(open(router)?.task).toBe('12');
+  });
+
+  /** Opened before with `before` waiting, on Details as it was left; opened again with nothing named, `after` waiting
+      now, its read held until the returned function lets it go. */
+  async function reopened(before: TaskData, after: TaskData) {
+    shown = before;
+    show('/tasks?task=12&task.tab=details');
+    await screen.findByRole('button', { name: 'Add' });
+    cleanup();
+    shown = after;
+    let go = () => {};
+    held = new Promise<void>((r) => (go = r));
+    const router = show('/tasks?task=12');
+    // the copy from before is drawn while the read made as it opens is on its way
+    await screen.findByRole('button', { name: 'Add' });
+    return { router, go: async () => (act(go), await waitFor(() => expect(queryClient.isFetching()).toBe(0))) };
+  }
+
+  it('reopened, it opens what waits as the task now is, never by the copy read before', async () => {
+    const { router, go } = await reopened(task(), asked());
+    expect(open(router)?.words.tab).toBeUndefined();
+    await go();
+    expect(await pane()).toBeTruthy();
+    expect(open(router)?.words.ask).toBe('r1');
+  });
+
+  it('an answer started before the task is read as it opens leaves the rest to that answer: nothing opens by itself', async () => {
+    const { router, go } = await reopened(asked(), asked());
+    act(() => answering('t1', 'r1'));
+    await go();
+    await act(async () => {});
+    expect(open(router)?.words.tab).toBeUndefined();
+    expect(screen.queryByRole('region', { name: /preview$/ })).toBeNull();
   });
 });
 

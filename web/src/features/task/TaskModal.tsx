@@ -121,6 +121,10 @@ export function TaskModal() {
     if (listUp) listBox.current?.querySelector<HTMLElement>('.li.is-on, .li-pick')?.focus();
   }, [listUp]);
   const others = useSyncExternalStore(hearPlaces, othersListed);
+  // a computer's preview over the whole window (⤢) for this task, while a preview is open
+  const [fullFor, setFullFor] = useState<string | null>(null);
+  const full = !cards && fullFor === task && !!viewOf(words?.tab).preview;
+  if (fullFor && !full) setFullFor(null);
   const [dock, setDock] = useState<HTMLElement | null>(null);
 
   // the phone's keyboard: the modal sits on a layer of its own, outside the phone's cards, so it rides the keys itself,
@@ -166,16 +170,18 @@ export function TaskModal() {
     };
   }, [cards, box]);
 
-  /* Esc, after what sits over or in the task takes its own: another layer (Cmd+K's search, a file opened from it, a
-     preview at full screen, whose Esc closes that), a field that keeps it (a title being edited), the list pulled out
-     over it, a computer's preview in place of Details (back to Details); then the task. */
+  /* Esc, after what sits over or in the task takes its own: another layer (Cmd+K's search, a file opened from it,
+     whose Esc closes that), a field that keeps it (a title being edited), the list pulled out over it, a computer's
+     preview at full screen (back in place), then in place of Details (back to Details); then the task. */
   const close = (esc?: KeyboardEvent) => {
     if (fileOpen) return;
     if (esc) {
       const layer = box?.closest('.vw');
-      const other = esc.target instanceof Element ? esc.target.closest('[role="dialog"],[role="alertdialog"]') : null;
+      // the preview at full screen is the task's own, not another layer
+      const other = esc.target instanceof Element ? esc.target.closest('[role="dialog"]:not(.tv-pane),[role="alertdialog"]') : null;
       if (esc.defaultPrevented || !layer || (other && other !== layer)) return;
       if (listUp) return foldList();
+      if (full) return setFullFor(null);
       if (!cards && viewOf(words?.tab).preview) return pick(DETAILS);
     }
     closeTask(router as unknown as Steps);
@@ -206,7 +212,7 @@ export function TaskModal() {
             </aside>
             {/* the task's page is the column itself (its own region), filling it */}
             <div className="tmd-task" inert={under}>
-              <TaskPage task={shown.task} tab={shown.words.tab} file={shown.words.file} bare />
+              <TaskPage task={shown.task} tab={shown.words.tab} file={shown.words.file} bare full={full} onFull={(on) => setFullFor(on ? task : null)} />
             </div>
             {cards ? (
               <>
