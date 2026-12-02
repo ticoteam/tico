@@ -41,9 +41,10 @@ def _gzip(data):
     return gzip.compress(data, compresslevel=3, mtime=0)
 
 
-# The reads every open page repeats on its refresh (ui/app/refresh.ts, health.js, notices.js) and that carry no tag of
-# their own. Their answer is tagged by its bytes: one asked again with that tag and unchanged is a 304 with no body,
-# and the page reads its kept copy (ui/app/api.ts). Only a few paths: the page keeps a few dozen tagged answers.
+# The reads every open page repeats (the shell's directory, menu counts and Tico's feed, Settings' bot list, the CLI's
+# polls) and that carry no tag of their own. Their answer is tagged by its bytes: one asked again with that tag and
+# unchanged is a 304 with no body, and the page reads its kept copy (web/src/api/client.ts). Only a few paths: the page
+# keeps a few dozen tagged answers.
 TAGGED = frozenset(
     {
         "/api/employees",
@@ -55,6 +56,14 @@ TAGGED = frozenset(
         "/api/v2/task-types",
         "/api/v2/health",
         "/api/v2/config",
+        "/api/v2/org",
+        "/api/v2/bots",
+        "/api/v2/pipelines",
+        "/api/v2/tags",
+        "/api/v2/needs-you",
+        "/api/v2/assistant/feed",
+        "/api/v2/threads/catch-up/count",
+        "/api/v2/automations",
     }
 )
 

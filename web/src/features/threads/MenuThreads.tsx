@@ -40,9 +40,12 @@ export function MenuThreads({ asks }: MenuThreadsProps) {
   const boxes = (useQuery(mailboxesQuery).data ?? []).filter((b) => b.connection !== 'none');
   const inboxes = useQueries({ queries: boxes.map((b) => inboxQuery(b.address)) });
   const texts = useInfiniteQuery(textListQuery);
-  const archived = useInfiniteQuery(archivedQuery);
   const [swiped, setSwiped] = useState<string | null>(null);
   const [archOpen, setArchOpen] = useState(false);
+  // Archived is read once it is wanted: pointed at or focused (so it is often there by the click), or opened
+  const [archWanted, setArchWanted] = useState(false);
+  const archived = useInfiniteQuery({ ...archivedQuery, enabled: archWanted || archOpen });
+  const wantArchived = () => setArchWanted(true);
 
   const items: Item[] = [
     ...conversationsOf(rowsOf(list.data), me).map((t): Item => ({ kind: 'thread', key: `thread:${t.id}`, at: when(t.last_message_at), t })),
@@ -86,15 +89,28 @@ export function MenuThreads({ asks }: MenuThreadsProps) {
               <span className="tree-name">Archived</span>
               <Icon name="chevdown" />
             </button>
+            {archived.isPending ? <SkeletonRows rows={2} label="Loading archived threads" /> : null}
+            {archived.isError && !archived.data ? (
+              <div className="tree-row ca-more">
+                <ReadFault what="Archived threads" reads={[archived]} inline />
+              </div>
+            ) : null}
+            {archived.isSuccess && !gone.length ? (
+              <div className="tree-row ca-more">
+                <span className="tree-ic" />
+                <span className="tree-name">No archived threads</span>
+              </div>
+            ) : null}
             {gone.map((t) => (
               <ThreadLine key={t.id} t={t} ask={false} gone />
             ))}
           </>
         ) : null}
       </div>
-      {gone.length && !archOpen ? (
+      {/* shown before Archived is read, so nothing reads it until it is wanted; its faces once it has been */}
+      {!archOpen ? (
         <div className="ca-src">
-          <button type="button" className="grp" aria-expanded={false} onClick={() => setArchOpen(true)}>
+          <button type="button" className="grp" aria-expanded={false} onPointerEnter={wantArchived} onFocus={wantArchived} onClick={() => setArchOpen(true)}>
             <span className="tree-name">Archived</span>
             <span className="faces">
               {gone.slice(0, FACES).map((t) => (

@@ -14,8 +14,9 @@ const SERVER_FILES = ['src/api/**', 'src/data/**', 'src/live/**', 'src/*/queries
 const SHARED = [
   { regex: '^\\.\\./', message: 'Import through the @/ alias, not ../' },
   // routing.ts: what loads before a page's code (address checks, first reads, the shell's counts), never a component;
-  // exports.ts: the rest. The first load carries only the routing files, so a page's code comes with its route.
-  { regex: '^@/features/[^/]+/(?!exports$|routing$)', message: 'Use a feature only through its exports.ts or routing.ts' },
+  // exports.ts: the rest; pages.ts: a feature's pages kept apart from the exports the first load needs (calls). The
+  // first load carries only the routing files, so a page's code comes with its route.
+  { regex: '^@/features/[^/]+/(?!exports$|routing$|pages$)', message: 'Use a feature only through its exports.ts, routing.ts or pages.ts' },
 ];
 const ban = (...rules) => ({
   'no-restricted-imports': ['error', { patterns: [...SHARED, ...rules.map(([regex, message]) => ({ regex, message }))] }],

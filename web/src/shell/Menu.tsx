@@ -1,6 +1,6 @@
 import { Tabs } from '@base-ui/react/tabs';
 import { Link, useLocation, useNavigate, type LinkProps } from '@tanstack/react-router';
-import { useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { Avatar } from '@/kit/Avatar';
 import { Icon, type IconName } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
@@ -118,9 +118,15 @@ const topOf = (path: string) => path.split('/')[1] ?? '';
 const to = (path: string) => path as LinkProps['to'];
 const ACTIVE = { className: 'is-active', 'aria-current': 'page' as const };
 
+/* Whether a mate runs a turn now, read by each face itself (the root passes data's useWorking): an agent's turn
+   starting or ending redraws its face alone, never the tree. Without one, a mate's own `live`. */
+export const MateLive = createContext<(id: string) => boolean>(() => false);
+
 /* the row or link already says the name */
 function Face({ m, size }: { m: MenuMate; size: 16 | 22 }) {
-  return <Avatar decorative kind={m.kind} name={m.name} initials={m.short} hue={m.hue} size={size} live={m.live} />;
+  const useLive = useContext(MateLive);
+  const live = useLive(m.id) || m.live;
+  return <Avatar decorative kind={m.kind} name={m.name} initials={m.short} hue={m.hue} size={size} live={live} />;
 }
 const Asks = () => <FlowMark label="Asks you" />;
 /* a folded row's hint: a person mark and how many are underneath */

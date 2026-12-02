@@ -28,7 +28,7 @@ export {
 export { invalidateOnScreen } from './onScreen';
 export { write, NeedsConnection, isNetworkError, quietRoot, isQuiet, QUIET_STALE_MS, type Write } from './optimistic';
 export { clearHeld, heldCount, onConnectionStatus, sessionEpoch, useHeldCount, type ConnectionStatus, type HeldCount } from './held';
-export { directoryQuery, useActor, useActors, useDirectory, withStatus, type Actor, type Directory, type StatusLine, type Team } from './directory';
+export { directoryQuery, useActor, useActors, useDirectory, useDirectoryShape, useWorking, withStatus, type Actor, type Directory, type DirectoryShape, type StatusLine, type Team } from './directory';
 export { asksGone, needsYouItems, needsYouRead } from './needs';
 export { openingStarts, openingTook, readJustNow, readLanded, readStarts, taskMoved } from './taskReads';
 export { pageOwnersQuery, type PageOwnerRow, type PageOwners } from './pageOwners';

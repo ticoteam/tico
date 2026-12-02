@@ -32,6 +32,42 @@ export interface RequestOptions {
   idempotencyKey?: string;
   /** Send it once, retries or not: the caller has its own (the live stream's probe). */
   once?: boolean;
+  /** Let the send outlive the page (fetch's keepalive): a beacon sent as the tab hides or closes. */
+  keepalive?: boolean;
+}
+
+// The server tags a few reads every open page repeats (backend/json_response.py TAGGED) by their bytes. Their last
+// answer is kept here by URL; asked again with its tag and unchanged, the server answers 304 with no body and the kept
+// text is parsed again, so each caller still gets its own object. Bounded by count and bytes, oldest dropped first;
+// forgotten on a sign-out or any 401 (forgetTagged), so one person's answers never answer another's.
+const TAGGED_MAX = 64;
+const TAGGED_MAX_BYTES = 8_000_000;
+const TAGGED_ONE_MAX_BYTES = 1_000_000;
+const tagged = new Map<string, { etag: string; text: string }>();
+let taggedBytes = 0;
+
+function untag(url: string): void {
+  const held = tagged.get(url);
+  if (!held) return;
+  taggedBytes -= held.text.length;
+  tagged.delete(url);
+}
+
+function keepTagged(url: string, etag: string, text: string): void {
+  untag(url);
+  if (text.length > TAGGED_ONE_MAX_BYTES) return;
+  tagged.set(url, { etag, text });
+  taggedBytes += text.length;
+  for (const [oldest] of tagged) {
+    if (tagged.size <= TAGGED_MAX && taggedBytes <= TAGGED_MAX_BYTES) break;
+    untag(oldest);
+  }
+}
+
+/** Drop every kept tagged answer: a sign-out, or the session gone (data/held.ts). */
+export function forgetTagged(): void {
+  tagged.clear();
+  taggedBytes = 0;
 }
 
 // A restart (an update, a deploy) answers 503 "Tico is starting" from the proxy for about 30 s, and a dropped
@@ -56,21 +92,44 @@ async function request<T>(method: Method, path: ApiPath, body?: unknown, opts: R
   if (method !== 'GET') headers.set('Idempotency-Key', opts.idempotencyKey ?? newId());
   const resend = !opts.once && (method === 'GET' || opts.idempotencyKey !== undefined);
   const until = Date.now() + RETRY_FOR_MS;
+  const kept = method === 'GET' ? tagged.get(path) : undefined;
+  if (kept) headers.set('If-None-Match', kept.etag);
 
   for (let wait = RETRY_FIRST_MS; ; wait = Math.min(wait * 2, RETRY_MAX_MS)) {
     // Null when nothing answered (a drop, the server down with no proxy holding it).
     let res: Response | null;
     try {
-      res = await fetch(path, { method, headers, body: payload ?? null, credentials: 'same-origin', signal: opts.signal ?? null });
+      // no-store: the browser keeps no copy of its own, so a 304 for the tag sent above reaches this code as one
+      res = await fetch(path, {
+        method,
+        headers,
+        body: payload ?? null,
+        credentials: 'same-origin',
+        signal: opts.signal ?? null,
+        cache: 'no-store',
+        ...(opts.keepalive && { keepalive: true }),
+      });
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') throw err;
       res = null;
     }
+    if (res?.status === 304 && kept) {
+      // kept again as the newest, so a read every page repeats is the last to be dropped
+      keepTagged(path, kept.etag, kept.text);
+      return JSON.parse(kept.text) as T;
+    }
     if (res?.ok) {
       if (res.status === 204) return undefined as T;
       const type = res.headers.get('Content-Type') ?? '';
-      return (type.includes('json') ? await res.json() : await res.text()) as T;
+      if (!type.includes('json')) return (await res.text()) as T;
+      const etag = method === 'GET' ? res.headers.get('ETag') : null;
+      if (!etag) return (await res.json()) as T;
+      const text = await res.text();
+      const value = JSON.parse(text) as T;
+      keepTagged(path, etag, text);
+      return value;
     }
+    if (res?.status === 401) forgetTagged();
     const failed = res === null ? new ApiError(0, 'network', 'The server did not answer', true) : await toError(res);
     // Offline by the browser's word: the write's own holding (data/held.ts) takes over at once.
     // A missing file needs storage to be restored. Let the viewer show the failure while other reads keep retrying through a restart.

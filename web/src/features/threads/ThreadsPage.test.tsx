@@ -493,6 +493,21 @@ describe('The menu\'s Threads list @s156', () => {
     expect((await screen.findByTitle('Old launch')).getAttribute('href')).toBe('/threads/t9');
   });
 
+  it('reads Archived only once it is pointed at or opened, and says when there are none', async () => {
+    serve((url) => (url.includes('/threads/archived') ? ok({ threads: [], next_cursor: null }) : ok()));
+    queryClient.setQueryData(threadKeys.list, seeded());
+    show(<MenuThreads asks={new Set()} />, '/threads');
+    await screen.findByTitle('Hiring');
+    const fold = screen.getByRole('button', { name: /Archived/, expanded: false });
+    const archivedReads = () => calls.filter((c) => c.url.includes('/threads/archived')).length;
+    expect(archivedReads()).toBe(0);
+    fireEvent.pointerEnter(fold);
+    await waitFor(() => expect(archivedReads()).toBe(1));
+    fireEvent.click(fold);
+    expect(await screen.findByText('No archived threads')).toBeTruthy();
+    expect(archivedReads()).toBe(1);
+  });
+
   it('a swipe to the left on a touch screen shows Archive on a mail row; a tap puts the row back', async () => {
     serve((url) =>
       url.includes('/mail/mailboxes')

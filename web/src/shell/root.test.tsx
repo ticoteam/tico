@@ -106,7 +106,7 @@ vi.mock('@/features/start/routing', () => ({
   landing: async () => (gate.screen ? null : { setup: gate.setup }),
 }));
 const call = vi.hoisted(() => ({ phase: 'idle' }));
-vi.mock('@/features/calls/exports', () => ({
+vi.mock('@/features/calls/pages', () => ({
   CallBar: () => <div>call bar</div>,
   CallSide: ({ ticoBeside }: { ticoBeside?: boolean }) => <p>{ticoBeside ? 'Tico beside the call' : 'the call alone'}</p>,
   RingCard: () => null,
@@ -125,6 +125,7 @@ vi.mock('@/features/tasks/routing', async () => {
   return {
   useFlowCountRefresh: real.useFlowCountRefresh,
   flowCountQuery: real.flowCountQuery,
+  useFlowListLive: real.useFlowListLive,
   // the menu's count, one per item as For you draws them
   useForYouCount: real.useForYouCount,
   // the Dot beside an open task: what Needs you names
@@ -575,6 +576,19 @@ describe('the Agent bar @4857', () => {
     act(() => foldSheet('chat', true));
     expect(await screen.findByRole('button', { name: 'Open QA Owner' })).toBeTruthy();
     expect(JSON.parse(localStorage.getItem('tico-next:owner-bar.v1') ?? '{}')).toEqual({ 'human:maya': { tasks: true } });
+  });
+
+  it('reads no Needs you list for its questions while nothing waits on you, and reads it once something does', async () => {
+    at(1440);
+    people(MAYA, QA);
+    owners.finance = { bot: 'qa' };
+    queryClient.setQueryData(['flow', 'count'], { count: 0, wakeAt: null });
+    show('/company/finance');
+    await screen.findByRole('complementary', { name: 'Chat with QA Owner' });
+    const listRead = () => queryClient.getQueryState(['flow'])?.dataUpdatedAt ?? 0;
+    expect(listRead()).toBe(0);
+    act(() => void queryClient.setQueryData(['flow', 'count'], { count: 1, wakeAt: null }));
+    await waitFor(() => expect(listRead()).toBeGreaterThan(0));
   });
 
   it('is folded to its named edge under 1200 with no chat drawn in it, and opens from it @4857-S8', async () => {

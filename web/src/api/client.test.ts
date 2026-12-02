@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
-import { api, ApiError, operation, type OperationAnswer, RETRY_FOR_MS } from './client';
+import { api, ApiError, forgetTagged, operation, type OperationAnswer, RETRY_FOR_MS } from './client';
 import type { Group, SkillProposalResult } from './schema';
 
 // The proxies' answer while the server restarts (backend/caddy_assets.py HOLD_BODY).
@@ -8,14 +8,18 @@ const ok = (body: unknown) => new Response(JSON.stringify(body), { status: 200, 
 
 let answers: (() => Response | Promise<Response>)[];
 let keys: (string | null)[];
+let tags: (string | null)[];
 let sent: { url: string; method: string; body: unknown }[];
 
 beforeEach(() => {
   vi.useFakeTimers();
   keys = [];
+  tags = [];
   sent = [];
+  forgetTagged();
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
     keys.push(new Headers(init?.headers).get('Idempotency-Key'));
+    tags.push(new Headers(init?.headers).get('If-None-Match'));
     sent.push({ url, method: init?.method ?? 'GET', body: typeof init?.body === 'string' ? JSON.parse(init.body) : init?.body });
     const next = answers.length > 1 ? answers.shift() : answers[0];
     return (next as () => Response)();
@@ -192,5 +196,41 @@ describe('typed operations (operation)', () => {
     // A team chart change answers the whole Group, its bots' labels and its lead included.
     expectTypeOf<OperationAnswer<'PATCH /api/v2/groups/{gid}'>>().toEqualTypeOf<Group>();
     expectTypeOf<Group['lead']>().toEqualTypeOf<string | undefined>();
+  });
+});
+
+describe('tagged reads (If-None-Match)', () => {
+  const tagged = (body: unknown, etag: string) => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json', ETag: etag } });
+  const unchanged = () => new Response(null, { status: 304 });
+
+  it('sends the kept tag and answers a 304 with its own copy of the kept answer', async () => {
+    answers = [() => tagged({ people: [{ id: 'ana' }] }, '"j1"'), unchanged, unchanged];
+    const first = await api.get<{ people: { id: string }[] }>('/api/v2/org');
+    first.people.push({ id: 'changed by a caller' });
+    const second = await api.get<{ people: { id: string }[] }>('/api/v2/org');
+    const third = await api.get<{ people: { id: string }[] }>('/api/v2/org');
+    expect(second).toEqual({ people: [{ id: 'ana' }] });
+    expect(third).not.toBe(second);
+    expect(tags).toEqual([null, '"j1"', '"j1"']);
+  });
+
+  it('keeps a new answer under its new tag, and never tags a write or another URL', async () => {
+    answers = [() => tagged({ n: 1 }, '"a"'), () => tagged({ n: 2 }, '"b"'), unchanged, () => ok({}), () => ok({})];
+    await api.get('/api/v2/org');
+    await expect(api.get('/api/v2/org')).resolves.toEqual({ n: 2 });
+    await expect(api.get('/api/v2/org')).resolves.toEqual({ n: 2 });
+    await api.post('/api/v2/org', {});
+    await api.get('/api/v2/org?can=write');
+    expect(tags).toEqual([null, '"a"', '"b"', null, null]);
+  });
+
+  it('forgets every kept answer on a sign-out and on a 401', async () => {
+    answers = [() => tagged({ n: 1 }, '"a"'), () => tagged({ n: 1 }, '"a"'), () => new Response('{}', { status: 401 }), () => tagged({ n: 1 }, '"a"')];
+    await api.get('/api/v2/org');
+    forgetTagged();
+    await api.get('/api/v2/org');
+    await expect(api.get('/api/v2/org')).rejects.toMatchObject({ status: 401 });
+    await api.get('/api/v2/org');
+    expect(tags).toEqual([null, null, '"a"', null]);
   });
 });
