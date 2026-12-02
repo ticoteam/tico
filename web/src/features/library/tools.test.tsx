@@ -44,6 +44,7 @@ import {
   websiteToolQuery,
   type GoogleState,
   type Inbox,
+  type MyGoogle,
   type NumberRequest,
   type SendPolicies,
   type SendPolicy,
@@ -2825,7 +2826,7 @@ describe('a built tool’s Needs line', () => {
 });
 
 describe('The Connect Google card a message shows in a chat', () => {
-  const card = (state: GoogleState, mine: unknown) => {
+  const card = (state: GoogleState, mine: MyGoogle) => {
     const sent = serve((url) => (url === '/api/v2/google' ? state : url.endsWith('/mail/google/connect') ? { auth_url: 'https://accounts.example.test/auth' } : url.endsWith('/mail/google') ? mine : undefined));
     queryClient.setQueryData(googleQuery.queryKey, state);
     queryClient.setQueryData(myGoogleQuery.queryKey, mine);
