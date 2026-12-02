@@ -9,10 +9,11 @@ import type { TaskData } from './queries';
 import { COMMENTS, type View } from './shell';
 import { StageCrumb } from './StageSheet';
 
-/* The open task's head (paradigms v3.2, task view), over its columns on a computer and its tabs on a phone:
-   "Dev › Human QA ▾" with ⋯ and ✕ at the right, the title (renamed in place), then a phone's Comments | Details,
-   switched by a tap (no swipe between them). With the keyboard up the title and the tabs share one compact line, so
-   the message being answered stays in sight. */
+/* The open task's head (paradigms v3.2, task view), over its columns on a computer and its tabs on a phone. A computer
+   gives it one line, "Dev › Human QA ▾ › the title" with ⋯ and ✕ at the right, so the columns under it start a row
+   higher. A phone puts the title (renamed in place) under the crumb, then Comments | Details, switched by a tap (no
+   swipe between them); with the keyboard up the title and the tabs share one compact line, so the message being
+   answered stays in sight. */
 
 const TABS: { value: View; label: string }[] = [
   { value: COMMENTS, label: 'Comments' },
@@ -94,6 +95,20 @@ export function TaskHead({ t, view, onView, onClose, compact = false, tabs = tru
         </div>
       </header>
     );
+  if (!tabs)
+    return (
+      <header className="th is-line">
+        <div className="th-top">
+          <StageCrumb key={`stage:${t.id}`} t={t} />
+          <span className="th-sep" aria-hidden>
+            ›
+          </span>
+          <Title key={t.id} t={t} />
+          <MoreMenu key={t.id} t={t} />
+          {close}
+        </div>
+      </header>
+    );
   return (
     <header className="th">
       <div className="th-top">
@@ -103,7 +118,7 @@ export function TaskHead({ t, view, onView, onClose, compact = false, tabs = tru
         {close}
       </div>
       <Title key={t.id} t={t} />
-      {tabs && <ViewTabs view={view} onView={onView} />}
+      <ViewTabs view={view} onView={onView} />
     </header>
   );
 }

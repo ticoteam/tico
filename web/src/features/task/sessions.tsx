@@ -136,10 +136,10 @@ function sessionsOf(t: TaskData, runs: { bot: string; ended: boolean }[]): TaskS
   return rows;
 }
 
-function SessionRow({ agent, href, unread, selected }: { agent: string; href: string; unread: boolean; selected: boolean }) {
+function SessionRow({ agent, href, unread, selected, pill }: { agent: string; href: string; unread: boolean; selected: boolean; pill?: boolean }) {
   const name = useActor(agent)?.name ?? agentWords(agent);
   return (
-    <Row className="who" title={name} href={href} unread={unread} selected={selected} target={`task-session:${agent}`}>
+    <Row className={pill ? 'who dt-sess' : 'who'} title={name} href={href} unread={unread} selected={selected} target={`task-session:${agent}`}>
       <Face id={agent} decorative />
       <span className="row-title">{name}</span>
     </Row>
@@ -154,9 +154,10 @@ const withSession = (search: Record<string, unknown>, agent: string): string => 
   return out.toString();
 };
 
-/** Sessions: one row per agent on the task, each opening its session view in the task's chat (a phone's chat card). New
-    when it has messages past the mark the page opened with. A task filed in its owner's main chat has none. */
-export function Sessions({ t }: { t: TaskData }) {
+/** Sessions: one per agent on the task, each opening its session view in the task's chat (a phone's chat card). New
+    when it has messages past the mark the page opened with. A task filed in its owner's main chat has none. `rows`: a
+    section of rows; `pills`: one property of Details' grid, the agents a wrapping line of pills. */
+export function Sessions({ t, look = 'rows' }: { t: TaskData; look?: 'rows' | 'pills' }) {
   const own = useOwnThread(t);
   const thread = own ? t.conversation_id : null;
   const old = useOpenedMark(thread);
@@ -166,17 +167,27 @@ export function Sessions({ t }: { t: TaskData }) {
   const rows = thread ? sessionsOf(t, runs) : [];
   if (!rows.length) return null;
   const to = tabAddress(t, cards ? CHAT : tab);
+  const pills = look === 'pills';
+  const each = rows.map((s) => (
+    <SessionRow
+      key={s.agent}
+      agent={s.agent}
+      href={`${to}?${withSession(search, s.agent)}`}
+      unread={old !== null && (s.last_seq ?? 0) > old}
+      selected={search.session === s.agent}
+      pill={pills}
+    />
+  ));
+  if (pills)
+    return (
+      <section className="dt-kv is-wide dt-sessions" aria-label="Sessions" data-target={`task-sessions:${t.id}`}>
+        <span className="dt-k">Sessions</span>
+        <span className="dt-v">{each}</span>
+      </section>
+    );
   return (
     <Section name="Sessions" count={rows.length} target={`task-sessions:${t.id}`}>
-      {rows.map((s) => (
-        <SessionRow
-          key={s.agent}
-          agent={s.agent}
-          href={`${to}?${withSession(search, s.agent)}`}
-          unread={old !== null && (s.last_seq ?? 0) > old}
-          selected={search.session === s.agent}
-        />
-      ))}
+      {each}
     </Section>
   );
 }

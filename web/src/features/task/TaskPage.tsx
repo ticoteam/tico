@@ -176,7 +176,7 @@ function TaskConversation({ t, own, session, foot, decision, canPost, extra, car
       variant="task"
       title={owner?.name}
       actor={t.owner_id ?? undefined}
-      compose={own ? 'Add a comment' : ownTask(t, me)}
+      compose={own ? 'Comment' : ownTask(t, me)}
       mentionFirst={onTask(t)}
       task={{ id: t.id }}
       foot={foot}
@@ -423,7 +423,9 @@ function TaskView({ t, tab, file, bare = false }: { t: TaskData; tab?: string; f
         framed
         body={
           <div className="tv-view">
+            {/* Details' own bar: its name, then Add and the archived files */}
             <div className="tv-tools">
+              <b className="tv-tools-name">Details</b>
               {bare && <BlockedOn t={t} />}
               <span className="grow" />
               <AddMenu onAdding={setAdding} />
@@ -464,10 +466,11 @@ export function TaskChat({ task }: TaskChatProps) {
   const decision = t && <ChatDecision key={t.id} t={t} onAsking={setAsking} />;
   // An email's OK hung on this task waits on the person: a card in its chat, pointing to the email.
   const approvals = useApprovalCards({ task: t });
-  // Its conversation is the task's own, or (a task filed in its owner's room) the owner's main chat: the head says which.
+  // Its conversation is the task's own, or (a task filed in its owner's room) the owner's main chat: the head says only
+  // the second, since the task's own title is already the line over it (TaskHead).
   if (!t) return <MessageBones />;
   const name = owner?.name ?? (who?.startsWith('bot:') ? agentWords(who) : 'Person');
-  const place: Session | null = own === undefined ? null : own ? { task: t.id, title: t.title } : 'main';
+  const place: Session | null = own === false ? 'main' : null;
   const sub = place && <SessionLine session={place} />;
   const asked = questionsFor(t, me);
   return (

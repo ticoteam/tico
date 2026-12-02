@@ -76,7 +76,7 @@ function useLines(t: TaskData, rows: ChatMessage[], readAt: number, me: string |
 
 /** The thing a requirement is about, as the preview opens it: its email's tab, else the tab of what it is about (its
     target, else the first thing it shows), at the version it pinned. None until the files are read. */
-function reviewSlug(t: TaskData, r: TaskRequirement, tabs: Tab[], files: Parameters<typeof tabsOf>[1]): string | undefined {
+export function reviewSlug(t: TaskData, r: TaskRequirement, tabs: Tab[], files: Parameters<typeof tabsOf>[1]): string | undefined {
   const send = emailOf(r);
   if (send) return tabs.find((x) => x.email === send && !x.wait)?.slug;
   const about = targetOf(r)?.id ?? [...thingsOf(r)][0];
@@ -84,7 +84,7 @@ function reviewSlug(t: TaskData, r: TaskRequirement, tabs: Tab[], files: Paramet
 }
 
 /** Whether a requirement is about something to read first (a page, a file, an email): answered in its preview. */
-const previewed = (r: TaskRequirement) => !!emailOf(r) || !!targetOf(r) || thingsOf(r).size > 0;
+export const previewed = (r: TaskRequirement) => !!emailOf(r) || !!targetOf(r) || thingsOf(r).size > 0;
 
 /** What waits on the person here besides the ❓s, each a row of its own keyed by its requirement (R2): every OK they may
     give (one about a page, a file or an email as "Review ›" opening it with that ask, any other answered in place), an

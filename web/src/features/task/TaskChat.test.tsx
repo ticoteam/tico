@@ -155,9 +155,10 @@ describe('a task’s chat', () => {
     expect(chat.getAttribute('data-mention-first')).toBe('human:ana bot:r2 bot:a1 human:ben');
   });
 
-  it('says under the name that this is the task’s own chat, or its owner’s main chat', async () => {
+  it('names no session under the name in the task’s own chat: the head over it already carries the title', async () => {
     show(<TaskChat task="12" />, '/tasks/p1?task=12');
-    expect((await screen.findByRole('link', { name: 'Fix the sign-in page' })).getAttribute('href')).toBe('/task/t1');
+    await screen.findByRole('region', { name: 'Chat with Birch Builder' });
+    expect(screen.queryByRole('link', { name: 'Fix the sign-in page' })).toBeNull();
     expect(screen.queryByText('Main chat')).toBeNull();
   });
 
@@ -405,7 +406,7 @@ describe("a task's comments and its agents' sessions", () => {
     // every agent's session and the comments, one conversation: no view of the thread
     expect(data(c, 'view')).toBeNull();
     expect(data(c, 'send')).toEqual({ id: 't1' });
-    expect(c.getAttribute('data-compose')).toBe('Add a comment');
+    expect(c.getAttribute('data-compose')).toBe('Comment');
   });
 
 

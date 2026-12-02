@@ -215,4 +215,23 @@ describe('Details', () => {
     expect(report.getAttribute('href')).toBe('/tasks/dev/12/release-report');
     expect(within(screen.getByText('Labels').parentElement!).getByText('SHIP ASAP')).toBeTruthy();
   });
+
+  it('opens a requirement about a page from its row with that ask, keeps a plain check a row, and folds what is met into one row', async () => {
+    const doc = { file_id: 'f1', name: 'Release report', title: 'Release report', kind: 'page', version: 2, versions: [], state: 'pending' };
+    const to_leave = [
+      { requirement_id: 'r1', line: 'OK the release report', met: false, may: ['ok', 'no'], who: 'human:me', approval: { file_id: 'f1' } },
+      { requirement_id: 'r2', line: 'Checks pass', met: false, may: [], who: 'github' },
+      { requirement_id: 'r3', line: 'Tests written', met: true, may: [], who: 'github' },
+    ];
+    const things: Tab[] = [{ slug: 'release-report', label: 'Release report', mark: 'ask', doc: doc as unknown as Tab['doc'] }];
+    routed(<Details t={task({ to_leave, documents: [doc] } as unknown as Partial<TaskData>)} things={things} />);
+    const leave = await screen.findByRole('region', { name: 'To leave Human QA' });
+    const review = await within(leave).findByRole('link', { name: /OK the release report/ });
+    expect(review.getAttribute('href')).toBe('/tasks/dev/12/release-report?ask=r1');
+    expect(within(review).getByText('Review ›')).toBeTruthy();
+    expect(within(leave).getByText('Checks pass').closest('a')).toBeNull();
+    expect(within(leave).queryByText('Tests written')).toBeNull();
+    fireEvent.click(within(leave).getByRole('button', { name: /1 met/ }));
+    expect(within(leave).getByText('Tests written')).toBeTruthy();
+  });
 });

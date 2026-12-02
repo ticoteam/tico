@@ -451,7 +451,7 @@ test("an agent answering: an @mention in a task's comments shows it got it, its 
   const small = comments(modal(phone, draft!.title));
   const both = [chat, small];
 
-  const box = chat.getByRole('textbox', { name: 'Add a comment' });
+  const box = chat.getByRole('textbox', { name: 'Comment', exact: true });
   await box.fill('@engineering-manager can you check the launch note reads well?');
   await box.press('Enter');
   await expect(chat.locator('.msg', { hasText: 'can you check the launch note reads well?' }).first()).toBeVisible();

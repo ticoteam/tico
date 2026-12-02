@@ -513,7 +513,7 @@ describe('one open task', () => {
     expect(calls.some((c) => c.includes('/threads/room/timeline') && c.includes('session=bot%3Ar2'))).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: 'Back to comments' }));
     await waitFor(() => expect(router.state.location.search).toEqual({ task: 12, list: 'p1', 'task.tab': 'chat' }));
-    expect(await screen.findByRole('textbox', { name: 'Add a comment' })).toBeTruthy();
+    expect(await screen.findByRole('textbox', { name: 'Comment' })).toBeTruthy();
   });
 
   it('moves past what is missing only with a reason the person gives', async () => {
