@@ -353,8 +353,9 @@ class Market(Protocol):
         ...
 
     def ensure_curator(self, c: Any) -> Any:
-        """At each start and at the roster's first import: the Librarian's market routines, once each, and the old
-        Market Analyst retired. Idempotent; the Librarian's bot row, or None while there is none."""
+        """At a start that read a goals file or seeds the market, and at a roster import that read a goals file: the
+        Librarian's market routines, once each, and the old Market Analyst retired. Idempotent; the Librarian's bot
+        row, or None while there is none."""
         ...
 
     def seed_snapshot(self, c: Any, registry_dir: Any) -> list[str]:

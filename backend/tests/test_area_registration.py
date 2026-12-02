@@ -412,3 +412,37 @@ def test_a_registry_import_gives_a_seeded_librarian_its_market_routines_through_
 
     assert calls == ["ensure_curator"]
     assert _librarian_routines(store) == {"curate-the-market", "urgent-market-insight"}
+
+
+def test_a_restore_start_with_no_goals_file_leaves_the_market_analyst_and_its_work_alone(tmp_path, monkeypatch):
+    """A start that seeds no market and reads no goals file (backend/backup.py restores with seed_market=False) never
+    reaches Market's curator step, as before M-1: a configured Market Analyst in the restored database stays active and
+    keeps its open task, and the Librarian is given no routine."""
+    from backend import bot_settings as BS
+    from backend.config import Settings
+    from backend.store import H, Store
+
+    registry = _registry(tmp_path)
+    (registry / "goals.yaml").unlink()
+    settings = Settings(db_path=tmp_path / "hub.db", registry_dir=registry)
+    Store(settings).initialize(seed_market=False)
+    with Store(settings).transaction() as c:
+        for slug, name in (("librarian", "Librarian"), ("market-analyst", "Market Analyst")):
+            c.execute(
+                "INSERT INTO bots(id,slug,display_name,effort,state,created_at) VALUES(?,?,?,'','active',?)",
+                (slug, slug, name, H.now()),
+            )
+            c.execute("INSERT INTO bot_config(bot,team,owner_id) VALUES(?,NULL,'ana')", (slug,))
+            BS.write(c, slug, {"runtime": "fake", "host": "keeper"})
+        task = H.task_create(c, H.TICO_ACTOR, "Check Northwind pricing", "", "bot:market-analyst", lint=False)
+    calls: list[object] = []
+    _a_new_process_reaching(monkeypatch, calls)
+
+    store = Store(settings)
+    store.initialize(seed_market=False)
+
+    assert calls == []
+    assert _librarian_routines(store) == set()
+    with store.read() as c:
+        assert H.bot(c, "market-analyst")["state"] == "active"
+        assert c.execute("SELECT owner_id FROM tasks WHERE id=?", (task["id"],)).fetchone()[0] == "bot:market-analyst"

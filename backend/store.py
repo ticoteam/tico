@@ -998,7 +998,7 @@ class Store:
                 from . import plan_exits
 
                 plan_exits.initialize(c)
-                self.seed_goals(c)
+                goals_read = self.seed_goals(c) is not None
                 # Notes a completed run carried are settled (hubdb.notes_settle): one pass settles the ones from before the
                 # column, in one UPDATE. Unversioned and idempotent; it reads only the small unsettled-carried index.
                 H.notes_settle_catch_up(c, None)
@@ -1045,11 +1045,15 @@ class Store:
                 channels_started(c)
                 retire_health_rows(c)
                 # Market is reached through its hook (backend/area_hooks.py), so only once register_modules above has
-                # filled it: the Librarian's market routines at every start, whatever it seeds (idempotent).
+                # filled it. The curator step (the Librarian's market routines, the old Market Analyst retired) runs
+                # where it always did: after a goals file was read, or at a start that seeds the market. A restore
+                # (backend/backup.py, seed_market=False) with no goals file leaves the restored bots as they were.
                 from . import area_hooks
 
-                area_hooks.market().ensure_curator(c)
-                if seed_market and not self.settings.test_identities:
+                seeds_market = seed_market and not self.settings.test_identities
+                if goals_read or seeds_market:
+                    area_hooks.market().ensure_curator(c)
+                if seeds_market:
                     area_hooks.market().seed_snapshot(c, self.settings.registry_dir)
                 # The Directory's boot step: flags Market's company/self as self, and the kind of each organization Market
                 # wrote without one (backend/entities/store.py boot). Idempotent.
@@ -1417,14 +1421,14 @@ class Store:
         company and team goals. After that the hub's rows are the goals, and the
         file is never read for a goal that already exists. A goal whose owner is not on the
         roster yet is skipped and tried again at the next start, so the order of seeding bots
-        and goals does not matter."""
+        and goals does not matter. None when there is no goals file to read (missing or not YAML)."""
         path = self.settings.registry_dir / "goals.yaml"
         if not path.exists():
-            return []
+            return None
         try:
             document = yaml.safe_load(path.read_text()) or {}
         except yaml.YAMLError:
-            return []
+            return None
         from . import goals as G  # local: keeps goals out of the selector's fan-in
 
         return G.seed(c, document, lambda owner: H.resolve_actor(c, owner))
@@ -1493,12 +1497,12 @@ class Store:
                     # A first import's agents are new agents: New agents get, unless the registry names their access.
                     declared.update(NEW_BOT_ACCESS[new_bot_default(c)])
                 BS.write(c, slug, declared)
-            self.seed_goals(c)
-            # A Librarian the roster brings gets its market routines now, not at the next start (initialize registered
-            # Market before any import).
-            from . import area_hooks
+            # A Librarian the roster brings gets its market routines now, not at the next start, when a goals file was
+            # read, as before M-1 (initialize registered Market before any import).
+            if self.seed_goals(c) is not None:
+                from . import area_hooks
 
-            area_hooks.market().ensure_curator(c)
+                area_hooks.market().ensure_curator(c)
             from . import groups as Groups
 
             Groups.migrate(c, self.settings)
