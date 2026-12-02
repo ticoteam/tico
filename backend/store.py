@@ -213,7 +213,9 @@ def _sweep_runs(store, key, ready, wait, delete, created_before, cutoff, at, bat
             tuple(row)
             for row in c.execute("SELECT key,value FROM registry_metadata WHERE key IN (?,?)", (key, waiting_key))
         )
-    mark = json.loads(saved[key]) if key in saved else ["", ""]
+    # On first run after upgrade (before `<key>-waiting` exists), start from ["", ""] once so late-finishing
+    # historical runs passed by an earlier cursor are swept in bounded hourly batches.
+    mark = json.loads(saved[key]) if key in saved and waiting_key in saved else ["", ""]
     waiting = {ident: created for created, ident in json.loads(saved.get(waiting_key) or "[]")}
     columns = f"SELECT a.id,a.created_at,coalesce({ready},0) AS ready,coalesce({wait},0) AS wait FROM attempts a"
     deleted = 0
@@ -222,9 +224,10 @@ def _sweep_runs(store, key, ready, wait, delete, created_before, cutoff, at, bat
         """Delete the runs' rows; whether none were left behind by the cap."""
         nonlocal deleted
         while ids and deleted < most:
-            removed = _delete_in_writes(store, delete % ",".join("?" * len(ids)), tuple(ids), batch)
+            limit = min(batch, most - deleted)
+            removed = _delete_in_writes(store, delete % ",".join("?" * len(ids)), tuple(ids), limit)
             deleted += removed
-            if removed < batch:
+            if removed < limit:
                 return True
         return not ids
 
