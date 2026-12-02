@@ -3,7 +3,7 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import { createElement, type ReactNode } from 'react';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { GetOrgResponse } from '@/api/schema';
-import { buildDirectory, useActor, useDirectory, useDirectoryShape, useWorking, withStatus, withStatuses, type Directory } from './directory';
+import { buildDirectory, identitiesOf, useActor, useActorIdentity, useDirectory, useDirectoryShape, useIdentities, useWorking, withStatus, withStatuses, type Directory } from './directory';
 import { keys } from './keys';
 import { queryClient } from './query-client';
 
@@ -168,6 +168,50 @@ describe('directory', () => {
       queryClient.setQueryData(keys.directory(), buildDirectory({ ...org, org_groups: [{ id: 'g1', name: 'Platform' }] } as unknown as GetOrgResponse, []));
     });
     await waitFor(() => expect(result.current.shape).not.toBe(shape));
+  });
+
+  it('answers the same identities while only status lines change, with every alias kept', () => {
+    const d = dir();
+    const ids = identitiesOf(d);
+    expect(ids.byId['bot:builder']).toEqual({ id: 'bot:builder', kind: 'agent', name: 'Builder', slug: 'builder', avatar: null, team: 'Engineering', teamId: 'g1', hue: d.byId['bot:builder']!.hue, lifecycle: 'active' });
+    expect(ids.byId['builder']).toBe(ids.byId['bot:builder']);
+    // a bare id an agent has answers the agent, as byId does; the person keeps their own id form
+    expect(ids.byId['p1']).toBe(ids.byId['bot:p1']);
+    expect(ids.byId['human:p1']?.name).toBe('Dana Whit');
+    expect(ids.actors.map((a) => a.id)).toEqual(d.actors.map((a) => a.id));
+    const focused = withStatuses(d, [['builder', { bot: 'builder', state: 'idle', focus: 'Reviewing' }]])!;
+    expect(focused).not.toBe(d);
+    expect(identitiesOf(focused)).toBe(ids);
+    const renamed = buildDirectory({ ...org, bots: [{ ...org.bots[0]!, display_name: 'Maker' }, org.bots[1]!] } as unknown as GetOrgResponse, []);
+    expect(identitiesOf(renamed).byId['builder']?.name).toBe('Maker');
+  });
+
+  it('draws a name or a face again on a rename, never on that agent’s turn', async () => {
+    queryClient.setQueryData(keys.directory(), dir());
+    const wrapper = ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client: queryClient }, children);
+    let renders = 0;
+    const { result } = renderHook(
+      () => {
+        renders++;
+        return { one: useActorIdentity('builder'), all: useIdentities() };
+      },
+      { wrapper },
+    );
+    expect(result.current.one?.name).toBe('Builder');
+    const before = renders;
+    const all = result.current.all;
+    await act(async () => {
+      queryClient.setQueryData(keys.directory(), (d: Directory | undefined) => d && withStatus(d, 'builder', { bot: 'builder', state: 'idle', focus: 'Reviewing' }));
+    });
+    await act(async () => {
+      queryClient.setQueryData(keys.directory(), (d: Directory | undefined) => d && withStatus(d, 'builder', { bot: 'builder', state: 'running', focus: 'Writing' }));
+    });
+    expect(renders).toBe(before);
+    expect(result.current.all).toBe(all);
+    await act(async () => {
+      queryClient.setQueryData(keys.directory(), buildDirectory({ ...org, bots: [{ ...org.bots[0]!, display_name: 'Maker' }, org.bots[1]!] } as unknown as GetOrgResponse, []));
+    });
+    await waitFor(() => expect(result.current.one?.name).toBe('Maker'));
   });
 
   it('tells only the face whose agent flipped, through one cache listener, not a query observer per face', async () => {

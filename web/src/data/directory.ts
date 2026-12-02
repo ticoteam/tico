@@ -198,7 +198,46 @@ export function withStatuses(dir: Directory, lines: Iterable<readonly [string, S
     const actor = moved.get(byId[k]!);
     if (actor) byId[k] = actor;
   }
-  return { ...dir, actors: dir.actors.map((a) => moved.get(a) ?? a), byId };
+  const next = { ...dir, actors: dir.actors.map((a) => moved.get(a) ?? a), byId };
+  // A status line moves no name, face or alias: the next directory answers the same identities.
+  const held = identities.get(dir);
+  if (held) identities.set(next, held);
+  return next;
+}
+
+/** An actor without what changes on every agent's turn (`status`, `working`): who they are, as names and faces read it. */
+export type ActorIdentity = Omit<Actor, 'status' | 'working'>;
+
+/** The directory's people and agents as identities, in its order, and by every id form `byId` answers. */
+export interface Identities {
+  actors: readonly ActorIdentity[];
+  byId: Readonly<Record<string, ActorIdentity>>;
+}
+
+// One projection per directory, carried to the next by withStatuses, so a status line answers the very same object and
+// no identity reader draws again or compares anything.
+const identities = new WeakMap<Directory, Identities>();
+
+export function identitiesOf(dir: Directory): Identities {
+  const held = identities.get(dir);
+  if (held) return held;
+  const still = new Map<Actor, ActorIdentity>();
+  const actors = dir.actors.map((a) => {
+    const { working: _working, status: _status, ...identity } = a;
+    still.set(a, identity);
+    return identity;
+  });
+  const byId: Record<string, ActorIdentity> = {};
+  for (const [k, a] of Object.entries(dir.byId)) {
+    if (!still.has(a)) {
+      const { working: _working, status: _status, ...identity } = a;
+      still.set(a, identity);
+    }
+    byId[k] = still.get(a)!;
+  }
+  const made = { actors, byId };
+  identities.set(dir, made);
+  return made;
 }
 
 // Renames, titles and team moves come as the `org` area's event (live/patch.ts reads it again), after the person's own
@@ -235,6 +274,24 @@ export function useActor(id: string | null | undefined): Actor | undefined {
   const { data } = useQuery({ ...directoryQuery, select: (d) => (id ? d.byId[id] : undefined) });
   return data;
 }
+
+/** Everyone's identity, people first, then agents, and by every id form: the same object while only status lines
+    change, so a page built from names and faces does not draw again on an agent's turn. */
+export function useIdentities(): Identities | undefined {
+  return useQuery({ ...directoryQuery, select: identitiesOf }).data;
+}
+
+/** One person or agent without their status line, by any id form `byId` answers; redraws only when who they are
+    changes (a rename, a team move), never on their turn. `useWorking` gives the face its live mark. */
+export function useActorIdentity(id: string | null | undefined): ActorIdentity | undefined {
+  return useQuery({ ...directoryQuery, select: (d) => (id ? identitiesOf(d).byId[id] : undefined) }).data;
+}
+
+/** How many people and agents the directory holds. */
+export function useActorCount(): number {
+  return useQuery({ ...directoryQuery, select: actorCount }).data ?? 0;
+}
+const actorCount = (d: Directory) => d.actors.length;
 
 /** Everyone: people first, then agents. */
 export function useActors(): Actor[] {

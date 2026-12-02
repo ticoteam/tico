@@ -564,12 +564,17 @@ const readTasks = (query: TaskQuery, signal: AbortSignal) => operation('GET /api
  */
 async function allPages(params: TaskQuery, signal: AbortSignal): Promise<OwnTasks> {
   const first = await readTasks(params, signal);
-  let tasks = first.tasks;
+  // One list and one set of ids for every page: each page adds its own rows, never copying the ones before.
+  const tasks = [...first.tasks];
+  const seen = new Set(tasks.map((t) => t.id));
   let after = first.next_after;
   for (let read = 1; after && read < PAGES; read++) {
     const page = await readTasks({ ...params, after }, signal);
-    const seen = new Set(tasks.map((t) => t.id));
-    tasks = [...tasks, ...page.tasks.filter((t) => !seen.has(t.id))];
+    for (const t of page.tasks) {
+      if (seen.has(t.id)) continue;
+      seen.add(t.id);
+      tasks.push(t);
+    }
     after = page.next_after;
   }
   return { ...first, tasks, next_after: null };

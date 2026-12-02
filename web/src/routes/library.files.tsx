@@ -5,7 +5,7 @@ import { pageSearch } from '@/lib';
 
 export const Route = createFileRoute('/library/files')({
   validateSearch: filesSearch,
-  loaderDeps: ({ search }) => ({ kind: search.kind, file: search.file, q: search.file ? undefined : search.q }),
+  loaderDeps: ({ search }) => ({ kind: search.kind, file: search.file, q: search.file ? undefined : search.q, tag: search.file ? undefined : search.tag }),
   loader: ({ deps, context: { queryClient } }) => loadFiles(queryClient, deps),
   component: Files,
 });

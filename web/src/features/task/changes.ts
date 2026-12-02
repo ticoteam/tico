@@ -166,7 +166,10 @@ export function markChanges(older: Document, newer: Document): number {
   // Each text node with a change is rebuilt from its words: the same text, with the marks put in.
   const byNode = new Map<Text, number[]>();
   words.forEach((w, j) => {
-    if (added.has(j) || removed.has(j)) byNode.set(w.node, [...(byNode.get(w.node) ?? []), j]);
+    if (!added.has(j) && !removed.has(j)) return;
+    const js = byNode.get(w.node);
+    if (js) js.push(j);
+    else byNode.set(w.node, [j]);
   });
   for (const [node, js] of byNode) {
     const parts: Node[] = [];

@@ -2,7 +2,8 @@ import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { useNavigate, useRouterState } from '@tanstack/react-router';
 import type { TaskRequirement } from '@/api/schema';
 import { aimWords, mentionText, rowsOf, timelineQuery, agentWords, windowOf, type Aim, type ChatMessage, type StreamAsk, type StreamLine } from '@/conversation';
-import { meQuery, useDirectory } from '@/data';
+import { meQuery } from '@/data';
+import { useIdentities } from '@/data/directory';
 import { messageOfHash } from '@/lib';
 import { Button } from '@/kit/Button';
 import { flowQuery, flowSnoozedAsksQuery } from '@/features/tasks/routing';
@@ -63,7 +64,7 @@ export function ChatDecision({ t, onAsking }: { t: TaskData; onAsking: (asking: 
 /** The task's history (task.events) as Comments draws it: R3 lines and R4 bundles of what happened inside the loaded
     messages' time (`windowOf`), split by those messages; none while no message is loaded. */
 function useLines(t: TaskData, rows: ChatMessage[], readAt: number, me: string | undefined): StreamLine[] {
-  const names = useDirectory((d) => d.byId);
+  const names = useIdentities()?.byId;
   const name: NameOf = (actor) => {
     if (!actor) return 'Someone';
     if (actor === 'keeper' || actor === 'bot:keeper') return 'Tico';
@@ -134,7 +135,7 @@ function useMessageInHash(): string | null {
     @ the task's owner, else its assignee, never the person themself; else none. A ❓ with answers to tap, or an
     approval, never sets it. */
 function useDefaultAim(t: TaskData, me: string | undefined, rows: ChatMessage[], askerOf: (id: string) => string | undefined): Aim | null {
-  const byId = useDirectory((d) => d.byId);
+  const byId = useIdentities()?.byId;
   const rid = newestQuestionFor(t, me);
   if (rid) {
     const w = (t.waits ?? []).find((x) => x.requirement_id === rid);

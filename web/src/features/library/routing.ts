@@ -64,14 +64,16 @@ export const loadDoc = (qc: QueryClient, doc: string, revision: string | undefin
   const id = doc.slice(4);
   return qc.ensureQueryData(revision ? externalDocAtQuery(id, revision) : externalDocQuery(id));
 };
-export const loadFiles = (qc: QueryClient, s: Pick<FilesSearch, 'kind' | 'file' | 'q'>) => {
+// The list and the search with the very filters FilesPage reads, its tag included, so a tagged link warms what it draws.
+export const loadFiles = (qc: QueryClient, s: Pick<FilesSearch, 'kind' | 'file' | 'q' | 'tag'>) => {
   if (s.file) return qc.ensureQueryData(fileQuery(s.file));
   const kind = s.kind ?? '';
+  const tag = s.tag ?? '';
   if (s.q && s.q.trim().length > 1) {
-    void qc.prefetchQuery(fileSearchQuery(s.q, kind));
+    void qc.prefetchQuery(fileSearchQuery(s.q, kind, tag));
     return;
   }
-  return qc.ensureInfiniteQueryData(filesQuery(kind));
+  return qc.ensureInfiniteQueryData(filesQuery(kind, tag));
 };
 export const loadSkills = (qc: QueryClient, s: Pick<SkillsSearch, 'skill' | 'proposal'>) => {
   if (s.proposal) return qc.ensureQueryData(proposalQuery(s.proposal));

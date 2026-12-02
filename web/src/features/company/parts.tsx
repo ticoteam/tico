@@ -2,7 +2,7 @@ import { Link } from '@tanstack/react-router';
 import { useState, type ReactNode } from 'react';
 import { refusal as shared, useAction, type Result } from '@/actions';
 import { ApiError } from '@/api/client';
-import { useActor } from '@/data';
+import { useActorIdentity, useWorking } from '@/data/directory';
 import { Avatar, type AvatarSize } from '@/kit/Avatar';
 import { FoldButton } from '@/kit/SectionHead';
 import { toast, type ToastInput } from '@/kit/Toast';
@@ -15,14 +15,15 @@ const bare = (id: string) => id.slice(id.indexOf(':') + 1);
 
 /** A teammate's face by actor id ('human:<id>', 'bot:<slug>', or a bare slug). */
 export function Face({ id, size = 22, live }: { id: string | null | undefined; size?: AvatarSize; live?: boolean }) {
-  const a = useActor(id);
+  const a = useActorIdentity(id);
+  const working = useWorking(id ?? '');
   if (!id) return null;
-  return <Avatar kind={a?.kind ?? (id.startsWith('bot:') ? 'agent' : 'person')} name={a?.name ?? bare(id)} hue={a?.hue} size={size} live={live ?? a?.working} />;
+  return <Avatar kind={a?.kind ?? (id.startsWith('bot:') ? 'agent' : 'person')} name={a?.name ?? bare(id)} hue={a?.hue} size={size} live={live ?? working} />;
 }
 
 /** A teammate's name by actor id. */
 export function NameOf({ id }: { id: string | null | undefined }) {
-  const a = useActor(id);
+  const a = useActorIdentity(id);
   return <>{a?.name ?? (id ? bare(id) : '')}</>;
 }
 
