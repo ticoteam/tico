@@ -1,5 +1,5 @@
 """The Strategy page's market cards (docs/strategy.md#the-page): Where we play and Competitors, written by the owner
-in one click each. They are the market graph's own rows (backend/market.py, backend/market_spend.py), nothing new:
+in one click each. They are the market graph's own rows (backend/modules/market/market.py, backend/modules/market/market_spend.py), nothing new:
 
 - a segment the team plays in (**Us**) is `company/self` `operates_in` it, and one it means to enter next (**Next**)
   is `next: true` on the segment's properties, as the company file's import writes them
@@ -25,11 +25,12 @@ from pydantic import Field
 
 from backend import api_routing
 from backend import hubdb as H
-from backend import market as MK
-from backend import market_spend as MS
 from backend import models as M
 from backend.deps import Injected
 from backend.store import Problem
+
+from . import market as MK
+from . import market_spend as MS
 
 EVIDENCE = "strategy.page"
 COMPETITORS_MAX = 40
@@ -150,7 +151,7 @@ def target(c, actor, segment_id, to, company=""):
 
 
 def follow_merge(c, actor, segment_id, into_id):
-    """Segment `segment_id` was merged into `into_id` (backend/market.py merge_entities). Its Us edge moved there with
+    """Segment `segment_id` was merged into `into_id` (backend/modules/market/market.py merge_entities). Its Us edge moved there with
     the graph's other edges; its Next mark moves too, unless the one it merged into is Us already (Us ranks higher)."""
     seg = MK.entity(c, segment_id)
     if not seg or not seg["properties"].get("next"):

@@ -33,12 +33,12 @@ from pydantic import Field
 
 from clients import doc_fetch as F
 from clients import gateway as GW
-from . import api_routing
-from . import hubdb as H
+from backend import api_routing
+from backend import hubdb as H
 from . import market as MK
-from . import models as M
-from .deps import Injected
-from .store import Problem
+from backend import models as M
+from backend.deps import Injected
+from backend.store import Problem
 
 log = logging.getLogger("tico.market_watch")
 
@@ -191,7 +191,7 @@ def read_address(url):
 def add(c, actor, entity_id, url, kind):
     """A new watch. The caller has checked the writer. The address passes the same guard the doc fetcher applies
     before any DNS lookup (a name that resolves to an internal address is refused by the fetch itself, every time)."""
-    from . import strategy_setup
+    from backend import strategy_setup
 
     if kind not in KINDS:
         raise Problem("validation", f"a watched page is {'|'.join(KINDS)}, not {kind}", 422)
@@ -339,15 +339,15 @@ def file_change(c, watch, removed, added, fresh, when, address=None):
 
 
 def _connected(store, c):
-    from . import gateway_connection
+    from backend import gateway_connection
 
     return gateway_connection.connected(c, store.settings)
 
 
 def connection(store):
     """(key, base URL) of the Tico AI Gateway when this install has one and may ask it, else None. A rehearsal never asks."""
-    from . import gateway_connection
-    from .credentials import Vault
+    from backend import gateway_connection
+    from backend.credentials import Vault
 
     if store.settings.rehearsal:
         return None
@@ -542,7 +542,7 @@ def start(store):
         return False
 
     def work():
-        from . import system_routines as SR
+        from backend import system_routines as SR
 
         run = SR.Run("market_watch")
         try:

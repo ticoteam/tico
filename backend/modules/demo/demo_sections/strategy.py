@@ -10,8 +10,8 @@ briefing is the Librarian's. Every row goes through the API as Ana, or through t
 from datetime import timedelta
 
 from backend import goals as G
-from backend import market as MK
-from backend import market_briefing as MB
+from backend.modules.market import market as MK
+from backend.modules.market import market_briefing as MB
 from backend import strategy as S
 from backend import strategy_bot
 from backend.auth import Identity

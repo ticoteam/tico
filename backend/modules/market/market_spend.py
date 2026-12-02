@@ -1,6 +1,6 @@
 """The market by spend (docs/librarian.md#market-spend): the market defined, cut into segments, and each segment sized.
 
-The market graph (backend/market.py) has no numbers on purpose. Spend keeps its rule that every figure is cited in
+The market graph (backend/modules/market/market.py) has no numbers on purpose. Spend keeps its rule that every figure is cited in
 tables of its own:
 
 - the **definition**, in `registry_metadata` (`market.definition`): the root segment, what is in and out, the counting
@@ -28,12 +28,12 @@ import yaml
 from fastapi import APIRouter, Query, Request
 from pydantic import Field
 
-from . import api_routing
-from . import hubdb as H
+from backend import api_routing
+from backend import hubdb as H
 from . import market as MK
-from . import models as M
-from .deps import Injected
-from .store import Problem
+from backend import models as M
+from backend.deps import Injected
+from backend.store import Problem
 
 DEFINITION_KEY = "market.definition"
 DIMENSIONS = ("offering", "buyer")
@@ -1209,8 +1209,8 @@ def sizing(conn, auth, who):
     it: its id and `version`, whose turn it is (`turn`: `person` while it waits on a person, else `working`), and `ask`,
     what it waits on the reader for (requirement id, kind, line): a ❓ (kind `question`, its `mark_id`) is answered by a
     comment on the task; any other ask (an OK) on the task itself."""
-    from . import question_marks
-    from . import waiting_on as W
+    from backend import question_marks
+    from backend import waiting_on as W
 
     task_id = _open_task(conn)
     if not task_id:
@@ -1251,8 +1251,8 @@ def research(conn, auth, who, description):
     """The owner asks the Librarian to define and size the market. One task at a time: asking again while it is open
     returns the same task. A sentence that differs from the saved description changes the definition, and an open task
     gets it as the owner's comment, so the Librarian redoes the work for the market as it is now."""
-    from . import getting_started as GS
-    from . import rooms
+    from backend import getting_started as GS
+    from backend import rooms
 
     if who.role != "owner":
         raise Problem("forbidden", "Only the owner asks for the market to be sized", 403)
@@ -1277,7 +1277,7 @@ def research(conn, auth, who, description):
         raise Problem("librarian", "The Librarian is not running yet. It starts once a computer hosts it.", 409)
     if changed:
         set_definition(conn, who.actor, {"description": description})
-    from . import onboarding
+    from backend import onboarding
 
     serves = onboarding.regions(conn)  # the sizes are for the places the company serves
     where = "Serves: " + MK._for_task("; ".join(serves)) + ". Size the market for these places." if serves else ""
@@ -1555,6 +1555,6 @@ def value_chain_view(request: Request, deps: Injected):
 def strategy_cards_router() -> APIRouter:
     """The Strategy page's market cards (backend/modules/market/market_strategy.py) are Market's too: backend/app.py
     includes them from here, right after these routes, so Core's app.py imports no further Market file."""
-    from .modules.market import market_strategy
+    from . import market_strategy
 
     return market_strategy.router

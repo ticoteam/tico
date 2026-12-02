@@ -9,7 +9,8 @@ import threading
 
 import pytest
 
-from backend import judge, learnings, maintenance, market, threads, updates
+from backend import judge, learnings, maintenance, threads, updates
+from backend.modules.market import market
 from backend.modules.channels.slack import slack_gateway
 from backend.docs import Docs
 from backend.maintenance_steps import learn as step

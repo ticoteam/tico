@@ -2,7 +2,7 @@
 """The Directory's store (track 3): every write to the entity tables, and the reads, which all go through the one read rule
 (backend/entities/visible.py).
 
-Each function takes the caller's connection, as Market's do (backend/market.py). A write runs inside the writer gate the
+Each function takes the caller's connection, as Market's do (backend/modules/market/market.py). A write runs inside the writer gate the
 caller holds (store.transaction()), and the caller commits. A write names its actor, and hubdb's writer checks it first:
 someone off the roster, or a quarantined bot, is refused with the rule that held it. A read names its reader (an actor
 string, or visible.SYSTEM) and returns only what that reader may see. A read that finds nothing returns None or [].
@@ -30,7 +30,7 @@ from backend.access import PUBLIC_MAIL
 from backend.entities import visible as V
 from backend.slugs import slugify
 
-SELF_ID = "company/self"  # Market's id for our company (OWN_COMPANY_ID in backend/market.py); the self row keeps it
+SELF_ID = "company/self"  # Market's id for our company (OWN_COMPANY_ID in backend/modules/market/market.py); the self row keeps it
 VALUE_TYPES = (
     "text",
     "number",

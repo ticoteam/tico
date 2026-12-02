@@ -1,6 +1,6 @@
 {
   "backend/app.py": {
-    "core-imports-app": 6,
+    "core-imports-app": 2,
     "no-install-closure": 3
   }
 }

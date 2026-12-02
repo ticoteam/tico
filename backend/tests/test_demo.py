@@ -184,9 +184,11 @@ def _nothing_leaves_the_machine(built):
                 ).status_code
                 == 200
             )  # falls back to the graph, no model
-            from backend import market
+            from backend.modules.market import market
 
-            assert market.complete.__module__ == "backend.market"  # the demo never replaces the model call for everyone
+            assert (
+                market.complete.__module__ == "backend.modules.market.market"
+            )  # the demo never replaces the model call for everyone
     server.close()
     assert demo.ATTEMPTS == ["example.com", "93.184.216.34", "api.github.com"]  # only the three we tried
     with pytest.raises(OSError):  # and the block is gone outside

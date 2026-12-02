@@ -9,7 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend import company_file as C
-from backend import market_spend as MS
+from backend.modules.market import market_spend as MS
 from backend import people_remove, views
 from backend.app import create_app
 from backend.auth import Identity

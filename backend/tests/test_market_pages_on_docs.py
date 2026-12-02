@@ -1,11 +1,11 @@
-"""Market's narrative pages are Core docs (backend/market.py, narrative pages): each page is one locked doc under
+"""Market's narrative pages are Core docs (backend/modules/market/market.py, narrative pages): each page is one locked doc under
 `market/`, with its own versions and search rows, and a `market_docs` row that keeps the Market name, category and
 seed mark. Market's routes, the company-docs routes and the ask read and write them exactly as before."""
 
 import importlib.util
 from pathlib import Path
 
-from backend import market as M
+from backend.modules.market import market as M
 from backend.store import H
 from backend.tests.helpers.api import get, headers, post
 from backend.tests.helpers.market import _librarian

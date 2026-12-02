@@ -1,7 +1,7 @@
 """Core reaches Finance (its reads and the Finance Owner), Market and the lenses only through backend/area_hooks.py,
-which backend/modules/finance/registration.py (Finance) and backend/modules/areas/registration.py (Market and the
-lenses) fill from api_routing.register_modules. That no Core file but backend/app.py imports any of them is
-scripts/tests/test_landmines.py's to check."""
+which backend/modules/finance/registration.py (Finance), backend/modules/market/registration.py (Market) and
+backend/modules/areas/registration.py (the lenses) fill from api_routing.register_modules. That no Core file but
+backend/app.py imports any of them is scripts/tests/test_landmines.py's to check."""
 
 from pathlib import Path
 
@@ -13,14 +13,28 @@ from backend import api_routing, area_hooks
 def test_each_area_hook_holds_its_registration_once_however_often_it_registers():
     from backend.modules.areas import registration as areas
     from backend.modules.finance import registration as finance_reg
+    from backend.modules.market import registration as market_reg
 
     api_routing.register_modules()
     api_routing.register_modules()
     assert (
         area_hooks.finance_of(None) is finance_reg.FINANCE
     )  # finance() reaches it per store: backend/tests/test_store_hooks.py
-    assert area_hooks.market() is areas.MARKET
+    assert area_hooks.market() is market_reg.MARKET
     assert area_hooks.lenses() is areas.LENSES
+
+
+def test_market_registers_itself_and_the_areas_registration_keeps_only_the_lenses(monkeypatch):
+    """M-2: Market's hook class lives in Market's own package (backend/modules/market/registration.py), as Finance's
+    does (A-4), and is always registered (no module_state); backend/modules/areas/registration.py keeps the lenses."""
+    from backend.modules.areas import registration as areas
+    from backend.modules.market import registration as market_reg
+
+    assert not hasattr(areas, "Market") and not hasattr(areas, "MARKET") and not hasattr(areas, "_market")
+    assert market_reg.Market.__module__ == "backend.modules.market.registration"
+    monkeypatch.setattr(area_hooks, "_market", None)  # a process before register_modules
+    api_routing.register_modules()
+    assert area_hooks.market() is market_reg.MARKET
 
 
 def test_an_area_nobody_registered_is_an_error_not_a_quiet_default(monkeypatch):
@@ -40,8 +54,8 @@ def test_the_hooks_call_each_module_as_it_is_when_they_run(monkeypatch):
     registration: stand-ins swapped in after register_modules are what Core reaches."""
     from types import SimpleNamespace
 
-    from backend.modules.areas import registration as areas
     from backend.modules.finance import registration as finance_reg
+    from backend.modules.market import registration as market_reg
 
     api_routing.register_modules()
     ticked: list[object] = []
@@ -63,9 +77,11 @@ def test_the_hooks_call_each_module_as_it_is_when_they_run(monkeypatch):
     monkeypatch.setattr(
         finance_reg, "_finance_reads", SimpleNamespace(is_set_up=lambda c: True, events_waiting=lambda c: True)
     )
-    monkeypatch.setattr(areas, "_market", SimpleNamespace(WRITERS=["bot:x"]))
-    monkeypatch.setattr(areas, "_market_briefing", briefing)
-    monkeypatch.setattr(areas, "_market_watch", SimpleNamespace(tick=lambda store, at=None: ticked.append((store, at))))
+    monkeypatch.setattr(market_reg, "_market", SimpleNamespace(WRITERS=["bot:x"]))
+    monkeypatch.setattr(market_reg, "_market_briefing", briefing)
+    monkeypatch.setattr(
+        market_reg, "_market_watch", SimpleNamespace(tick=lambda store, at=None: ticked.append((store, at)))
+    )
     finance = area_hooks.finance()
     assert finance.books_check(None, None, "t")["words"] == "check"
     assert finance.books_watch(None, None, "t")["words"] == "watch"
@@ -86,8 +102,8 @@ def test_the_market_and_bills_hooks_core_files_reach_call_each_module_as_it_is_w
     hooks: stand-ins swapped in after register_modules are what they call."""
     from types import SimpleNamespace
 
-    from backend.modules.areas import registration as areas
     from backend.modules.finance import registration as finance_reg
+    from backend.modules.market import registration as market_reg
 
     api_routing.register_modules()
     calls: list[tuple[object, ...]] = []
@@ -109,10 +125,10 @@ def test_the_market_and_bills_hooks_core_files_reach_call_each_module_as_it_is_w
         MIN_CHANGE=2,
         excerpt=lambda removed, added: f"-{removed[0]} +{added[0]}",
     )
-    monkeypatch.setattr(areas, "_market_company_file", company_file)
-    monkeypatch.setattr(areas, "_market_watch", watch)
+    monkeypatch.setattr(market_reg, "_market_company_file", company_file)
+    monkeypatch.setattr(market_reg, "_market_watch", watch)
     monkeypatch.setattr(
-        areas, "_market", SimpleNamespace(PAGES=(("market/x", "X"),), require_writer=lambda who: calls.append(who))
+        market_reg, "_market", SimpleNamespace(PAGES=(("market/x", "X"),), require_writer=lambda who: calls.append(who))
     )
     monkeypatch.setattr(
         finance_reg,
@@ -238,11 +254,12 @@ def test_the_market_and_lens_hooks_the_rest_of_core_reaches_call_each_module_as_
 
     from backend import goal_asks, routines, strategy, strategy_bot
     from backend.modules.areas import registration as areas
+    from backend.modules.market import registration as market_reg
 
     api_routing.register_modules()
     note = {"id": "doc-1", "title": "Coverage"}
     monkeypatch.setattr(
-        areas,
+        market_reg,
         "_market",
         SimpleNamespace(
             page_doc_ids=lambda c: ["doc-1"],
@@ -302,10 +319,10 @@ def test_finances_setup_at_each_start_reaches_finance_through_its_hook(monkeypat
 
 
 class _RecordedMarket:
-    """backend/market.py as the registration reaches it, noting the boot's calls: the real module answers each one."""
+    """backend/modules/market/market.py as the registration reaches it, noting the boot's calls: the real module answers each one."""
 
     def __init__(self, calls: list[object]):
-        from backend import market
+        from backend.modules.market import market
 
         self._real = market
         self._calls = calls
@@ -325,10 +342,10 @@ class _RecordedMarket:
 def _a_new_process_reaching(monkeypatch: pytest.MonkeyPatch, calls: list[object]) -> None:
     """A process that has not registered Market yet (no create_app, no manage.py, no test session), whose Market the
     boot's own register_modules call fills with the recorded stand-in."""
-    from backend.modules.areas import registration as areas
+    from backend.modules.market import registration as market_reg
 
     monkeypatch.setattr(area_hooks, "_market", None)
-    monkeypatch.setattr(areas, "_market", _RecordedMarket(calls))
+    monkeypatch.setattr(market_reg, "_market", _RecordedMarket(calls))
 
 
 def _registry(tmp_path):

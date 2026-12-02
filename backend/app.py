@@ -2318,16 +2318,16 @@ def _install_features(
     from . import task_context
 
     api_routing.include(app, task_context.router)
-    from . import market
+    from .modules.market import market
 
     api_routing.include(app, market.router)
-    from . import market_watch
+    from .modules.market import market_watch
 
     api_routing.include(app, market_watch.router)
-    from . import market_briefing
+    from .modules.market import market_briefing
 
     api_routing.include(app, market_briefing.router)
-    from . import market_spend
+    from .modules.market import market_spend
 
     api_routing.include(app, market_spend.router)
     api_routing.include(app, market_spend.strategy_cards_router())

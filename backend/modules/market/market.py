@@ -22,12 +22,12 @@ import sqlite3
 import yaml
 from fastapi import Query, Request
 
-from . import api_routing
-from . import hubdb as H
-from . import models as M
-from .deps import Injected
-from .store import Problem
-from .slugs import slugify
+from backend import api_routing
+from backend import hubdb as H
+from backend import models as M
+from backend.deps import Injected
+from backend.store import Problem
+from backend.slugs import slugify
 
 # The Librarian builds the first map from what the owner gave (playbooks/market-setup.md) and keeps it
 # current from the insights everyone else reports (playbooks/curate-the-market.md).
@@ -223,8 +223,8 @@ def _event(conn, kind, subject, actor, field, old, new, insight_id=None, note=""
         _from_turn(conn, eid, kind, subject)
     if actor != SEED_ACTOR and trip:
         # The strategy's fit check: a change to an entity or page a bet cites may show the bet is wrong.
-        from . import strategy
-        from .batch_work import isolated
+        from backend import strategy
+        from backend.batch_work import isolated
 
         if strategy.watched(conn, subject):
             with isolated(conn, "strategy_watch", subject):
@@ -234,7 +234,7 @@ def _event(conn, kind, subject, actor, field, old, new, insight_id=None, note=""
 
 def _from_turn(conn, eid, kind, subject):
     """A change made in an automation's bot turn names the turn and what started it (backend/automations.py)."""
-    from . import automations
+    from backend import automations
 
     source = automations.turn_source(conn)
     if source:
@@ -1201,7 +1201,7 @@ def merge_entities(conn, actor, entity_id, into_id, insight_id=None):
     _event(conn, "entity", entity_id, actor, "status", src["status"], "merged", insight_id)
     _event(conn, "entity", entity_id, actor, "merged_into", src["merged_into"], into_id, insight_id)
     if src["type"] == "segment" and dst["type"] == "segment":
-        from .modules.market import market_strategy
+        from . import market_strategy
 
         market_strategy.follow_merge(conn, actor, entity_id, into_id)
     return entity(conn, entity_id)
@@ -1585,7 +1585,7 @@ def _file_owner_task(conn, actor, owner, body):
     for _ in range(5):
         title = _free_owner_title(conn, actor, owner)
         try:
-            from . import person_asks
+            from backend import person_asks
 
             return person_asks.task_for(
                 conn,
@@ -1701,7 +1701,7 @@ def _manages(conn, core_id):
 
 
 def _register_manager():
-    from . import docs
+    from backend import docs
 
     if _manages not in docs.MANAGERS:
         docs.MANAGERS.append(_manages)
@@ -1760,7 +1760,7 @@ def _store_page(conn, actor, doc_id, title, body, category, seeded):
     """Write the page's Core doc: a new locked doc at version 1, or the next version of the one it has (restored, at a
     free path, when it was archived). Bypasses the Docs routes' lock and Librarian rewording: the page text is the
     curator's as sent, and Market's own writers rule (`H._writer`) has already been checked."""
-    from . import docs
+    from backend import docs
 
     now, writer = H.now(), H.TICO_ACTOR if actor == SEED_ACTOR else actor
     link = conn.execute("SELECT doc_id FROM market_docs WHERE page_id=?", (doc_id,)).fetchone()
@@ -2151,7 +2151,7 @@ def ensure_curator(conn):
     someone deleted stays deleted. A `market-analyst` bot left from before is archived once, with
     its open tasks handed to the Librarian; its rows, tasks and repository stay.
     """
-    from . import routines
+    from backend import routines
 
     librarian = H.bot(conn, CURATOR.split(":", 1)[1])
     if librarian and librarian.get("state") != "archived":
@@ -2166,7 +2166,7 @@ def ensure_curator(conn):
         and old.get("state") != "archived"
         and conn.execute("SELECT 1 FROM bot_config WHERE bot=?", (RETIRED_CURATOR,)).fetchone()
     ):
-        from . import settings_admin
+        from backend import settings_admin
 
         successor = librarian["id"] if librarian and librarian.get("state") != "archived" else ""
         settings_admin.archive_bot(conn, H.TICO_ACTOR, RETIRED_CURATOR, successor=successor)
@@ -2350,7 +2350,7 @@ def market_ask(request: Request, deps: Injected, body: M.MarketAsk):
     auth = deps.auth
     # Each model call spends the enabled server provider's key: a `market.ask` event, counted per person per day
     # under the decision caps (backend/judge.py). Rehearsal and the demo send nothing out and answer from the rows.
-    from .judge import daily_cap, used_today
+    from backend.judge import daily_cap, used_today
 
     who = request.state.identity
     auth.domain(who)
@@ -2362,7 +2362,7 @@ def market_ask(request: Request, deps: Injected, body: M.MarketAsk):
                 "budget", f"{who.actor} has made {used} market asks today; the cap is {cap} until midnight UTC", 429
             )
         try:
-            from .updates import writer_for
+            from backend.updates import writer_for
 
             use_model = not (store.settings.rehearsal or store.settings.demo)
             vault = getattr(request.app.state, "vault", None)

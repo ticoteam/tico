@@ -1,5 +1,5 @@
 {
-  "backend/market.py": {
+  "backend/modules/market/market.py": {
     "B008": 1,
     "BLE001": 3,
     "S110": 1
