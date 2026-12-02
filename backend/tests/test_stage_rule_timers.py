@@ -763,3 +763,33 @@ def test_an_in_stage_match_let_go_by_a_change_is_caught_again_while_its_timer_is
     T.sweep(c)  # caught again, the in-stage clock still running, and told: the manager's hour has passed
     assert any(_title(c, slow) in body for _, body in _told(c))
     assert outcome() == "told"
+
+
+def test_an_urgent_match_judged_in_an_earlier_write_of_the_pass_still_wakes_its_manager_now(c, time_machine):
+    """A redo's timers run a few tasks to a write transaction and the managers' wakes once, in the last
+    (never_stuck.Redo.chunks): an Urgent support waits match judged in an earlier one wakes its manager in that pass,
+    though the manager had its routine wake this hour."""
+    _rule(
+        c,
+        id=SR.URGENT_SUPPORT,
+        name="Urgent support waits",
+        pipeline_id="eng",
+        timer={"kind": "quiet", "hours": 1},
+        then="tell_manager",
+    )
+    routine, urgent = (_task(c, "eng", "Build", "bot:builder", title) for title in ("Routine", "Urgent"))
+    visit = c.execute("SELECT id FROM visits WHERE task_id=? AND left_at IS NULL", (urgent,)).fetchone()[0]
+    time_machine.shift(timedelta(minutes=10))
+    c.execute(
+        "INSERT INTO stage_rule_marks(rule_id,task_id,mark,outcome,manager_id,matched_at,told_at) "
+        "VALUES(?,?,?,'told','bot:lead',?,?)",
+        (SR.QUIET_BOT_TASKS, routine, "earlier@1", H.now(), H.now()),
+    )
+    c.execute(
+        "INSERT INTO stage_rule_marks(rule_id,task_id,mark,outcome,manager_id,matched_at) "
+        "VALUES(?,?,?,'pending','bot:lead',?)",
+        (SR.URGENT_SUPPORT, urgent, f"{visit}@{H.now()}", H.now()),
+    )
+    T.sweep(c, only=set())  # the last write of the redo: no timer of its own, the wakes
+    told = _told(c)
+    assert len(told) == 1 and told[0][0] == "bot:lead" and _title(c, urgent) in told[0][1], told

@@ -606,6 +606,15 @@ def in_scope(c: Any, scope: Any, task_id: Any):
     )
 
 
+# Without the hint SQLite walked the covering attempts_task_bot_state_started over every task-linked attempt ever run
+# (`task_id>?`) on each populated claim and its writer recheck; the partial index holds the live turns only.
+LIVE_TASKS_SQL = (
+    "SELECT bot_id,task_id FROM attempts INDEXED BY attempts_live_lease "
+    "WHERE state IN ('leased','running') AND task_id IS NOT NULL"
+)
+LIVE_LANES_SQL = "SELECT bot_id,lane FROM attempts INDEXED BY attempts_live_lease WHERE state IN ('leased','running')"
+
+
 def live_tasks(c: Any):
     """{(bot, task)} with a turn out now. A later wake for that bot about that task waits for the turn even when its
     lane is another one: a task moved under another of the bot's tasks mid-turn keys a new lane (session_root), and
@@ -620,12 +629,7 @@ def live_tasks(c: Any):
     key = "execution.live_tasks"
     if values is not None and key in values:
         return values[key]
-    out = frozenset(
-        (r[0], r[1])
-        for r in c.execute(
-            "SELECT bot_id,task_id FROM attempts WHERE state IN ('leased','running') AND task_id IS NOT NULL"
-        )
-    )
+    out = frozenset((r[0], r[1]) for r in c.execute(LIVE_TASKS_SQL))
     if values is not None:
         values[key] = out
     return out
@@ -640,9 +644,7 @@ def live_lanes(c: Any):
     key = "execution.live_lanes"
     if values is not None and key in values:
         return values[key]
-    out = frozenset(
-        (r[0], r[1]) for r in c.execute("SELECT bot_id,lane FROM attempts WHERE state IN ('leased','running')")
-    )
+    out = frozenset((r[0], r[1]) for r in c.execute(LIVE_LANES_SQL))
     if values is not None:
         values[key] = out
     return out

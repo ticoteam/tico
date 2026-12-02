@@ -222,9 +222,9 @@ def test_the_cli_and_the_mcp_tool_offer_the_decisions_the_server_takes():
     assert set(decision.choices) == taken
 
 
-def _asked(api):
+def _asked(api, title="Run the LinkedIn ads"):
     with api.app.state.store.transaction() as c:
-        made = H.task_create(c, "human:ana", "Run the LinkedIn ads", "Q4.", "bot:finance", lint=False)
+        made = H.task_create(c, "human:ana", title, "Q4.", "bot:finance", lint=False)
         H.task_ask(
             c,
             "bot:finance",
@@ -308,3 +308,34 @@ def test_a_retried_start_replays_its_answer_without_reading_the_fleet_or_the_can
     monkeypatch.setattr(B, "prepare", refused)
     assert post(api, "batch", {}, key="start-once") == first
     assert _open_batches(api) == [first["id"]]
+
+
+def test_a_commit_reads_the_next_lineup_after_its_write_and_a_retry_reads_it_afresh(api, monkeypatch):
+    """The commit's next line-up is a read of all of Needs you: read after the durable write commits, never under its
+    lock, and not saved in the receipt, so a retried key answers the commit's own result with the line-up as it is
+    now."""
+    from backend.tests.helpers.api import post
+
+    _asked(api)
+    bid = post(api, "batch", {})["id"]
+    post(api, f"batch/{bid}/respond", {"kind": "decide", "decision": "ok", "text": ""})
+    real, reads = B.candidates, []
+
+    def spy(c, *args, **kw):
+        reads.append(bool(getattr(c, "write_transaction", False)))
+        return real(c, *args, **kw)
+
+    monkeypatch.setattr(B, "candidates", spy)
+    done = post(api, f"batch/{bid}/commit", {}, key="commit-1")
+    assert done["committed"] and reads == [False], reads
+    assert done["lineup"] == [] and done["up_next"] is None
+    with api.app.state.store.read() as c:
+        (saved,) = c.execute("SELECT response FROM idempotency WHERE key='commit-1'").fetchone()
+    assert "lineup" not in saved
+    _asked(api, "Plan the spring ads")  # something new waits on her since
+    again = post(api, f"batch/{bid}/commit", {}, key="commit-1")
+    assert reads == [False, False], reads
+    assert {k: v for k, v in again.items() if k not in ("lineup", "up_next")} == {
+        k: v for k, v in done.items() if k not in ("lineup", "up_next")
+    }
+    assert [g["who"] for g in again["lineup"]] == ["bot:finance"] and again["up_next"]["who"] == "bot:finance"

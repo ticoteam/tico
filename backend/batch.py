@@ -708,10 +708,11 @@ def said(c, who, batch_id):
     the bot it reaches, operation, text). The words reach the bot (a decision's note, an instruction or a
     rule, by message or as a comment on the task) and the task's people."""
     batch = _load(c, who.actor, batch_id)
+    responses = _responses(batch)
     out = []
     for item in _items(batch):
         task = _task_of_key(c, item["key"])
-        for i, r in enumerate(_responses(batch).get(item["key"], [])):
+        for i, r in enumerate(responses.get(item["key"], [])):
             if not str(r.get("text") or "").strip() or r["kind"] in ("skip", "later"):
                 continue
             operation = SAID.get(r.get("decision"), "task_move") if r["kind"] == "decide" else "batch_note"
