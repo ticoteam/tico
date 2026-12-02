@@ -9,7 +9,7 @@ import { threadQuery } from '@/features/threads/exports';
 import { CHAT, tabAddress } from './model';
 import { Face } from './parts';
 import { useTaskWords } from './routing';
-import { sessionRunQuery, type SessionRun as RunSnapshot, type TaskData, type TaskSession } from './queries';
+import { ownThreadHint, sessionRunQuery, type SessionRun as RunSnapshot, type TaskData, type TaskSession } from './queries';
 
 /* Each agent on a task has its own session view on the task's one thread (its stamped messages and those that
    @mention it). Comments is the whole thread: the comments and every agent's session, one conversation, each message
@@ -18,14 +18,17 @@ import { sessionRunQuery, type SessionRun as RunSnapshot, type TaskData, type Ta
 
 /** Whether the task's conversation is its own thread (`task_id` is the task), or undefined until that is read. A task
     filed in its owner's main chat has no comments or sessions of its own: its chat is that chat. */
-export function useOwnThread(t: Pick<TaskData, 'id' | 'conversation_id'> | undefined): boolean | undefined {
+export function useOwnThread(t: Pick<TaskData, 'id' | 'conversation_id' | 'own_thread' | 'own_thread_of'> | undefined): boolean | undefined {
   return useThreadRead(t).own;
 }
 
 /** `useOwnThread`, and whether the thread's read failed (with nothing held), with a way to read it again. */
-export function useThreadRead(t: Pick<TaskData, 'id' | 'conversation_id'> | undefined) {
+export function useThreadRead(t: Pick<TaskData, 'id' | 'conversation_id' | 'own_thread' | 'own_thread_of'> | undefined) {
   const room = useQuery({ ...threadQuery(t?.conversation_id ?? ''), enabled: !!t?.conversation_id });
-  return { own: room.data ? room.data.task_id === t?.id : undefined, failed: room.isError && !room.data, room };
+  // The thread's read says whose it is. Until it lands, the task read's word for that same conversation stands in, so
+  // the chat opens its timeline beside the thread's read, not after it; a copy without that word waits for the thread.
+  const own = room.data ? room.data.task_id === t?.id : ownThreadHint(t);
+  return { own, failed: room.isError && !room.data, room };
 }
 
 /** In place of a task's chat whose thread did not read: says why. */

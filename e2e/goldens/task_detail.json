@@ -266,6 +266,7 @@
     ],
     "mover": true,
     "next_before": "<volatile>",
+    "own_thread": true,
     "parent": null,
     "run_model": null,
     "runs": [],

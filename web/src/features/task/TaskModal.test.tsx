@@ -9,6 +9,7 @@ import { changeWords, forgetPlaces, openOf, openTasksOver } from '@/lib';
 import { PageTabs } from '@/pagekinds/_parts/PageTabs';
 import type { TaskData } from './queries';
 import { taskRefQuery } from './queries';
+import { loadTask } from './routing';
 import { forgetRecentViews, noteView, readRecentViews, setRecentHere, useOpenTask } from '@/data/recentViews';
 import { renderHook } from '@testing-library/react';
 import { TaskModal } from './TaskModal';
@@ -58,13 +59,25 @@ let shown = task();
 let held: Promise<void> | null = null;
 /** The task was deleted elsewhere: its read is not found. */
 let deleted = false;
+/** The task read's `own_thread`; undefined leaves it out, as an older server does. */
+let ownThread: boolean | undefined;
+/** The thread's read (GET /api/v2/threads/{cid}) held back until `let go` is called, where a test says so. */
+let roomHeld: Promise<void> | null = null;
+/** Every URL read, in order. */
+let reads: string[] = [];
+const taskRead = /\/api\/v2\/tasks\/(%2312|t1)(\?|$)/;
 function serve() {
   vi.stubGlobal('fetch', async (url: string) => {
     const u = String(url);
-    if (u.includes('/api/v2/tasks/%2312') || u.endsWith('/api/v2/tasks/t1')) {
+    reads.push(u);
+    if (taskRead.test(u)) {
       if (deleted) return json({ status: 404, body: { error: { code: 'not_found', message: 'No such task' } } });
       if (held) await held;
-      return json(ok({ task: shown, runs: [], children: [], comments: [], events: [], messages: [], has_more: false, can_comment: true, mover: true }));
+      return json(ok({ task: shown, runs: [], children: [], comments: [], events: [], messages: [], has_more: false, can_comment: true, mover: true, own_thread: ownThread }));
+    }
+    if (/\/api\/v2\/threads\/[^/?]+$/.test(u)) {
+      if (roomHeld) await roomHeld;
+      return json(ok({ id: 'c1', task_id: 't1', members: [] }));
     }
     if (u.includes('/files')) return json(ok({ files: [] }));
     if (u.includes('/api/v2/pipelines')) return json(ok({ pipelines: [{ id: 'p1', name: 'Ops', stages: [{ id: 's1', name: 'Pack', side: false }] }] }));
@@ -115,6 +128,9 @@ beforeEach(() => {
   shown = task();
   held = null;
   deleted = false;
+  ownThread = undefined;
+  roomHeld = null;
+  reads = [];
   serve();
 });
 afterEach(() => {
@@ -464,5 +480,49 @@ describe('TaskHead task switching resets local state (T2)', () => {
     expect(screen.getByRole('heading', { name: 'Task Beta' })).toBeTruthy();
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
     void run;
+  });
+});
+
+describe('a click on a task', () => {
+  it('reads the task once: the read that found its number is the one its page draws', async () => {
+    show('/tasks?task=12');
+    await screen.findByRole('dialog', { name: 'Ship the order' });
+    await waitFor(() => expect(reads.some((u) => u.includes('/files'))).toBe(true));
+    expect(reads.filter((u) => taskRead.test(u))).toEqual([expect.stringContaining('/api/v2/tasks/%2312?view=detail')]);
+  });
+
+  it('a task read ahead (a hover) draws at once, and its page reads it again behind it', async () => {
+    await loadTask(queryClient, '12', undefined, undefined, { ahead: true });
+    reads = [];
+    let letGo = () => {};
+    held = new Promise((done) => (letGo = done));
+    show('/tasks?task=12');
+    // drawn from the read ahead while the page's own read is still out
+    await screen.findByRole('dialog', { name: 'Ship the order' });
+    await waitFor(() => expect(reads.filter((u) => taskRead.test(u))).toEqual([expect.stringContaining('/api/v2/tasks/t1?view=detail')]));
+    letGo();
+  });
+
+  it('reads its chat beside the thread, when the task read says the thread is its own', async () => {
+    shown = task({ conversation_id: 'c1' });
+    ownThread = true;
+    let letGo = () => {};
+    roomHeld = new Promise((done) => (letGo = done));
+    show('/tasks?task=12');
+    // the timeline is asked for while the thread's own read is still out
+    await waitFor(() => expect(reads.some((u) => u.includes('/api/v2/threads/c1/timeline'))).toBe(true));
+    expect(reads.some((u) => u.endsWith('/api/v2/threads/c1'))).toBe(true);
+    letGo();
+  });
+
+  it('waits for the thread when the task read does not say (an older server)', async () => {
+    shown = task({ conversation_id: 'c1' });
+    let letGo = () => {};
+    roomHeld = new Promise((done) => (letGo = done));
+    show('/tasks?task=12');
+    await waitFor(() => expect(reads.some((u) => u.endsWith('/api/v2/threads/c1')) && reads.some((u) => u.includes('/files'))).toBe(true));
+    expect(reads.some((u) => u.includes('/timeline'))).toBe(false);
+    letGo();
+    await waitFor(() => expect(reads.some((u) => u.includes('/api/v2/threads/c1/timeline'))).toBe(true));
   });
 });

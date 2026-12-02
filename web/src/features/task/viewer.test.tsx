@@ -12,6 +12,7 @@ import { fakePdf } from '@/test/fakePdf';
 import { wordQuery, type TaskData } from './queries';
 import { tabLabel } from './model';
 import { TaskPage } from './TaskPage';
+import { plainTaskUrl } from '@/test/taskReads';
 
 vi.mock('@/live/follow', () => ({ useFollow: vi.fn() }));
 // PDF.js has no canvas or worker here: a PDF reads as one page (test/fakePdf.ts).
@@ -69,9 +70,10 @@ beforeEach(() => {
   queryClient.clear();
   queryClient.setQueryData(['me'], { id: 'human:me', email: '', role: 'person', slug: null });
   queryClient.setQueryData(['directory'], { actors: [], byId: {} });
-  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
-    calls.push(`${init?.method ?? 'GET'} ${String(url)}`);
-    const r = reply(String(url)) ?? base(String(url));
+  vi.stubGlobal('fetch', async (sentUrl: string, init?: RequestInit) => {
+    const url = plainTaskUrl(String(sentUrl));
+    calls.push(`${init?.method ?? 'GET'} ${url}`);
+    const r = reply(url) ?? base(url);
     const type = r.type ?? 'application/json';
     return new Response(type.includes('json') ? JSON.stringify(r.body) : (r.body as string | Uint8Array<ArrayBuffer>), { status: r.status ?? 200, headers: { 'Content-Type': type } });
   });

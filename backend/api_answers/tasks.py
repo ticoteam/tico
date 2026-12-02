@@ -747,8 +747,12 @@ class TaskDetail(TypedDict):
     children: list[TaskDetailChild]
     parent: NotRequired[TaskDetailParent | None]
     comments: list[Message]
+    """Empty with `view=detail`, which reads the task alone (its chat reads the thread's timeline)"""
     messages: list[Message]
+    """Empty with `view=detail`"""
     has_more: bool
+    own_thread: bool
+    """Whether the task's conversation is its own thread, rather than its owner's main chat"""
     can_comment: NotRequired[bool]
     can_direct: NotRequired[bool]
     """Whether the reader may message an agent's session on the task (`to` on POST /api/v2/tasks/{tid}/comments)"""

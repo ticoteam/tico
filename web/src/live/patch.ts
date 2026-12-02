@@ -3,6 +3,7 @@ import type { TaskEvent as ApiTaskEvent } from '@/api/schema';
 import { queryClient } from '@/data/query-client';
 import { keys } from '@/data/keys';
 import { asksGone } from '@/data/needs';
+import { taskMoved } from '@/data/taskReads';
 import { withStatus, type Directory, type StatusLine } from '@/data/directory';
 import type { Topic, LiveEvent } from './stream';
 
@@ -338,6 +339,7 @@ function patchTasks(batch: TaskEvent[]): void {
     if (id && e.kinds?.includes('files')) files.add(id);
   }
   for (const [id, e] of last) {
+    taskMoved(id);
     const detail = ['tasks', 'detail', id];
     if (e.gone) {
       queryClient.removeQueries({ queryKey: detail });
