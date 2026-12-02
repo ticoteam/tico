@@ -234,7 +234,22 @@ def _candidate(
             # together, a window at a time, not one by one and not the whole backlog before the first job is tried.
             part = candidates[i : i + E.PRIME_QUEUED]
             primed = i + len(part)
-            _prime_window(c, part, loads)
+            if loads is not None:
+                from .worktrees import worktree_links  # pyright: ignore[reportUnknownVariableType] - untyped module
+
+                E.prime_job_continuations(c, part, loads)
+                tasks = {
+                    task_id
+                    for row in part
+                    if (
+                        task_id := E.work_task_id(
+                            {"refs": E.H._json(row["message_refs"], {})}, {"task_id": row["room_task_id"]}
+                        )
+                    )
+                }
+                loads.worktree_links.update(worktree_links(c, tasks - loads.worktree_links.keys()))
+            E.privacy.snapshot(c)
+            E.privacy.prime_queued(c, E.H.prime_messages(c, [job["message_id"] for job in part]).values())
         if (
             row["id"] in skip
             or (failed is not None and row["bot_id"] in failed.bots)
@@ -314,27 +329,6 @@ def claim_runner_status(c: Any, runner_id: Any):
     E = _E()
     paused = E.runner_versions.paused(c, runner_id)
     return (paused, "") if paused else E.cloud_machines.claim_status(c, runner_id)
-
-
-def _prime_window(c: Any, part: Any, loads: Any):
-    """One window of a claim's candidates read together: each read keeps a one-by-one fallback for a job outside it."""
-    E = _E()
-    if loads is not None:
-        from .worktrees import worktree_links  # pyright: ignore[reportUnknownVariableType] - untyped module
-
-        E.prime_job_continuations(c, part, loads)
-        tasks = {
-            task_id
-            for row in part
-            if (
-                task_id := E.work_task_id(
-                    {"refs": E.H._json(row["message_refs"], {})}, {"task_id": row["room_task_id"]}
-                )
-            )
-        }
-        loads.worktree_links.update(worktree_links(c, tasks - loads.worktree_links.keys()))
-    E.privacy.snapshot(c)
-    E.privacy.prime_queued(c, E.H.prime_messages(c, [job["message_id"] for job in part]).values())
 
 
 def held_starts(self: Any, c: Any, runner_id: Any):
@@ -451,13 +445,6 @@ def idle_claim(self: Any, c: Any, who: Any, body: Any, key: Any = None, selected
     return answer
 
 
-# A waiter whose job left the queue: the writer's observation at the warning deletes it (org_turns.observe).
-_DEFUNCT_WAITER = (
-    "SELECT 1 FROM org_turn_waits w WHERE NOT EXISTS "
-    "(SELECT 1 FROM jobs j WHERE j.id=w.job_id AND j.state='queued') LIMIT 1"
-)
-
-
 def _idle_claim(self: Any, c: Any, who: Any, body: Any, selected: Any = None, failed: Any = None):
     E = _E()
     runner = self.runner(c, who)
@@ -490,7 +477,11 @@ def _idle_claim(self: Any, c: Any, who: Any, body: Any, selected: Any = None, fa
     if E.cloud_access.locked(c):
         return {"attempt": None, "paused": E.cloud_access.LOCKED}
     waiting = c.execute('SELECT 1 FROM org_turn_waits LIMIT 1').fetchone() is not None
-    if waiting and (failed is None or not company['at_warning'] or c.execute(_DEFUNCT_WAITER).fetchone()):
+    defunct_waiter = (
+        "SELECT 1 FROM org_turn_waits w WHERE NOT EXISTS "
+        "(SELECT 1 FROM jobs j WHERE j.id=w.job_id AND j.state='queued') LIMIT 1"
+    )
+    if waiting and (failed is None or not company['at_warning'] or c.execute(defunct_waiter).fetchone()):
         return None  # the writer's observation drops waiters (all of them below the warning) before choosing
     why, machine = self.claim_runner_status(c, who.runner_id)
     if why:
