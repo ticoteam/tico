@@ -89,6 +89,8 @@ let room: Room | null = null;
 let ready: Promise<Room | null> | null = null;
 let mic: Promise<MediaStream> | null = null;
 let stream: MediaStream | null = null;
+let microphoneReady = false;
+let muteRequest = 0;
 /** Call id the server has already marked us joined to (even before LiveKit connects), so leave() tells the server. */
 let joinedOnServer: string | null = null;
 /** Bumped by every prime and leave, so a join that was overtaken stops at its next step. */
@@ -122,8 +124,8 @@ const savedMic = (): string | null => {
 };
 
 /** First thing in the press: a room, the microphone asked for, sound unlocked. */
-export function prime(callId: string | null): void {
-  if (callId && callId === state.callId && isActive(state)) return;
+export function prime(callId: string | null): number {
+  if (callId && callId === state.callId && isActive(state)) return gen;
   // Joining another call hangs up this one, and the server hears it.
   const prevServer = joinedOnServer ?? (state.callId && (state.phase === 'live' || state.phase === 'reconnecting') ? state.callId : null);
   joinedOnServer = null;
@@ -159,17 +161,19 @@ export function prime(callId: string | null): void {
     () => undefined,
   );
   set({ ...IDLE, callId, phase: 'joining', deviceId });
+  return g;
 }
 
 /** A call started from a press has its id now: the page it opens on knows it is this one. */
-export function claim(callId: string): void {
+export function claim(callId: string, attempt: number): boolean {
+  if (attempt !== gen || !isActive(state)) return false;
   if (state.phase === 'joining' && !state.callId) set({ callId });
+  return state.callId === callId;
 }
 
 /** After prime(): the server's token, the room, my microphone in it. */
-export async function join(callId: string): Promise<void> {
-  const g = gen;
-  if (joinGen === g || (state.callId === callId && (state.phase === 'live' || state.phase === 'reconnecting'))) return;
+export async function join(callId: string, g: number): Promise<void> {
+  if (g !== gen || joinGen === g) return;
   joinGen = g;
   const m = mic;
   const r = ready ? await ready : null;
@@ -180,7 +184,7 @@ export async function join(callId: string): Promise<void> {
     teardown();
     return;
   }
-  const { Track } = lk;
+  const { LocalAudioTrack, Track } = lk;
   set({ callId });
   let s: MediaStream;
   try {
@@ -196,6 +200,8 @@ export async function join(callId: string): Promise<void> {
     return;
   }
   stream = s;
+  let serverId: string | null = null;
+  const ownsRoom = () => g === gen && room === r;
   try {
     const j = await joinCall(callId);
     if (g !== gen) {
@@ -205,19 +211,32 @@ export async function join(callId: string): Promise<void> {
       else void leaveCall(callId).catch(() => undefined);
       return;
     }
-    joinedOnServer = callId;
+    serverId = callId;
+    joinedOnServer = serverId;
     if (!j.token || !j.url) throw new Error('no_token');
     await r.connect(j.url, j.token);
-    if (g !== gen) return void r.disconnect();
-    const track = stream.getAudioTracks()[0];
-    if (track) await r.localParticipant.publishTrack(track, { source: Track.Source.Microphone });
-    if (g !== gen) return;
+    if (!ownsRoom()) return void r.disconnect();
+    const track = s.getAudioTracks()[0];
+    if (track) {
+      // LiveKit's wrapper owns both the track's enabled flag and the mute status sent to the room.
+      const audio = new LocalAudioTrack(track, undefined, true);
+      if (state.muted) await audio.mute();
+      if (!ownsRoom()) return;
+      await r.localParticipant.publishTrack(audio, { source: Track.Source.Microphone });
+      // A press during publication can silence the input immediately. Sync LiveKit's mute status once published.
+      while (ownsRoom() && audio.isMuted !== state.muted) {
+        await (state.muted ? audio.mute() : audio.unmute());
+      }
+      if (!ownsRoom()) return;
+      track.enabled = !state.muted;
+    }
+    microphoneReady = true;
     set({ phase: 'live', me: r.localParticipant.identity, startedAt: Date.now(), audioBlocked: !r.canPlaybackAudio, chat: chatOf(j.call) });
     people(r);
     void devices();
   } catch {
     if (g !== gen) return;
-    const serverId = joinedOnServer;
+    serverId ??= joinedOnServer;
     joinedOnServer = null;
     set({ phase: 'lost' });
     teardown();
@@ -226,7 +245,8 @@ export async function join(callId: string): Promise<void> {
 }
 
 /** Hang up: out of the room, and the server told. */
-export async function leave(): Promise<void> {
+export async function leave(attempt = gen): Promise<void> {
+  if (attempt !== gen) return;
   const serverId = joinedOnServer ?? (state.callId && (state.phase === 'live' || state.phase === 'reconnecting') ? state.callId : null);
   joinedOnServer = null;
   gen += 1;
@@ -250,12 +270,21 @@ export function forget(): void {
 export const toggleMute = (): Promise<void> => setMuted(!state.muted);
 
 export async function setMuted(on: boolean): Promise<void> {
-  if (!room) return;
+  if (!isActive(state)) return;
+  const r = room;
+  const g = gen;
+  const request = ++muteRequest;
   set({ muted: on });
+  if (g !== gen || room !== r || request !== muteRequest) return;
+  if (!microphoneReady) {
+    const track = stream?.getAudioTracks()[0];
+    if (on && track) track.enabled = false;
+    return;
+  }
   try {
-    await room.localParticipant.setMicrophoneEnabled(!on);
+    await r?.localParticipant.setMicrophoneEnabled(!on);
   } catch {
-    set({ muted: !on });
+    if (g === gen && room === r && request === muteRequest) set({ muted: !on });
   }
 }
 
@@ -432,6 +461,7 @@ function teardown(): void {
   room = null;
   ready = null;
   mic = null;
+  microphoneReady = false;
   stream?.getTracks().forEach((t) => t.stop());
   stream = null;
   screenTrack = null;
