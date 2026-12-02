@@ -296,10 +296,20 @@ export class Shell {
   private afterFirstLoad(id: string, then: () => void): void {
     const wc = this.contentsOf(id);
     let done = false;
+    const onFail = (_ev: unknown, _code?: number, _desc?: string, _url?: string, isMainFrame?: boolean) => {
+      if (isMainFrame === false) return;
+      once();
+    };
     const once = () => {
       if (done) return;
       done = true;
       clearTimeout(timer);
+      if (wc) {
+        wc.removeListener?.('did-stop-loading', once);
+        wc.removeListener?.('did-fail-load', onFail);
+        wc.removeListener?.('render-process-gone', once);
+        wc.removeListener?.('destroyed', once);
+      }
       if (!this.quitting) then();
     };
     const timer = setTimeout(once, WARM_AFTER_MS);
@@ -309,7 +319,7 @@ export class Shell {
       return;
     }
     wc.once('did-stop-loading', once);
-    wc.once('did-fail-load', once);
+    wc.on('did-fail-load', onFail);
     wc.once('render-process-gone', once);
     wc.once('destroyed', once);
   }
