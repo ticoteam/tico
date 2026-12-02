@@ -31,7 +31,7 @@
   display:flex;flex-direction:column;align-items:center;gap:var(--s-3);padding:var(--s-3h) 0 0;border:0;border-radius:var(--r-pane);border-top-left-radius:0;border-bottom-left-radius:0;background:none;color:var(--ink-2);cursor:pointer;
   transition:background var(--dur-fast) var(--ease)}
 .shell-edge[data-first]{border-radius:var(--r-pane)}
-.shell-edge:hover{background:var(--hover)}
+.shell-edge:hover{background:var(--nav-hover)}
 .shell-edge:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
 .shell-edge-mark{display:grid;place-items:center;min-height:24px}
 .shell-edge-mark>.ico{width:18px;height:18px;color:var(--muted)}

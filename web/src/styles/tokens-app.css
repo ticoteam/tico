@@ -33,3 +33,10 @@
 [data-theme="dark"]{
   --phone-up:rgba(0,0,0,.6);--phone-dim:.64;
 }
+
+/* A menu row under the pointer: between the menu's sheet and the chosen row's --selected, so a row passed over never
+   reads louder than the one chosen; Tico's tucked edge shows it too. */
+:root,[data-theme="light"]{--nav-hover:#EFEFEF}
+[data-theme="dark"]{--nav-hover:#1D1D1D}
+/* A control on the full-screen dim's bar (the Viewer) under the pointer: a light wash over the scrim, in both themes. */
+:root{--scrim-hover:rgba(255,255,255,.14);--scrim-active:rgba(255,255,255,.22)}

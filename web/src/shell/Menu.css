@@ -48,7 +48,7 @@
 .tree-line>:is(.tree-row,.tree-team){flex:1;min-width:0}
 .tree-line>.tree-row:hover,.tree-line>.tree-team:hover{background:none}
 @media (hover:hover){
-  .tree-line:hover{background:var(--well-2)}
+  .tree-line:hover{background:var(--nav-hover)}
 }
 .tree-line:has(>.tree-row.is-active){background:var(--selected)}
 .tree-line>.tree-row.is-active{background:none}
@@ -96,7 +96,7 @@
 .ca-src .grp .faces{margin-left:auto}
 .ca-arch{border:0;background:none;font:inherit;cursor:pointer;text-align:left;margin-top:var(--s-2)}
 .grp{height:var(--ctl-sm);display:flex;align-items:center;gap:var(--s-1h);padding:0 var(--s-2h) 0 var(--s-2);border-radius:var(--r-row);color:var(--ink-2);font-weight:var(--w-strong)}
-.grp:hover{background:var(--well-2)}
+.grp:hover{background:var(--nav-hover)}
 .grp.is-active{background:var(--selected);color:var(--ink)}
 .grp>.ico{width:13px;height:13px;color:var(--faint)}
 

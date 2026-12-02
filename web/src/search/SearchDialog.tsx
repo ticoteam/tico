@@ -370,9 +370,6 @@ function LeadOf({ lead }: { lead: Lead | undefined }) {
       </span>
     );
   const f = lead.face;
-  return (
-    <span className={f.bot ? 'av av-22 is-bot' : 'av av-22'} style={{ '--h': f.hue } as CSSProperties} title={f.name}>
-      {f.initials}
-    </span>
-  );
+  // the row's title says the name already
+  return <Avatar decorative kind={f.bot ? 'agent' : 'person'} name={f.name ?? f.initials} initials={f.initials} hue={f.hue} size={22} />;
 }

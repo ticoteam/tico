@@ -104,7 +104,7 @@ b{font-weight:var(--w-strong)}
 .nav-item{height:var(--ctl);display:flex;align-items:center;gap:10px;padding:0 10px 0 8px;border-radius:var(--r-ctl);color:var(--ink-2);transition:background var(--dur-fast) var(--ease)}
 .nav-item>.ico{width:18px;height:18px;color:var(--muted)}
 .nav-label{flex:1}
-.nav-item:hover,.tree-row:hover,.tree-team:hover,.nav-kid:hover{background:var(--well-2)}
+.nav-item:hover,.tree-row:hover,.tree-team:hover,.nav-kid:hover{background:var(--nav-hover)}
 .nav-item.is-active{background:var(--selected);color:var(--ink);font-weight:var(--w-strong)}
 .nav-item.is-active>.ico{color:var(--ink)}
 .nav-flow{display:inline-flex;align-items:center;gap:6px;color:var(--ink);font-size:var(--t-xs);font-weight:var(--w-strong);font-variant-numeric:tabular-nums}
@@ -468,7 +468,8 @@ time{font-size:var(--t-xs);color:var(--muted);white-space:nowrap;font-variant-nu
 .nav-item:focus-visible,.nav-kid:focus-visible,.tree-row:focus-visible,.tree-team:focus-visible,.assistant:focus-visible,.row:focus-visible,.li:focus-visible,.doc-tab:focus-visible,.menu a:focus-visible,.sr:focus-visible,.slot:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
 .doc-tab:focus-visible{border-radius:var(--r-chip)}
 .row:hover{--surface:var(--hover);background:var(--hover)}
-.tree-row:hover,.tree-team:hover,.nav-kid:hover,.assistant:hover,.li:hover,.li-pick:hover{background:var(--well-2)}
+.tree-row:hover,.tree-team:hover,.nav-kid:hover{background:var(--nav-hover)}
+.assistant:hover,.li:hover,.li-pick:hover{background:var(--well-2)}
 .tree-row.is-active{background:var(--selected)}
 .scope-pick:hover{background:var(--hover);color:var(--ink)}
 .doc-tab:hover{color:var(--ink)}
