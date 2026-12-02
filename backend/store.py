@@ -374,6 +374,12 @@ EVENT_SWEEP_BATCH = 500
 EVENT_SWEEP_MAX = 20000  # rows one hourly pass deletes at most; a larger backlog drains over later passes
 
 
+EVENT_TIER_SQL = (
+    "SELECT rowid,created_at FROM events INDEXED BY events_action_ts WHERE action=? "
+    "AND created_at>=? AND created_at<? ORDER BY created_at,rowid LIMIT ?"
+)
+
+
 def sweep_events(store, now=None, batch=EVENT_SWEEP_BATCH, most=EVENT_SWEEP_MAX):
     """Delete the bookkeeping rows past their tier's days (EVENT_NOISE_ACTIONS after EVENT_NOISE_RETENTION_DAYS,
     EVENT_SWEEP_ACTIONS after EVENT_RETENTION_DAYS); returns the count. The tiers share no action and keep separate
@@ -390,27 +396,27 @@ def sweep_events(store, now=None, batch=EVENT_SWEEP_BATCH, most=EVENT_SWEEP_MAX)
 
 
 def _sweep_event_tier(store, key, actions, cutoff, batch, most):
-    """One tier of sweep_events: the `actions` rows older than `cutoff`, walked forward on `events_ts` from the mark
-    kept under `key`; returns the count.
+    """One tier of sweep_events: the `actions` rows older than `cutoff`, walked forward in time from the mark kept
+    under `key`; returns the count.
 
     The scan walks the index from the mark, so a pass reads only the time since the last one (and not the kept rows
-    before it again). The scan runs outside the write lock; each batch's delete is its own short transaction, like
+    before it again). Each action is read on `events_action_ts(action, created_at)`, which holds all the scan needs
+    (the rowid too), so it never reads the wide audit rows nor steps past the actions it keeps; the first `batch` of
+    each action, merged by (created_at, rowid), are the first `batch` of the tier. The scan runs outside the write lock; each batch's delete is its own short transaction, like
     `sweep_idempotency`. Events are only ever written with the current time, so once a pass has reached the cutoff,
     nothing older than it is left behind."""
     if most <= 0:
         return 0
-    marks = ",".join("?" * len(actions))
     with store.read() as c:
         saved = c.execute("SELECT value FROM registry_metadata WHERE key=?", (key,)).fetchone()
     mark = json.loads(saved[0]) if saved else ""
     deleted = 0
     while deleted < most:
         with store.read() as c:
-            rows = c.execute(
-                f"SELECT rowid,created_at FROM events INDEXED BY events_ts WHERE created_at>=? AND created_at<? "
-                f"AND action IN ({marks}) ORDER BY created_at LIMIT ?",
-                (mark, cutoff, *actions, batch),
-            ).fetchall()
+            found = []
+            for action in actions:
+                found += c.execute(EVENT_TIER_SQL, (action, mark, cutoff, batch)).fetchall()
+        rows = sorted(found, key=lambda row: (row["created_at"], row["rowid"]))[:batch]
         if not rows:
             mark = cutoff
             break

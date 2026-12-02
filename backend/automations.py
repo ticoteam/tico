@@ -1431,6 +1431,10 @@ class Hub:
         # an llm step, which does not wait) keeps its slot through that turn's hold, which lapses after
         # TURN_SLOT_MINUTES so a turn that never reports cannot block the automation.
         cutoff = H.shift(H.now(), minutes=-TURN_SLOT_MINUTES)
+        # An empty queue (the usual case, every drain pass) is seen on a read: the write lock is for a claim.
+        with self.store.read() as c:
+            if not c.execute("SELECT 1 FROM automation_runs WHERE status='queued' LIMIT 1").fetchone():
+                return None
         with self.store.transaction() as c:
             occupied = {}  # automation id -> slots taken, counted once for this pass
             pick = None
@@ -1701,8 +1705,11 @@ def tick(store, at=None, drain=True):
             log.warning("System mirror sync failed: %s", type(exc).__name__)
         from .scheduler import next_due
 
+        # Only those whose time has come or was never set: a later one is passed over without its flow read.
         for row in c.execute(
-            "SELECT * FROM automations WHERE deleted_at IS NULL AND enabled=1 AND trigger_type='schedule'"
+            "SELECT * FROM automations WHERE deleted_at IS NULL AND enabled=1 AND trigger_type='schedule' "
+            "AND (next_due_at IS NULL OR next_due_at<=?)",
+            (now,),
         ).fetchall():
             flow = flow_of(row)
             if F.ended(flow, now):  # passed over, its next time kept: a later end date restarts it from now
@@ -1744,7 +1751,8 @@ def tick(store, at=None, drain=True):
                 _due_pass(c, row, at)
         for row in c.execute(
             "SELECT * FROM automations WHERE deleted_at IS NULL AND enabled=1 AND trigger_type='message' "
-            "AND json_extract(flow, '$.sweep') IS NOT NULL"
+            "AND (next_due_at IS NULL OR next_due_at<=?) AND json_extract(flow, '$.sweep') IS NOT NULL",
+            (now,),
         ).fetchall():
             flow = flow_of(row)
             sweep = flow.get("sweep")
@@ -1930,7 +1938,15 @@ def _same_trigger(c, aid, version, trigger):
 def _owed(c, row, trigger):
     """The due days whose runs failed and are still owed a try, oldest first, as (trigger_ref, last failure): fewer than
     DUE_TRIES failed runs, no run that stands (ok, unfinished or skipped), made under this due trigger. Each day counts
-    its own failures, so the days of one catch-up that failed each keep their own tries."""
+    its own failures, so the days of one catch-up that failed each keep their own tries. A routine with no failed day
+    (the usual case, every pass) is answered by that one read."""
+    failed = c.execute(
+        "SELECT trigger_ref, version, finished_at FROM automation_runs WHERE automation_id=? "
+        "AND trigger_ref LIKE 'due:%' AND status='failed' ORDER BY started_at",
+        (row["id"],),
+    ).fetchall()
+    if not failed:
+        return []
     settled = {
         r[0]
         for r in c.execute(
@@ -1940,11 +1956,7 @@ def _owed(c, row, trigger):
         )
     }
     seen = {}
-    for r in c.execute(
-        "SELECT trigger_ref, version, finished_at FROM automation_runs WHERE automation_id=? "
-        "AND trigger_ref LIKE 'due:%' AND status='failed' ORDER BY started_at",
-        (row["id"],),
-    ):
+    for r in failed:
         if r["trigger_ref"] in settled:
             continue
         count = seen.get(r["trigger_ref"], (0, "", 0))[0]
@@ -2013,7 +2025,11 @@ def _due_pass(c, row, at):
         _due_fire(c, row, trigger, day, f"due:{day.isoformat()}")
         day = D.next_after(D.first_due(trigger), trigger["repeats"], day)
         passed += 1
-    c.execute("UPDATE automations SET next_due_at=? WHERE id=?", (_due_text(day), row["id"]))
+    # Unchanged on most passes (nothing came due): then no row is written.
+    c.execute(
+        "UPDATE automations SET next_due_at=? WHERE id=? AND next_due_at IS NOT ?",
+        (_due_text(day), row["id"], _due_text(day)),
+    )
 
 
 def _due_fire(c, row, trigger, day, ref):

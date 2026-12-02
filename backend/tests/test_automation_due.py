@@ -749,3 +749,16 @@ def test_a_manual_run_with_no_input_is_the_next_due_days_occurrence(api):
         post(api, f"automations/{aid}/run", {})
     tasks = sql(api, "SELECT due_at, occurrence FROM tasks WHERE title='Payroll'")
     assert [(row["due_at"], row["occurrence"]) for row in tasks] == [("2030-03-01T23:59:59+00:00", f"{aid}:2030-03-01")]
+
+
+def test_a_pass_with_nothing_due_writes_no_row(api):
+    """The scheduler passes every routine every ten seconds; its cursor is written only when it moves."""
+    aid = due(api, {"first_due": "2030-03-01", "repeats": "yearly", "open_days": 14, "tz": "UTC"})
+    at = datetime(2030, 1, 10, tzinfo=timezone.utc)
+    tick(api, at)
+    with api.app.state.store.transaction() as c:
+        row = dict(c.execute("SELECT * FROM automations WHERE id=?", (aid,)).fetchone())
+        before = c.execute("SELECT total_changes()").fetchone()[0]
+        automations._due_pass(c, row, at)
+        assert c.execute("SELECT total_changes()").fetchone()[0] == before
+    assert get(api, f"automations/{aid}")["next_due_at"] == "2030-03-01"

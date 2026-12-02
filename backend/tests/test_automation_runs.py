@@ -1090,3 +1090,30 @@ def test_a_turn_has_a_day_to_answer_from_when_its_run_began_waiting(api):
         )
     automations.tick(api.app.state.store)
     assert run_row(api, rid)["status"] == "failed"
+
+
+def test_a_drain_of_an_empty_queue_never_takes_the_write_lock(api, monkeypatch):
+    """The drain worker asks for a run every pass; an empty queue is answered by a read."""
+    store = api.app.state.store
+    assert not sql(api, "SELECT 1 FROM automation_runs WHERE status='queued'")
+
+    def refused(*args, **kwargs):
+        raise AssertionError("an empty queue took the write lock")
+
+    monkeypatch.setattr(store, "transaction", refused)
+    assert store.automations.claim() is None
+
+
+def test_a_schedule_not_yet_due_is_passed_over_without_reading_its_flow(api, monkeypatch):
+    later = make(api, DIGEST, trigger=DAILY)
+    now = make(api, DIGEST, trigger=DAILY)
+    at = datetime(2030, 1, 1, 9, tzinfo=timezone.utc)
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE automations SET next_due_at='2030-01-02T08:00:00.000000Z' WHERE id=?", (later,))
+        c.execute("UPDATE automations SET next_due_at='2030-01-01T08:00:00.000000Z' WHERE id=?", (now,))
+    read, flow_of = [], automations.flow_of
+    monkeypatch.setattr(automations, "flow_of", lambda row: read.append(row["id"]) or flow_of(row))
+    automations.tick(api.app.state.store, at, drain=False)
+    assert now in read and later not in read
+    due = {r["id"]: r["next_due_at"] for r in sql(api, "SELECT id, next_due_at FROM automations")}
+    assert due[later] == "2030-01-02T08:00:00.000000Z" and due[now] == "2030-01-02T08:00:00.000000Z"

@@ -211,13 +211,14 @@ def _at_floor(conn, tables, directory=None):
 @contextmanager
 def read_only(path):
     """A connection that reads the database as it is, with what its write-ahead log holds, and changes no byte of it,
-    of its -wal or of its -shm, and makes no file next to it. A read-write connection would merge the log into the
+    of its -wal or of its -shm. A read-write connection would merge the log into the
     file when it closes; a plain read-only one still writes the -shm index and makes a missing -wal and -shm.
     - No log (a clean stop): the file alone is the database, read as immutable (no locks, no -shm, no -wal).
     - A log and its index (a running server, or one that stopped without closing): the index is opened read-only, and
       SQLite reads the log itself where the index cannot be trusted.
     - A log without its index (copied without it): the file and its log are read from a copy, since SQLite reads a log
-      only through an index it can write."""
+      only through an index it can write. The copy is as large as the database, so it goes in an owner-only directory
+      beside the file, on the same disk, removed after: never /tmp, which a container keeps in memory."""
     wal, shm = Path(f"{path}-wal"), Path(f"{path}-shm")
     uri = path.resolve().as_uri()
     if not wal.is_file() or wal.stat().st_size == 0:
@@ -227,7 +228,7 @@ def read_only(path):
         with closing(sqlite3.connect(f"{uri}?mode=ro&readonly_shm=1", uri=True)) as conn:
             yield conn
     else:
-        with tempfile.TemporaryDirectory() as scratch:
+        with tempfile.TemporaryDirectory(dir=path.parent, prefix=f".{path.name}-preflight-") as scratch:
             copy = Path(scratch) / path.name
             shutil.copyfile(path, copy)
             shutil.copyfile(wal, f"{copy}-wal")
