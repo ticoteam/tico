@@ -131,7 +131,9 @@ describe('page intros', () => {
     expect(said()).toEqual([]);
     expect(posts()).toEqual([]);
 
-    act(() => queryClient.setQueryData(liveQuery(ROOM).queryKey, [{ ...run, ended: true }]));
+    act(() => {
+      queryClient.setQueryData(liveQuery(ROOM).queryKey, [{ ...run, ended: true }]);
+    });
     await waitFor(() => expect(said()).toEqual([INTROS.routines!.line]));
   });
 
@@ -157,7 +159,9 @@ describe('page intros', () => {
     mount('/company/usage');
     await wait();
     expect(said()).toEqual([]);
-    act(() => queryClient.setQueryData(configQuery.queryKey, { onboarding_needed: false } as never));
+    act(() => {
+      queryClient.setQueryData(configQuery.queryKey, { onboarding_needed: false } as never);
+    });
     await waitFor(() => expect(said()).toEqual([INTROS.usage!.line]));
   });
 
@@ -181,7 +185,9 @@ describe('page intros', () => {
     expect(said()).toEqual([]);
     act(() => void askReplay());
     await waitFor(() => expect(said()).toEqual([INTROS.finance!.line]));
-    act(() => queryClient.setQueryData(configQuery.queryKey, { onboarding_needed: false } as never));
+    act(() => {
+      queryClient.setQueryData(configQuery.queryKey, { onboarding_needed: false } as never);
+    });
     await wait();
     expect(said()).toEqual([INTROS.finance!.line]);
     expect(posts()).toHaveLength(1);

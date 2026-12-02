@@ -816,7 +816,9 @@ describe('Settings › General @s1072', () => {
     general();
     expect(await screen.findByRole('region', { name: 'Page owners' })).toBeTruthy();
     expect(screen.queryByRole('combobox', { name: 'Finance owner' })).toBeNull();
-    act(() => queryClient.setQueryData(['settings', 'page-owners'], { pages, canChange: true }));
+    act(() => {
+      queryClient.setQueryData(['settings', 'page-owners'], { pages, canChange: true });
+    });
     expect(await screen.findByRole('combobox', { name: 'Finance owner' })).toBeTruthy();
   });
 

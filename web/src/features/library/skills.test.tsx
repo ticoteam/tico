@@ -477,7 +477,9 @@ describe('a proposed change', () => {
     at('/library/skills?proposal=skp_1', <SkillsPage search={{ proposal: 'skp_1' }} />);
     expect(await screen.findByText('Not done yet')).toBeTruthy();
     expect(screen.queryByText('Nothing risky')).toBeNull();
-    act(() => show('not_screened'));
+    act(() => {
+      show('not_screened');
+    });
     expect(await screen.findByText('Not screened')).toBeTruthy();
     expect(screen.getByText('Make it smaller.')).toBeTruthy();
   });

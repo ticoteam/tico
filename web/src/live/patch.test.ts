@@ -105,7 +105,9 @@ it("reads an agent's sidebar again after a read in flight when the sidebar chang
     // the pin moves while that read is out: its reply may predate the move, so the sidebar reads once more after it
     FakeEventSource.last.feed(frame(901, 'bots', { bot: 'b-ops', status: null, sidebar: 'ops' }));
     flushFrame();
-    await act(() => reads.splice(0).forEach((go) => go()));
+    await act(async () => {
+      reads.splice(0).forEach((go) => go());
+    });
     expect(reads).toHaveLength(1);
   } finally {
     stop();
@@ -124,7 +126,9 @@ it('reads a sidebar again after its first read when a task changes while that re
     vi.advanceTimersByTime(1000);
     FakeEventSource.last.feed(taskFrame(901, task('t1', { pipeline_id: 'p1', stage_id: 's2' })));
     flushFrame();
-    await act(() => reads.splice(0).forEach((go) => go()));
+    await act(async () => {
+      reads.splice(0).forEach((go) => go());
+    });
     expect(reads).toHaveLength(1); // its reply may predate the move: it reads once more
   } finally {
     stop();
@@ -169,7 +173,9 @@ describe('tasks', () => {
       FakeEventSource.last.feed(taskFrame(903, task('t2', { parent_id: 't1', status: 'done', version: 2 })));
       flushFrame();
       expect(reads).toHaveLength(2);
-      await act(() => reads.forEach((go) => go()));
+      await act(async () => {
+        reads.forEach((go) => go());
+      });
       expect(children()).toEqual([review('done')]);
       // Reopened, and done again: each lands in place.
       FakeEventSource.last.feed(taskFrame(904, task('t2', { parent_id: 't1', status: 'open', version: 3 })));
@@ -200,18 +206,24 @@ describe('tasks', () => {
       server = [shot];
       FakeEventSource.last.feed(taskFrame(901, task('t1', { version: 1 }), 'shots'));
       flushFrame();
-      await act(() => reads.splice(0).forEach((go) => go()));
+      await act(async () => {
+      reads.splice(0).forEach((go) => go());
+    });
       expect(waits()).toEqual([shot]);
       // another person now has the card: an ordinary update reads the shot's wait again, with who it waits on
       server = [{ ...shot, who: 'human:p2' }];
       FakeEventSource.last.feed(taskFrame(902, task('t1', { version: 2, owner_id: 'human:p2' })));
       flushFrame();
-      await act(() => reads.splice(0).forEach((go) => go()));
+      await act(async () => {
+      reads.splice(0).forEach((go) => go());
+    });
       expect(waits()).toEqual([{ ...shot, who: 'human:p2' }]);
       server = [];
       FakeEventSource.last.feed(taskFrame(903, task('t1', { version: 2 }), 'shots'));
       flushFrame();
-      await act(() => reads.splice(0).forEach((go) => go()));
+      await act(async () => {
+      reads.splice(0).forEach((go) => go());
+    });
       expect(waits()).toEqual([]);
     } finally {
       stop();
@@ -312,7 +324,9 @@ describe('tasks', () => {
       flushFrame();
       expect(queryClient.getQueryData<{ children: unknown[] }>(parent)?.children).toEqual([review('done')]);
       expect(reads).toHaveLength(2);
-      await act(() => reads.forEach((go) => go()));
+      await act(async () => {
+        reads.forEach((go) => go());
+      });
       // the older read is dropped: the pill reads "Reviewed" (features/task reviewOf: no review open, one done)
       expect(queryClient.getQueryData<{ children: unknown[] }>(parent)?.children).toEqual([review('done')]);
     } finally {

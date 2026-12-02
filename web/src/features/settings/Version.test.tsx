@@ -259,7 +259,9 @@ describe('Company updates', () => {
     expect(screen.getByText('Restarting Tico…')).toBeTruthy();
     expect(request.mock.calls.filter(([path]) => path === UPDATE)).toHaveLength(2);
     applied = true;
-    act(() => client.setQueryData(configQuery.queryKey, config(caughtUp)));
+    act(() => {
+      client.setQueryData(configQuery.queryKey, config(caughtUp));
+    });
     await tick();
     expect(screen.getByText('Restarting Tico…')).toBeTruthy();
     await tick(3_050);

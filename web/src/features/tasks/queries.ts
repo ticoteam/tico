@@ -287,17 +287,17 @@ async function rankedHits(query: TaskListParams, signal: AbortSignal) {
     task by its number, not its pipeline's letters, so it is read by its exact number, snoozed, done or closed alike.
     Under the list root, so the stream's changes reach it. */
 export const taskHitsQuery = (words: string, limit: number) => {
-  const params: TaskListParams = { search: words, limit, brief: true };
+  const params = { search: words, limit, brief: true as const };
   return queryOptions({
     queryKey: keys.tasks.list({ ...params, hits: 'true' }),
     queryFn: async ({ signal }) => {
-      const id = numberIn(words);
+      const id = numberIn(params.search);
       const [found, byId] = await Promise.all([
         rankedHits(params, signal),
         id ? operation('GET /api/v2/tasks', { query: { number: Number(id), limit: 1, brief: true } }, { signal }).catch(() => null) : null,
       ]);
       const exact = byId?.tasks.filter((t) => String(t.number) === id) ?? [];
-      return { ...found, tasks: [...exact, ...found.tasks.filter((t) => !exact.some((e) => e.id === t.id))].slice(0, limit) };
+      return { ...found, tasks: [...exact, ...found.tasks.filter((t) => !exact.some((e) => e.id === t.id))].slice(0, params.limit) };
     },
   });
 };

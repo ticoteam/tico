@@ -79,7 +79,7 @@ describe('the toast after Approve on an email', () => {
     await following();
     vi.setSystemTime(NOW + 1000);
     expect(await screen.findByText('Sending to dexter@acme.example in 1:57')).toBeTruthy();
-    await moved({ state: 'sent', send_after: '2026-11-19T13:21:58Z', finished_at: '2026-11-19T13:22:01Z' });
+    moved({ state: 'sent', send_after: '2026-11-19T13:21:58Z', finished_at: '2026-11-19T13:22:01Z' });
     expect(await screen.findByText('Sent to dexter@acme.example')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
     expect(reads).toBe(1);
@@ -115,7 +115,7 @@ describe('the toast after Approve on an email', () => {
     });
     expect(await screen.findByText('Sending to dexter@acme.example +1 in 1:58')).toBeTruthy();
     await following();
-    await moved({ state: 'failed', send_after: '2026-11-19T13:21:58Z', detail: 'Gmail refused the message' });
+    moved({ state: 'failed', send_after: '2026-11-19T13:21:58Z', detail: 'Gmail refused the message' });
     const line = await screen.findByText('Not sent: Gmail refused the message');
     expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
     // Base UI keeps the close mark out of the reading order until the toast is focused or hovered.
@@ -132,7 +132,7 @@ describe('the quiet line where the email shows', () => {
     shown(<SendMark send="s1" />);
     expect(await screen.findByText('Sending · 1:40')).toBeTruthy();
     const at = '2026-11-19T13:21:41Z';
-    await moved({ state: 'sent', send_after: '2026-11-19T13:21:40Z', finished_at: at });
+    moved({ state: 'sent', send_after: '2026-11-19T13:21:40Z', finished_at: at });
     const time = new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit' }).format(new Date(at));
     expect(await screen.findByText(`Sent ${time}`)).toBeTruthy();
     expect(reads).toBe(1);

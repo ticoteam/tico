@@ -65,9 +65,9 @@ describe('bursts', () => {
 
   it('holds a later burst until 200ms after the last landing', () => {
     const { from, rows, launches } = scene(2);
-    flight(from, rows[0]!);
+    void flight(from, rows[0]!);
     seek(500);
-    flight(from, rows[1]!);
+    void flight(from, rows[1]!);
     seek(2000);
     // The first lands at 300; the next may start 200ms later.
     expect(launches).toEqual([0, 500]);
@@ -77,7 +77,7 @@ describe('bursts', () => {
     const { from, rows, launches } = scene(5);
     rows.slice(0, 3).forEach((r) => flight(from, r));
     seek(450);
-    flight(from, rows[3]!);
+    void flight(from, rows[3]!);
     seek(3000);
     // The first burst's last droplet lands at 940; the next starts at 940 + 200.
     expect(launches).toEqual([0, 320, 640, 1140]);
@@ -86,8 +86,8 @@ describe('bursts', () => {
   it('keeps bursts from different Dots apart', () => {
     const a = scene(1);
     const b = scene(1);
-    flight(a.from, a.rows[0]!);
-    flight(b.from, b.rows[0]!);
+    void flight(a.from, a.rows[0]!);
+    void flight(b.from, b.rows[0]!);
     seek(1000);
     expect(a.launches).toEqual([0]);
     expect(b.launches).toEqual([0]);
@@ -99,7 +99,7 @@ describe('Motion off', () => {
     setMotionChoice('off');
     const { from, rows, launches } = scene(1);
     let shown = -1;
-    flight(from, rows[0]!, { onLand: () => (shown = now()) });
+    void flight(from, rows[0]!, { onLand: () => (shown = now()) });
     expect(shown).toBe(0);
     seek(10);
     expect(launches).toEqual([]);
@@ -138,7 +138,7 @@ describe('Motion off', () => {
   it('asks an agent only at More', () => {
     setMotionChoice('less');
     const { from, rows, launches } = scene(1);
-    flight(from, rows[0]!, { kind: 'ask' });
+    void flight(from, rows[0]!, { kind: 'ask' });
     seek(1000);
     expect(launches).toEqual([]);
   });

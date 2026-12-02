@@ -770,25 +770,29 @@ export type ChartLine = FinanceChart['accounts'][number];
 const DOCS = { bill: 'bills', invoice: 'invoices' } as const;
 
 /** Drafts: a new bill waits to be approved, a new invoice to be sent; the unpaid list leaves them out. */
-export const draftsQuery = (kind: DocKind, as?: string) =>
-  queryOptions({
-    queryKey: ['finance', DOCS[kind], 'draft', ...asKey(as)],
+export const draftsQuery = (kind: DocKind, as?: string) => {
+  const collection = DOCS[kind];
+  return queryOptions({
+    queryKey: ['finance', collection, 'draft', ...asKey(as)],
     queryFn: async ({ signal }): Promise<DocRow[]> => {
       const query = { status: 'draft', limit: 200, view_as: as };
-      if (kind === 'bill') return (await operation('GET /api/v2/finance/bills', { query }, { signal })).bills;
+      if (collection === 'bills') return (await operation('GET /api/v2/finance/bills', { query }, { signal })).bills;
       return (await operation('GET /api/v2/finance/invoices', { query }, { signal })).invoices;
     },
   });
+};
 
 /** One bill or invoice with its lines, payments and approvals (GET /api/v2/finance/bills/{id}, /invoices/{id}). */
-export const docQuery = (kind: DocKind, id: string, as?: string) =>
-  queryOptions({
-    queryKey: ['finance', DOCS[kind], 'one', id, ...asKey(as)],
+export const docQuery = (kind: DocKind, id: string, as?: string) => {
+  const collection = DOCS[kind];
+  return queryOptions({
+    queryKey: ['finance', collection, 'one', id, ...asKey(as)],
     queryFn: ({ signal }): Promise<Doc> =>
-      kind === 'bill'
+      collection === 'bills'
         ? operation('GET /api/v2/finance/bills/{bill_id}', { path: { bill_id: id }, query: { view_as: as } }, { signal })
         : operation('GET /api/v2/finance/invoices/{invoice_id}', { path: { invoice_id: id }, query: { view_as: as } }, { signal }),
   });
+};
 
 /** Customers, as vendorsQuery reads vendors. */
 export const customersQuery = queryOptions({

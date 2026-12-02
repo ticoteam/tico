@@ -825,7 +825,7 @@ export interface Letter {
     person's own read of that mailbox and a live mail connection: without either it is simply not shown. */
 export const answeredQuery = (task: string, send: string, mailbox: string, id: string) =>
   queryOptions({
-    queryKey: [...keys.tasks.detail(task), 'email', send, 'answers', id] as const,
+    queryKey: [...keys.tasks.detail(task), 'email', send, 'answers', mailbox, id] as const,
     queryFn: ({ signal }) => api.get<Letter>(`/api/v2/mail/messages/${enc(id)}?mailbox=${enc(mailbox)}`, { signal }),
     enabled: !!id && !!mailbox,
     retry: false,
