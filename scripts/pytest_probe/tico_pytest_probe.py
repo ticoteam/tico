@@ -131,13 +131,16 @@ class Controller:
         """The worker's own newest record: the test it was in when it went down, or the last one it finished."""
         records = []
         for path in self.directory.glob(f"{worker}-*.json"):
+            if path.is_symlink() or not path.is_file():
+                continue  # a FIFO or a link a test left here is never opened
             try:
                 record = json.loads(path.read_text())
             except (OSError, ValueError):
                 continue
-            if record.get("controller_pid") == os.getpid():
-                records.append(record)
-        return max(records, key=lambda record: record.get("updated_at", 0), default=None)
+            if isinstance(record, dict) and record.get("controller_pid") == os.getpid():
+                at = record.get("updated_at")
+                records.append((at if isinstance(at, (int, float)) else 0, record))
+        return max(records, key=lambda pair: pair[0], default=(0, None))[1]
 
     def pytest_testnodeready(self, node):
         self.event(event="ready", worker=node.gateway.id)
@@ -145,7 +148,11 @@ class Controller:
     def pytest_testnodedown(self, node, error):
         worker = node.gateway.id
         reason = None if error is None else short(error)
-        self.event(event="down", worker=worker, error=reason, state=self.last_state(worker))
+        try:
+            state = self.last_state(worker)
+        except Exception:  # noqa: BLE001 - the record is a diagnostic: xdist's own crash handling must still run
+            state = None
+        self.event(event="down", worker=worker, error=reason, state=state)
 
     def pytest_sessionfinish(self, exitstatus):
         self.event(event="finished", exitstatus=int(exitstatus))

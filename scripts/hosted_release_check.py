@@ -13,6 +13,7 @@ from pathlib import Path
 import platform
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import sysconfig
@@ -29,6 +30,8 @@ PROBE_DIR = "pytest-probe"
 STALL_SECONDS = 300  # past faulthandler_timeout (120 s), so its thread dump is already in the shard log
 WATCH_SECONDS = 15
 SUMMARY_RECORDS = 40
+RECORD_BYTES = 64 * 1024  # a probe state file is well under 2 KiB
+EVENT_BYTES = 1024**2  # read per poll from one events file
 
 
 def require(ok, reason):
@@ -149,12 +152,27 @@ def probe_env(env, directory):
     return {**clean, "TICO_PYTEST_PROBE_DIR": str(directory)}
 
 
+def read_regular(path, offset=0, limit=RECORD_BYTES):
+    """At most `limit` bytes of a regular file, never through a link: the probe's directory is the candidate's to write,
+    and a FIFO or device there must not hold the watcher or collect (opened without blocking, then refused)."""
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    with os.fdopen(descriptor, "rb") as stream:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            return None
+        stream.seek(offset)
+        return stream.read(limit)
+
+
 def probe_records(directory):
     records = []
     for path in sorted(directory.glob("*.json")) if directory.is_dir() else ():
+        data = read_regular(path)
         try:
-            record = json.loads(path.read_text())
-        except (OSError, ValueError):
+            record = json.loads(data) if data else None
+        except ValueError:
             continue
         if isinstance(record, dict) and "worker" in record:
             records.append(record)
@@ -191,11 +209,8 @@ class ProbeWatch:
 
     def events(self):
         for path in sorted(self.directory.glob("events-*.jsonl")) if self.directory.is_dir() else ():
-            try:
-                with path.open("rb") as stream:
-                    stream.seek(self.read.get(path, 0))
-                    data = stream.read()
-            except OSError:
+            data = read_regular(path, self.read.get(path, 0), EVENT_BYTES)
+            if not data:
                 continue
             complete = data[: data.rfind(b"\n") + 1]
             self.read[path] = self.read.get(path, 0) + len(complete)
@@ -242,9 +257,10 @@ def probe_summary(directory, now):
     """At collect, after a finish or a cancellation: the last state of every test process, newest first, with the
     reason of each worker xdist reported down."""
     watcher = ProbeWatch(directory)
-    watcher.poll(now)
+    # Every worker xdist reported down, also one that died before writing any state of its own.
+    lines = [line for line in watcher.poll(now) if line.startswith("pytest-probe: worker ")]
+    lines = [line.replace("pytest-probe: ", "pytest-probe at collect: ", 1) for line in lines]
     records = sorted(probe_records(directory), key=lambda record: record.get("updated_at", 0), reverse=True)
-    lines = []
     for record in records[:SUMMARY_RECORDS]:
         down = watcher.down.get(record.get("pid"))
         lines.append(f"pytest-probe at collect: {where(record, now)}" + (f"; worker down ({down})" if down else ""))
@@ -261,7 +277,9 @@ def diagnose(read):
 
 def watch(directory, stop):
     watcher = ProbeWatch(directory)
-    while not stop.wait(WATCH_SECONDS):
+    stopped = False
+    while not stopped:
+        stopped = stop.wait(WATCH_SECONDS)  # once stopped, one last poll: a worker lost just before the gate ended
         for line in diagnose(lambda: watcher.poll(time.time())):
             sys.stdout.write(line + "\n")
             sys.stdout.flush()
@@ -422,11 +440,16 @@ def main():
             env["TICO_SCREEN_RELAY_BIN"] = receipt["native_binaries"]["relay"]["path"]
         stop, watcher = threading.Event(), None
         if args.part == "python":
-            install_probe(Path(sysconfig.get_paths()["purelib"]))
-            env = probe_env(env, report / PROBE_DIR)
-            receipt["pytest_probe"] = PROBE_DIR
-            watcher = threading.Thread(target=watch, args=(report / PROBE_DIR, stop), daemon=True)
-            watcher.start()
+            try:
+                install_probe(Path(sysconfig.get_paths()["purelib"]))
+            except OSError as error:  # a diagnostic never stops the gate: it runs as before, unprobed
+                receipt["pytest_probe"] = f"not installed: {error}"
+                print(one_line(f"pytest-probe: not installed ({error}); the gate runs without it"), flush=True)
+            else:
+                env = probe_env(env, report / PROBE_DIR)
+                receipt["pytest_probe"] = PROBE_DIR
+                watcher = threading.Thread(target=watch, args=(report / PROBE_DIR, stop), daemon=True)
+                watcher.start()
         receipt.update({"command": command, "gate_start_requested": True, "gate_state": "starting"})
         checkpoint()  # Survives timeout/cancellation even when the finalizer cannot run.
         gate_clock = time.monotonic()

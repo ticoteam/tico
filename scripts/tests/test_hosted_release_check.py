@@ -224,8 +224,10 @@ def test_a_worker_that_exits_mid_test_is_named_with_its_test_and_reason(gate, en
     # Its record still says running, but a dead worker is neither a stall nor a live process later on.
     later = watcher.poll(down["at"] + 2 * check.STALL_SECONDS)
     assert later and not any("stalled" in text or dead in text for text in later)
-    [summary] = [text for text in check.probe_summary(probe, down["at"]) if dead in text]
-    assert summary.endswith("; worker down (Not properly terminated)")
+    # At collect: the down event itself, then the dead worker's record marked down.
+    event, record = [text for text in check.probe_summary(probe, down["at"]) if dead in text]
+    assert event.startswith(f"pytest-probe at collect: worker {down['worker']} down (Not properly terminated); ")
+    assert record.endswith("; worker down (Not properly terminated)")
 
 
 @pytest.mark.parametrize("entry", ENTRIES)
@@ -342,6 +344,15 @@ def test_only_the_python_part_runs_with_the_probe_and_its_watcher(tmp_path, monk
     [(directory, stop)] = watched  # the python part's watcher only, stopped when its gate ended
     assert directory == report / check.PROBE_DIR and stop.is_set()
 
+    def unwritable(site):
+        raise PermissionError("read-only site-packages")
+
+    # A probe that cannot be installed leaves the python gate to run as it did before, unprobed and unwatched.
+    monkeypatch.setattr(check, "install_probe", unwritable)
+    monkeypatch.setattr(sys, "argv", ["hosted_release_check.py", "run", "--part", "python"])
+    assert check.main() == 0
+    assert "TICO_PYTEST_PROBE_DIR" not in started[-1] and len(watched) == 1
+
 
 def test_a_stall_while_collecting_is_named_as_collection(tmp_path):
     """A worker stuck importing a test module (or in a conftest) has no test yet: its record says collecting."""
@@ -408,4 +419,40 @@ def test_a_malformed_record_never_fails_the_gate_and_the_live_loop_says_what_it_
     printed = capsys.readouterr().out.splitlines()
     assert printed[0] == "pytest-probe: worker gw0 down (gone); it left no record"
     assert printed[-1] == "pytest-probe: record unreadable (OSError: disk gone)"
-    assert check.probe_summary(probe, 10) == ["pytest-probe at collect: gw1 (pid 2) idle 10s, before any test"]
+    assert check.probe_summary(probe, 10) == [
+        "pytest-probe at collect: worker gw0 down (gone); it left no record",
+        "pytest-probe at collect: gw1 (pid 2) idle 10s, before any test",
+    ]
+
+
+def test_the_probe_never_holds_or_stops_the_gate(tmp_path, monkeypatch, capsys):
+    probe = tmp_path / "probe"
+    probe.mkdir()
+    (probe / "events-1.jsonl").write_text('{"event": "down", "worker": "gw3", "error": "late"}\n')
+    # A FIFO where a record or events file belongs (the directory is the candidate's to write) is never opened.
+    os.mkfifo(probe / "gw9-9.json")
+    os.mkfifo(probe / "events-9.jsonl")
+    done = threading.Event()
+
+    class Stopped:
+        def wait(self, seconds):
+            return True  # the gate ended before the first interval
+
+    def read():
+        check.watch(probe, Stopped())  # its last poll still says the loss that came just before the end
+        done.set()
+
+    threading.Thread(target=read, daemon=True).start()
+    assert done.wait(60), "a FIFO held the watcher"
+    assert capsys.readouterr().out == "pytest-probe: worker gw3 down (late); it left no record\n"
+    # Inside pytest, the controller's read-back of a worker's files never raises from xdist's node-down hook.
+    (probe / "gw4-1.json").write_text("[1]")
+    (probe / "gw4-2.json").write_text(json.dumps({"controller_pid": os.getpid(), "updated_at": "x", "pid": 2}))
+    newest = {"controller_pid": os.getpid(), "updated_at": 1.0, "pid": 5}
+    (probe / "gw4-5.json").write_text(json.dumps(newest))
+    os.mkfifo(probe / "gw4-3.json")
+    found = []
+    reader = threading.Thread(target=lambda: found.append(plugin.Controller(probe).last_state("gw4")), daemon=True)
+    reader.start()
+    reader.join(60)
+    assert found == [newest], "a FIFO or a bad record held or broke it"
