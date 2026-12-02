@@ -321,9 +321,13 @@ describe('Tasks board and list @s0 @s9 @s10', () => {
       const later = (await screen.findByRole('button', { name: 'Later stages' })).closest('.board-more') as HTMLElement;
       expect(later.querySelector('.col-flow')).toBeNull();
       // Needs you now names the task in Doing, past the edge; the cards and folds are as they were
-      act(() => queryClient.setQueryData(['flow'], { count: 1, items: [], task_ids: ['a2'] }));
+      act(() => {
+        queryClient.setQueryData(['flow'], { count: 1, items: [], task_ids: ['a2'] });
+      });
       await waitFor(() => expect(later.querySelector('.col-flow > b')?.textContent).toBe('1'));
-      act(() => queryClient.setQueryData(['flow'], { count: 0, items: [], task_ids: [] }));
+      act(() => {
+        queryClient.setQueryData(['flow'], { count: 0, items: [], task_ids: [] });
+      });
       await waitFor(() => expect(later.querySelector('.col-flow')).toBeNull());
     } finally {
       width.mockRestore();
@@ -336,12 +340,16 @@ describe('Tasks board and list @s0 @s9 @s10', () => {
     const { result } = renderHook(() => useNeedsYou(), { wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider> });
     const first = result.current;
     expect(first && [...first]).toEqual(['a1']);
-    act(() => queryClient.setQueryData(['flow'], { count: 1, items: [{ id: 'a1', title: 'Fix the export, renamed' }], task_ids: ['a1'] }));
+    act(() => {
+      queryClient.setQueryData(['flow'], { count: 1, items: [{ id: 'a1', title: 'Fix the export, renamed' }], task_ids: ['a1'] });
+    });
     // the read's news reaches the hook a moment later
     await act(() => new Promise((r) => setTimeout(r, 20)));
     expect(queryClient.getQueryData<{ items: { title: string }[] }>(['flow'])?.items[0]?.title).toBe('Fix the export, renamed');
     expect(result.current).toBe(first);
-    act(() => queryClient.setQueryData(['flow'], { count: 2, items: [], task_ids: ['a1', 'a2'] }));
+    act(() => {
+      queryClient.setQueryData(['flow'], { count: 2, items: [], task_ids: ['a1', 'a2'] });
+    });
     await waitFor(() => expect(result.current && [...result.current]).toEqual(['a1', 'a2']));
   });
 
@@ -1510,9 +1518,13 @@ describe('an approved email on its card @s0', () => {
     send(4, { status_line: 'needs_you', turn: { ...bot, state: 'person', who: ME } });
     await waitFor(() => expect(queryClient.getQueryData<{ tasks: TaskItem[] }>(listKey)?.tasks[0]?.version).toBe(4));
     expect(el.querySelector('.status-line')).toBeNull();
-    act(() => queryClient.setQueryData(['flow'], { count: 1, items: [], task_ids: ['a1'] }));
+    act(() => {
+      queryClient.setQueryData(['flow'], { count: 1, items: [], task_ids: ['a1'] });
+    });
     expect(await within(el).findByText('Needs you')).toBeTruthy();
-    act(() => queryClient.setQueryData(['flow'], { count: 0, items: [], task_ids: [] }));
+    act(() => {
+      queryClient.setQueryData(['flow'], { count: 0, items: [], task_ids: [] });
+    });
     await waitFor(() => expect(el.querySelector('.status-line')).toBeNull());
     send(5, { status_line: 'paused', turn: { ...bot, state: 'paused', line: 'Birch has no computer', href: '#/settings/computers' } });
     const line = await within(el).findByTitle('Birch has no computer');

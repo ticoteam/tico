@@ -1035,8 +1035,13 @@ export const openTasksQuery = (role: DotRole, who: string) => {
 /** The 20 tasks `who` most recently finished in one role: the chat's ✓ lines. */
 export const doneTasksQuery = (role: DotRole, who: string) => {
   const params = { [role]: who, status: 'done', sort: 'finished', exact: 'true', brief: 'true', limit: 20 };
-  const q = new URLSearchParams(Object.entries(params).map(([k, v]) => [k, String(v)]));
-  return queryOptions({ queryKey: keys.tasks.list(params), queryFn: ({ signal }) => api.get<DotTaskList>(`/api/v2/tasks?${q}`, { signal }) });
+  return queryOptions({
+    queryKey: keys.tasks.list(params),
+    queryFn: ({ signal }) => {
+      const q = new URLSearchParams(Object.entries(params).map(([k, v]) => [k, String(v)]));
+      return api.get<DotTaskList>(`/api/v2/tasks?${q}`, { signal });
+    },
+  });
 };
 
 type Latest = OperationAnswer<'GET /api/v2/tasks/latest'>['latest'];

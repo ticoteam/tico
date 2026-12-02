@@ -145,7 +145,9 @@ describe('Sessions', () => {
       act(() => dispatch('messages', [{ id: 'm21', conversation_id: 'c7', message: { id: 'm21', seq: 21, thread_id: 'c7', body: 'y' } }]));
       const reads = () => spy.mock.calls.filter(([f]) => JSON.stringify(f?.queryKey) === JSON.stringify(detail));
       expect(reads()).toHaveLength(0);
-      act(() => vi.advanceTimersByTime(1000));
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
       expect(reads()).toHaveLength(1);
     } finally {
       vi.useRealTimers();
@@ -186,7 +188,9 @@ describe('Sessions', () => {
       removeSpy.mockClear();
 
       // Advance 1000ms: Task 1's cancelled timer must NOT fire
-      act(() => vi.advanceTimersByTime(1000));
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
       expect(invalidateSpy.mock.calls.filter(([f]) => JSON.stringify(f?.queryKey) === JSON.stringify(detail1))).toHaveLength(0);
 
       // Activity on Task 2 with the same agent count (1) must invalidate BOTH Task 2 detail and Task 2's sessionRunQuery
@@ -194,7 +198,9 @@ describe('Sessions', () => {
         dispatch('runs', [{ run_id: 'r-t2', conversation_id: 'c20', bot_id: 'r2', state: 'running' }]);
       });
       expect(removeSpy.mock.calls.some(([f]) => JSON.stringify(f?.queryKey) === JSON.stringify(sessionRunQuery('t2', 'bot:r2').queryKey))).toBe(true);
-      act(() => vi.advanceTimersByTime(1000));
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
       expect(invalidateSpy.mock.calls.filter(([f]) => JSON.stringify(f?.queryKey) === JSON.stringify(detail2))).toHaveLength(1);
     } finally {
       vi.useRealTimers();

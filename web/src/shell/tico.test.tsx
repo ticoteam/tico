@@ -82,7 +82,9 @@ describe('Tico, the first sheet @s212 @s238 @s624 @s1193', () => {
     vi.stubGlobal('fetch', () => new Promise(() => {}));
     const tico = await show('page');
     expect(await within(tico).findByRole('status', { name: 'Loading Tico' })).toBeTruthy();
-    act(() => queryClient.setQueryData(ticoRoomQuery.queryKey, 'room-2'));
+    act(() => {
+      queryClient.setQueryData(ticoRoomQuery.queryKey, 'room-2');
+    });
     expect(await within(tico).findByText('tico chat in room-2')).toBeTruthy();
     expect(within(tico).queryByRole('status', { name: 'Loading Tico' })).toBeNull();
   });

@@ -633,9 +633,11 @@ describe('the Agent bar @4857', () => {
     await waitFor(() => expect(bar()?.dataset.shut).toBeUndefined());
     act(() => foldSheet('chat', true));
     await waitFor(() => expect(edge()).toBeTruthy());
-    act(() => queryClient.setQueryData(['flow'], { count: 4, items: [], asks: [{ id: 'q1', by: 'bot:qa', pipeline: null, href: '/threads/home-qa' }] }));
+    act(() => {
+      queryClient.setQueryData(['flow'], { count: 4, items: [], asks: [{ id: 'q1', by: 'bot:qa', pipeline: null, href: '/threads/home-qa' }] });
+    });
     expect(edge()).toBeTruthy();
-    act(() =>
+    act(() => {
       queryClient.setQueryData(['flow'], {
         count: 4,
         items: [],
@@ -643,8 +645,8 @@ describe('the Agent bar @4857', () => {
           { id: 'q1', by: 'bot:qa', pipeline: null, href: '/threads/home-qa' },
           { id: 'q2', by: 'bot:qa', pipeline: null, href: '/threads/home-qa' },
         ],
-      }),
-    );
+      });
+    });
     await waitFor(() => expect(bar()?.dataset.shut).toBeUndefined());
   });
 
@@ -982,9 +984,13 @@ describe('the desktop app', () => {
     await waitFor(() => expect(t.companies.reportSelf).toHaveBeenCalledWith({ name: 'Fernhill', email: 'maya@example.com', signedOut: false }));
     await waitFor(() => expect(t.setBadge).toHaveBeenLastCalledWith(4));
     expect(t.setFilesOrigin).toHaveBeenCalledWith('https://files.example.com');
-    act(() => queryClient.setQueryData(['flow', 'count'], { count: 9, wakeAt: null }));
+    act(() => {
+      queryClient.setQueryData(['flow', 'count'], { count: 9, wakeAt: null });
+    });
     await waitFor(() => expect(t.setBadge).toHaveBeenLastCalledWith(9));
-    act(() => queryClient.setQueryData(['flow', 'count'], { count: 0, wakeAt: null }));
+    act(() => {
+      queryClient.setQueryData(['flow', 'count'], { count: 0, wakeAt: null });
+    });
     await waitFor(() => expect(t.setBadge).toHaveBeenLastCalledWith(0));
     expect(t.companies.reportSelf).toHaveBeenCalledTimes(1);
   });

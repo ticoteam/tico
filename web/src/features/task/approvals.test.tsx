@@ -860,7 +860,7 @@ describe('the decision', () => {
 
     it('once taken, reads the list once and the count once; a read landing while it was sent never brings the row back @approvals', async () => {
       const router = await approving();
-      await readAgain(['flow']); // the five-minute read lands before the server took the answer: the row is back
+      readAgain(['flow']); // the five-minute read lands before the server took the answer: the row is back
       await waitFor(() => expect(ids()).toEqual(['t1', 't9']));
       reads.list = reads.count = 0;
       await taken(router);
@@ -894,8 +894,8 @@ describe('the decision', () => {
       let tally!: (r: Reply) => void;
       held.list = new Promise<Reply>((done) => (list = done));
       held.count = new Promise<Reply>((done) => (tally = done));
-      await readAgain(['flow']);
-      await readAgain(['flow', 'count']);
+      readAgain(['flow']);
+      readAgain(['flow', 'count']);
       await taken(router);
       // what the server said before it took the answer
       await act(async () => {
@@ -1017,11 +1017,11 @@ describe('the decision', () => {
     expect(was(router).pathname).toBe('/tasks/p1/12');
     // a page to approve arrives with the stream
     const page = req({ requirement_id: 'r2', kind: 'page', line: 'Review page', shows: [], approval: { document: 'Review page', file_id: 'd1', version: 1, visit_id: 'v1', unchecked: false } } as Partial<TaskRequirement>);
-    act(() =>
+    act(() => {
       queryClient.setQueryData(taskDetailQuery('t1').queryKey, (cur) =>
         cur && ({ ...cur, documents: [{ file_id: 'd1', name: 'Review page', kind: 'markdown', version: 1 }], to_leave: [page] } as TaskData),
-      ),
-    );
+      );
+    });
     // it waits in Comments, as Review ›, and opens only when pressed
     const card = await screen.findByRole('region', { name: 'Waits on you' });
     expect(within(card).getByText('Review page')).toBeTruthy();

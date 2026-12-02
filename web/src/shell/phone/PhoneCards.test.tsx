@@ -324,7 +324,9 @@ describe('phone: the bar while typing', () => {
       act(() => box.focus());
       expect(typing()).toBe('page');
       act(() => box.blur());
-      act(() => vi.advanceTimersByTime(100));
+      act(() => {
+        vi.advanceTimersByTime(100);
+      });
       expect(typing()).toBeNull();
     } finally {
       vi.useRealTimers();

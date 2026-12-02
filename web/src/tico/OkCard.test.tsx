@@ -87,7 +87,9 @@ describe("Tico's approval card", () => {
     expect(theCards()).toEqual([]);
     expect(screen.queryByRole('link', { name: /Review and approve/ })).toBeNull();
     const flow = await flowOf();
-    act(() => queryClient.setQueryData(flowQuery.queryKey, flow));
+    act(() => {
+      queryClient.setQueryData(flowQuery.queryKey, flow);
+    });
     expect(await screen.findByRole('link', { name: /Review and approve/ })).toBeTruthy();
   });
 

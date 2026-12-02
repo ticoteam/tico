@@ -19,7 +19,9 @@ describe('MessageBones', () => {
     expect(container.querySelectorAll('.is-skeleton')).toHaveLength(0);
 
     // After 150ms: switches to status container with 5 skeleton message rows.
-    act(() => vi.advanceTimersByTime(150));
+    act(() => {
+      vi.advanceTimersByTime(150);
+    });
     const status = screen.getByRole('status', { name: 'Loading Tico' });
     expect(status.className).toBe('chat-body');
     expect(status.getAttribute('aria-busy')).toBe('true');

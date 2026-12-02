@@ -83,14 +83,20 @@ describe('SettledSearch', () => {
     const box = screen.getByRole('textbox', { name: 'Find a thread' }) as HTMLInputElement;
     fireEvent.change(box, { target: { value: 'lau' } });
     fireEvent.change(box, { target: { value: 'launch ' } });
-    act(() => vi.advanceTimersByTime(249));
+    act(() => {
+      vi.advanceTimersByTime(249);
+    });
     expect(onSettle).not.toHaveBeenCalled();
-    act(() => vi.advanceTimersByTime(1));
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
     expect(onSettle).toHaveBeenCalledOnce();
     expect(onSettle).toHaveBeenCalledWith('launch');
     rerender(<SettledSearch label="Find a thread" value="budget" onSettle={onSettle} />);
     expect(box.value).toBe('budget');
-    act(() => vi.advanceTimersByTime(500));
+    act(() => {
+      vi.advanceTimersByTime(500);
+    });
     expect(onSettle).toHaveBeenCalledOnce();
     vi.useRealTimers();
   });
@@ -102,7 +108,9 @@ describe('SettledSearch', () => {
     const box = screen.getByRole('textbox', { name: 'Find a thread' }) as HTMLInputElement;
 
     fireEvent.change(box, { target: { value: 'foo' } });
-    act(() => vi.advanceTimersByTime(250));
+    act(() => {
+      vi.advanceTimersByTime(250);
+    });
     expect(onSettle).toHaveBeenCalledWith('foo');
 
     // User keeps typing before async router updates the value prop to 'foo'
@@ -110,7 +118,9 @@ describe('SettledSearch', () => {
     rerender(<SettledSearch label="Find a thread" value="foo" onSettle={onSettle} />);
     expect(box.value).toBe('foobar');
 
-    act(() => vi.advanceTimersByTime(250));
+    act(() => {
+      vi.advanceTimersByTime(250);
+    });
     expect(onSettle).toHaveBeenLastCalledWith('foobar');
     vi.useRealTimers();
   });
