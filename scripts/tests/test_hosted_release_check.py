@@ -435,6 +435,15 @@ def test_a_malformed_record_never_fails_the_gate_and_the_live_loop_says_what_it_
         "pytest-probe at collect: worker gw7 down (lost); its record is unreadable",
         "pytest-probe at collect: gw1 (pid 2) idle 10s, before any test",
     ]
+    # JSON's Infinity and NaN, and an integer no float holds, are not times either.
+    (probe / "gw6-6.json").write_text('{"worker": "gw6", "pid": 6, "state": "idle", "since": NaN}')
+    (probe / "gw5-5.json").write_text(json.dumps({"worker": "gw5", "pid": 5, "since": 10**400}))
+    (probe / "events-3.jsonl").write_text(
+        '{"event": "down", "worker": "gw4", "error": "far", "at": Infinity, "state": {"worker": "gw4", "pid": 4, "state": "idle"}}\n'
+    )
+    assert check.probe_summary(probe, 10)[2] == (
+        "pytest-probe at collect: worker gw4 down (far); gw4 (pid 4) idle 0s, before any test"
+    )
 
 
 def test_the_probe_never_holds_or_stops_the_gate(tmp_path, monkeypatch, capsys):

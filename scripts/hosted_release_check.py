@@ -8,6 +8,7 @@ Never tags, publishes, deploys, or uses a production installation.
 import argparse
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import platform
@@ -172,7 +173,13 @@ def probe_files(directory, pattern):
 
 
 def number(value):
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    """A time to reckon with: JSON's NaN and Infinity, and an integer too big for a float, are not."""
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
 
 
 def usable(record):
