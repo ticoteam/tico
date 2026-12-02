@@ -187,27 +187,29 @@ export function TaskModal() {
     closeTask(router as unknown as Steps);
   };
   const fold = <IconButton icon="close" label="Close the list" quiet className="tmd-fold" onClick={foldList} />;
-  // covered by the list pulled out: out of reach
+  // covered by the list pulled out, or by the preview over the whole window (⤢): out of reach, so Tab stays in what
+  // covers them; the task's own column holds that preview, so only the list covers it
   const under = listUp || undefined;
+  const covered = listUp || full || undefined;
   return (
     <Viewer open={!!open} onClose={close} onClosed={() => setLast(null)} title={title ?? 'Task'} look="sheet">
       {shown ? (
         <DockSlot value={cards ? dock : null}>
           <div ref={setBox} className={['tmd', listUp && 'is-list-up', cards && typing && 'is-typing'].filter(Boolean).join(' ')} data-pane={on}>
             {/* the task's head over both columns: on a phone it carries Comments | Details; on a computer both show */}
-            <div className="tmd-panes" inert={under}>
+            <div className="tmd-panes" inert={covered}>
               <TaskHead t={t} view={on ?? COMMENTS} onView={pick} onClose={() => close()} compact={cards && typing} tabs={cards} />
             </div>
             {cards ? null : (
-              <button ref={pull} type="button" className="tmd-tab" aria-label="Show the list" title="Show the list" inert={under} onClick={() => setListUp(true)}>
+              <button ref={pull} type="button" className="tmd-tab" aria-label="Show the list" title="Show the list" inert={covered} onClick={() => setListUp(true)}>
                 <Icon name="list" />
               </button>
             )}
             {/* a press on a row here opens it in place, with this list (router.tsx) */}
-            <nav ref={listBox} className="pane nav list tmd-list" aria-label="List" data-list={shown.list ?? ''}>
+            <nav ref={listBox} className="pane nav list tmd-list" aria-label="List" data-list={shown.list ?? ''} inert={(!listUp && full) || undefined}>
               <TaskList list={shown.list} open={shown.task} current={t} end={fold} />
             </nav>
-            <aside className="pane side chat chat-2 tmd-chat" aria-label="Comments" inert={under}>
+            <aside className="pane side chat chat-2 tmd-chat" aria-label="Comments" inert={covered}>
               <TaskChat task={shown.task} />
             </aside>
             {/* the task's page is the column itself (its own region), filling it */}
@@ -216,8 +218,8 @@ export function TaskModal() {
             </div>
             {cards ? (
               <>
-                <div className="tmd-dock" ref={setDock} inert={under} />
-                <button ref={pull} type="button" className="tmd-more" inert={under} onClick={() => setListUp(true)}>
+                <div className="tmd-dock" ref={setDock} inert={covered} />
+                <button ref={pull} type="button" className="tmd-more" inert={covered} onClick={() => setListUp(true)}>
                   <Icon name="chevdown" className="flip" />
                   {others ? `${others} more` : 'The list'}
                 </button>

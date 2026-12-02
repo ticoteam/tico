@@ -364,9 +364,13 @@ describe('on a computer, the preview in place of Details', () => {
     expect(screen.getByRole('dialog', { name: 'Packing list' })).toBe(view);
     expect(screen.getAllByRole('region', { name: 'The decision' })).toHaveLength(1);
     expect(note()).toBe('Add the batteries');
+    // what it covers is out of reach, so Tab stays in it
+    const covered = () => ['.tmd-panes', '.tmd-list', '.tmd-chat', '.tmd-task'].map((c) => modal()!.querySelector(c)!.hasAttribute('inert'));
+    expect(covered()).toEqual([true, true, true, false]);
     // its own Esc brings it back in place, not to Details nor closing the task
     esc(view);
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Packing list' })).toBeNull());
+    expect(covered()).toEqual([false, false, false, false]);
     expect(await pane()).toBe(view);
     expect(note()).toBe('Add the batteries');
     expect(open(router)?.words.tab).toBe('packing-list');

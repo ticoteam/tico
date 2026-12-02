@@ -88,9 +88,15 @@ function useTask(param: string, opens = false) {
   useEffect(() => (opens && id ? () => taskMoved(id) : undefined), [opens, id]);
   useFollow(ref.data ? { task: ref.data } : null);
   const error = ref.error ?? detail.error;
-  // a refusal hides the task read before too (faultHides): the page then says why; `fresh` once no read made as it
-  // opened is still on its way (a copy from before is not yet what the task is)
-  return { t: faultHides(detail) ? undefined : detail.data, error, reads: ref.isError ? [ref] : [detail], fresh: detail.isFetchedAfterMount || !detail.isFetching };
+  // a refusal hides the task read before too (faultHides): the page then says why; `fresh` once a read made as it
+  // opened has come back, or none is on its way (a copy from before, or one whose read again failed, is not yet what
+  // the task is)
+  return {
+    t: faultHides(detail) ? undefined : detail.data,
+    error,
+    reads: ref.isError ? [ref] : [detail],
+    fresh: detail.isFetchedAfterMount ? detail.isSuccess : !detail.isFetching && !detail.isError,
+  };
 }
 
 function stateOf(error: unknown): PageState {
