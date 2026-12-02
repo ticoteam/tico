@@ -1,5 +1,5 @@
 // Shared Playwright fixture and watched-page helper for web/e2e/journeys.ts and web/e2e/ui-health.ts.
-import { expect, test as base, type Browser, type BrowserContextOptions, type Page } from '@playwright/test';
+import { expect, test as base, type Browser, type BrowserContext, type BrowserContextOptions, type Page } from '@playwright/test';
 import { startSeeded, type Seeded } from './seeded.ts';
 
 export { expect, type Seeded };
@@ -10,23 +10,44 @@ export const PHONE: BrowserContextOptions = { viewport: { width: 390, height: 84
 /** What went wrong on a page the journey did not expect: page errors, console errors, refused or failed API calls. */
 export type Watched = Page & { problems: string[] };
 
+const openedContexts = new WeakMap<Seeded, BrowserContext[]>();
+
 export const test = base.extend<{ hub: Seeded }>({
   // A fresh company for each test (and each repeat): no run sees what another one did.
   // Playwright reads a fixture's needs from its first argument's pattern: this one needs no other fixture
   // eslint-disable-next-line no-empty-pattern
   hub: async ({}, run) => {
     const hub = await startSeeded();
+    openedContexts.set(hub, []);
     try {
       await run(hub);
     } finally {
+      const contexts = openedContexts.get(hub) ?? [];
+      await Promise.all(contexts.map((c) => c.close().catch(() => undefined)));
       await hub.stop();
     }
   },
 });
 
+export type OpenOptions = BrowserContextOptions & {
+  /** Optional app theme preference (`'light' | 'dark' | 'system'`) written to localStorage before boot.js runs. */
+  appTheme?: 'light' | 'dark' | 'system';
+};
+
 /** A page signed in as Dana (the local owner link, as a loopback install signs in), watched from its first load. */
-export async function open(browser: Browser, hub: Seeded, at: string, options: BrowserContextOptions = DESKTOP): Promise<Watched> {
-  const context = await browser.newContext(options);
+export async function open(browser: Browser, hub: Seeded, at: string, options: OpenOptions = DESKTOP): Promise<Watched> {
+  const { appTheme, ...contextOptions } = options;
+  const context = await browser.newContext(contextOptions);
+  openedContexts.get(hub)?.push(context);
+  if (appTheme) {
+    await context.addInitScript((t) => {
+      try {
+        localStorage.setItem('tico-next:theme.v1', JSON.stringify(t));
+      } catch {
+        // ignore storage errors on opaque origins
+      }
+    }, appTheme);
+  }
   const page = Object.assign(await context.newPage(), { problems: [] as string[] });
   page.on('pageerror', (e) => page.problems.push(`page error: ${e.message.slice(0, 300)}`));
   page.on('console', (m) => {
