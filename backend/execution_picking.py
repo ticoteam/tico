@@ -224,23 +224,17 @@ def _candidate(
     if prepare_after is not None:
         # Wrap in bot order so several failed checkouts cannot keep each other ahead of a healthy one.
         candidates.sort(key=lambda row: (row["bot_id"] <= prepare_after, row["bot_id"]))
-    if loads is not None and len(candidates) > 1:
-        from .worktrees import worktree_links  # pyright: ignore[reportUnknownVariableType] - untyped module
-
-        E.prime_job_continuations(c, candidates, loads)
-        tasks = {
-            task_id
-            for row in candidates
-            if (
-                task_id := E.work_task_id(
-                    {"refs": E.H._json(row["message_refs"], {})}, {"task_id": row["room_task_id"]}
-                )
-            )
-        }
-        loads.worktree_links.update(worktree_links(c, tasks))
+    primed = 0  # the candidates whose messages, rooms, continuations and worktree links are read
     for i, row in enumerate(candidates):
         if failed is not None and failed.full():
             break  # CLAIM_HOLDS jobs are held by this claim: it picks no more
+        if i >= primed and len(candidates) > 1:
+            # A backlog the claim passes over (lane held, check model, budget) is checked again on every claim, a
+            # few a second per computer: the next jobs' messages, rooms, continuations and tasks' worktrees are read
+            # together, a window at a time, not one by one and not the whole backlog before the first job is tried.
+            part = candidates[i : i + E.PRIME_QUEUED]
+            primed = i + len(part)
+            _prime_window(c, part, loads)
         if (
             row["id"] in skip
             or (failed is not None and row["bot_id"] in failed.bots)
@@ -248,12 +242,6 @@ def _candidate(
             or E.card_slot.busy(c, row)  # one run at a time per card slot: the next waits for it
         ):
             continue
-        if i % E.PRIME_QUEUED == 0 and len(candidates) > 1:
-            # A backlog the claim passes over (lane held, check model, budget) is checked again on every claim, a
-            # few a second per computer: the next jobs' messages, rooms and tasks are read together, not one by one.
-            E.privacy.snapshot(c)
-            part = candidates[i : i + E.PRIME_QUEUED]
-            E.privacy.prime_queued(c, E.H.prime_messages(c, [job["message_id"] for job in part]).values())
         try:
             why = E.job_refusal(
                 c,
@@ -328,6 +316,27 @@ def claim_runner_status(c: Any, runner_id: Any):
     return (paused, "") if paused else E.cloud_machines.claim_status(c, runner_id)
 
 
+def _prime_window(c: Any, part: Any, loads: Any):
+    """One window of a claim's candidates read together: each read keeps a one-by-one fallback for a job outside it."""
+    E = _E()
+    if loads is not None:
+        from .worktrees import worktree_links  # pyright: ignore[reportUnknownVariableType] - untyped module
+
+        E.prime_job_continuations(c, part, loads)
+        tasks = {
+            task_id
+            for row in part
+            if (
+                task_id := E.work_task_id(
+                    {"refs": E.H._json(row["message_refs"], {})}, {"task_id": row["room_task_id"]}
+                )
+            )
+        }
+        loads.worktree_links.update(worktree_links(c, tasks - loads.worktree_links.keys()))
+    E.privacy.snapshot(c)
+    E.privacy.prime_queued(c, E.H.prime_messages(c, [job["message_id"] for job in part]).values())
+
+
 def held_starts(self: Any, c: Any, runner_id: Any):
     """(people_only, answer) for a computer that holds new starts: overloaded, not reporting, memory high, or with turns already waiting
     to start there. A person's own message passes CPU overload and stale reports; only Linux memory holds it;
@@ -341,42 +350,65 @@ def held_starts(self: Any, c: Any, runner_id: Any):
     return True, (None if E.start_places.person_queued(c, runner_id) else self.held_answer(c, runner_id))
 
 
-def company_waiter(self: Any, c: Any, who: Any, body: Any, runner: Any, failed: Any = None):
+def company_waiter(self: Any, c: Any, who: Any, body: Any, runner: Any, failed: Any = None, plan: Any = None):
     """Oldest eligible stop-level waiter across computers; unavailable lanes do not block others.
     Another computer's waiter is eligible only while that computer claims: its claimed busy lists are the only
-    record of lanes the attempts table does not show, and an empty list from a silent computer is not "free"."""
+    record of lanes the attempts table does not show, and an empty list from a silent computer is not "free".
+
+    The claim's read snapshot plans it (`plan`, a dict this fills): `passed` the waiters whose own job was not runnable
+    there. The claim's write (`failed.waiters`, that plan) passes those over and checks the jobs the snapshot found or
+    never saw, at most CLAIM_PICKS of them: past that it answers (None, None), "waiting", and the next poll plans
+    again. Its computer's gates (online, awake, holds, capacity) are read again under the lock, once per computer."""
     E = _E()
     from .models import Claim
     from .read_cache import one
 
+    planned = None if plan is not None else getattr(failed, "waiters", None)
+    passed = plan.setdefault("passed", set()) if plan is not None else (planned or {}).get("passed", set())
+    gates: dict[Any, Any] = {}
+    checked = 0
     for queued in c.execute(
         f"SELECT w.job_id,a.runner_id,{E.H.in_person_name_sql()} AS person "
         "FROM org_turn_waits w JOIN jobs j ON j.id=w.job_id JOIN assignments a ON a.bot=j.bot_id "
         "LEFT JOIN messages m ON m.id=j.message_id WHERE j.state='queued' ORDER BY w.created_at,w.job_id"
     ):
+        if planned is not None and queued["job_id"] in passed:
+            continue
         rid = queued['runner_id']
         remote = rid != runner['id']
-        # Share RUNNER_SQL with bot_claimable for the snapshot; skip revoked computers in Python.
-        found = one(c, E.RUNNER_SQL, (rid,)) if remote else runner
-        target = found if found and not found["revoked_at"] else None
         gate = None if remote else body
-        if (
-            not target
-            or (remote and not E.claiming(rid, E.CLAIMED_WAITING_FRESH))
-            or not E.runner_online.is_online(target['last_seen_at'])
-            or not self.awake(target['awake_since'], E.H.now(), target['platform'])
-            or E.runner_versions.paused(c, rid)
-            or E.cloud_machines.held(c, rid)
-            or E.start_places.computer_hold(c, rid, row=target, person=bool(queued['person']))
-            or E.start_places.ready_waiting(c, rid)
-            or sum(E.start_places.live(c, rid).values()) >= E.start_places.claim_limit(target, gate)
-        ):
+        key = (rid, bool(queued['person']))
+        if key not in gates:
+            # Share RUNNER_SQL with bot_claimable for the snapshot; skip revoked computers in Python.
+            found = one(c, E.RUNNER_SQL, (rid,)) if remote else runner
+            target = found if found and not found["revoked_at"] else None
+            gates[key] = (
+                target
+                if target
+                and not (remote and not E.claiming(rid, E.CLAIMED_WAITING_FRESH))
+                and E.runner_online.is_online(target['last_seen_at'])
+                and self.awake(target['awake_since'], E.H.now(), target['platform'])
+                and not E.runner_versions.paused(c, rid)
+                and not E.cloud_machines.held(c, rid)
+                and not E.start_places.computer_hold(c, rid, row=target, person=bool(queued['person']))
+                and not E.start_places.ready_waiting(c, rid)
+                and sum(E.start_places.live(c, rid).values()) < E.start_places.claim_limit(target, gate)
+                else None
+            )
+        target = gates[key]
+        if target is None:
             continue
+        if planned is not None:
+            if checked >= E.CLAIM_PICKS:
+                return None, None
+            checked += 1
         busy_bots, busy_lanes = E.claimed_busy(rid, E.CLAIMED_WAITING_FRESH)
         scope = Claim(busy_bots=list(busy_bots), busy_lanes=['|'.join(x) for x in busy_lanes]) if remote else body
         identity = E.Identity('runner:' + rid, 'runner', runner_id=rid) if remote else who
         if found := self.candidate(c, identity, scope, target, job_id=queued['job_id'], failed=failed):
             return rid, found
+        if plan is not None:
+            passed.add(queued["job_id"])
     return None
 
 
@@ -419,6 +451,13 @@ def idle_claim(self: Any, c: Any, who: Any, body: Any, key: Any = None, selected
     return answer
 
 
+# A waiter whose job left the queue: the writer's observation at the warning deletes it (org_turns.observe).
+_DEFUNCT_WAITER = (
+    "SELECT 1 FROM org_turn_waits w WHERE NOT EXISTS "
+    "(SELECT 1 FROM jobs j WHERE j.id=w.job_id AND j.state='queued') LIMIT 1"
+)
+
+
 def _idle_claim(self: Any, c: Any, who: Any, body: Any, selected: Any = None, failed: Any = None):
     E = _E()
     runner = self.runner(c, who)
@@ -450,8 +489,9 @@ def _idle_claim(self: Any, c: Any, who: Any, body: Any, selected: Any = None, fa
         return {'attempt': None, 'waiting': E.org_turns.REASON}
     if E.cloud_access.locked(c):
         return {"attempt": None, "paused": E.cloud_access.LOCKED}
-    if c.execute('SELECT 1 FROM org_turn_waits LIMIT 1').fetchone():
-        return None
+    waiting = c.execute('SELECT 1 FROM org_turn_waits LIMIT 1').fetchone() is not None
+    if waiting and (failed is None or not company['at_warning'] or c.execute(_DEFUNCT_WAITER).fetchone()):
+        return None  # the writer's observation drops waiters (all of them below the warning) before choosing
     why, machine = self.claim_runner_status(c, who.runner_id)
     if why:
         return {"attempt": None, "paused": why}
@@ -461,6 +501,20 @@ def _idle_claim(self: Any, c: Any, who: Any, body: Any, selected: Any = None, fa
     count = sum(E.start_places.live(c, who.runner_id).values())
     if count >= E.start_places.claim_limit(runner, body) or not self.awake(awake_since, now, runner["platform"]):
         return {"attempt": None}
+    if waiting:
+        # The waiters are judged here, in the read snapshot, not job by job under the write lock: the write passes
+        # over what this found not runnable and checks only the waiter chosen (company_waiter).
+        plan: dict[str, Any] = {}
+        oldest = self.company_waiter(c, who, body, runner, failed=failed, plan=plan)
+        if failed:
+            return None  # a check that raised is held by the claim, under the writer lock
+        failed.waiters = plan
+        if oldest:
+            if oldest[0] != who.runner_id:
+                return {'attempt': None, 'waiting': E.org_turns.REASON}
+            if selected is not None:
+                selected.append(oldest[1])
+            return None
     row = self.candidate(c, who, body, runner, people_only=people_only, failed=failed, machine=machine)
     if failed:
         return None  # a job that raised is held by the claim, under the writer lock, before any answer

@@ -316,12 +316,17 @@ def batch_commit(request: Request, bid: str, body: M.Empty, deps: Injected):
     def work(c):
         # A bound OK is never given here (batch._apply_decide refuses it): each is the person's own click on its
         # own preview, so nothing a commit applies has a step to run after it.
-        out = batch.commit(c, who, bid, batch_send, rules=gate)
+        return batch.commit(c, who, bid, batch_send, rules=gate)
+
+    out = mutate(request, body, work, durable=True)
+    # The next line-up is a read of all of Needs you: read after the commit, never under its write lock, and read
+    # afresh on a retry too (a receipt saved with an older line-up is answered with the current one).
+    with store.read() as c:
         rows, notes, _ = batch.candidates(c, who.actor, privacy.actor(who))
         line = batch.lineup(c, who.actor, notes + rows)
-        return {**out, "lineup": line, "up_next": batch.up_next(line, out["scope"])}
-
-    return mutate(request, body, work, durable=True)
+        shown = {"lineup": line, "up_next": batch.up_next(line, out.get("scope"))}
+        privacy.require_payload(c, who, shown)
+    return {**out, **shown}
 
 
 @router.post("/api/v2/batch/{bid}/abandon")

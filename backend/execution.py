@@ -357,6 +357,7 @@ class ClaimFaults:
         self.jobs, self.bots, self.holds = [], {}, 0
         self.new_bots = []  # (bot, exception) whose failure Health has not recorded yet
         self.open_holds = {}
+        self.waiters = None  # the read snapshot's plan of the company's waiters (execution_picking.company_waiter)
 
     def __bool__(self):
         return bool(self.jobs or self.new_bots)
