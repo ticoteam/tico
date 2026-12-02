@@ -426,10 +426,22 @@ export function subscriptionsRefresh(subscriptions: readonly Pick<Subscription, 
   return wait > 0 ? Math.min(2_147_483_647, wait) : 5_000;
 }
 
+// Timestamp recorded before each model-subscriptions request starts (WeakMap by response object so a deadline passing
+// while the server built and returned the response is still > readAt and schedules one follow-up read, without looping).
+const subscriptionsStarted = new WeakMap<object, number>();
+
 export const subscriptionsQuery = queryOptions({
   queryKey: ['settings', 'subscriptions'],
-  queryFn: ({ signal }) => operation('GET /api/v2/model-subscriptions', {}, { signal }),
-  refetchInterval: ({ state }) => subscriptionsRefresh(state.data?.subscriptions, state.dataUpdatedAt),
+  queryFn: async ({ signal }) => {
+    const startedAt = Date.now();
+    const res = await operation('GET /api/v2/model-subscriptions', {}, { signal });
+    subscriptionsStarted.set(res, startedAt);
+    return res;
+  },
+  refetchInterval: ({ state }) => {
+    const readAt = state.data ? (subscriptionsStarted.get(state.data) ?? state.dataUpdatedAt) : state.dataUpdatedAt;
+    return subscriptionsRefresh(state.data?.subscriptions, readAt);
+  },
   refetchIntervalInBackground: true,
 });
 

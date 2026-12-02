@@ -416,7 +416,11 @@ function patchTasks(batch: TaskEvent[]): void {
       continue;
     }
     const patched = patchFlowStatus(data, batch);
-    if (patched !== data) queryClient.setQueryData(key, patched);
+    if (patched !== data) {
+      queryClient.setQueryData(key, patched);
+      // If a read was already out before this event, its older answer can still overwrite the patch: reread after it.
+      if (queryClient.getQueryState(key)?.fetchStatus === 'fetching') refetchSoon(key, true);
+    }
     if (batch.some((e) => {
       if (!e.gone && e.task && statusOnly(e)) return false;
       const id = e.id ?? e.task_id;
