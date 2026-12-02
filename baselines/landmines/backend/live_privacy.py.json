@@ -1,0 +1,5 @@
+{
+  "backend/live_privacy.py": {
+    "no-wide-select-star": 1
+  }
+}

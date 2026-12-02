@@ -1,0 +1,5 @@
+{
+  "backend/hubdb_reads.py": {
+    "no-wide-select-star": 9
+  }
+}

@@ -1,0 +1,5 @@
+{
+  "backend/views_needs.py": {
+    "no-wide-select-star": 2
+  }
+}

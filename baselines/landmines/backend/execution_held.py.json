@@ -1,0 +1,5 @@
+{
+  "backend/execution_held.py": {
+    "no-wide-select-star": 6
+  }
+}

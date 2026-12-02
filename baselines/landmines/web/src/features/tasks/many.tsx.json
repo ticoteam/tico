@@ -1,0 +1,5 @@
+{
+  "web/src/features/tasks/many.tsx": {
+    "no-volatile-use-actor": 1
+  }
+}

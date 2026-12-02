@@ -43,6 +43,11 @@ Three ratchets hold state races a model checker found (docs/formal-verification.
 message_id without attempt_id (read in backend SQL strings and .sql files), HeaderMap .get() of X-Forwarded-For or
 Connection in relay-rs/src/ (they may come as several lines: get_all), and a web/src/live/ timer handle assigned again
 with no clearTimeout of it just before.
+
+Three hold performance: no eager import.meta.glob over a wildcard in web/src/ (a ban; an exact file list may stay
+eager, and web/src/actions/all.ts is tooling), no SELECT * or x.* of a wide table (tasks, messages, bot_files,
+fin_feed_txns) in shipped backend SQL strings (a ratchet), and no new useActor/useActors in web/src/features/ and
+web/src/conversation/ (a ratchet: they draw again on each agent's turn).
 """
 
 import argparse
@@ -917,6 +922,257 @@ def live_timers(path, text):
     return sorted(found)
 
 
+# Three performance shapes, each one an audit found slowing a live install and fixed site by site.
+#
+# An eager import.meta.glob over a wildcard puts every file it matches into the bundle the app loads before its first
+# paint. An exact list of files is a static import by another name and may stay eager (the actions the app needs in
+# the press that asks, the search providers ready the moment search opens). web/src/actions/all.ts is tooling only.
+EAGER_GLOB_TOOLING = "web/src/actions/all.ts"
+GLOB_CALL = re.compile(r"\bimport\.meta\.glob\b")
+JS_STRING = re.compile(r"""'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*`""")
+GLOB_WILDCARD = re.compile(r"[*?{\[]")
+EAGER_TRUE = re.compile(r"\beager\s*:\s*true\b")
+
+
+def eager_glob_scope(path):
+    return (
+        path.startswith("web/src/")
+        and path.endswith((".ts", ".tsx"))
+        and ".test." not in path
+        and path != EAGER_GLOB_TOOLING
+    )
+
+
+def _call_arguments(text, start):
+    """The top-level arguments of the call whose `(` is the first one at or after `start`, as source text, and the
+    offset just past its `)`; strings are skipped whole, so a `,` or `)` in a path is text."""
+    open_at = text.find("(", start)
+    if open_at < 0:
+        return [], len(text)
+    args, depth, begin, i = [], 0, open_at + 1, open_at
+    while i < len(text):
+        quoted = JS_STRING.match(text, i) if text[i] in "'\"`" else None
+        if quoted:
+            i = quoted.end()
+            continue
+        ch = text[i]
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+            if depth == 0:
+                args.append(text[begin:i])
+                return [arg for arg in args if arg.strip()], i + 1
+        elif ch == "," and depth == 1:
+            args.append(text[begin:i])
+            begin = i + 1
+        i += 1
+    return [arg for arg in args if arg.strip()], len(text)
+
+
+# After one of these a `/` starts a regular expression, not a division.
+JS_BEFORE_REGEX = frozenset("(,=:[!&|?{};+-*%<>~^")
+JS_REGEX_WORDS = frozenset("return typeof case in of delete void throw new yield await else do".split())
+JS_WORD = re.compile(r"[\w$]+")
+
+
+def _blank_js_comments(text, strings=False):
+    """`text` with each // and /* */ comment turned to spaces, line breaks kept, and with `strings` the text of each
+    string, template literal and regular expression too (quotes and a template's ${...} code kept), so what is left is
+    code alone. Read as a small lexer: a glob's own path ('/src/*/x.ts') holds a `/*` that is text, a regular
+    expression may hold a quote or a backtick, and a template literal holds code in its holes."""
+    out, n = list(text), len(text)
+
+    def blank(a, b):
+        for j in range(a, b) if strings else ():
+            if out[j] != "\n":
+                out[j] = " "
+
+    def template(i):
+        """From inside a template literal at `i`: the offset after its closing backtick, or after the `${` of a hole
+        (pushed on `holes`)."""
+        begin = i
+        while i < n:
+            if text[i] == "\\":
+                i += 2
+            elif text[i] == "`":
+                blank(begin, i)
+                return i + 1
+            elif text.startswith("${", i):
+                blank(begin, i)
+                holes.append(0)
+                return i + 2
+            else:
+                i += 1
+        blank(begin, n)
+        return n
+
+    holes, last, i = [], "", 0  # holes: brace depth in each open template hole; last: the code token before i
+    while i < n:
+        ch = text[i]
+        if ch in "{}" and holes:
+            if ch == "}" and holes[-1] == 0:
+                holes.pop()
+                i, last = template(i + 1), "a"
+                continue
+            holes[-1] += 1 if ch == "{" else -1
+        if text.startswith("//", i) or text.startswith("/*", i):
+            line = text[i + 1] == "/"
+            end = text.find("\n", i) if line else text.find("*/", i + 2)
+            end = n if end < 0 else end + (0 if line else 2)
+            for j in range(i, end):
+                if out[j] != "\n":
+                    out[j] = " "
+            i = end
+        elif ch == "`":
+            i, last = template(i + 1), "a"
+        elif ch in "'\"":
+            quoted = JS_STRING.match(text, i)
+            if quoted:  # an apostrophe in JSX text closes nothing on its line: it is text
+                blank(i + 1, quoted.end() - 1)
+                i, last = quoted.end(), "a"
+            else:
+                i += 1
+        elif ch == "/" and (last in JS_BEFORE_REGEX or last in JS_REGEX_WORDS or not last) and text[i - 1] != "<":
+            j, in_class = i + 1, False
+            while j < n and text[j] != "\n" and (text[j] != "/" or in_class):
+                in_class = (in_class or text[j] == "[") and text[j] != "]"
+                j += 2 if text[j] == "\\" else 1
+            if j < n and text[j] == "/" and text[i + 1] != ">":
+                blank(i + 1, j)
+                i, last = j + 1, "a"
+            else:
+                i, last = i + 1, ch
+        elif word := JS_WORD.match(text, i):
+            i, last = word.end(), word.group()
+        else:
+            last = last if ch.isspace() else ch
+            i += 1
+    return "".join(out)
+
+
+def eager_globs(path, text):
+    """The line of each `import.meta.glob(patterns, { eager: true })` whose patterns (a string or an array of them,
+    over any number of lines) hold a wildcard; a `!` pattern only takes files away. Comments and strings are not code:
+    a call is found in the code alone and its patterns read where only the comments are blanked (same offsets)."""
+    joined = _blank_js_comments(text)
+    found = set()
+    for match in GLOB_CALL.finditer(_blank_js_comments(text, strings=True)):
+        args, _ = _call_arguments(joined, match.end())
+        if len(args) < 2 or not EAGER_TRUE.search(",".join(args[1:])):
+            continue
+        patterns = [s.group()[1:-1] for s in JS_STRING.finditer(args[0])]
+        if any(GLOB_WILDCARD.search(p) for p in patterns if not p.startswith("!")):
+            found.add(joined.count("\n", 0, match.start()) + 1)
+    return sorted(found)
+
+
+# The tables whose rows carry large text and JSON (a message's body and refs, a task's checkpoint, a file's text, a
+# bank line's raw payload): `*` on one reads every column of every row the query touches.
+WIDE_TABLES = frozenset({"tasks", "messages", "bot_files", "fin_feed_txns"})
+SQL_SELECT = re.compile(r"\bSELECT\b", re.I)
+SQL_FROM_END = re.compile(r"\b(?:WHERE|GROUP|ORDER|LIMIT|HAVING|WINDOW|UNION|INTERSECT|EXCEPT|RETURNING)\b|;", re.I)
+# A word after a table that is the next clause's keyword is not its alias: `FROM jobs JOIN messages` names two tables.
+SQL_NOT_ALIAS = (
+    "AS|JOIN|LEFT|RIGHT|INNER|OUTER|CROSS|FULL|NATURAL|ON|USING|WHERE|GROUP|ORDER|LIMIT|HAVING|UNION|EXCEPT|INTERSECT"
+    "|WINDOW|SET|VALUES|INDEXED"
+)
+SQL_TABLE = re.compile(
+    rf'(?:\bFROM\b|\bJOIN\b|,)\s*"?(\w+|\?)"?(?:\s+(?:AS\s+)?(?!(?:{SQL_NOT_ALIAS})\b)"?(\w+)"?)?', re.I
+)
+SQL_LEAD = re.compile(r"^\s*(?:DISTINCT|ALL)\b", re.I)
+SQL_STAR = re.compile(r'^\s*(?:"?(\w+)"?\s*\.\s*)?\*\s*$')
+
+
+def wide_select_scope(path):
+    return path.startswith("backend/") and py_prod(path) and not path.startswith("backend/migrations/")
+
+
+def _word(ch):
+    return ch.isalnum() or ch == "_"
+
+
+def _top_level(sql, start, stop):
+    """`sql[start:]` up to the first match of `stop` outside parentheses, with each parenthesised part blanked (a
+    subquery is read at its own SELECT), and the offset where it ended; it ends too where a `)` closes the
+    enclosing subquery."""
+    out, depth, i = [], 0, start
+    while i < len(sql):
+        ch = sql[i]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            if depth == 0:
+                break
+            depth -= 1
+        elif depth == 0 and (hit := stop.match(sql, i)) and not (ch.isalnum() and i and _word(sql[i - 1])):
+            return "".join(out), hit.start()
+        out.append(ch if depth == 0 and ch != ")" else " ")
+        i += 1
+    return "".join(out), i
+
+
+def _wide_star_offsets(sql):
+    """The offset of each SELECT whose list holds `*` over a wide table in its FROM, or `x.*` where x is a wide table
+    or the alias FROM or JOIN gives one. An alias with no table in the string (an f-string's hole reads as ?) is read
+    by its own name."""
+    sql = _blank_sql_comments(sql)
+    found = []
+    for select in SQL_SELECT.finditer(sql):
+        items, at = _top_level(sql, select.end(), re.compile(r"FROM\b", re.I))
+        if at >= len(sql) or not sql[at:].upper().startswith("FROM"):
+            continue
+        source, _ = _top_level(sql, at, SQL_FROM_END)
+        tables = {}
+        for named in SQL_TABLE.finditer(source):
+            tables.setdefault(named.group(1).lower(), named.group(1).lower())
+            if named.group(2):
+                tables.setdefault(named.group(2).lower(), named.group(1).lower())
+        for item in SQL_LEAD.sub("", items).split(","):
+            star = SQL_STAR.match(item)
+            if not star:
+                continue
+            if star.group(1) is None:
+                wide = any(table in WIDE_TABLES for table in tables.values())
+            else:
+                alias = star.group(1).lower()
+                table = tables.get(alias, "?")
+                wide = table in WIDE_TABLES or (table == "?" and alias in WIDE_TABLES)
+            if wide:
+                found.append(select.start())
+                break
+    return found
+
+
+def wide_selects(path, text):
+    """The line of each such SELECT in a string of shipped backend Python (a docstring is prose, not a query)."""
+    tree = parsed(text)
+    if tree is None:
+        return []
+    return sorted(
+        {line + value.count("\n", 0, at) for line, value in _sql_strings(tree) for at in _wide_star_offsets(value)}
+    )
+
+
+# useActor and useActors hand back each actor with its status line, so every component reading them draws again on each
+# agent's turn. Feature and conversation code that shows names and faces reads identities and the working mark instead.
+VOLATILE_ACTOR = re.compile(r"(?<![\w.$])useActors?\(")
+
+
+def volatile_actors(path, text):
+    """The line of each call in code: a call in a comment or a string (`// replaces useActor(id)`) is not one."""
+    lines = _blank_js_comments(text, strings=True).splitlines()
+    return [number for number, line in enumerate(lines, 1) if VOLATILE_ACTOR.search(line)]
+
+
+def volatile_actor_scope(path):
+    return (
+        path.startswith(("web/src/features/", "web/src/conversation/"))
+        and path.endswith((".ts", ".tsx"))
+        and ".test." not in path
+    )
+
+
 @dataclass
 class Rule:
     id: str
@@ -1186,6 +1442,39 @@ RULES = [
         "as its own statement in the same block, within 3 lines before the assignment (never under an if).",
         "L49",
         find=live_timers,
+    ),
+    Rule(
+        "no-eager-glob",
+        "ban",
+        eager_glob_scope,
+        [],
+        "An eager import.meta.glob over a wildcard pulls every file it matches, each feature's module with all it "
+        "imports, into the startup bundle the app loads before its first paint. Glob without eager and load each "
+        "area's file the first time it is asked for, as web/src/actions/registry.ts does from web/src/actions/owners.ts; "
+        "only an exact list of files the app needs at once may stay eager, and tooling that wants every file goes in "
+        f"{EAGER_GLOB_TOOLING}.",
+        find=eager_globs,
+    ),
+    Rule(
+        "no-wide-select-star",
+        "ratchet",
+        wide_select_scope,
+        [],
+        "SELECT * (or x.*) on tasks, messages, bot_files or fin_feed_txns reads every column of every row it touches, "
+        "large text and JSON included (body, raw, text, checkpoint). Select the columns the caller reads: a slim "
+        "projection such as FEED_SLIM_COLUMNS (finance/store/banking.py) or SLIM_TASK_COLUMNS (backend/waiting_on.py), "
+        "or a slim message column list. Slimming a site lowers the count: run --write in the same commit.",
+        find=wide_selects,
+    ),
+    Rule(
+        "no-volatile-use-actor",
+        "ratchet",
+        volatile_actor_scope,
+        [],
+        "useActor and useActors return each actor with its live status line, so the component draws again on every "
+        "agent's turn. Where the status or focus text is not shown, read useActorIdentity(id) or useIdentities() and "
+        "useWorking(id) from @/data/directory: they change only when who someone is, or whether they work, changes.",
+        find=volatile_actors,
     ),
 ]
 BY_ID = {rule.id: rule for rule in RULES}

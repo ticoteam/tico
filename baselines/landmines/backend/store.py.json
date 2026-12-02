@@ -1,0 +1,5 @@
+{
+  "backend/store.py": {
+    "no-wide-select-star": 1
+  }
+}
