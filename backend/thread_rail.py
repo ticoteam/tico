@@ -894,6 +894,9 @@ def _walk(c, v, flags, after=None):
     history = T._history_only_roots(c, v)
     extra, marks = _names(v, c)
     flagged = sorted(set(mentions) | held | set(homes))
+    # A root that mentions the reader or holds their review is an item whatever is new in it: the walk leaves its count
+    # to the page that shows it (`_count_exact`), so the badge's walk never counts it. A history-only root counts none.
+    uncounted = (set(mentions) | held) - set(history)
     args = {
         "me": v.actor,
         "flagged": json.dumps(flagged),
@@ -952,7 +955,8 @@ def _walk(c, v, flags, after=None):
             # per-message checks (and CATCH_UP_HIDDEN) on a number that is never used.
             bot_homes = {r["id"] for r in found if r and _is_bot_home(r, v)}
             later = max(0, CATCH_UP_SCAN - scanned - len(found))  # roots a later batch could still bring
-            counts = _readable_new(c, v, [i for i in readable if i not in history and i not in bot_homes], left, later)
+            skip = uncounted.union(history, bot_homes)
+            counts = _readable_new(c, v, [i for i in readable if i not in skip], left, later)
             for r in found:
                 scanned += 1
                 position = [int(r["activity"] or 0), r["id"]]
@@ -961,7 +965,10 @@ def _walk(c, v, flags, after=None):
                 mention = r["id"] in mentions
                 # In a bot's Home only its replies and mentions for the reader count (`_home_replies`).
                 rid = str(position[1])
-                unread, exact = (homes.get(rid, 0), True) if _is_bot_home(r, v) else counts.get(rid, (0, True))
+                if _is_bot_home(r, v):
+                    unread, exact = homes.get(rid, 0), True
+                else:
+                    unread, exact = counts.get(rid, (0, rid not in uncounted))
                 # An item has a new message the reader may read, or an open attention item they read.
                 if not unread and r["id"] not in held and not mention:
                     continue
@@ -991,13 +998,17 @@ def _rows_by_id(c, ids):
     return out
 
 
+WALK_FROM = "json_each(:maybe_new) nw CROSS JOIN conversations r ON r.id=nw.value"
+
+
 def _walk_where(c, v, rest, args):
     """(the walk's WHERE terms, its finished-task check, their args): open roots that pass `rest`, the check to be
     tested last, after every cheaper term. Only the finished-task roots this walk could list have their posts checked:
     the reader's, with something new (T.revival_scope, one read of every finished task's root). The batches then pass
     over every other finished-task root by its task's status, before any other per-row term: most of a company's roots
     are finished tasks', and only those `rest` admits could be listed."""
-    roots, revived = T.revival_scope(c, v, " AND ".join(rest), args)
+    # Its roots read by id from the list `rest` already names them by (`maybe_new`), never by scanning conversations.
+    roots, revived = T.revival_scope(c, v, " AND ".join(rest), args, source=WALK_FROM)
     finished = (
         "(r.task_id IS NULL OR r.id IN (SELECT value FROM json_each(:finished_in_scope)) OR NOT EXISTS (SELECT 1 "
         f"FROM tasks ft WHERE ft.id=r.task_id AND ft.status IN ({T.FINISHED_TASKS})))"

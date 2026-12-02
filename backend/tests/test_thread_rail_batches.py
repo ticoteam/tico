@@ -322,9 +322,9 @@ def test_revived_within_checks_each_root_once_a_snapshot_across_chunks(api, monk
     monkeypatch.setattr(threads, "REVIVED_CHUNK", 3)
     real, calls = threads._revived_roots, []
 
-    def counted(c, v, roots):
+    def counted(c, v, roots, **kw):
         calls.append(None if roots is None else len(roots))
-        return real(c, v, roots)
+        return real(c, v, roots, **kw)
 
     monkeypatch.setattr(threads, "_revived_roots", counted)
     for actor in ("human:ben", "human:ana"):
