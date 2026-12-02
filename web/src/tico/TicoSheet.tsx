@@ -11,7 +11,7 @@ import { IconButton } from '@/kit/IconButton';
 import { passing, useReadFault } from '@/live';
 // the open/close state alone, not the dialog: Tico's sheet only opens it
 import { openSearch } from '@/search/state';
-import { Sheet, SheetHead, TICO_MARK, fromPage, pageAt } from '@/shell';
+import { Sheet, SheetHead, TICO_MARK, fromPage, pageAt, useSheet } from '@/shell';
 import { usePhoneCards } from '@/shell/phone';
 import { Dot } from '@/tico/dot';
 import { AskStrip } from './AskStrip';
@@ -46,11 +46,15 @@ export function TicoSheet() {
   const [path, search] = useLocation({ select: (l) => `${l.pathname}\n${l.searchStr}` }).split('\n');
   // On a phone the bar draws Tico's one Dot: the head has none of its own.
   const phone = usePhoneCards();
+  // Folded (its card down on a phone), the sheet stays mounted but draws nothing: its feed and its ask strip, each a
+  // slow read of their own (Tico's feed, Needs you's whole list), wait until it opens.
+  const sheet = useSheet();
+  const shown = phone ? phone.card === 'tico' : sheet.state === 'open';
   const owed = useSetupOwed();
   const setupLines = useSetupTranscript();
   const me = useQuery(meQuery).data?.id;
   const chatting = !owed && power?.available !== false && !!room.data;
-  const feed = useFeedLines(chatting);
+  const feed = useFeedLines(chatting && shown);
   const intros = useIntroLines();
   const extra = [...setupLines, ...feed.extra, ...intros];
   // A failed read (most often a release's restart) says why, and is read again (both halves of it) once the stream is
@@ -73,7 +77,7 @@ export function TicoSheet() {
   }, [owed, setupLines, tuck]);
   return (
     <Sheet kind="tico" label="Tico">
-      <SheetHead kind="tico" title="Tico" lead={phone ? undefined : <Dot size={TICO_MARK} />} status={chatting && me ? <AskStrip me={me} room={room.data} /> : undefined}>
+      <SheetHead kind="tico" title="Tico" lead={phone ? undefined : <Dot size={TICO_MARK} />} status={chatting && me && shown ? <AskStrip me={me} room={room.data} /> : undefined}>
         {!owed && power?.available !== false && power?.bot && room.data && <AssistantCall thread={room.data} bot={power.bot} />}
         <IconButton icon="search" label="Search" onClick={() => openSearch()} />
       </SheetHead>

@@ -11,6 +11,8 @@ import {
   pipelineTasksQuery,
   removeRequester,
   requestersQuery,
+  shelfCountQuery,
+  stagePriorityQuery,
   tagsQuery,
   taskHitsQuery,
   unsnoozeFlowAsk,
@@ -47,6 +49,20 @@ describe('task reads by operation', () => {
     answer = () => page;
     await queryClient.fetchQuery(pipelineTasksQuery('p 1', { owner: 'human:ana', q: 'a b' }));
     expect(urls()).toEqual(['GET /api/v2/tasks?pipeline=p+1&status=open&per_stage_limit=50&counts=stage&brief=true&owner=human%3Aana&search=a+b']);
+  });
+
+  it('reads a shelf pill as one row and a stage by priority alone, never with the board’s per-stage page', async () => {
+    answer = () => page;
+    await queryClient.fetchQuery(shelfCountQuery('p1', 'done', {}));
+    await queryClient.fetchQuery(stagePriorityQuery('p1', 's1', {}));
+    const [count, stage] = sent.map((s) => new URL(s.url, 'http://x').searchParams);
+    expect(count?.get('limit')).toBe('1');
+    expect(count?.get('status')).toBe('done');
+    expect(count?.has('per_stage_limit')).toBe(false);
+    expect(stage?.get('sort')).toBe('priority');
+    expect(stage?.get('stage')).toBe('s1');
+    expect(stage?.has('per_stage_limit')).toBe(false);
+    expect(stage?.has('counts')).toBe(false);
   });
 
   it('searches by words in the server’s search ranking, and by the number a board shows', async () => {

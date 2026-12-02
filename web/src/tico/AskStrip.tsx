@@ -8,7 +8,7 @@ import { flowQuery, forYouRows, type Flow } from '@/features/tasks/routing';
 import { Avatar } from '@/kit/Avatar';
 import { Link } from '@/kit/Link';
 import { useFollow } from '@/live';
-import { limitHref } from './feed';
+import { limitHref, ticoFeedQuery } from './feed';
 import './askStrip.css';
 
 /* Tico's head (paradigms P12): what waits on the person, an amber dot each up to MAX_DOTS (fewer when the head is
@@ -18,6 +18,8 @@ import './askStrip.css';
    question or Confirm card waits at, or the limit that holds a bot. Nothing waiting: no strip. */
 
 export const MAX_DOTS = 8;
+/** What the strip's follow keeps current (live/follow.ts): the person's task lists, and Tico's feed. */
+const FED = [['tasks', 'list'], ticoFeedQuery.queryKey];
 /** A dot and the gap after it, the button's side padding, and the room "+N" takes: the strip's own measures. */
 const DOT_PX = 8;
 const GAP_PX = 4;
@@ -90,8 +92,10 @@ function Who({ id }: { id: string | null }) {
 
 /** The strip for `me`, the signed-in person, in Tico's chat `room`. */
 export function AskStrip({ me, room }: { me: string; room?: string | null }) {
-  // the tasks the person asked for: a task finishing, or one of theirs moving, reaches Tico's lines (tico/feed.ts)
-  useFollow({ party: me });
+  // the tasks the person asked for: a task finishing, or one of theirs moving, reaches Tico's lines (tico/feed.ts). The
+  // strip shows only while Tico's sheet is open: once it folds, the feed is no longer kept current, so it reads again
+  // when the sheet opens.
+  useFollow({ party: me }, FED);
   const flow = useQuery(flowQuery);
   const lines = flow.data ? askLines(flow.data, room) : [];
   const [picked, setOpen] = useState(false);

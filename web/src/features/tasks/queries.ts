@@ -14,7 +14,7 @@ import type {
   Tag,
   TagDetail,
 } from '@/api/schema';
-import { keys, needsYouRead, queryClient, quietRoot, write } from '@/data';
+import { invalidateOnScreen, keys, needsYouRead, queryClient, quietRoot, write } from '@/data';
 import { toast } from '@/kit/Toast';
 import { newId } from '@/lib';
 
@@ -24,6 +24,7 @@ import { newId } from '@/lib';
 // the list may have moved (live/patch.ts), and useFlowCountRefresh at a snooze's end and on the backstop.
 quietRoot('pipelines');
 quietRoot('flow', Infinity);
+quietRoot('flow-snoozed', Infinity);
 quietRoot('tags');
 
 /* ---------------------------------------------------------------- pipelines */
@@ -219,7 +220,8 @@ export async function refreshLoaded(params: TaskListParams): Promise<void> {
   const fresh = new Map<string, TaskItem>();
   for (let i = 0; i < ids.length; i += BY_IDS) {
     const part = ids.slice(i, i + BY_IDS);
-    const page = await operation('GET /api/v2/tasks', { query: { ids: part.join(','), status: 'all', limit: part.length } });
+    // brief: only the status line, turn and Stopped are taken from it, and brief keeps all three
+    const page = await operation('GET /api/v2/tasks', { query: { ids: part.join(','), status: 'all', limit: part.length, brief: true } });
     for (const t of page.tasks) fresh.set(t.id, t);
   }
   if (!fresh.size) return;
@@ -685,8 +687,10 @@ const SHELF_PAGE = 200;
 
 /** One shelf of a pipeline's archive: snoozed open tasks in queue order; done and closed, the latest first. */
 export function shelfParams(pipeline: string, shelf: Shelf, f: Filters): TaskListParams {
-  // `counts` stays: a shelf past one page still says how many it holds (its `total`).
-  const base: TaskListParams = { ...listParams(pipeline, f), limit: SHELF_PAGE };
+  // `counts` stays: a shelf past one page still says how many it holds (its `total`). Never the board's
+  // `per_stage_limit`: the server takes it over `limit`, so a one-row count would read fifty rows a stage.
+  const { per_stage_limit: _psl, ...board } = listParams(pipeline, f);
+  const base: TaskListParams = { ...board, limit: SHELF_PAGE };
   if (shelf === 'snoozed') return { ...base, snoozed: 'only' };
   return { ...base, status: shelf, sort: 'finished' };
 }
@@ -1085,16 +1089,19 @@ export function useFlowCountRefresh(enabled: boolean) {
     let timer: ReturnType<typeof setTimeout>;
     const refresh = () => {
       timer = setTimeout(refresh, STATUS_BACKSTOP_MS);
-      void queryClient.invalidateQueries({ queryKey: ['flow'] });
-      void queryClient.invalidateQueries({ queryKey: ['needs'] });
+      // a hidden tab only marks them stale, and reads what is on screen once it shows (live/patch.ts)
+      for (const queryKey of [['flow'], ['flow-snoozed'], ['needs']]) invalidateOnScreen({ queryKey });
     };
     timer = setTimeout(refresh, delay);
     return () => clearTimeout(timer);
   }, [enabled, wakeAt, dataUpdatedAt]);
 }
 
+/** The asks the person snoozed (GET /api/v2/needs-you/snoozed, a slow read). Its own root, never under ['flow']: each
+    `needs` event reads Needs you again, and this list moves only by a snooze (the person's own, which reads it again),
+    its end (useFlowCountRefresh) or a reconnect after a gap (a quiet root). A `needs` event only marks it stale. */
 export const flowSnoozedAsksQuery = queryOptions({
-  queryKey: ['flow', 'snoozed'] as const,
+  queryKey: ['flow-snoozed'] as const,
   queryFn: ({ signal }) => operation('GET /api/v2/needs-you/snoozed', {}, { signal }),
 });
 
@@ -1211,8 +1218,9 @@ export const stagePriorityKey = (stage: string) => keys.tasks.list({ stage, sort
     More; `truncated` past 500), under `stagePriorityKey`. A live insert or move into it reads it again (live/patch.ts),
     never spliced into the order. */
 export const stagePriorityQuery = (pipeline: string, stage: string, f: Filters) => {
-  const params: TaskListParams = { ...listParams(pipeline, f), stage, sort: 'priority' };
-  delete params.counts; // the pipeline's read has the counts
+  // the pipeline's read has the counts; `per_stage_limit` is a whole-board read the server refuses with a priority sort
+  const { per_stage_limit: _psl, counts: _c, ...board } = listParams(pipeline, f);
+  const params: TaskListParams = { ...board, stage, sort: 'priority' };
   return queryOptions({
     queryKey: keys.tasks.list(params),
     queryFn: ({ signal }): Promise<TaskPage & { sorting?: boolean; sorting_until?: string | null }> => operation('GET /api/v2/tasks', { query: params }, { signal }),

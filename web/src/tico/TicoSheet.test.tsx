@@ -7,6 +7,7 @@ import { onJump, ticoRoomQuery } from '@/conversation';
 import { queryClient } from '@/data';
 import { startLive, stopLive } from '@/live';
 import { FakeEventSource, opening } from '@/live/fake-stream';
+import { SheetContext } from '@/shell/Sheet';
 import { PhoneCards } from '@/shell/phone';
 import { closeSearch, searchState } from '@/search/state';
 import { dotsFor, MAX_DOTS } from './AskStrip';
@@ -57,7 +58,7 @@ describe("Tico's head", () => {
 
   /* What the server answers: an open task Ana asked for with nothing asked of her, `asks` For you items on tasks, then
      a Confirm card with no task (`card`), an empty feed and an empty chat. */
-  function serve(asks: number, card = true, more: object[] = []) {
+  function serve(asks: number, card = true, more: object[] = [], seen: string[] = []) {
     const items = [
       ...Array.from({ length: asks }, (_, i) => ({
         id: `v1:r${i}`,
@@ -73,6 +74,7 @@ describe("Tico's head", () => {
     ];
     vi.stubGlobal('fetch', async (url: string) => {
       const u = new URL(String(url), 'http://x');
+      seen.push(u.pathname);
       const body =
         u.pathname === '/api/v2/tasks'
           ? { tasks: u.searchParams.get('status') === 'open' ? [{ id: 'k1', number: 1, title: 'Fix the login bug', status: 'open', owner_id: 'bot:qa', requester_id: 'human:ana', updated_at: new Date().toISOString() }] : [], next_after: null }
@@ -109,6 +111,22 @@ describe("Tico's head", () => {
     expect(rows.map((r) => r.getAttribute('href'))).toEqual(['/task/100', '/task/101', null]);
     fireEvent.pointerDown(document.body);
     expect(page.querySelector('.as-drop')).toBeNull();
+  });
+
+  it('folded, reads neither its feed nor the asks for its strip; open, it reads both', async () => {
+    const read: string[] = [];
+    serve(1, true, [], read);
+    const at = (state: 'open' | 'fold') => ({ id: 'tico' as const, state, peek: false, folded: state === 'fold', canFold: true, toggleFold: () => {}, tucked: [] });
+    const folded = await show(() => <SheetContext value={at('fold')}><TicoSheet /></SheetContext>, false, 'room1');
+    await waitFor(() => expect(read.some((p) => p.endsWith('/timeline'))).toBe(true));
+    expect(read).not.toContain('/api/v2/assistant/feed');
+    expect(read).not.toContain('/api/v2/needs-you');
+    expect(folded.querySelector('.head-status button.as')).toBeNull();
+    cleanup();
+    const open = await show(() => <SheetContext value={at('open')}><TicoSheet /></SheetContext>, false, 'room1');
+    await waitFor(() => expect(open.querySelector('.tico-head > .head-status button.as')).toBeTruthy());
+    expect(read).toContain('/api/v2/assistant/feed');
+    expect(read).toContain('/api/v2/needs-you');
   });
 
   it('shows at most eight dots and the rest as +N in the same button, and no strip with nothing waiting', async () => {

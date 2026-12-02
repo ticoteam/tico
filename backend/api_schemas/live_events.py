@@ -23,9 +23,13 @@ SCHEMAS.update(
                 "task": ref("Task"),
                 "was": {
                     "type": "object",
-                    "properties": {"owner": {"type": ["string", "null"]}, "status": {"type": ["string", "null"]}},
-                    "description": "The task's owner and status before this batch moved them, only to a viewer who could "
-                    "read the task then and can now (owner null where the viewer may not see it)",
+                    "properties": {
+                        "owner": {"type": ["string", "null"]},
+                        "status": {"type": ["string", "null"]},
+                        "pipeline": {"type": ["string", "null"]},
+                    },
+                    "description": "The task's owner, status and pipeline before this batch moved them, only to a viewer "
+                    "who could read the task then and can now (owner null where the viewer may not see it)",
                 },
                 "gone": "b",
                 "bulk": "b",
