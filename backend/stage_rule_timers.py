@@ -44,7 +44,8 @@ per rule.
 
 import json
 import logging
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
+from contextlib import AbstractContextManager, nullcontext
 from typing import Any
 
 from . import hubdb as _hubdb
@@ -105,6 +106,8 @@ _TASKS = (
     "WHERE t.pipeline_id IS NOT NULL AND t.status = 'open' AND s.kind = 'work' AND s.by_hand = 0 "
     "AND NOT EXISTS (SELECT 1 FROM snoozes z WHERE z.task_id = t.id AND z.ended_at IS NULL)"
 )
+# The same, for the tasks a never-stuck read pass found work on, given as one JSON list.
+_TASKS_OF = _TASKS + " AND t.id IN (SELECT value FROM json_each(?))"
 # Each blocker's last activity, as `_ACTIVE` reads it: on its open visit, else (a Done task held until its release) when
 # it last changed.
 _BLOCKER_ACTIVE = (
@@ -149,38 +152,68 @@ def rules(conn: Any) -> list[Row]:
     return out
 
 
-def sweep(conn: Any, at: str | None = None) -> dict[str, int]:
+def sweep(
+    conn: Any,
+    at: str | None = None,
+    *,
+    unit: Callable[[str], AbstractContextManager[None]] | None = None,
+    only: Collection[str] | None = None,
+    wakes: bool = True,
+) -> dict[str, int]:
     """One pass over every timer rule, then the managers' batched wakes. A manager told of a match of Urgent support
     waits is woken now, once, whatever its last wake was; every other manager waits for its hour. Returns counts of
-    what it did."""
+    what it did.
+
+    Each task, under every rule, is one unit (`unit("stage_rules:<task id>")`), and the wakes are another
+    (`unit("stage_rules")`): the never-stuck read pass (never_stuck.check_read_first) runs again under the write lock
+    only the units that asked to write, with `only` those tasks (no other task is read) and `wakes` when the wakes
+    asked or a task is run again (its tell may wake its manager now)."""
     at = str(at or H.now())
     done = {"told": 0, "moved": 0, "wakes": 0}
+    each = unit or (lambda _key: nullcontext())
     found = rules(conn)
     now: set[str] = set()  # managers with an urgent match this pass
-    if found:
-        tasks: list[Row] = [dict(r) for r in conn.execute(_TASKS).fetchall()]
+    if found and (only is None or only):
+        tasks: list[Row] = [
+            dict(r)
+            for r in (
+                conn.execute(_TASKS).fetchall()
+                if only is None
+                else conn.execute(_TASKS_OF, (json.dumps(sorted(only)),)).fetchall()
+            )
+        ]
         if any(rule["timer_kind"] == "in_stage" for rule in found):
             # In-stage clocks start at a person's last answer: one read for every task, not one per task.
             answered = last_answers(conn, [(str(t["visit_id"]), str(t["id"]), str(t["entered_at"])) for t in tasks])
             for task in tasks:
                 task["answered_at"] = answered.get(str(task["visit_id"]))
-        moved: set[str] = set()  # moved by a rule this pass: its new visit's clock starts now, not on this pass's read
-        for rule in found:
-            for task in tasks:
-                if task["id"] not in moved and _in_scope(rule, task):
-                    before = done["moved"]
-                    manager = _judge(conn, rule, task, at, done)
-                    if done["moved"] != before:
-                        moved.add(task["id"])
-                    if manager and _urgent_rule(rule):
-                        now.add(manager)
-    for manager in sorted(now):
-        # One wake per manager per pass: everything waiting when its hour is open, else only the urgent tasks.
-        only = "" if not _had_hour(conn, manager, at) else _mod("stage_rules").URGENT_SUPPORT
-        if _wake_manager(conn, manager, at, only):
-            done["wakes"] += 1
-    done["wakes"] += flush(conn, at, skip=now)
+        for task in tasks:
+            with each(f"stage_rules:{task['id']}"):
+                now |= _judge_task(conn, found, task, at, done)
+    if wakes:
+        with each("stage_rules"):
+            for manager in sorted(now):
+                # One wake per manager per pass: everything waiting when its hour is open, else only the urgent tasks.
+                only_urgent = "" if not _had_hour(conn, manager, at) else _mod("stage_rules").URGENT_SUPPORT
+                if _wake_manager(conn, manager, at, only_urgent):
+                    done["wakes"] += 1
+            done["wakes"] += flush(conn, at, skip=now)
     return done
+
+
+def _judge_task(conn: Any, found: list[Row], task: Row, at: str, done: dict[str, int]) -> set[str]:
+    """Every rule in scope on one task, in the rules' order: a rule that moved it ends its turn (its new visit's clock
+    starts now, not on this pass's read). The managers with an urgent match."""
+    now: set[str] = set()
+    for rule in found:
+        if _in_scope(rule, task):
+            before = done["moved"]
+            manager = _judge(conn, rule, task, at, done)
+            if manager and _urgent_rule(rule):
+                now.add(manager)
+            if done["moved"] != before:
+                break
+    return now
 
 
 def _told_urgently(conn: Any, rule: Row, task: Row, mark: str) -> bool:
