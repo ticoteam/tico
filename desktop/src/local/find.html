@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Find in page</title>
+<link rel="stylesheet" href="find.css">
+</head>
+<body>
+<div class="find-bar" role="search">
+  <input
+    id="query"
+    class="find-input"
+    type="text"
+    maxlength="512"
+    autocomplete="off"
+    autocorrect="off"
+    autocapitalize="off"
+    spellcheck="false"
+    placeholder="Find in page"
+    aria-label="Find in page"
+    autofocus
+  >
+  <span id="count" class="find-count" aria-live="polite" hidden></span>
+  <span class="find-sep" aria-hidden="true"></span>
+  <button id="prev" class="find-btn" type="button" title="Previous match (Shift+Enter)" aria-label="Previous match" disabled>
+    <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+      <path d="M3.25 8.75L7 5l3.75 3.75" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+  </button>
+  <button id="next" class="find-btn" type="button" title="Next match (Enter)" aria-label="Next match" disabled>
+    <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+      <path d="M3.25 5.25L7 9l3.75-3.75" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+  </button>
+  <button id="close" class="find-btn" type="button" title="Close (Esc)" aria-label="Close find bar">
+    <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+      <path d="M4 4l6 6M10 4l-6 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+    </svg>
+  </button>
+</div>
+<script src="find.js"></script>
+</body>
+</html>

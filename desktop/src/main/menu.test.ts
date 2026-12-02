@@ -68,12 +68,16 @@ function makeWin(wc?: ReturnType<typeof makeWc>) {
   };
 }
 
-function findViewItem(label: string): MenuItemConstructorOptions {
-  const viewMenu = mocks.getAppMenuTemplate().find((item) => item.label === 'View');
-  const submenu = (viewMenu?.submenu ?? []) as MenuItemConstructorOptions[];
-  const item = submenu.find((i) => i.label === label);
-  if (!item) throw new Error(`View menu item not found: ${label}`);
+function findMenuItem(menuLabel: string, itemLabel: string): MenuItemConstructorOptions {
+  const menu = mocks.getAppMenuTemplate().find((item) => item.label === menuLabel);
+  const submenu = (menu?.submenu ?? []) as MenuItemConstructorOptions[];
+  const item = submenu.find((i) => i.label === itemLabel);
+  if (!item) throw new Error(`${menuLabel} menu item not found: ${itemLabel}`);
   return item;
+}
+
+function findViewItem(label: string): MenuItemConstructorOptions {
+  return findMenuItem('View', label);
 }
 
 describe('View menu target resolution', () => {
@@ -160,5 +164,73 @@ describe('View menu target resolution', () => {
 
     click('Full screen');
     expect(shellWin.setFullScreen).toHaveBeenCalledWith(true);
+  });
+
+  it('builds an explicit Edit menu with standard edit roles and Find actions, and never targets the Find Bar for View actions', () => {
+    const companyWc = makeWc(0);
+    const findWc = makeWc(0);
+    const shellWin = makeWin();
+    const find = {
+      open: vi.fn(),
+      step: vi.fn(),
+      isFindBarContents: vi.fn((wc: unknown) => wc === findWc),
+    };
+    const shell = {
+      win: shellWin,
+      find,
+      activeId: 'cacme',
+      companies: [{ id: 'cacme', url: 'https://acme.example', name: 'Acme', email: '', partition: 'persist:company-cacme' }],
+      contentsOf: vi.fn(() => companyWc),
+      visibleContents: vi.fn(() => companyWc),
+    } as unknown as Shell;
+    const updater = { enabled: false, check: vi.fn() } as unknown as Updater;
+
+    buildMenus(shell, updater);
+
+    const editMenu = mocks.getAppMenuTemplate().find((item) => item.label === 'Edit');
+    expect(editMenu).toBeDefined();
+    const roles = ((editMenu?.submenu ?? []) as MenuItemConstructorOptions[]).map((i) => i.role).filter(Boolean);
+    expect(roles).toEqual(expect.arrayContaining(['undo', 'redo', 'cut', 'copy', 'paste', 'pasteAndMatchStyle', 'delete', 'selectAll']));
+
+    const findItem = findMenuItem('Edit', 'Find…');
+    const nextItem = findMenuItem('Edit', 'Find Next');
+    const prevItem = findMenuItem('Edit', 'Find Previous');
+    expect(findItem.accelerator).toBe('CmdOrCtrl+F');
+    expect(nextItem.accelerator).toBe('CmdOrCtrl+G');
+    expect(prevItem.accelerator).toBe('Shift+CmdOrCtrl+G');
+
+    const invoke = (item: MenuItemConstructorOptions) =>
+      (item.click as (i?: unknown, w?: unknown, e?: unknown) => void)?.({}, undefined, {});
+
+    // Main window focused (no BrowserWindow focused): Find actions route to shell.find.
+    mocks.setFocusedWindow(null);
+    invoke(findItem);
+    invoke(nextItem);
+    invoke(prevItem);
+    expect(find.open).toHaveBeenCalledTimes(1);
+    expect(find.step).toHaveBeenNthCalledWith(1, true);
+    expect(find.step).toHaveBeenNthCalledWith(2, false);
+
+    // Separate BrowserWindow focused (e.g., CallWindow): Find actions do not open in background main window.
+    const callWin = makeWin(makeWc(0));
+    mocks.setFocusedWindow(callWin);
+    find.open.mockClear();
+    find.step.mockClear();
+    invoke(findItem);
+    invoke(nextItem);
+    expect(find.open).not.toHaveBeenCalled();
+    expect(find.step).not.toHaveBeenCalled();
+
+    // Even if a focused window ever reported the Find Bar webContents, Reload/Zoom/DevTools act on the active page.
+    mocks.setFocusedWindow(makeWin(findWc));
+    invoke(findViewItem('Reload'));
+    invoke(findViewItem('Zoom in'));
+    invoke(findViewItem('Developer tools'));
+    expect(companyWc.reload).toHaveBeenCalledTimes(1);
+    expect(companyWc.setZoomLevel).toHaveBeenCalledWith(0.5);
+    expect(companyWc.toggleDevTools).toHaveBeenCalledTimes(1);
+    expect(findWc.reload).not.toHaveBeenCalled();
+    expect(findWc.setZoomLevel).not.toHaveBeenCalled();
+    expect(findWc.toggleDevTools).not.toHaveBeenCalled();
   });
 });

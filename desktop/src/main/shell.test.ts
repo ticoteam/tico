@@ -106,6 +106,9 @@ const mocks = vi.hoisted(() => {
     focus = vi.fn();
     reload = vi.fn();
     setWindowOpenHandler = vi.fn();
+    private nextFindId = 1;
+    findInPage = vi.fn(() => this.nextFindId++);
+    stopFindInPage = vi.fn();
     send(channel: string, value: unknown): void {
       if (this.destroyed) throw new Error('Object has been destroyed');
       this.sent.push([channel, value]);
@@ -127,6 +130,7 @@ const mocks = vi.hoisted(() => {
       views.push(this);
     }
     setBackgroundColor = vi.fn();
+    setBorderRadius = vi.fn();
     setBounds = vi.fn();
     setVisible(v: boolean): void {
       this.visible = v;
@@ -138,12 +142,18 @@ const mocks = vi.hoisted(() => {
 
   class FakeBaseWindow extends EventEmitter {
     readonly children = new Set<FakeWebContentsView>();
+    readonly childOrder: FakeWebContentsView[] = [];
     readonly contentView = {
       addChildView: (v: FakeWebContentsView) => {
         this.children.add(v);
+        const idx = this.childOrder.indexOf(v);
+        if (idx >= 0) this.childOrder.splice(idx, 1);
+        this.childOrder.push(v);
       },
       removeChildView: (v: FakeWebContentsView) => {
         this.children.delete(v);
+        const idx = this.childOrder.indexOf(v);
+        if (idx >= 0) this.childOrder.splice(idx, 1);
       },
     };
     isDestroyed = () => false;
@@ -850,5 +860,48 @@ describe('Shell start and memory: the company on screen first, at most MAX_LIVE 
 
     shell.reportSelf('c1', { name: 'Acme', email: 'a@c1.example', signedOut: false });
     expect(changed).toHaveBeenCalledTimes(1); // a name can change what the menus show
+  });
+
+  it('integrates FindBar with resize, z-order on view creation, company switch, local page, and window hide', () => {
+    const shell = makeShell(many(2, 'c1'));
+    const win = shell.win as unknown as InstanceType<typeof mocks.FakeBaseWindow>;
+    const c1Wc = wcOf(shell, 'c1')!;
+
+    // Open Find Bar on c1 before c2 has been warmed.
+    shell.find.open();
+    const findView = mocks.views.find((v) => v.webContents.session.partition === 'tico-find')!;
+    expect(findView).toBeDefined();
+    expect(shell.find.isOpen).toBe(true);
+    expect(shell.visibleContents()).toBe(c1Wc);
+    expect(win.childOrder.at(-1)).toBe(findView);
+
+    // Warming c2 creates a new company view; Find Bar stays on top of it.
+    c1Wc.emit('did-stop-loading');
+    expect(wcOf(shell, 'c2')).not.toBeNull();
+    expect(win.childOrder.at(-1)).toBe(findView);
+
+    // Resizing repositions the Find Bar.
+    findView.setBounds.mockClear();
+    win.getContentBounds = () => ({ x: 0, y: 0, width: 900, height: 700 });
+    win.emit('resize');
+    expect(findView.setBounds).toHaveBeenCalledWith({ x: 900 - 352 - 16, y: 44, width: 352, height: 44 });
+
+    // Switching companies closes the Find Bar and clears highlights on the previous company.
+    shell.find.search('needle');
+    shell.switchTo('c2');
+    expect(shell.find.isOpen).toBe(false);
+    expect(c1Wc.stopFindInPage).toHaveBeenCalledWith('clearSelection');
+
+    // Showing a local page closes the Find Bar.
+    shell.find.open();
+    expect(shell.find.isOpen).toBe(true);
+    shell.showLocal({ page: 'add' });
+    expect(shell.find.isOpen).toBe(false);
+
+    // Window hide closes the Find Bar.
+    shell.find.open();
+    expect(shell.find.isOpen).toBe(true);
+    win.emit('hide');
+    expect(shell.find.isOpen).toBe(false);
   });
 });

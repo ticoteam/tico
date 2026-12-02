@@ -11,9 +11,14 @@ export function buildMenus(shell: Shell, updater: Updater): void {
   const focusedContents = () => {
     const win = BrowserWindow.getFocusedWindow();
     if (win && !win.isDestroyed()) {
-      return win.webContents.isDestroyed() ? null : win.webContents;
+      const wc = win.webContents;
+      if (wc.isDestroyed()) return null;
+      if (!shell.find?.isFindBarContents(wc)) return wc;
     }
     return shell.visibleContents();
+  };
+  const findInMainWindow = (fn: () => void) => {
+    if (!BrowserWindow.getFocusedWindow()) fn();
   };
   const zoom = (by: number | null) => {
     const wc = focusedContents();
@@ -51,7 +56,33 @@ export function buildMenus(shell: Shell, updater: Updater): void {
           } satisfies MenuItemConstructorOptions,
         ]
       : [{ label: 'File', submenu: [...updates, { role: 'quit' }] } satisfies MenuItemConstructorOptions]),
-    { role: 'editMenu' },
+    {
+      label: 'Edit',
+      submenu: [
+        { role: 'undo' },
+        { role: 'redo' },
+        { type: 'separator' },
+        { role: 'cut' },
+        { role: 'copy' },
+        { role: 'paste' },
+        { role: 'pasteAndMatchStyle' },
+        { role: 'delete' },
+        { role: 'selectAll' },
+        ...(mac
+          ? [
+              { type: 'separator' as const },
+              {
+                label: 'Speech',
+                submenu: [{ role: 'startSpeaking' as const }, { role: 'stopSpeaking' as const }],
+              },
+            ]
+          : []),
+        { type: 'separator' },
+        { label: 'Find…', accelerator: 'CmdOrCtrl+F', click: () => findInMainWindow(() => shell.find.open()) },
+        { label: 'Find Next', accelerator: 'CmdOrCtrl+G', click: () => findInMainWindow(() => shell.find.step(true)) },
+        { label: 'Find Previous', accelerator: 'Shift+CmdOrCtrl+G', click: () => findInMainWindow(() => shell.find.step(false)) },
+      ],
+    },
     {
       label: 'View',
       submenu: [
