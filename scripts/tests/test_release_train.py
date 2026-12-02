@@ -575,7 +575,7 @@ def test_train_classifies_a_ceiling_failure_when_gh_guards_the_job_log(monkeypat
             stderr="the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway",
         )
 
-    monkeypatch.setattr(rt.subprocess, "run", read_log)
+    monkeypatch.setattr(rt, "run_gh", read_log)
     finished = {"conclusion": "failure", "title": validation["display_title"], "url": validation["html_url"]}
     before_reset = rt.plan_step(gh, cut + timedelta(minutes=5), finished=finished)
     after_reset = rt.plan_step(gh, pt(2026, 11, 5, 17, 0), finished=finished)
@@ -604,7 +604,7 @@ def test_job_log_reads_as_empty_when_the_escape_sequence_retry_times_out(monkeyp
             stderr="the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway",
         )
 
-    monkeypatch.setattr(rt.subprocess, "run", read_log)
+    monkeypatch.setattr(rt, "run_gh", read_log)
     assert github.job_log(5) == ""
 
 

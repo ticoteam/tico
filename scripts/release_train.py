@@ -505,10 +505,9 @@ class GitHub:
         # the log in the subprocess pipe for parsing.
         for flags in ([], ["--allow-escape-sequences"]):
             try:
-                result = subprocess.run(
+                result = run_gh(
                     [*argv, *flags],
                     capture_output=True,
-                    check=False,
                     text=True,
                     env={**os.environ, "GH_TOKEN": self.token or ""},
                     timeout=180,
@@ -852,6 +851,11 @@ def update_install(target, version, timeout=UPDATE_WAIT):
         "%s did not report v%s healthy within %d minutes (last state %s)"
         % (name, want, timeout // 60, state or "unknown")
     )
+
+
+def run_gh(argv, **kwargs):
+    """subprocess.run for a gh read that never raises on its exit code (tests replace this, not subprocess.run)."""
+    return subprocess.run(argv, check=False, **kwargs)
 
 
 def run_command(argv, timeout=180):
