@@ -1087,6 +1087,84 @@ def test_rollback_when_the_new_release_does_not_come_back(repos):
     assert ru.read_status(state)["state"] == "rolled_back"
 
 
+def test_launchd_restarts_the_replacement_when_the_new_release_is_rejected(repos, monkeypatch):
+    public, checkout, state = repos
+    before = head(checkout)
+    target = sh(public, "git", "rev-parse", "v0.2.0")
+    label = "team.tico.tico.acme.bot"
+    env = {"TICO_RUNNER_KIND": "mac", "XPC_SERVICE_NAME": label}
+    restarts, signals = [], []
+
+    def launchctl(cmd, **kw):
+        assert cmd == ["launchctl", "kickstart", "-k", f"gui/{os.getuid()}/{label}"]
+        restarts.append(head(checkout))
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    def kill(pid, sig):
+        signals.append((pid, sig))
+        if len(signals) == 1:
+            assert sig == ru.signal.SIGTERM
+            restarts.append(head(checkout))
+            return
+        raise ProcessLookupError
+
+    monkeypatch.setattr(ru.os, "kill", kill)
+    calls = Calls()
+    calls.restart = lambda: ru.restart_runner(4242, env=env, run=launchctl)
+    calls.healthy = lambda commit, since: bool(restarts) and restarts[-1] == commit == before
+    result, _ = run_apply(checkout, state, calls=calls)
+    assert result["state"] == "rolled_back"
+    assert restarts == [target, before] and not signals
+
+
+def test_a_failed_rollback_checkout_skips_the_dependency_restore_and_restart(repos):
+    public, checkout, state = repos
+    before = head(checkout)
+    target = sh(public, "git", "rev-parse", "v0.2.0")
+
+    def run(cmd, **kw):
+        if cmd[3:] == ["checkout", "--quiet", "main"]:
+            return subprocess.CompletedProcess(cmd, 1, "", "checkout refused")
+        return subprocess.run(cmd, **kw)
+
+    result, calls = run_apply(checkout, state, run=run, calls=Calls(healthy=(False,)))
+    assert result["state"] == "failed" and "Could not restore the previous checkout" in result["error"]
+    assert head(checkout) == target
+    assert calls.installs == [(before, target)] and calls.restarts == 1 and calls.checks == [target]
+
+
+@pytest.mark.parametrize(
+    ("error_type", "restore_fails"),
+    [(subprocess.TimeoutExpired, False), (OSError, False), (subprocess.TimeoutExpired, True)],
+)
+def test_install_process_errors_roll_back_the_checkout_and_dependencies(repos, error_type, restore_fails):
+    public, checkout, state = repos
+    before = head(checkout)
+    target = sh(public, "git", "rev-parse", "v0.2.0")
+    installed = []
+    calls = Calls()
+
+    def run(cmd, **kw):
+        if cmd[0] == "git":
+            return subprocess.run(cmd, **kw)
+        assert cmd[:4] == [sys.executable, "-m", "pip", "install"]
+        installed.append(head(checkout))
+        if len(installed) == 1 or restore_fails:
+            if error_type is subprocess.TimeoutExpired:
+                raise error_type(cmd, kw["timeout"])
+            raise error_type("pip could not start")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    calls.install = lambda root, old, new: ru.pip_install(root, old, new, run=run)
+    result, _ = run_apply(checkout, state, calls=calls)
+    assert result["state"] == ("failed" if restore_fails else "rolled_back")
+    assert error_type.__name__ in result["error"]
+    if restore_fails:
+        assert "Could not restore the previous dependencies" in result["error"]
+    assert installed == [target, before] and not calls.prepared
+    assert head(checkout) == before and calls.restarts == 1 and calls.checks == [before]
+
+
 def test_a_release_whose_rust_runner_cannot_be_had_goes_back_before_any_restart(repos):
     public, checkout, state = repos
     before = head(checkout)
