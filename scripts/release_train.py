@@ -90,6 +90,7 @@ ISSUE_LABEL = "release-train"
 BLOCKER_LABEL = "release-blocker"
 # ci.yml's ceiling: 10 full validations a UTC day, manual ones included. A run it stops is a hold, not a failure.
 CEILING_HOLD = "Full runs: ceiling reached (10/day) · next after 00:00 UTC"
+CEILING_ERROR = re.compile(r"^(?:\S+ )?##\[error\]\d+ full runs today; ceiling reached$", re.MULTILINE)
 APPROVAL_LABEL = "release-approval"
 APPROVED = "approved"
 HOLD = "hold"
@@ -480,7 +481,8 @@ class GitHub:
             return False
         for entry in entries:
             if entry.get("name") == "ceiling" and entry.get("conclusion") == "failure":
-                return "ceiling reached" in self.job_log(entry["id"])
+                # The shell source also includes "ceiling reached". Match only the emitted Actions error.
+                return CEILING_ERROR.search(self.job_log(entry["id"])) is not None
         return False
 
     def recent_runs(self, workflow):
@@ -498,15 +500,27 @@ class GitHub:
 
     def job_log(self, job_id):
         """A job's log text, its last 2 MB (gh follows GitHub's redirect to the log file); "" when it cannot be read."""
-        result = subprocess.run(
-            ["gh", "api", "repos/%s/actions/jobs/%d/logs" % (self.repo, job_id)],
-            capture_output=True,
-            check=False,
-            text=True,
-            env={**os.environ, "GH_TOKEN": self.token or ""},
-            timeout=180,
-        )
-        return result.stdout[-2 * 1024**2 :] if result.returncode == 0 else ""
+        argv = ["gh", "api", "repos/%s/actions/jobs/%d/logs" % (self.repo, job_id)]
+        # Newer gh refuses colored logs even when stdout is a pipe. Opt in only on that diagnostic and keep
+        # the log in the subprocess pipe for parsing.
+        for flags in ([], ["--allow-escape-sequences"]):
+            try:
+                result = run_gh(
+                    [*argv, *flags],
+                    capture_output=True,
+                    text=True,
+                    env={**os.environ, "GH_TOKEN": self.token or ""},
+                    timeout=180,
+                )
+            except subprocess.TimeoutExpired:
+                print("job_log: could not read job %d (gh timed out)" % job_id, file=sys.stderr)
+                return ""
+            if result.returncode == 0:
+                return result.stdout[-2 * 1024**2 :]
+            if "the response contains terminal escape sequences" not in result.stderr:
+                break
+        print("job_log: could not read job %d (gh exit %d)" % (job_id, result.returncode), file=sys.stderr)
+        return ""
 
     def failed_tokens(self, run_id):
         """The tests a red validation's failed jobs name (release_increment.failed_tokens); None when a failure cannot be
@@ -839,6 +853,11 @@ def update_install(target, version, timeout=UPDATE_WAIT):
     )
 
 
+def run_gh(argv, **kwargs):
+    """subprocess.run for a gh read that never raises on its exit code (tests replace this, not subprocess.run)."""
+    return subprocess.run(argv, check=False, **kwargs)
+
+
 def run_command(argv, timeout=180):
     """(exit code, output) of a command (tests replace it)."""
     try:
@@ -1033,8 +1052,21 @@ def plan_step(gh, now, finished=None, manual=False, checkout=None, rerun_infrast
     if finished and finished["conclusion"] in FAILED and finished["url"] not in stopped_urls:
         parsed = parse_title(finished["title"])
         if parsed and parsed[1:] == (version, newest):
-            plan["red"] = {"sha": parsed[0], "conclusion": finished["conclusion"], "url": finished["url"]}
-            finished_red = next((run for run in runs if run.get("html_url") == finished["url"]), None)
+            url = finished["url"]
+            run = next((run for run in runs if run.get("html_url") == url), None)
+            # A delayed finish can reach the train after the UTC reset. Check it before reporting a red.
+            if (
+                run is not None
+                and finished["conclusion"] == "failure"
+                and parse_anchor(finished["title"]) is None
+                and url not in ceiling_checked_urls
+            ):
+                ceiling_checked_urls.add(url)
+                if gh.ceiling_stopped(run):
+                    stopped_urls.add(url)
+            if url not in stopped_urls:
+                plan["red"] = {"sha": parsed[0], "conclusion": finished["conclusion"], "url": url}
+                finished_red = run
     head = gh.head("main")
     plan["sha"] = head
     if gh.compare(newest, head) != "ahead":
