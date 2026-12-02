@@ -5,6 +5,7 @@ import copy
 from datetime import datetime, timedelta, timezone
 import io
 import re
+import subprocess
 import sys
 from types import SimpleNamespace
 import zipfile
@@ -588,6 +589,23 @@ def test_train_classifies_a_ceiling_failure_when_gh_guards_the_job_log(monkeypat
             assert rt.problems(picked) == [
                 "Candidate v0.6.201 at %s ended failure: %s" % (C[:12], validation["html_url"])
             ]
+
+
+def test_job_log_reads_as_empty_when_the_escape_sequence_retry_times_out(monkeypatch):
+    """A hung second read is an unreadable log, not a crash in planning."""
+    github = rt.GitHub("acme/tico", "token")
+
+    def read_log(argv, **kwargs):
+        if "--allow-escape-sequences" in argv:
+            raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+        return SimpleNamespace(
+            returncode=1,
+            stdout="",
+            stderr="the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway",
+        )
+
+    monkeypatch.setattr(rt.subprocess, "run", read_log)
+    assert github.job_log(5) == ""
 
 
 class FakeCheckout:

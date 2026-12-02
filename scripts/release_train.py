@@ -504,14 +504,18 @@ class GitHub:
         # Newer gh refuses colored logs even when stdout is a pipe. Opt in only on that diagnostic and keep
         # the log in the subprocess pipe for parsing.
         for flags in ([], ["--allow-escape-sequences"]):
-            result = subprocess.run(
-                [*argv, *flags],
-                capture_output=True,
-                check=False,
-                text=True,
-                env={**os.environ, "GH_TOKEN": self.token or ""},
-                timeout=180,
-            )
+            try:
+                result = subprocess.run(
+                    [*argv, *flags],
+                    capture_output=True,
+                    check=False,
+                    text=True,
+                    env={**os.environ, "GH_TOKEN": self.token or ""},
+                    timeout=180,
+                )
+            except subprocess.TimeoutExpired:
+                print("job_log: could not read job %d (gh timed out)" % job_id, file=sys.stderr)
+                return ""
             if result.returncode == 0:
                 return result.stdout[-2 * 1024**2 :]
             if "the response contains terminal escape sequences" not in result.stderr:
