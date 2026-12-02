@@ -348,3 +348,45 @@ def test_a_file_split_into_siblings_it_imports_relatively_takes_its_suppressions
         "count grew: BLE001 split out of backend/hub.py 3 -> 4 in backend/hub_audit.py "
         "(fix the findings; a baseline may only shrink)"
     ]
+
+
+def test_empty_baseline_at_base_still_blocks_new_findings(tmp_path, monkeypatch):
+    # Once ruff.toml exists at base, having zero baseline pieces means zero debt, not "skip the ratchet".
+    git(tmp_path, "init", "-q", "-b", "main")
+    write_text(tmp_path / "ruff.toml", '[lint]\nselect = ["B", "BLE"]\n')
+    commit(tmp_path, "adopted with zero debt")
+    monkeypatch.setattr(lint_baseline, "ROOT", tmp_path)
+    lint_baseline.write_counts({("backend/a.py", "BLE001"): 1})
+    problems = lint_baseline.check_growth("HEAD")
+    assert "new suppression: BLE001 in backend/a.py (fix it, or get it reviewed as a baseline change)" in problems
+    assert "count grew: backend/a.py BLE001 0 -> 1 (fix the findings; a baseline may only shrink)" in problems
+
+
+def test_unknown_base_ref_fails_closed(tmp_path, monkeypatch):
+    git(tmp_path, "init", "-q", "-b", "main")
+    write_text(tmp_path / "ruff.toml", '[lint]\nselect = ["B"]\n')
+    commit(tmp_path, "init")
+    monkeypatch.setattr(lint_baseline, "ROOT", tmp_path)
+    assert lint_baseline.check_growth("refs/heads/does-not-exist") == [
+        "lint: unknown git ref 'refs/heads/does-not-exist'"
+    ]
+
+
+def test_global_ignores_and_excludes_cannot_be_added_to_ruff_toml(tmp_path, monkeypatch):
+    git(tmp_path, "init", "-q", "-b", "main")
+    write_text(tmp_path / "ruff.toml", 'exclude = ["vendor"]\n[lint]\nselect = ["B", "BLE"]\nignore = ["B008"]\n')
+    commit(tmp_path, "baseline config")
+    monkeypatch.setattr(lint_baseline, "ROOT", tmp_path)
+    write_text(
+        tmp_path / "ruff.toml",
+        'exclude = ["vendor", "backend/legacy/**"]\n'
+        'extend-exclude = ["scripts/hack.py"]\n'
+        '[lint]\nselect = ["B", "BLE"]\nignore = ["B008", "BLE001"]\n'
+        'extend-ignore = ["B006"]\nexclude = ["clients/gen/**"]\n',
+    )
+    problems = lint_baseline.check_growth("HEAD")
+    assert "global ignore added to ruff.toml: B006" in problems
+    assert "global ignore added to ruff.toml: BLE001" in problems
+    assert "exclude added to ruff.toml: backend/legacy/**" in problems
+    assert "exclude added to ruff.toml: clients/gen/**" in problems
+    assert "exclude added to ruff.toml: scripts/hack.py" in problems
