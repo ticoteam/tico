@@ -68,7 +68,21 @@ def is_limit(text, now=None):
     text = str(text or "")
     if not text or gateway.run_code(text) or login_holds.capacity(text):
         return False
-    return bool(LIMIT_RE.search(text) or login_holds.payment(text) or login_holds.reset_from_text(text, now or H.now()))
+    return bool(
+        LIMIT_RE.search(text)
+        or login_holds.payment(text)
+        or login_holds.credit_refusal(text)
+        or login_holds.reset_from_text(text, now or H.now())
+    )
+
+
+def credit_refusal(body, errors):
+    """An explicit billing refusal, from the runner's typed failure or the provider's own notice."""
+    failure = getattr(body, 'failure', None)
+    return bool(failure and failure.code == 'api_error_402') or any(
+        gateway.out_of_credit(text) or login_holds.credit_refusal(text) or login_holds.payment(text)
+        for text in (*errors, body.text)
+    )
 
 
 def error_class(text):
@@ -119,7 +133,8 @@ def classify(c, aid, body, now=None):
     elif body.primary_limited:
         return None
     found = [t for t in candidates if is_limit(t, now)]
-    if found:
+    typed = getattr(body, 'failure', None)
+    if found or (typed and typed.code == 'api_error_402'):
         body.limited = True
         if not body.limit_resets_at:
             for text in found:

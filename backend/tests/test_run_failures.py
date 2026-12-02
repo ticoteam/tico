@@ -2,6 +2,8 @@
 
 from datetime import datetime, timezone
 
+import pytest
+
 from backend import holds, maintenance_health, login_holds, run_failures, turn_budgets
 from backend.store import H
 from backend.tests.helpers.api import claim, get, post, ready
@@ -10,6 +12,31 @@ from backend.tests.helpers.run_failures import TOO_BIG, at, complete, fail, hold
 FAILING = holds.KINDS[holds.FAILING]
 PROBE_FIRST, MAX_WAIT = FAILING.probe_first, FAILING.cap
 WRAPPED = "Prompt is too long · automatic compaction failed: You've hit your weekly limit · resets Oct 26, 8pm (UTC)"
+
+
+@pytest.mark.parametrize(
+    ("error", "failure"),
+    [
+        ("Payment Required", {"kind": "provider_error", "code": "api_error_402"}),
+        ("HTTP 402 Payment Required: Insufficient credits", None),
+        ("Credit balance is too low", None),
+    ],
+)
+def test_provider_credit_refusals_wait_on_the_login_and_keep_the_original_job(api, monkeypatch, error, failure):
+    machine = setup(api, monkeypatch, tasks=1)
+    original = claim(api, machine)
+    attempt = original
+    for _ in range(4):
+        fail(api, machine, attempt, error, failure=failure)
+        with api.app.state.store.read() as c:
+            hold = login_holds.get(c, machine["runner_id"], "", "fake")
+            assert hold and hold["error"] == ("api_error_402" if failure else error)
+            assert not run_failures.get(c, "ops")
+        assert claim(api, machine) is None
+        at(monkeypatch, api, H.shift(hold["until"], seconds=2))
+        ready(api, machine, ["ops"])
+        attempt = claim(api, machine)
+        assert attempt and attempt["job_id"] == original["job_id"]
 
 
 def test_a_weekly_limit_wrapped_in_a_prompt_error_holds_until_its_reset_even_from_a_runner_that_did_not_flag_it(

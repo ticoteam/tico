@@ -94,6 +94,16 @@ _GO_SECONDS = {"ns": 1e-9, "us": 1e-6, "µs": 1e-6, "ms": 1e-3, "s": 1, "m": 60,
 # subscription, usually because a payment is past due · Pay or renew at https://claude.ai/settings/billing". Every turn
 # on that login fails the same way until someone pays, whichever bot runs it, so it holds the login, never the bot.
 _PAYMENT_RE = re.compile(r"can.?t use your claude subscription|payment is past due", re.I)
+_CREDIT_RE = re.compile(
+    r"\b(?:insufficient credits|credit balance is too low|api_error_402)\b|"
+    r"\b(?:http|api error|status|code)[: ]+402\b|\b402 payment required\b",
+    re.I,
+)
+
+
+def credit_refusal(notice):
+    """A provider refused the request because its credit balance is too low."""
+    return bool(_CREDIT_RE.search(str(notice or "")))
 
 
 def payment(notice):
@@ -108,7 +118,12 @@ _REFUSED_RE = re.compile(r"\bAPI Error: 4(?!29)\d\d\b|does not support this mode
 def capacity(notice):
     """Whether a limit notice is a provider's temporary model capacity, not a login's quota or plan."""
     notice = str(notice or "")
-    return bool(_CAPACITY_RE.search(notice)) and not _QUOTA_RE.search(notice) and not gateway.run_code(notice)
+    return (
+        bool(_CAPACITY_RE.search(notice))
+        and not _QUOTA_RE.search(notice)
+        and not gateway.run_code(notice)
+        and not credit_refusal(notice)
+    )
 
 
 def _iso(at):
@@ -331,7 +346,7 @@ def record(
     backoff; `named` when that end is one the provider gave, as a reset is. `busy`: whether the harness's own fields
     said a busy model (True) or the login's quota (False); None reads it from `error`'s words."""
     old = get(c, runner_id, profile, runtime)
-    if payment(error) and until is None:
+    if (payment(error) or credit_refusal(error)) and until is None:
         # Not the usage backoff: the plan works again the moment it is paid, so it is tried again soon.
         until = H.shift(hit, seconds=PAYMENT_WAIT)
     busy = (capacity(error) if busy is None else busy) and until is None
@@ -597,8 +612,16 @@ def turn_steps(c, attempt_id, runtime, result):
     if limited:
         steps[-1][2] = True
         said = str(field(result, "text") or "")
-        if not steps[-1][1] and payment(said):
+        if not steps[-1][1] and (payment(said) or credit_refusal(said)):
             steps[-1][1] = said  # a runner that named the billing refusal only in the turn's summary
+        notice = steps[-1][1]
+        failure = field(result, "failure")
+        if (
+            failure
+            and field(failure, "code") == "api_error_402"
+            and not (gateway_notice(notice) or credit_refusal(notice) or payment(notice))
+        ):
+            steps[-1][1] = "api_error_402"
     return steps
 
 
@@ -644,7 +667,7 @@ def window(notice):
         return "Tico AI Gateway rate limit"
     if capacity(notice):
         return CAPACITY_KIND
-    if BILLING_LIMIT_RE.search(notice or ""):
+    if credit_refusal(notice) or BILLING_LIMIT_RE.search(notice or ""):
         return "API quota or billing limit"
     if _REFUSED_RE.search(notice or ""):
         return f"{REFUSED_KIND} ({' '.join(notice.split())[:160]})"

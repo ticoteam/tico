@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from . import run_triggers
 from . import task_requirements as R
+from .execution_retry_facts import CREDIT_REFUSAL_SQL
 
 if TYPE_CHECKING:
     import sqlite3
@@ -894,13 +895,14 @@ def started(conn: "sqlite3.Connection", attempt: str) -> None:
 # is looked up for that run (run_starts.attempt_id is unique), never gathered into a list of every start since the
 # mark: the runs read are the task's own (`_ON_TASK`). Bound: the start mark, then the attempt mark.
 _STARTED_SINCE = (
-    "a.started_at IS NOT NULL AND COALESCE((SELECT s.id > ? FROM run_starts s WHERE s.attempt_id = a.id), a.rowid > ?)"
+    "a.started_at IS NOT NULL AND COALESCE((SELECT s.id > ? FROM run_starts s WHERE s.attempt_id = a.id), a.rowid > ?) "
+    f"AND NOT ({CREDIT_REFUSAL_SQL})"
 )
 
 
 def runs_since(conn: "sqlite3.Connection", task: Row, *, starting: bool = False, besides: str | None = None) -> int:
     """How many bot runs started on this task since its visit last changed, whoever ran: the count the never-stuck
-    ladder holds to 7. Only a run that started counts (`started_at`): a lease that failed before it began ran nothing.
+    ladder holds to 7. Only a run that started counts (`started_at`), except a settled credit refusal before any work.
     With `starting`, every lease still live that has not started yet counts too, whenever it was claimed: if it starts,
     it starts after this change. "Since" is by order, not by the clock: a run belongs to the change that was current
     when it started (`started`), so a lease claimed before a change and started after it is the new change's.
@@ -1350,7 +1352,7 @@ def prime(conn: "sqlite3.Connection", tasks: "Collection[Row]", bots: dict[str, 
         conn.execute(
             _runs_on("am", "sm", *_ON_COLUMNS) + "SELECT k.t, COUNT(*) FROM k JOIN on_k o ON o.t = k.t JOIN r ON "
             "r.rid = o.rid WHERE r.started_at IS NOT NULL AND COALESCE((SELECT s.id > k.sm FROM run_starts s WHERE "
-            "s.attempt_id = r.id), r.rid > k.am) GROUP BY k.t",
+            "s.attempt_id = r.id), r.rid > k.am) AND NOT r.credit_refused GROUP BY k.t",
             (json.dumps([[since[t][0], since[t][2], *on[t]] for t in rows]),),
         ).fetchall()
     )
@@ -1367,7 +1369,8 @@ def _runs_on(*columns: str) -> str:
     listed tasks' runs are read, never every run."""
     return (
         _listed(*columns)[:-1] + f", on_k AS MATERIALIZED ({_runs_of('k')}), r AS MATERIALIZED (SELECT a.rowid AS rid, "
-        f"a.id, a.bot_id, a.state, a.finished_at, a.started_at, a.job_id, m.rowid AS mrid {_RUNS}WHERE a.rowid IN "
+        f"a.id, a.bot_id, a.state, a.finished_at, a.started_at, a.job_id, m.rowid AS mrid, "
+        f"({CREDIT_REFUSAL_SQL}) AS credit_refused {_RUNS}WHERE a.rowid IN "
         "(SELECT rid FROM on_k)) "
     )
 

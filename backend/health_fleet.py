@@ -992,7 +992,7 @@ def _limit(c: Any, settings: Any, runner_id: Any, bot: Any, reason: Any, loads: 
         payer = cast(Any, queue_refusals).login_limit(c, settings, runner_id, bot)
     else:
         return cast("dict[Any, Any]", {})
-    return {"payer": payer} if payer.get("plan") and payer.get("until") else {}
+    return {"payer": payer} if (payer.get("plan") or payer.get("cause")) and payer.get("until") else {}
 
 
 def refused_queues(c: Any, settings: Any, loads: Any = None):

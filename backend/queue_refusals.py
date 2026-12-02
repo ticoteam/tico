@@ -2,6 +2,8 @@
 
 from typing import Any, cast
 
+from clients import gateway
+
 from . import execution as E, hubdb as H, login_holds, usage_limits
 
 EVENT = 'job.refusal-observed'
@@ -92,8 +94,15 @@ def limit_words(payer):
     """ "It hit its Antigravity usage limit (resets Nov 26 17:40 UTC)" from a recorded {'plan', 'until'}, or ""."""
     from .model_subscriptions import _when
 
+    if (payer or {}).get('cause') == gateway.OUT_OF_CREDIT:
+        return gateway.PAUSED_MESSAGE
     plan, until = (payer or {}).get('plan'), (payer or {}).get('until')
     return f'It hit its {plan} usage limit (resets {_when(until)})' if plan and until else ''
+
+
+def gateway_credit_hold(c):
+    hold = login_holds.get(c, "", login_holds.GATEWAY, login_holds.GATEWAY_RUNTIME)
+    return hold if (hold.get('until') or '') > H.now() and gateway.out_of_credit(hold.get('error')) else {}
 
 
 def login_limit(c, settings, runner_id, bot):
@@ -106,12 +115,25 @@ def login_limit(c, settings, runner_id, bot):
     config = one(c, E.CLAIM_CONFIG_SQL, (bot,))
     if not config:
         return {}
-    login = E._limits_login(c, settings, runner_id, bot, follow(c, bot, H._json(config['config'], {}) or {}))
+    followed = follow(c, bot, H._json(config['config'], {}) or {})
+    login = E._limits_login(c, settings, runner_id, bot, followed)
+    if credit := gateway_credit_hold(c):
+        runner = one(c, E.RUNNER_SQL, (runner_id,))
+        if (login and login[1] == login_holds.GATEWAY) or (
+            runner and E.gateway_waits(c, settings, runner, followed, bot=bot)
+        ):
+            return {'cause': gateway.OUT_OF_CREDIT, 'until': credit['until']}
     if not login:
         return {}
     hold = login_holds.get(c, *login)
     # A busy provider (capacity) says nothing of the plan, and a payment hold ends at a retry, not a reset.
-    if not hold.get('until') or hold.get('capacity') or login_holds.payment(hold.get('error')):
+    if (
+        not hold.get('until')
+        or hold.get('capacity')
+        or login_holds.payment(hold.get('error'))
+        or login_holds.credit_refusal(hold.get('error'))
+        or gateway.out_of_credit(hold.get('error'))
+    ):
         return {}
     runtime = login[2]
     return {'plan': RUNTIME_LABELS.get(runtime, runtime), 'until': hold['until']}

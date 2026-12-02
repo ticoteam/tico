@@ -714,6 +714,11 @@ def outside_actions(c: Any, job: Any, started: Any, finished: Any, events: Any =
     return sorted(actions)
 
 
+CREDIT_REFUSAL_SQL = (
+    "CASE WHEN json_valid(a.result) THEN COALESCE(json_extract(a.result,'$.credit_refused_before_work'),0) ELSE 0 END"
+)
+
+
 def retry_facts(c: Any, job: Any, started: Any, finished: Any, memo: Any = None) -> Any:
     """What a held run did, judged once for both the sweep that retries a safe one by itself (`auto_reconcile`) and
     the review card that recommends a person's choice (`review_jobs`), so the two can never disagree: its recorded
@@ -734,8 +739,10 @@ def retry_facts(c: Any, job: Any, started: Any, finished: Any, memo: Any = None)
     consumed = len(used)
     reported = E.reports_tools(c, job['attempt_id'], declared)
     # A message folded into another job's run counts that run as one of its own starts.
+    # Credit refusals before work are never evidence that the same work stopped twice.
     starts = c.execute(
-        "SELECT count(*) FROM attempts WHERE started_at IS NOT NULL AND (job_id=? OR id IN "
+        f"SELECT count(*) FROM attempts a WHERE a.started_at IS NOT NULL AND NOT ({CREDIT_REFUSAL_SQL}) "
+        "AND (a.job_id=? OR a.id IN "
         "(SELECT attempt_id FROM attempt_inputs WHERE message_id=?))",
         (job['id'], job['message_id']),
     ).fetchone()[0]

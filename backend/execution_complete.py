@@ -680,6 +680,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
     worked = False  # set only when source_pause is; read only under it
     quota_acted = False
     notice_only = False
+    credit_refused_before_work = False
     if body.outcome in ('failed', 'interrupted') and not row['stop_requested_at']:
         failure = E.run_failures.classify(c, aid, body)  # pyright: ignore[reportUnknownMemberType] - untyped run_failures.classify
         errors = E.limit_errors(c, aid)
@@ -688,14 +689,15 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
             # The runner took the busy notice for work and kept the thread; the turn never ran, so it just waits.
             body = body.model_copy(update={'limited': True, 'continues': False})
         if (
-            body.limited
-            and not any(E.gateway.run_code(e) for e in errors)  # pyright: ignore[reportUnknownMemberType] - untyped clients.gateway.run_code
-            and not (errors and all(E.login_holds.capacity(e) for e in errors))  # pyright: ignore[reportUnknownMemberType] - untyped login_holds.capacity
+            body.limited and not (errors and all(E.login_holds.capacity(e) for e in errors))  # pyright: ignore[reportUnknownMemberType] - untyped login_holds.capacity
         ):
             job = c.execute('SELECT * FROM jobs WHERE id=?', (row['job_id'],)).fetchone()
             facts = E.retry_facts(c, job, row['started_at'], E.H.now())
             quota_acted = bool(facts['consumed'] or E.outside_actions(c, job, row['started_at'], E.H.now()))
-            source_pause = not quota_acted
+            credit_refused_before_work = bool(
+                notice_only and not quota_acted and E.run_failures.credit_refusal(body, errors)  # pyright: ignore[reportUnknownMemberType] - untyped run_failures.credit_refusal
+            )
+            source_pause = not quota_acted and not any(E.gateway.run_code(e) for e in errors)  # pyright: ignore[reportUnknownMemberType] - untyped clients.gateway.run_code
             if source_pause:
                 worked = (
                     not notice_only
@@ -730,6 +732,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                     ),
                     **({"planned_hand_back": True} if planned and body.yielded and not skipped else {}),
                     **({'source_pause': 'quota'} if source_pause else {}),
+                    **({"credit_refused_before_work": True} if credit_refused_before_work else {}),
                     **({"token_gap": True, "lease_continue": True} if token_gap and row["thread_id"] else {}),
                     **({"check": check["runtime"]} if check else {}),
                     # A held reply's marker: its capture is never taken again (attempt_capture).
