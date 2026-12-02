@@ -2157,7 +2157,8 @@ class TestRpcClassification:
         assert not google_mcp._cached_fallback("gmail", "ana@acme.example")
         _no_secrets(exc.value)
 
-    def test_permission_denied_text_is_terminal_not_fallback(self, monkeypatch):
+    def test_permission_denied_text_names_its_status(self, monkeypatch):
+        monkeypatch.setenv("TICO_GOOGLE_MCP", "on")
         _answer(monkeypatch, _tool_error("Permission denied. " + SECRET_TEXT))
         with pytest.raises(Problem) as exc:
             _call()
@@ -2212,6 +2213,7 @@ class TestRpcClassification:
         assert not google_mcp._cached_fallback("gmail", "ana@acme.example")
 
     def test_failed_precondition_from_code(self, monkeypatch):
+        monkeypatch.setenv("TICO_GOOGLE_MCP", "on")
         _answer(monkeypatch, _tool_error(SECRET_TEXT, {"code": 9}))
         with pytest.raises(Problem) as exc:
             _call()
@@ -2228,6 +2230,7 @@ class TestRpcClassification:
         assert not google_mcp._cached_fallback("gmail", "ana@acme.example")
 
     def test_unlisted_status_word_is_dropped(self, monkeypatch):
+        monkeypatch.setenv("TICO_GOOGLE_MCP", "on")
         _answer(monkeypatch, _tool_error("", {"status": SECRET_TEXT, "details": [{"reason": SECRET_TEXT}]}))
         with pytest.raises(Problem) as exc:
             _call()
@@ -2321,3 +2324,70 @@ class TestGmailLiveTerminalErrors:
             G.message(None, BOX, "m1")
         assert exc.value.status == 502
         assert gmail_http["calls"] == []
+
+
+class TestToolErrorCallFallback:
+    """In auto, a tool error sends that one call to REST and leaves MCP on for the mailbox's other tools."""
+
+    @pytest.mark.parametrize(
+        ("meta", "text", "kind"),
+        [
+            ({"code": 9}, SECRET_TEXT, "tool_error"),
+            (None, SECRET_TEXT, "unknown_tool_error"),
+            (None, "Bad Request", "tool_error"),
+        ],
+    )
+    def test_auto_falls_back_for_this_call_without_cache(self, monkeypatch, caplog, meta, text, kind):
+        _answer(monkeypatch, _tool_error(text, meta))
+        with caplog.at_level("WARNING", logger="tico.google_mcp"), pytest.raises(google_mcp.McpFallback):
+            _call()
+        assert not google_mcp._cached_fallback("gmail", "ana@acme.example")
+        line = next(r.getMessage() for r in caplog.records if r.name == "tico.google_mcp")
+        assert f"classification={kind}" in line
+
+    def test_healthy_tool_keeps_mcp_after_a_tool_error(self, monkeypatch):
+        answers = iter([_tool_error(SECRET_TEXT), {"result": {"structuredContent": {"labels": []}}}])
+        monkeypatch.setattr(google_mcp, "mcp_call", lambda *a, **kw: next(answers))
+        with pytest.raises(google_mcp.McpFallback):
+            _call()
+        assert _call("list_labels") == {"labels": []}
+
+    @pytest.mark.parametrize("meta", [{"code": 9}, None])
+    def test_no_transport_fallback_keeps_the_error(self, monkeypatch, meta):
+        """send_message never retries over REST: the MCP send may have gone out."""
+        _answer(monkeypatch, _tool_error(SECRET_TEXT, meta))
+        with pytest.raises(Problem) as exc:
+            _call("send_message", fallback_on_transport_error=False)
+        assert exc.value.code == "google_mcp_error"
+        assert not google_mcp._cached_fallback("gmail", "ana@acme.example")
+
+    @pytest.mark.parametrize("meta", [{"code": 9}, None])
+    def test_on_mode_keeps_the_error(self, monkeypatch, meta):
+        monkeypatch.setenv("TICO_GOOGLE_MCP", "on")
+        _answer(monkeypatch, _tool_error(SECRET_TEXT, meta))
+        with pytest.raises(Problem) as exc:
+            _call()
+        assert exc.value.code == "google_mcp_error"
+
+    @pytest.mark.parametrize(
+        ("response", "code"),
+        [
+            (_tool_error(SECRET_TEXT, {"details": [_error_info("AdminPolicyBlock")]}), "google_mcp_policy_blocked"),
+            (_tool_error(SECRET_TEXT, {"details": [_error_info("UserDeniedAction")]}), "google_mcp_approval_required"),
+            ({"result": {"resultType": "input_required", "content": []}}, "google_mcp_approval_required"),
+            (_tool_error(SECRET_TEXT, {"status": "NOT_FOUND"}), "not_found"),
+            (_tool_error(SECRET_TEXT, {"status": "RESOURCE_EXHAUSTED"}), "gmail_unavailable"),
+        ],
+    )
+    def test_terminal_failures_never_fall_back(self, monkeypatch, response, code):
+        _answer(monkeypatch, response)
+        with pytest.raises(Problem) as exc:
+            _call()
+        assert exc.value.code == code
+        assert not google_mcp._cached_fallback("gmail", "ana@acme.example")
+
+    def test_gmail_live_message_reads_rest_after_a_tool_error(self, monkeypatch, minted, gmail_http):
+        monkeypatch.setattr(google_mcp, "use_mcp", lambda *a: True)
+        _answer(monkeypatch, _tool_error(SECRET_TEXT))
+        assert G.message(None, BOX, "m1")["id"] == "m1"
+        assert gmail_http["calls"]
