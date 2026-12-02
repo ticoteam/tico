@@ -107,8 +107,10 @@ def test_a_personal_key_is_refused_unless_an_administrator_designates_it_a_servi
     with store(api).read() as c:
         assert LS.integration(c, tool)
     fake.viewer_id = "someone-else"  # the key now acts as another person: every call refuses
-    with pytest.raises(LS.Refusal, match="someone else"):
-        LS.SYNC.read_many(on(api, tool), ["ENG-1"])
+    fake.issues["ENG-1"] = LF.Issue("One", "s-doing")
+    for asked in ("ENG-1", LF.uuid_of("ENG-1")):  # read on its own, and in a batch
+        with pytest.raises(LS.Refusal, match="someone else"):
+            LS.SYNC.read_many(on(api, tool), [asked])
 
 
 def test_a_key_a_person_or_bot_holds_or_a_tool_that_is_no_record_integration_never_binds(api, fake):
@@ -301,7 +303,7 @@ def test_a_read_that_linear_refuses_at_http_200_is_a_refusal_and_any_other_error
         )
     )
     with pytest.raises(LS.Retry, match="could not be read"):
-        LS.SYNC.read_many(on(api, bound), ["ENG-1"])
+        LS.SYNC.read_many(on(api, bound), [LF.uuid_of("ENG-1")])
 
 
 # ----------------------------------------------------------------------------- reads
@@ -351,11 +353,13 @@ def test_read_many_pages_fifty_ids_a_query_and_follows_linear_s_own_pages(api, f
     for n in range(1, 121):
         fake.issues[f"ENG-{n}"] = LF.Issue(f"Issue {n}", "s-doing")
     fake.page_most = 20  # Linear answers fewer than asked: the cursor brings the rest
-    ids = [f"ENG-{n}" for n in range(1, 121)]
+    ids = [LF.uuid_of(f"ENG-{n}") for n in range(1, 121)]
     found = LS.SYNC.read_many(on(api, bound), ids)
-    assert set(found) == set(ids) and found["ENG-7"].title == "Issue 7" and found["ENG-7"].scope == "ENG"
+    seven = found[LF.uuid_of("ENG-7")]
+    assert set(found) == set(ids) and seven.title == "Issue 7" and seven.scope == "ENG"
     # every id the issue answers to now, and the team's other name: what the engine finds one issue by
-    assert found["ENG-7"].aliases == (LF.uuid_of("ENG-7"), "ENG-7") and found["ENG-7"].scope_key == LF.TEAM_ID
+    assert seven.aliases == (LF.uuid_of("ENG-7"), "ENG-7") and seven.scope_key == LF.TEAM_ID
+    assert (seven.external_id, seven.key) == (LF.uuid_of("ENG-7"), "ENG-7")  # its immutable id and its key now
     reads = [body for body in fake.seen if body["operationName"] == "LinearIssues"]
     asked = [tuple(b["variables"]["ids"]) for b in reads]
     assert sorted({len(a) for a in asked}) == [20, 50] and all(len(a) <= LS.PAGE for a in asked)
@@ -375,7 +379,7 @@ def test_read_many_reads_a_completed_or_canceled_issue_so_a_reopen_is_seen(api, 
 def test_read_many_stops_starting_pages_once_its_time_is_spent_and_keeps_what_it_read(api, fake, bound, monkeypatch):
     for n in range(1, 101):
         fake.issues[f"ENG-{n}"] = LF.Issue(f"Issue {n}", "s-doing")
-    ids = [f"ENG-{n}" for n in range(1, 101)]
+    ids = [LF.uuid_of(f"ENG-{n}") for n in range(1, 101)]
     ticks = iter([0.0, 0.0, LS.PASS_BUDGET_S + 1])
     monkeypatch.setattr(LS, "CLOCK", lambda: next(ticks))
     assert len(LS.SYNC.read_many(on(api, bound), ids)) == 50  # the second page waits for the next pass
@@ -399,7 +403,7 @@ def test_read_many_starts_no_cursor_page_after_the_pass_budget_and_caps_each_cal
     monkeypatch.setattr(
         LS, "call", lambda h, doc, seconds=LS.TIMEOUT_S: given.append((fake.now, seconds)) or real(h, doc, seconds)
     )
-    found = LS.SYNC.read_many(on(api, bound), [f"ENG-{n}" for n in range(1, 51)])
+    found = LS.SYNC.read_many(on(api, bound), [LF.uuid_of(f"ENG-{n}") for n in range(1, 51)])
     assert len(found) == 40  # pages started at 0, 9, 18 and 27 s; the fifth would start at 36 s
     assert [at for at, _ in given] == [0.0, 9.0, 18.0, 27.0]
     assert all(seconds <= LS.PASS_BUDGET_S - at for at, seconds in given) and given[-1][1] == 3.0
@@ -415,7 +419,7 @@ def test_read_many_keeps_what_it_read_when_a_later_call_finds_every_slot_busy(ap
         return fake(request)
 
     monkeypatch.setattr(LS, "TRANSPORT", httpx.MockTransport(answer_then_fill_the_pool))
-    assert len(LS.SYNC.read_many(on(api, bound), [f"ENG-{n}" for n in range(1, 61)])) == 50
+    assert len(LS.SYNC.read_many(on(api, bound), [LF.uuid_of(f"ENG-{n}") for n in range(1, 61)])) == 50
     with pytest.raises(LS.Busy):  # nothing read: Busy reaches the engine
         LS.SYNC.read_many(on(api, bound), ["ENG-1"])
 
@@ -431,10 +435,74 @@ def test_read_many_never_takes_a_cursor_that_does_not_advance_as_the_end(api, fa
     for n in range(1, 61):
         fake.issues[f"ENG-{n}"] = LF.Issue(f"Issue {n}", "s-doing")
     fake.answers += [_issues_answer(fake, ["ENG-1"], True, "c1"), _issues_answer(fake, ["ENG-2"], True, second_cursor)]
-    found = LS.SYNC.read_many(on(api, bound), [f"ENG-{n}" for n in range(1, 61)])
-    assert set(found) == {"ENG-1", "ENG-2"}  # what was read is kept
+    found = LS.SYNC.read_many(on(api, bound), [LF.uuid_of(f"ENG-{n}") for n in range(1, 61)])
+    assert set(found) == {LF.uuid_of("ENG-1"), LF.uuid_of("ENG-2")}  # what was read is kept
     reads = [b for b in fake.seen if b["operationName"] == "LinearIssues"]
     assert len(reads) == 2  # the batch is unfinished: the next 10 ids wait for the next pass
+
+
+def test_the_fake_s_batch_filter_matches_uuids_only_as_linear_s_does_while_issue_takes_either(api, fake, bound):
+    fake.issues["ENG-1"] = LF.Issue("One", "s-doing")
+    way_in = LS.open_on(store(api), bound)
+
+    def batch(ids):
+        data = LS.read(way_in, "LinearIssues", LS.ISSUES, {"ids": ids, "first": LS.PAGE, "after": None})
+        return [n["identifier"] for n in data["issues"]["nodes"]]
+
+    assert batch(["ENG-1"]) == [] and batch([LF.uuid_of("ENG-1")]) == ["ENG-1"]
+    by_key, by_id = LS.SYNC.issue(on(api, bound), "ENG-1"), LS.SYNC.issue(on(api, bound), LF.uuid_of("ENG-1"))
+    assert by_key is not None and by_key == by_id
+
+
+def test_read_many_batches_uuids_and_reads_each_identifier_on_its_own(api, fake, bound):
+    for n in (1, 2, 3):
+        fake.issues[f"ENG-{n}"] = LF.Issue(f"Issue {n}", "s-doing")
+    one = LF.uuid_of("ENG-1")
+    found = LS.SYNC.read_many(on(api, bound), [one, "ENG-2", "eng-3", "ENG-404"])
+    assert set(found) == {one, "ENG-2", "eng-3"}  # each under the id it was asked by; one Linear has not is left out
+    assert (found["ENG-2"].external_id, found["ENG-2"].key) == (LF.uuid_of("ENG-2"), "ENG-2")
+    assert found["eng-3"].key == "ENG-3" and found[one].key == "ENG-1"
+    reads = [c for c in fake.calls if c[0] in ("look", "read")]
+    assert reads == [("look", "ENG-2"), ("look", "ENG-3"), ("look", "ENG-404"), ("read", (one,))]
+
+
+def test_read_many_reads_identifiers_one_by_one_only_while_the_pass_budget_lasts(api, fake, bound, monkeypatch):
+    for n in range(1, 6):
+        fake.issues[f"ENG-{n}"] = LF.Issue(f"Issue {n}", "s-doing")
+    fake.per_call = 12.0
+    monkeypatch.setattr(LS, "CLOCK", lambda: fake.now)
+    given: list[tuple[float, float]] = []
+    real = LS.call
+    monkeypatch.setattr(
+        LS, "call", lambda h, doc, seconds=LS.TIMEOUT_S: given.append((fake.now, seconds)) or real(h, doc, seconds)
+    )
+    found = LS.SYNC.read_many(on(api, bound), [f"ENG-{n}" for n in range(1, 6)])
+    assert set(found) == {"ENG-1", "ENG-2", "ENG-3"}  # looks started at 0, 12 and 24 s; the fourth would at 36 s
+    assert [at for at, _ in given] == [0.0, 12.0, 24.0] and given[-1][1] == LS.PASS_BUDGET_S - 24.0
+
+
+def test_an_identifier_read_that_fails_keeps_what_was_read_and_with_none_read_tells_the_engine(api, fake, bound):
+    for n in (1, 2):
+        fake.issues[f"ENG-{n}"] = LF.Issue(f"Issue {n}", "s-doing")
+    looks = iter([None, httpx.ReadTimeout("synthetic: no answer")])
+
+    def second_look_fails():
+        failing = next(looks, None)
+        if failing is not None:
+            raise failing
+
+    fake.before_look = second_look_fails
+    assert set(LS.SYNC.read_many(on(api, bound), ["ENG-1", "ENG-2"])) == {"ENG-1"}
+    fake.answers.append((200, _errors("INTERNAL_ERROR")))
+    with pytest.raises(LS.Retry):  # nothing read: the engine reads again on its next wake
+        LS.SYNC.read_many(on(api, bound), ["ENG-1"])
+    fake.answers.append((200, _errors("FORBIDDEN")))
+    with pytest.raises(LS.Refusal):
+        LS.SYNC.read_many(on(api, bound), ["ENG-1"])
+
+
+def test_a_team_is_never_read_out_of_a_uuid():
+    assert LS.PROVIDER.scope("ENG-12") == "ENG" and LS.PROVIDER.scope(LF.uuid_of("ENG-12")) == ""
 
 
 def test_resolve_never_answers_another_workspace_s_link_with_this_workspace_s_issue(api, fake, bound):
@@ -644,8 +712,9 @@ def test_a_stored_write_whose_permit_goes_stale_while_linear_is_read_is_canceled
         row = OA.get(c, queued)
     assert row["state"] == "canceled" and str(row["last_error"]).startswith(S.STALE)
     assert w.fake.writes() == [] and [c[0] for c in w.fake.calls].count("look") >= 1
-    # A status write names every id the issue answers to now (release close-out may claim it under any of them).
-    assert set(asked[-1]) == ({LF.uuid_of("ENG-7"), "ENG-7"} if field_name == "status" else {"ENG-7"})
+    # A status write names every id the issue answers to now (release close-out may claim it under any of them); a
+    # title write the UUID it goes to, which the pair was promoted to at its first read.
+    assert set(asked[-1]) == ({LF.uuid_of("ENG-7"), "ENG-7"} if field_name == "status" else {LF.uuid_of("ENG-7")})
 
 
 def test_dispatch_writes_nothing_when_the_issue_already_shows_the_value_and_a_failed_read_is_safe(

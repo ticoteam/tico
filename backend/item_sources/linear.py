@@ -16,9 +16,11 @@ person or bot holds, a tool a bot made. The binding names the exact key and its 
 unbinds the connection and its pairs end (issue_sync.connection_changed). Every query Tico sends asks Linear for the
 viewer again (`VIEWER`) and refuses to go on when its organization, its id or, for an app, its being an app changed.
 
-The pair is keyed on the issue's identifier as the link names it (`ENG-12`), and an issue's scope is its team's key
-(`ENG`): what B-2's engine compares (`issue_sync_providers.Provider.scope`). Every Linear call takes either the
-identifier or the issue's UUID; `issue` and `resolve` answer the UUID too.
+A pair is consented by the issue's identifier as the link names it (`ENG-12`), and the engine promotes it to the
+issue's UUID at its first read (issue_sync.py `_promote`), keeping the identifier beside it as its key: the UUID never
+changes, the identifier does when the issue moves to another team. An issue's scope is its team's key (`ENG`): what the
+engine compares (`issue_sync_providers.Provider.scope`). `issue(id:)` takes either the identifier or the UUID, while
+the batch filter `issues(filter: { id: { in } })` matches UUIDs only, so `read_many` reads an identifier on its own.
 
 GraphQL answers are checked strictly (`classify`): an HTTP 200 with `errors` is not data. A refusal (the key, the
 workspace, the input or the issue refused: Linear acted on nothing and will not on a retry), a retryable answer (rate
@@ -619,18 +621,7 @@ class LinearSync:
         workspace = site(ref.strip())
         if workspace is not None and workspace != str(on.binding.get("url_key") or ""):
             return None  # a link into another workspace never names this workspace's issue of the same key
-        try:
-            data = read(on, "LinearIssue", ONE, {"id": wanted})
-        except Refusal as exc:
-            if exc.codes and set(exc.codes) <= NOT_FOUND:
-                return None
-            raise
-        if data.get("issue") is None:
-            return None
-        found = issue_of(data.get("issue"))
-        if found is None:
-            raise Retry(f"{NAME}'s answer about the issue could not be read")
-        return found
+        return self._look(on, wanted)[0]
 
     def resolve(self, conn: Any, ref: str) -> Row | None:
         """The issue a UUID, identifier or link names, read now: its immutable `external_id` (the UUID), its display
@@ -649,23 +640,38 @@ class LinearSync:
         return LINE_BREAKS.sub(" ", text).strip()
 
     def read_many(self, conn: Any, ids: list[str]) -> dict[str, Any]:
-        """{id: Remote} of the issues Linear answered, PAGE at a time, whatever their status (a completed or canceled
-        issue is read too, so a reopen is seen) and archived ones included. No page starts once PASS_BUDGET_S is
-        spent; a page that fails after the first leaves what was read: the rest is read on the next pass."""
-        from .. import issue_sync as _issue_sync
-
-        S: Any = _issue_sync
+        """{id: Remote} of the issues Linear answered, each under the id it was asked by, whatever their status (a
+        completed or canceled issue is read too, so a reopen is seen) and archived ones included. An identifier
+        (`ENG-12`: a pair not promoted to its UUID yet) is read on its own through `issue(id:)`, first, so the first
+        pass promotes it; UUIDs PAGE at a time through `issues(filter: { id: { in } })`, which matches UUIDs only. No
+        call starts once PASS_BUDGET_S is spent; a call that fails after one answered leaves what was read: the rest is
+        read on the next pass."""
         wanted = [i for i in dict.fromkeys(ids) if i]
         if not wanted:
             return {}
         on = open_on(conn.store, conn.connection_id)
         deadline, out = CLOCK() + PASS_BUDGET_S, cast("dict[str, Any]", {})
-        for at in range(0, len(wanted), PAGE):
-            page = wanted[at : at + PAGE]
-            asked = {id_of(i) or i: i for i in page}
+        asked = {id_of(i) or i: i for i in wanted}
+        alone = [i for i in asked if not UUID.match(i)]
+        batched = [i for i in asked if UUID.match(i)]
+        for ident in alone:
+            try:
+                issue, done = self._look(on, ident, deadline)
+            except Refusal:
+                raise
+            except Exception:  # Busy, or no answer: as a failed page below
+                if not out:
+                    raise
+                return out
+            if not done:
+                return out
+            if issue is not None:
+                out[asked[ident]] = _remote(issue)
+        for at in range(0, len(batched), PAGE):
+            page = {i: asked[i] for i in batched[at : at + PAGE]}
             found: list[Issue] = []
             try:
-                done = self._page(on, list(asked), deadline, found)
+                done = self._page(on, list(page), deadline, found)
             except Refusal:
                 raise
             except Exception:  # Busy, or no answer: the rest is read on the next pass; with none read, the engine
@@ -673,20 +679,31 @@ class LinearSync:
                     raise
                 done = False
             for issue in found:
-                key = asked.get(issue.identifier) or asked.get(issue.external_id)
+                key = page.get(issue.external_id.lower())
                 if key is not None:
-                    out[key] = S.Remote(
-                        issue.title,
-                        issue.status_id,
-                        issue.status_name,
-                        issue.scope,
-                        issue.revision,
-                        scope_key=issue.team_id,  # a status map saved under the team's UUID names the same team
-                        aliases=(issue.external_id, issue.identifier),  # every id the issue answers to now
-                    )
+                    out[key] = _remote(issue)
             if not done:
                 break
         return out
+
+    def _look(self, on: On, ident: str, deadline: float | None = None) -> tuple[Issue | None, bool]:
+        """(the issue a UUID or identifier names through `issue(id:)`, None when Linear has none the key can see; and
+        False when a pass's `deadline` came before asking). The call is given only the time left before it."""
+        left = TIMEOUT_S if deadline is None else deadline - CLOCK()
+        if left <= 0:
+            return None, False
+        try:
+            data = read(on, "LinearIssue", ONE, {"id": ident}, min(left, TIMEOUT_S))
+        except Refusal as exc:
+            if exc.codes and set(exc.codes) <= NOT_FOUND:
+                return None, True
+            raise
+        if data.get("issue") is None:
+            return None, True
+        found = issue_of(data.get("issue"))
+        if found is None:
+            raise Retry(f"{NAME}'s answer about the issue could not be read")
+        return found, True
 
     def _page(self, on: On, ids: list[str], deadline: float, found: list[Issue]) -> bool:
         """One query's issues into `found`, following Linear's own pages (it may answer fewer than asked). No call
@@ -766,6 +783,25 @@ class LinearSync:
         return outbound_linear.reconcile_field(conn, id, field)
 
 
+def _remote(issue: Issue) -> Any:
+    """An issue as the engine reads it (issue_sync.Remote): its UUID, the identifier it has now, and every id it
+    answers to."""
+    from .. import issue_sync as _issue_sync
+
+    S: Any = _issue_sync
+    return S.Remote(
+        issue.title,
+        issue.status_id,
+        issue.status_name,
+        issue.scope,
+        issue.revision,
+        scope_key=issue.team_id,  # a status map saved under the team's UUID names the same team
+        aliases=(issue.external_id, issue.identifier),  # every id the issue answers to now
+        external_id=issue.external_id,  # never changes: what the pair is promoted to
+        key=issue.identifier,  # changes when the issue moves to another team
+    )
+
+
 SYNC = LinearSync()
 
 
@@ -786,7 +822,9 @@ PROVIDER = P.register(
         tenant=lambda conn, connection_id: str(integrations(conn, connection_id).get(connection_id) or ""),
         tenant_of=lambda link: str(site(str(link.get("url") or "")) or ""),
         write_key=_write_key,
-        scope=lambda key: key.rpartition("-")[0],  # ENG-12: the team ENG
+        scope=lambda key: (
+            "" if UUID.match(key.strip()) else key.rpartition("-")[0]
+        ),  # ENG-12: team ENG; a UUID names none
         audience="everyone who can see this issue's team in its Linear workspace",
         connections=lambda conn: integrations(conn),
         scope_name=lambda scope: scope.strip().lower() if UUID.match(scope.strip()) else scope.strip().upper(),
