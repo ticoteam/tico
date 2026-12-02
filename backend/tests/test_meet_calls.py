@@ -106,7 +106,9 @@ def google(meet, monkeypatch):
             {"id": "cara", "name": "Cara Chen", "email": "cara@acme.example"},
         ]
         c.execute("UPDATE registry_metadata SET value=? WHERE key='people'", (encode({"people": people}),))
-    return fake
+    yield fake
+    # Ending a Meet can leave a space lock working on the poll pool.
+    meet.app.state.calls.pollers.shutdown(wait=True)
 
 
 def start(api, cid, token="ana-test", key=None, expected=200, **body):
