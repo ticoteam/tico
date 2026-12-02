@@ -970,34 +970,94 @@ def _call_arguments(text, start):
     return [arg for arg in args if arg.strip()], len(text)
 
 
-def _blank_js_comments(text):
-    """`text` with each // and /* */ comment outside a string turned to spaces, line breaks kept. A glob's own path
-    ('/src/*/x.ts') holds a `/*` that is text, not the start of a comment."""
-    out, i = list(text), 0
-    while i < len(text):
-        quoted = JS_STRING.match(text, i) if text[i] in "'\"`" else None
-        if quoted:
-            i = quoted.end()
-            continue
+# After one of these a `/` starts a regular expression, not a division.
+JS_BEFORE_REGEX = frozenset("(,=:[!&|?{};+-*%<>~^")
+JS_REGEX_WORDS = frozenset("return typeof case in of delete void throw new yield await else do".split())
+JS_WORD = re.compile(r"[\w$]+")
+
+
+def _blank_js_comments(text, strings=False):
+    """`text` with each // and /* */ comment turned to spaces, line breaks kept, and with `strings` the text of each
+    string, template literal and regular expression too (quotes and a template's ${...} code kept), so what is left is
+    code alone. Read as a small lexer: a glob's own path ('/src/*/x.ts') holds a `/*` that is text, a regular
+    expression may hold a quote or a backtick, and a template literal holds code in its holes."""
+    out, n = list(text), len(text)
+
+    def blank(a, b):
+        for j in range(a, b) if strings else ():
+            if out[j] != "\n":
+                out[j] = " "
+
+    def template(i):
+        """From inside a template literal at `i`: the offset after its closing backtick, or after the `${` of a hole
+        (pushed on `holes`)."""
+        begin = i
+        while i < n:
+            if text[i] == "\\":
+                i += 2
+            elif text[i] == "`":
+                blank(begin, i)
+                return i + 1
+            elif text.startswith("${", i):
+                blank(begin, i)
+                holes.append(0)
+                return i + 2
+            else:
+                i += 1
+        blank(begin, n)
+        return n
+
+    holes, last, i = [], "", 0  # holes: brace depth in each open template hole; last: the code token before i
+    while i < n:
+        ch = text[i]
+        if ch in "{}" and holes:
+            if ch == "}" and holes[-1] == 0:
+                holes.pop()
+                i, last = template(i + 1), "a"
+                continue
+            holes[-1] += 1 if ch == "{" else -1
         if text.startswith("//", i) or text.startswith("/*", i):
             line = text[i + 1] == "/"
             end = text.find("\n", i) if line else text.find("*/", i + 2)
-            end = len(text) if end < 0 else end + (0 if line else 2)
+            end = n if end < 0 else end + (0 if line else 2)
             for j in range(i, end):
                 if out[j] != "\n":
                     out[j] = " "
             i = end
-            continue
-        i += 1
+        elif ch == "`":
+            i, last = template(i + 1), "a"
+        elif ch in "'\"":
+            quoted = JS_STRING.match(text, i)
+            if quoted:  # an apostrophe in JSX text closes nothing on its line: it is text
+                blank(i + 1, quoted.end() - 1)
+                i, last = quoted.end(), "a"
+            else:
+                i += 1
+        elif ch == "/" and (last in JS_BEFORE_REGEX or last in JS_REGEX_WORDS or not last) and text[i - 1] != "<":
+            j, in_class = i + 1, False
+            while j < n and text[j] != "\n" and (text[j] != "/" or in_class):
+                in_class = (in_class or text[j] == "[") and text[j] != "]"
+                j += 2 if text[j] == "\\" else 1
+            if j < n and text[j] == "/" and text[i + 1] != ">":
+                blank(i + 1, j)
+                i, last = j + 1, "a"
+            else:
+                i, last = i + 1, ch
+        elif word := JS_WORD.match(text, i):
+            i, last = word.end(), word.group()
+        else:
+            last = last if ch.isspace() else ch
+            i += 1
     return "".join(out)
 
 
 def eager_globs(path, text):
     """The line of each `import.meta.glob(patterns, { eager: true })` whose patterns (a string or an array of them,
-    over any number of lines) hold a wildcard; a `!` pattern only takes files away. Comments are not code."""
+    over any number of lines) hold a wildcard; a `!` pattern only takes files away. Comments and strings are not code:
+    a call is found in the code alone and its patterns read where only the comments are blanked (same offsets)."""
     joined = _blank_js_comments(text)
     found = set()
-    for match in GLOB_CALL.finditer(joined):
+    for match in GLOB_CALL.finditer(_blank_js_comments(text, strings=True)):
         args, _ = _call_arguments(joined, match.end())
         if len(args) < 2 or not EAGER_TRUE.search(",".join(args[1:])):
             continue
@@ -1012,7 +1072,14 @@ def eager_globs(path, text):
 WIDE_TABLES = frozenset({"tasks", "messages", "bot_files", "fin_feed_txns"})
 SQL_SELECT = re.compile(r"\bSELECT\b", re.I)
 SQL_FROM_END = re.compile(r"\b(?:WHERE|GROUP|ORDER|LIMIT|HAVING|WINDOW|UNION|INTERSECT|EXCEPT|RETURNING)\b|;", re.I)
-SQL_TABLE = re.compile(r'(?:\bFROM\b|\bJOIN\b|,)\s*"?(\w+|\?)"?(?:\s+(?:AS\s+)?"?(\w+)"?)?', re.I)
+# A word after a table that is the next clause's keyword is not its alias: `FROM jobs JOIN messages` names two tables.
+SQL_NOT_ALIAS = (
+    "AS|JOIN|LEFT|RIGHT|INNER|OUTER|CROSS|FULL|NATURAL|ON|USING|WHERE|GROUP|ORDER|LIMIT|HAVING|UNION|EXCEPT|INTERSECT"
+    "|WINDOW|SET|VALUES|INDEXED"
+)
+SQL_TABLE = re.compile(
+    rf'(?:\bFROM\b|\bJOIN\b|,)\s*"?(\w+|\?)"?(?:\s+(?:AS\s+)?(?!(?:{SQL_NOT_ALIAS})\b)"?(\w+)"?)?', re.I
+)
 SQL_LEAD = re.compile(r"^\s*(?:DISTINCT|ALL)\b", re.I)
 SQL_STAR = re.compile(r'^\s*(?:"?(\w+)"?\s*\.\s*)?\*\s*$')
 
@@ -1090,6 +1157,12 @@ def wide_selects(path, text):
 # useActor and useActors hand back each actor with its status line, so every component reading them draws again on each
 # agent's turn. Feature and conversation code that shows names and faces reads identities and the working mark instead.
 VOLATILE_ACTOR = re.compile(r"(?<![\w.$])useActors?\(")
+
+
+def volatile_actors(path, text):
+    """The line of each call in code: a call in a comment or a string (`// replaces useActor(id)`) is not one."""
+    lines = _blank_js_comments(text, strings=True).splitlines()
+    return [number for number, line in enumerate(lines, 1) if VOLATILE_ACTOR.search(line)]
 
 
 def volatile_actor_scope(path):
@@ -1397,10 +1470,11 @@ RULES = [
         "no-volatile-use-actor",
         "ratchet",
         volatile_actor_scope,
-        [VOLATILE_ACTOR],
+        [],
         "useActor and useActors return each actor with its live status line, so the component draws again on every "
         "agent's turn. Where the status or focus text is not shown, read useActorIdentity(id) or useIdentities() and "
         "useWorking(id) from @/data/directory: they change only when who someone is, or whether they work, changes.",
+        find=volatile_actors,
     ),
 ]
 BY_ID = {rule.id: rule for rule in RULES}

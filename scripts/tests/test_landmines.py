@@ -1734,3 +1734,50 @@ def test_the_real_performance_counts_equal_their_baselines():
         for path, counts in landmines.read_baseline().items()
     }
     assert {p: c for p, c in found.items() if c} == {p: c for p, c in baseline.items() if c}
+
+
+def test_eager_glob_rule_skips_a_glob_written_inside_a_string():
+    text = "const help = \"import.meta.glob('/src/*/x.ts', { eager: true })\";\nconst tip = `import.meta.glob('/src/*/y.ts', { eager: true })`;\n"
+    assert "no-eager-glob" not in hits(WEB, text)
+    assert hits(WEB, text + "const all = import.meta.glob('/src/*/x.ts', { eager: true });\n").get("no-eager-glob") == 1
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT * FROM jobs JOIN messages ON messages.id=jobs.message_id",
+        "SELECT * FROM jobs LEFT JOIN messages ON messages.id=jobs.message_id",
+        "SELECT * FROM jobs CROSS JOIN tasks WHERE tasks.id=?",
+        "SELECT messages.* FROM jobs INNER JOIN messages USING (id)",
+    ],
+)
+def test_wide_select_rule_reads_a_join_keyword_as_a_keyword_not_an_alias(sql):
+    assert hits(SQL, f'q = "{sql}"\n').get("no-wide-select-star") == 1
+
+
+def test_wide_select_rule_keeps_explicit_aliases_after_the_keyword_fix():
+    assert (
+        hits(SQL, 'q = "SELECT m.* FROM jobs j JOIN messages AS m ON m.id=j.message_id"\n').get("no-wide-select-star")
+        == 1
+    )
+    assert "no-wide-select-star" not in hits(
+        SQL, 'q = "SELECT j.* FROM jobs AS j JOIN messages m ON m.id=j.message_id"\n'
+    )
+
+
+def test_volatile_actor_rule_skips_a_call_in_a_trailing_comment_or_a_string():
+    assert "no-volatile-use-actor" not in hits(PANEL, "  const who = useActorIdentity(id); // replaces useActor(id)\n")
+    assert "no-volatile-use-actor" not in hits(PANEL, "  const hint = \"useActor(id)\";\n  /* useActors() */\n")
+    assert hits(PANEL, "  const who = useActor(id); // 'useActor(x)'\n").get("no-volatile-use-actor") == 1
+
+
+def test_volatile_actor_rule_reads_code_after_a_regex_with_a_backtick_and_inside_template_holes():
+    text = (
+        "const fenced = /```|~~~/m.test(words);\n"
+        "const tag = `by ${useActor(id)?.name ?? `someone`}`;\n"
+        "const ratio = a / b; const c = d / e;\n"
+        "const el = <b className={x} />;\n"
+        "const who = useActor(id);\n"
+    )
+    assert [n for n, _ in landmines.hits_in(PANEL, text, landmines.RULES)["no-volatile-use-actor"]] == [2, 5]
+    assert landmines.volatile_actors(PANEL, "const s = `useActor(${x})`;\n") == []
