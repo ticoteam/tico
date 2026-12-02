@@ -30,7 +30,10 @@ export async function needsYouRead(
   let cursor: string | null | undefined = null;
   for (let read = 0; read < PAGES; read++) {
     const r: NeedsYou = await api.get<NeedsYou>(`/api/v2/needs-you?limit=${PAGE}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`, { signal });
-    if (!('items' in r)) break;
+    if (!('items' in r)) {
+      version = null;
+      break;
+    }
     items = r.restart ? r.items : [...items, ...r.items];
     if (!cursor || r.restart) {
       sorting = !!r.sorting;
@@ -43,7 +46,7 @@ export async function needsYouRead(
     cursor = r.next;
     if (!cursor) break;
   }
-  return { items, sorting, sortingUntil, nextWake: wakeAt, version };
+  return { items, sorting, sortingUntil, nextWake: wakeAt, version: cursor ? null : version };
 }
 
 /** Needs-you items gone (`ids`): a reply sent in a chat, or the live `needs` event's `removed` (answered in another tab,
