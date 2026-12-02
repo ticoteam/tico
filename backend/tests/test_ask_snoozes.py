@@ -2,6 +2,7 @@
 Flow until its time and stays in everyone else's; the task and its bot are untouched; it comes back at the time, or
 when the ask is asked again; only a person the ask waits on snoozes it, for themselves, at most a year on."""
 
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
@@ -92,6 +93,30 @@ def test_a_snoozed_ask_leaves_only_that_persons_list_and_count_and_undo_brings_i
     post(api, "needs-you/unsnooze", {"id": item}, token="ben-test")
     assert item in ids(api, "ben-test") and count(api, "ben-test") == ben_before
     assert get(api, "needs-you", token="ben-test")["snoozed_until"] is None
+
+
+def test_with_no_snooze_the_snoozed_list_answers_without_building_needs_you(api, monkeypatch):
+    """Most people have nothing snoozed: their snoozed list is answered from one look at their snoozes, not from a build
+    of their whole Needs you (hundreds of statements and seconds on a large company)."""
+    _task, item = ask_ben(api)
+    post(api, "needs-you/snooze", {"id": item, "until": at(hours=1)}, token="ben-test")
+    store = api.app.state.store
+    statements: list[str] = []
+    real = store.read_transaction
+
+    @contextmanager
+    def traced():
+        with real() as c:
+            c.set_trace_callback(statements.append)
+            yield c
+
+    monkeypatch.setattr(store, "read_transaction", traced)
+    built = S._needs
+    monkeypatch.setattr(S, "_needs", lambda *args, **kwargs: pytest.fail("Needs you was built"))
+    assert get(api, "needs-you/snoozed", token="ana-test") == {"items": [], "count": 0, "next": None}
+    assert len(statements) <= 10, statements
+    monkeypatch.setattr(S, "_needs", built)
+    assert [i["id"] for i in get(api, "needs-you/snoozed", token="ben-test")["items"]] == [item]
 
 
 def test_the_task_and_its_bot_are_untouched(api):

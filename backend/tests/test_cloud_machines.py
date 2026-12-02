@@ -4852,3 +4852,18 @@ def test_an_offline_restart_whose_computer_checks_in_during_the_start_stays_runn
     row = cloud.row()
     assert (row["problem"], row["problem_at"], row["state"]) == ("", None, "running")
     assert CM.machine_view(row)["restarting"] is False
+
+
+def test_a_runners_machine_is_found_by_its_index_not_a_scan(tmp_path):
+    """Each claim and check-in looks up the runner's cloud machine (claim_status, held, checked_in): a scan of every bot's
+    row per call was millions a day on a large company."""
+    c = H.connect(tmp_path / "hub.sqlite")
+    try:
+        for sql in (
+            "SELECT bot FROM cloud_machines WHERE runner_id=?",
+            "SELECT 1 FROM cloud_machines WHERE runner_id=? AND next_try_at IS NOT NULL",
+        ):
+            plan = [r[3] for r in c.execute("EXPLAIN QUERY PLAN " + sql, ("runner-1",))]
+            assert any("USING INDEX cloud_machines_runner" in p for p in plan), plan
+    finally:
+        c.close()

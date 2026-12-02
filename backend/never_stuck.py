@@ -370,7 +370,7 @@ def check_read_first(
     gate.acquire()
     gate.release()
     with _held_logs() as held:
-        # The authorizer stays on this connection for its read only: the pool closes a connection given one.
+        # The authorizer stays on this connection for its read only: the pool closes a connection given back with it.
         snapshot = cast("AbstractContextManager[sqlite3.Connection]", store.read_transaction())
         with snapshot as c:
             c.set_authorizer(refused)

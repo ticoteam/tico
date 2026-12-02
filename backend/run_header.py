@@ -126,7 +126,8 @@ def _build(store: Any, auth: Any, attempt: Row, runner_id: str | None, deadline:
     if time.monotonic() > deadline:  # its claim was answered already
         return None
     with store.read_transaction() as c:
-        # A query still running at the deadline is interrupted (the connection is then not reused: Store taints it).
+        # A query still running at the deadline is interrupted. The handler is cleared before the connection goes back
+        # to the pool; one left on it closes the connection instead (backend/store.py _pooled).
         c.set_progress_handler(lambda: time.monotonic() > deadline, 1000)
         try:
             if not c.execute(LIVE_SQL, (attempt["id"], runner_id, H.now())).fetchone():

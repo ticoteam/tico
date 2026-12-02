@@ -712,9 +712,43 @@ POOL_IDLE = 40  # read connections kept open between reads
 POOL_WARM = 16  # of those, the ones that keep their page cache
 
 
+def _argument(args, kwargs, at, name):
+    return args[at] if len(args) > at else kwargs.get(name)
+
+
+# A caller's progress handler, authorizer or function, and whether the call clears it: what one caller installs for its
+# own read and clears again before giving the connection back. A connection still holding one is closed, not reused.
+_SCOPED = {
+    "set_progress_handler": lambda a, k: ("progress", _argument(a, k, 0, "progress_handler") is None),
+    "set_authorizer": lambda a, k: ("authorizer", _argument(a, k, 0, "authorizer_callback") is None),
+    "create_function": lambda a, k: (
+        ("function", str(_argument(a, k, 0, "name")).lower(), _argument(a, k, 1, "narg")),
+        _argument(a, k, 2, "func") is None,
+    ),
+}
+
+
 def _pooled(base):
-    """`base` for pooled reads: one a caller changed (a function, an authorizer, a progress handler, a pragma that
-    lasts) is closed after its read instead of reused, so no state reaches another caller's read."""
+    """`base` for pooled reads: one a caller changed (an aggregate, a collation, a trace, a pragma that lasts) is closed
+    after its read instead of reused, so no state reaches another caller's read. A progress handler, an authorizer or a
+    function the caller cleared again goes back to the pool; one left installed, or whose clearing failed, does not."""
+
+    def scoped(name):
+        method = getattr(base, name)
+
+        def changed(self, *args, **kwargs):
+            key, clears = _SCOPED[name](args, kwargs)
+            if hasattr(self, "read_cache"):
+                self.read_cache.clear()
+            if not clears:
+                self.installed = self.installed | {key}
+                return method(self, *args, **kwargs)
+            # Counted as cleared only once SQLite accepted it: removing a function a statement still runs fails.
+            result = method(self, *args, **kwargs)
+            self.installed = self.installed - {key}
+            return result
+
+        return changed
 
     def taint(name):
         method = getattr(base, name)
@@ -728,18 +762,16 @@ def _pooled(base):
         return changed
 
     names = (
-        "create_function",
         "create_aggregate",
         "create_window_function",
         "create_collation",
-        "set_authorizer",
-        "set_progress_handler",
         "set_trace_callback",
         "enable_load_extension",
         "setlimit",
         "executescript",
     )
     body = {name: taint(name) for name in names if hasattr(base, name)}
+    body.update({name: scoped(name) for name in _SCOPED})
 
     def clear(self):
         if hasattr(self, "read_cache"):
@@ -770,6 +802,7 @@ def _pooled(base):
 
     body.update(execute=execute, commit=finish("commit"), rollback=finish("rollback"))
     body["tainted"] = False
+    body["installed"] = frozenset()  # the progress handler, authorizer and functions a caller has not cleared
     body["pool_file"] = None
     body["tables_seen"] = {}  # {pool_file: tables seen to exist}, shared by this store's connections (hubdb._has_table)
     return type("Pooled" + base.__name__, (base,), body)
@@ -1310,6 +1343,7 @@ class Store:
             if (
                 self._pool_finalizer.alive
                 and not c.tainted
+                and not c.installed
                 and c.pool_file == self.pool_file
                 and len(self.pool) < POOL_IDLE
             ):

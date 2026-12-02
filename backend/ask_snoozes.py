@@ -266,8 +266,14 @@ def needs_snoozed(request: Request, deps: Injected) -> dict[str, Any]:
     store: Any = deps.store
     auth: Any = deps.auth
     who = request.state.identity
-    person(who)
+    me = person(who)
     with store.read_transaction() as c:
+        # Every row this lists is one of the caller's snoozes still to end (asks, ❓ and rows without a task alike), so
+        # with none stored the answer is empty without building their whole Needs you.
+        if not c.execute(
+            "SELECT 1 FROM ask_snoozes WHERE person_id=? AND snoozed_until > ? LIMIT 1", (me, H.now())
+        ).fetchone():
+            return {"items": [], "count": 0, "next": None}
         items = _needs(c, auth, who, snoozed="only")
         # From the asks listed: a snooze whose ask moved on (a new page version, new words) is still stored, but
         # nothing it held comes back. A Confirm card leaves this list at its end, if that comes before its snooze's.

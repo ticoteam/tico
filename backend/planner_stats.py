@@ -19,7 +19,7 @@ import re
 import sqlite3
 import time
 from contextlib import AbstractContextManager
-from typing import Protocol
+from typing import Any, Protocol, cast
 
 # Below this the file is read from memory whatever plan a read takes, and its statistics wait for it to grow: a test's
 # database (a few MB) and a new company skip the pass.
@@ -75,7 +75,9 @@ def _analyse(store: Store, name: str, limit: int) -> bool:
     deadline = time.monotonic() + HOLD_MAX
     try:
         with store.transaction() as c:
-            # The progress handler taints the pooled connection, so it is closed after this write, not reused.
+            # analysis_limit lasts on the connection, so it is closed after this write, not reused. An interrupted
+            # ANALYZE also leaves the progress handler on, which closes it as well (backend/store.py _pooled).
+            cast(Any, c).tainted = True
             c.set_progress_handler(lambda: time.monotonic() > deadline, STEPS)
             c.execute(f"PRAGMA analysis_limit={int(limit)}")
             c.execute(f"ANALYZE main.{_quote(name)}")

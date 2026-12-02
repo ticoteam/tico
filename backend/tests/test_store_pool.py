@@ -67,6 +67,43 @@ def test_a_connection_a_caller_changed_is_not_reused(tmp_path):
         assert second.execute("SELECT count(*) FROM pragma_function_list WHERE name='who'").fetchone()[0] == 0
 
 
+def test_a_handler_authorizer_or_function_cleared_again_keeps_the_connection_and_one_left_on_closes_it(tmp_path):
+    """A caller's own progress handler, authorizer or function, cleared before its read ends, leaves a connection the
+    next read reuses (a heartbeat or a claimed job must not throw away a warm connection); one still installed, or one
+    whose clearing SQLite refused, closes the connection, so nothing of a caller's reaches another caller's read."""
+    s = store(tmp_path)
+    with s.read() as first:
+        first.set_progress_handler(lambda: 0, 1000)
+        first.set_authorizer(lambda *_: sqlite3.SQLITE_OK)
+        first.create_function("who", 0, lambda: "ana")
+        assert first.execute("SELECT who() FROM t").fetchone()[0] == "ana"
+        first.create_function("WHO", 0, None)  # function names are case-insensitive
+        first.set_authorizer(None)
+        first.set_progress_handler(None, 0)
+    with s.read() as again:
+        assert again is first
+    for install in (
+        lambda c: c.set_progress_handler(lambda: 0, 1000),
+        lambda c: c.set_authorizer(lambda *_: sqlite3.SQLITE_OK),
+        lambda c: c.create_function("who", 0, lambda: "ana"),
+    ):
+        with s.read() as left:
+            install(left)
+        with s.read() as after:
+            assert after is not left
+            assert after.execute("SELECT count(*) FROM pragma_function_list WHERE name='who'").fetchone()[0] == 0
+    with s.read() as busy:
+        busy.execute("INSERT INTO t VALUES(2)")
+        busy.create_function("who", 0, lambda: "ana")
+        running = busy.execute("SELECT who() FROM t")
+        running.fetchone()
+        with pytest.raises(sqlite3.OperationalError):
+            busy.create_function("who", 0, None)  # a statement still runs it
+        running.close()
+    with s.read() as after:
+        assert after is not busy
+
+
 def test_a_replaced_database_file_drops_the_pool(tmp_path):
     s = store(tmp_path)
     with s.read() as first:
