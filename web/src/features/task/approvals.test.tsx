@@ -1,5 +1,5 @@
 import { QueryClientProvider, useQuery } from '@tanstack/react-query';
-import { createMemoryHistory, createRootRoute, createRouter, RouterProvider, useLocation, type AnyRouter } from '@tanstack/react-router';
+import { createMemoryHistory, createRootRoute, createRouter, RouterProvider, useLocation } from '@tanstack/react-router';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useEffect, useState, type ReactNode } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -10,7 +10,7 @@ import { AimContext, sendMessage, type Aim } from '@/conversation';
 import { keys, queryClient } from '@/data';
 import { matterWhen } from '@/features/company/exports';
 import { Toasts } from '@/kit/Toast';
-import { coldOf, coldPage, forgetPlaces, hearListClicks, NEEDS_YOU, noteList, notePlace, openOf, openTasksOver, pageSearch, withOpen, type ListRow } from '@/lib';
+import { closeTask, coldOf, coldPage, forgetPlaces, hearListClicks, NEEDS_YOU, noteList, notePlace, openedFromList, openOf, openTasksOver, OVER_PAGE, pageSearch, withOpen, type ListRow, type Steps } from '@/lib';
 import { useFollow } from '@/live/follow';
 // eslint-disable-next-line no-restricted-imports -- the test hands the page a stream event, as the shell's startLive does
 import { dispatch, installPatchers } from '@/live/patch';
@@ -980,19 +980,31 @@ describe('the decision', () => {
     expect(openOf(router.state.location.search as Record<string, unknown>)?.task).toBe('12');
   });
 
-  it.each([
-    ['a search hit', (router: AnyRouter) => router.navigate({ to: '.', search: ((s: Record<string, unknown>) => withOpen(s, { task: '12', list: 'search:order', words: { tab: 'email' } })) as never })],
-    ['a link elsewhere on the page', (router: AnyRouter) => router.navigate({ href: '/tasks/p1/12/email' })],
-  ])('opened from %s, Approve leaves the task open with nothing on it waiting: Needs you’s next row does not open @approvals', async (_from, opening) => {
+  it('opened from a link elsewhere on the page, Approve leaves the task open with nothing on it waiting: Needs you’s next row does not open @approvals', async () => {
     approved();
     const router = show(<OnTask />, '/needs-you');
-    await act(() => opening(router));
+    await act(() => router.navigate({ href: '/tasks/p1/12/email' }));
     // Needs you beside it, with a task below it
     noteList({ pipeline: NEEDS_YOU, open: '12', rows: [{ id: 't1', n: '12' }, { id: 't9', n: '13' }] });
     fireEvent.click(await ready(await decision()));
     expect(await screen.findByRole('button', { name: 'Undo' })).toBeTruthy();
     await act(async () => {});
     expect(openOf(router.state.location.search as Record<string, unknown>)?.task).toBe('12');
+  });
+
+  it('opened from a search hit, Approve goes on to the next search hit in that list @approvals', async () => {
+    approved();
+    const router = show(<OnTask />, '/needs-you');
+    await act(() =>
+      router.navigate({
+        to: router.latestLocation.pathname,
+        search: ((s: Record<string, unknown>) => withOpen(s, { task: '12', list: 'search:order', words: { tab: 'email' } })) as never,
+      } as never),
+    );
+    noteList({ pipeline: 'search:order', open: '12', rows: [{ id: 't1', n: '12' }, { id: 't9', n: '13' }] });
+    fireEvent.click(await ready(await decision()));
+    await waitFor(() => expect(openOf(router.state.location.search as Record<string, unknown>)).toEqual({ task: '13', list: 'search:order', words: {} }));
+    expect(openedFromList(router as unknown as Steps)).toBe(true);
   });
 
   it('the last ❓ answered in the chat goes on as Approve does, to the next task in the list @approvals', async () => {
@@ -1773,7 +1785,7 @@ describe('a matter that waits on its "Send:" sub-task’s ask answers the sub-ta
     await waitFor(() => expect(sent).toEqual([{ url: `/api/v2/tasks/b78be168/asks/${rid}/ok`, body: { shown_hash: 'h-mail' } }]));
     await waitFor(() => expect(document.querySelector('.toasts')?.textContent).toContain('Sending to dana@example.test'));
     expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy();
-    // nothing else on it waits on the person, but it was opened from a link, not Needs you: it stays open
+    // nothing else on it waits on the person, but it was opened from a link, not a list: it stays open
     await act(async () => {});
     expect(was(router).pathname).toMatch(/^\/tasks\/legal-responses\/36461(\/|$)/);
   });
@@ -1815,6 +1827,8 @@ describe('a matter that waits on its "Send:" sub-task’s ask answers the sub-ta
   describe('opened beside its pipeline’s list', () => {
     const row = (id: string, n: number): ListRow => ({ id, n: String(n) });
     const answered = () => send(req({ requirement_id: rid, met: true, may: ['undo'], answer: { id: 'a7', value: 'ok', by: 'human:me', at: '2026-11-19T10:00:00Z', note: null } } as Partial<TaskRequirement>));
+    const changesAsked = (note = 'Shorter') =>
+      send(req({ requirement_id: rid, may: ['undo'], answer: { id: 'a8', value: 'no', by: 'human:me', at: '2026-11-19T10:14:00Z', note } } as Partial<TaskRequirement>));
     // as the shell's list does: its rows in the order drawn (`earlier`, then `rows`), again as an answer moves them
     // (`then`, once it is taken); opened by a press on its board's card
     const approveBeside = async (rows: ListRow[], then?: ListRow[], earlier?: ListRow[]) => {
@@ -1827,18 +1841,76 @@ describe('a matter that waits on its "Send:" sub-task’s ask answers the sub-ta
       return router;
     };
 
-    it('Approve on its last ask stays on the task: neither the row below it nor the board opens @approvals', async () => {
+    it('Approve on its last ask opens the row below it in the pipeline list even if the task moves, keeping the list and board filters @approvals', async () => {
       const router = await approveBeside(
         [row('a1', 36450), row('19ca7418', 36461), row('a2', 36470), row('a3', 36480)],
         [row('a1', 36450), row('a2', 36470), row('a3', 36480), row('19ca7418', 36461)],
       );
       await waitFor(() => expect(document.querySelector('.toasts')?.textContent).toContain('Sending to dana@example.test'));
-      await act(async () => {});
-      expect(was(router).pathname).toMatch(/^\/tasks\/legal-responses\/36461(\/|$)/);
+      await waitFor(() => expect(was(router).pathname).toBe('/tasks/legal-responses/36470'));
+      expect(openOf(router.state.location.search as Record<string, unknown>)).toEqual({ task: '36470', list: 'legal-responses', words: {} });
       expect(was(router).search).toMatchObject({ owner: 'bot:lo' });
+      expect(openedFromList(router as unknown as Steps)).toBe(true);
+      expect((router.state.location.state as unknown as Record<string, unknown>)[OVER_PAGE]).toBe(true);
+      // one Back still closes straight back to the board with its filters intact
+      closeTask(router as unknown as Steps);
+      await router.load();
+      expect(router.state.location.pathname).toBe('/tasks/legal-responses');
+      expect(router.state.location.search).toEqual({ owner: 'bot:lo' });
     });
 
-    it('stays on the task while another ask on it waits, and after its last answer too @approvals', async () => {
+    it('Request changes (inline) opens the row below it in the pipeline list once sent, keeping the list and board filters @approvals', async () => {
+      serve((url) =>
+        url.endsWith(`/asks/${rid}/answer`)
+          ? (noteList({ pipeline: 'legal-responses', open: '36461', rows: [row('a2', 36470), row('a3', 36480)] }), { body: { task: changesAsked('Shorter') } })
+          : null,
+      );
+      const router = show(<Modal n="36461" />, '/tasks/legal-responses?owner=bot%3Alo');
+      await act(() => pressCard(router, '/tasks/legal-responses/36461/email', 'legal-responses'));
+      noteList({ pipeline: 'legal-responses', open: '36461', rows: [row('19ca7418', 36461), row('a2', 36470), row('a3', 36480)] });
+      const box = await decision();
+      fireEvent.click(within(box).getByRole('button', { name: 'Request changes' }));
+      fireEvent.change(within(box).getByRole('textbox', { name: 'What should change?' }), { target: { value: 'Shorter' } });
+      fireEvent.click(within(box).getByRole('button', { name: 'Send' }));
+      await waitFor(() => expect(sent).toEqual([{ url: `/api/v2/tasks/b78be168/asks/${rid}/answer`, body: { value: 'no', note: 'Shorter' } }]));
+      await waitFor(() => expect(was(router).pathname).toBe('/tasks/legal-responses/36470'));
+      expect(openOf(router.state.location.search as Record<string, unknown>)).toEqual({ task: '36470', list: 'legal-responses', words: {} });
+      expect(was(router).search).toMatchObject({ owner: 'bot:lo' });
+      expect(openedFromList(router as unknown as Steps)).toBe(true);
+    });
+
+    it('Request changes sent from the Comments box opens the row below it in the pipeline list @approvals', async () => {
+      const ship = req({ requirement_id: 'rship', line: 'Ship it?', shows: [] });
+      const asking = { ...matter, documents: [], to_leave: [ship] } as TaskData;
+      const done = { ...asking, to_leave: [{ ...ship, may: ['undo'], answer: { id: 'a8', value: 'no', by: 'human:me', at: '2026-11-19T10:14:00Z', note: 'Add tests' } }] } as TaskData;
+      serve((url) => (url.endsWith('/asks/rship/answer') ? { body: { task: done } } : null));
+      const own = reply;
+      reply = (url, method) =>
+        method === 'GET' && (url.includes('/api/v2/tasks/%2336461') || url.endsWith('/api/v2/tasks/19ca7418'))
+          ? { body: { task: asking, runs: [], children: [], can_comment: true, mover: true } }
+          : url.endsWith('/oks/rship')
+            ? { status: 404, body: {} }
+            : own(url, method);
+      const aims: { a: Aim; send?: (text: string) => Promise<boolean> }[] = [];
+      const router = show(
+        <AimContext value={(a, send) => aims.push({ a, send })}>
+          <Modal n="36461" />
+        </AimContext>,
+        '/tasks/legal-responses?owner=bot%3Alo',
+      );
+      await act(() => pressCard(router, '/tasks/legal-responses/36461', 'legal-responses'));
+      noteList({ pipeline: 'legal-responses', open: '36461', rows: [row('19ca7418', 36461), row('a2', 36470)] });
+      const box = await decision();
+      fireEvent.click(within(box).getByRole('button', { name: 'Request changes' }));
+      expect(aims).toHaveLength(1);
+      await act(async () => void (await aims[0]!.send!('Add tests')));
+      await waitFor(() => expect(was(router).pathname).toBe('/tasks/legal-responses/36470'));
+      expect(openOf(router.state.location.search as Record<string, unknown>)).toEqual({ task: '36470', list: 'legal-responses', words: {} });
+      expect(was(router).search).toMatchObject({ owner: 'bot:lo' });
+      expect(openedFromList(router as unknown as Steps)).toBe(true);
+    });
+
+    it('stays on the task while another ask on it waits, then opens the next row after its last answer @approvals', async () => {
       const ship = req({ requirement_id: 'rship', line: 'Ship it?', shows: [] });
       const asking = { ...matter, documents: [], to_leave: [...(matter.to_leave ?? []), ship] } as TaskData;
       const done = { ...asking, to_leave: [...(matter.to_leave ?? []), { ...ship, met: true, may: ['undo'], answer: { id: 'a9', value: 'ok', by: 'human:me', at: '2026-11-19T10:05:00Z', note: null } }] } as TaskData;
@@ -1869,8 +1941,55 @@ describe('a matter that waits on its "Send:" sub-task’s ask answers the sub-ta
       fireEvent.click(await ready(last));
       await waitFor(() => expect(sent.some((x) => x.url.endsWith('/asks/rship/answer'))).toBe(true));
       await waitFor(() => expect(document.querySelector('.toasts')?.textContent).toContain('Approved'));
+      await waitFor(() => expect(was(router).pathname).toBe('/tasks/legal-responses/36470'));
+      expect(openOf(router.state.location.search as Record<string, unknown>)).toEqual({ task: '36470', list: 'legal-responses', words: {} });
+    });
+
+    it('closes back to the board at the end of the pipeline list after Approve and after Request changes @approvals', async () => {
+      const router = await approveBeside([row('a1', 36450), row('19ca7418', 36461)]);
+      await waitFor(() => expect(router.state.location.pathname).toBe('/tasks/legal-responses'));
+      await waitFor(() => expect(router.state.location.search).toEqual({ owner: 'bot:lo' }));
+
+      cleanup();
+      forgetPlaces();
+      queryClient.clear();
+      queryClient.setQueryData(['me'], { id: 'human:me', email: '', role: 'person', slug: null });
+      serve((url) => (url.endsWith(`/asks/${rid}/answer`) ? { body: { task: changesAsked('Shorter') } } : null));
+      const second = show(<Modal n="36461" />, '/tasks/legal-responses?owner=bot%3Alo');
+      await act(() => pressCard(second, '/tasks/legal-responses/36461/email', 'legal-responses'));
+      noteList({ pipeline: 'legal-responses', open: '36461', rows: [row('a1', 36450), row('19ca7418', 36461)] });
+      const box = await decision();
+      fireEvent.click(within(box).getByRole('button', { name: 'Request changes' }));
+      fireEvent.change(within(box).getByRole('textbox', { name: 'What should change?' }), { target: { value: 'Shorter' } });
+      fireEvent.click(within(box).getByRole('button', { name: 'Send' }));
+      await waitFor(() => expect(second.state.location.pathname).toBe('/tasks/legal-responses'));
+      await waitFor(() => expect(second.state.location.search).toEqual({ owner: 'bot:lo' }));
+    });
+
+    it('opened by a related task’s link or a standalone link over the board, Approve stays on the task @approvals', async () => {
+      serve((url) => (url.endsWith(`/asks/${rid}/ok`) ? { body: { task: answered() } } : null));
+      // related task's link from a task opened from the board
+      const related = show(<Modal n="36461" />, '/tasks/legal-responses?owner=bot%3Alo');
+      await act(() => pressCard(related, '/tasks/legal-responses/36450', 'legal-responses'));
+      await act(() => related.navigate({ href: '/tasks/legal-responses/36461/email' }));
+      noteList({ pipeline: 'legal-responses', open: '36461', rows: [row('19ca7418', 36461), row('a2', 36470)] });
+      fireEvent.click(await ready(await decision()));
+      await waitFor(() => expect(document.querySelector('.toasts')?.textContent).toContain('Sending to dana@example.test'));
       await act(async () => {});
-      expect(was(router).pathname).toMatch(/^\/tasks\/legal-responses\/36461(\/|$)/);
+      expect(was(related).pathname).toMatch(/^\/tasks\/legal-responses\/36461(\/|$)/);
+
+      // standalone link (not clicked inside any list)
+      cleanup();
+      forgetPlaces();
+      queryClient.clear();
+      queryClient.setQueryData(['me'], { id: 'human:me', email: '', role: 'person', slug: null });
+      const standalone = show(<Modal n="36461" />, '/tasks/legal-responses?owner=bot%3Alo');
+      await act(() => standalone.navigate({ href: '/tasks/legal-responses/36461/email' }));
+      noteList({ pipeline: 'legal-responses', open: '36461', rows: [row('19ca7418', 36461), row('a2', 36470)] });
+      fireEvent.click(await ready(await decision()));
+      await waitFor(() => expect(document.querySelector('.toasts')?.textContent).toContain('Sending to dana@example.test'));
+      await act(async () => {});
+      expect(was(standalone).pathname).toMatch(/^\/tasks\/legal-responses\/36461(\/|$)/);
     });
   });
 
@@ -1900,7 +2019,7 @@ describe('a matter that waits on its "Send:" sub-task’s ask answers the sub-ta
     fireEvent.click(within(box).getByRole('button', { name: 'Send' }));
     await waitFor(() => expect(sent).toEqual([{ url: `/api/v2/tasks/b78be168/asks/${rid}/answer`, body: { value: 'no', note: 'Shorter' } }]));
     expect(await screen.findByText(/^Changes asked/)).toBeTruthy();
-    // nothing else on it waits on the person, but it was opened from a link, not Needs you: it stays open
+    // nothing else on it waits on the person, but it was opened from a link, not a list: it stays open
     await act(async () => {});
     expect(was(router).pathname).toMatch(/^\/tasks\/legal-responses\/36461(\/|$)/);
   });

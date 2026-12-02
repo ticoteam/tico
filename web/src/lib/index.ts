@@ -6,7 +6,7 @@ export { newId } from './ids';
 export { poll } from './poll';
 export { tabId } from './tab';
 export { stripTitleTags } from './titleTags';
-export { boardSearch, changeBoardSearch, closeTask, forgetPlaces, FROM_NEEDS_YOU, hearPlaces, heldRow, holdList, holdRow, keepRows, keepTop, keptOrder, keptRows, listShown, NEEDS_YOU, nextInList, noteList, notePlace, openedFromNeedsYou, othersListed, OVER_PAGE, type ListRow, type Steps } from './places';
+export { boardSearch, changeBoardSearch, closeTask, forgetPlaces, FROM_LIST, FROM_NEEDS_YOU, hearPlaces, heldRow, holdList, holdRow, keepRows, keepTop, keptOrder, keptRows, listShown, NEEDS_YOU, nextInList, noteList, notePlace, openedFromList, openedFromNeedsYou, othersListed, OVER_PAGE, type ListRow, type Steps } from './places';
 export { changeWords, coldOf, coldPage, isTaskKey, messageOfHash, openOf, pageSearch, withOpen, type TaskOpen, type TaskWords } from './taskAddress';
 export { stepBackIs, watchSteps } from './backTo';
 export { csvRows, delimiterOf } from './csv';
