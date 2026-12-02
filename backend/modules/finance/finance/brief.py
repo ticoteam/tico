@@ -11,11 +11,11 @@ backend/migrations/baseline.sql): a fingerprint of the lines. Same fingerprint k
 when the lines change, `as_of` moves to now and `changed_since` takes the `as_of` the previous lines had. So the people
 page and the bots' turn start see the same brief, and a brief is re-issued only when its numbers move.
 
-Who gets it. `for_turn` is the turn-start hand-off (backend/execution.py): the lines a bot, or a person's Assistant
-turn, is handed, or None. It hands lines only when they differ from the fingerprint handed at this reader's last turn
-start (`delivered_fingerprint`); when they do not, it reads and compares and writes nothing. The runner renders the lines
-as standing lines (runner-rs/src/prompt.rs). `tico_finance_brief` and GET /api/v2/finance/brief return `brief` on demand
-and never move the delivered fingerprint.
+Who gets it. `turn_start` is the turn-start hand-off (the claim route, backend/fleet_runner_routes.py): the lines a
+bot, or a person's Assistant turn, is handed, or None. It hands lines only when they differ from the fingerprint handed
+at this reader's last turn start (`delivered_fingerprint`); when they do not, it reads and compares and writes nothing.
+The runner renders the lines as standing lines (runner-rs/src/prompt.rs). `tico_finance_brief` and
+GET /api/v2/finance/brief return `brief` on demand and never move the delivered fingerprint.
 
 Later steps hook in at `_later_lines`: subscription lines (step 6, subscriptions.py) and the receipt line (step 7,
 receipts.brief_lines) are in.
@@ -29,6 +29,7 @@ import logging
 import re
 import sqlite3
 from datetime import date
+from collections.abc import Callable
 from typing import Any, cast
 
 from .... import hubdb as H
@@ -292,34 +293,50 @@ def on_demand(store: Any, reader: str, at: str | None = None) -> Row:
         return brief(c, reader, now)
 
 
-def for_turn(c: sqlite3.Connection, reader: str, at: str | None = None) -> Row | None:
-    """The turn-start hand-off (backend/execution.py): the lines this reader is handed now, or None. Lines are handed
-    only when they differ from the fingerprint handed at this reader's last turn start. When they do not, this reads
-    and compares and writes nothing. It runs inside every bot's turn claim, so a failure here hands no lines (and is
-    logged) instead of failing the turn; its one write sits in a savepoint that a failure rolls back."""
+def turn_start(
+    store: Any, reader: str, at: str | None = None, also: Callable[[Any, Row], None] | None = None
+) -> Row | None:
+    """The turn-start hand-off, run by the claim route after the claim's write commits (backend/fleet_runner_routes.py):
+    the lines this reader is handed now, or None. Lines are handed only when they differ from the fingerprint handed at
+    this reader's last turn start. They are worked out in a read snapshot, as `on_demand` does: inside the claim's write
+    they held the lock for over a minute on a big company, and runners' heartbeats and renewals answered `busy`.
+    The short write compares and stores; `also(c, handed)` runs in that same write when lines are handed (the route
+    keeps them in the claim's saved answer, so a retried claim gets them too). A failure, or the brief moving under it
+    twice, hands nothing and moves nothing: the next turn start hands the lines."""
+    now = at or H.now()
     try:
-        c.execute("SAVEPOINT finance_brief")
-        try:
-            got = _for_turn(c, reader, at)
-        except BaseException:
-            c.execute("ROLLBACK TO finance_brief")
-            raise
-        finally:
-            c.execute("RELEASE finance_brief")
+        for _ in range(2):
+            with store.read_transaction() as c:
+                lines = compute(c, reader, now)
+                seen, version = _row(c, reader), R.view_version(c)
+            if _delivered(seen, fingerprint(lines)):
+                return None  # the turn start of nearly every claim: these lines were handed already, no write at all
+            with store.transaction() as c:
+                # Stored only as of the snapshot the lines came from: a grant revoked since means the reader may see
+                # less now, and a brief stored since (another turn's start) may have handed these lines already.
+                row = _row(c, reader)
+                if row != seen or R.view_version(c) != version:
+                    continue
+                got = _handed(c, reader, lines, now, row)
+                if got is not None and also is not None:
+                    also(c, got)
+                return got
     except Exception:
         log.exception("finance brief for %s failed; the turn goes on without it", reader)
         return None
-    return got
+    log.warning("finance brief for %s moved twice while worked out; the next turn start hands it", reader)
+    return None
 
 
-def _for_turn(c: sqlite3.Connection, reader: str, at: str | None) -> Row | None:
-    now = at or H.now()
-    lines = compute(c, reader, now)
+def _handed(c: sqlite3.Connection, reader: str, lines: list[str], now: str, row: Row | None) -> Row | None:
     digest = fingerprint(lines)
-    row = _row(c, reader)
-    if row is not None and row["fingerprint"] == digest and row["delivered_fingerprint"] == digest:
+    if _delivered(row, digest):
         return None
     got = _save(c, reader, lines, digest, now, row, deliver=True)
     if not got["lines"]:
         return None
     return {"lines": got["lines"], "as_of": got["as_of"], "changed_since": got["changed_since"]}
+
+
+def _delivered(row: Row | None, digest: str) -> bool:
+    return row is not None and row["fingerprint"] == digest and row["delivered_fingerprint"] == digest

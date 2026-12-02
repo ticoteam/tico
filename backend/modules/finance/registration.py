@@ -195,8 +195,8 @@ class Finance:
             c, book, at, github_run_id=github_run_id, kind=kind, cost_cents=cost_cents, hold_id=hold_id
         )
 
-    def turn_brief(self, c: Any, reader: str) -> Any:
-        return _finance_brief.for_turn(c, reader)
+    def turn_brief(self, store: Any, reader: str, also: Any = None) -> Any:
+        return _finance_brief.turn_start(store, reader, also=also)
 
     def cutoffs(self, c: Any, at: str | None) -> Any:
         return _finance_reads.cutoffs(c, at)

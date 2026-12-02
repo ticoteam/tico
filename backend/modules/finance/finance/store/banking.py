@@ -238,16 +238,26 @@ def feed_row(c: sqlite3.Connection, money_account_id: str, provider_id: str) -> 
     ).fetchone()
 
 
+# What a feed row is judged by when a read only decides whether it shows (tab.private_feed, a line's standing feed row):
+# never `raw`, the provider's whole record, which a read of thousands of rows would hold in memory for nothing.
+FEED_KEYS = "id, money_account_id, card_id, entry_id, request_id"
+_IDS_PER_READ = 900  # under SQLite's bound-variable limit, however many ids a read names
+
+
+def _chunks(ids: Sequence[str]) -> list[list[str]]:
+    return [list(ids[i : i + _IDS_PER_READ]) for i in range(0, len(ids), _IDS_PER_READ)]
+
+
 def feed_by_entry(c: sqlite3.Connection, entry_ids: Sequence[str]) -> dict[str, Any]:
-    """{entry id: the feed row that stands for it}: its latest, one row even when a payout's entry has hundreds."""
-    if not entry_ids:
-        return {}
+    """{entry id: the feed row that stands for it}: its latest, one row even when a payout's entry has hundreds. Only
+    FEED_KEYS."""
     return {
         str(r["entry_id"]): r
+        for part in _chunks(entry_ids)
         for r in c.execute(
-            "SELECT * FROM fin_feed_txns WHERE rowid IN (SELECT max(rowid) FROM fin_feed_txns "
-            f"WHERE entry_id IN ({_marks(entry_ids)}) GROUP BY entry_id)",
-            list(entry_ids),
+            f"SELECT {FEED_KEYS} FROM fin_feed_txns WHERE rowid IN (SELECT max(rowid) FROM fin_feed_txns "
+            f"WHERE entry_id IN ({_marks(part)}) GROUP BY entry_id)",
+            part,
         )
     }
 
@@ -527,9 +537,12 @@ def feed_outstanding(c: sqlite3.Connection, money_account_id: str, through: str)
 
 
 def feed_rows(c: sqlite3.Connection, ids: Sequence[str]) -> dict[str, Any]:
-    if not ids:
-        return {}
-    return {str(r["id"]): r for r in c.execute(f"SELECT * FROM fin_feed_txns WHERE id IN ({_marks(ids)})", list(ids))}
+    """{id: feed row}, only FEED_KEYS."""
+    return {
+        str(r["id"]): r
+        for part in _chunks(ids)
+        for r in c.execute(f"SELECT {FEED_KEYS} FROM fin_feed_txns WHERE id IN ({_marks(part)})", part)
+    }
 
 
 def feed_since(c: sqlite3.Connection, since: str, most: int) -> list[Any]:

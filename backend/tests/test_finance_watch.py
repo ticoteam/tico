@@ -7,7 +7,8 @@ from datetime import date
 from backend.modules.finance.finance import reads as FR
 from backend.modules.finance.finance.core import watch as W
 from backend.modules.finance.finance.store import tico as ST
-from backend.tests.helpers.finance_fixtures import OWNER, act, books, finance_template, store  # noqa: F401
+from backend.modules.finance.finance.store import banking as SK
+from backend.tests.helpers.finance_fixtures import OWNER, act, books, finance_template, spend, store  # noqa: F401
 from backend.tests.helpers.finance_watch import PRIOR_MONTHS, WATCH_AT, _bot_card_charges
 
 
@@ -162,3 +163,21 @@ def test_the_same_monthly_card_charge_on_an_active_bots_card_is_not_an_unused_su
         )
         _bot_card_charges(c, "busy", "card_busy", PRIOR_MONTHS)
         assert [f for f in FR.watch_findings(c, OWNER, WATCH_AT) if f["kind"] == "unused_subscription"] == []
+
+
+def test_watch_charges_read_the_feed_alone_never_the_entry_lines(books, monkeypatch):  # noqa: F811
+    """Watch's charges are feed rows. Reading every expense line of 120 days as well (and the feed rows standing for
+    them), only to drop them, took seconds on a company with tens of thousands of feed rows."""
+    with books.transaction() as c:
+        c.execute("INSERT INTO bots(id, slug, state) VALUES('quiet', 'quiet', 'archived')")
+        _bot_card_charges(c, "quiet", "card_quiet", PRIOR_MONTHS)
+        spend(c, "6100", 25_000, day="2026-10-10")
+
+    def no_lines(*_a, **_k):
+        raise AssertionError("the entry stream was read")
+
+    monkeypatch.setattr(SK, "lines_page", no_lines)
+    with books.read() as c:
+        charges = FR._charges(c, OWNER, WATCH_AT)
+    assert sorted(ch.day.isoformat() for ch in charges) == list(PRIOR_MONTHS)
+    assert {(ch.card, ch.amount) for ch in charges} == {("card_quiet", 4_900)}

@@ -184,8 +184,9 @@ class Finance(Protocol):
         """Post one priced workflow run to CI against Accrued expenses; its entry id, or "" when it cannot post."""
         ...
 
-    def turn_brief(self, c: Any, reader: str) -> Any:
-        """The Finance lines handed to `reader` at its turn start, or None."""
+    def turn_brief(self, store: Any, reader: str, also: Any = None) -> Any:
+        """The Finance lines handed to `reader` at its turn start, or None: worked out outside any write, after the
+        claim committed. `also(c, lines)` runs in the short write that records them as handed."""
         ...
 
     def cutoffs(self, c: Any, at: str | None) -> Any:
@@ -451,8 +452,8 @@ class _StoreFinance:
             c, book, at, github_run_id=github_run_id, kind=kind, cost_cents=cost_cents, hold_id=hold_id
         )
 
-    def turn_brief(self, c: Any, reader: str) -> Any:
-        return finance_of(c).turn_brief(c, reader)
+    def turn_brief(self, store: Any, reader: str, also: Any = None) -> Any:
+        return _finance_of_store(store).turn_brief(store, reader, also)
 
     def cutoffs(self, c: Any, at: str | None) -> Any:
         return finance_of(c).cutoffs(c, at)
@@ -575,7 +576,7 @@ class FinanceOff:
     ) -> str:
         return ""
 
-    def turn_brief(self, c: Any, reader: str) -> Any:
+    def turn_brief(self, store: Any, reader: str, also: Any = None) -> Any:
         return None
 
     def cutoffs(self, c: Any, at: str | None) -> Any:
