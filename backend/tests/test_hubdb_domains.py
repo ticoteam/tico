@@ -249,6 +249,8 @@ MOVED = {
         "bot",
         "resolve_bot",
         "rename_bot",
+        "archived_bots",
+        "bot_roster",
         "bots",
         "HUMAN_ACCOUNT_COLUMNS",
         "human",
