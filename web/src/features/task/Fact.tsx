@@ -64,7 +64,11 @@ export function Inline({
           onChange={(e) => setValue(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter') void save();
-            else if (e.key === 'Escape') onEnd();
+            else if (e.key === 'Escape') {
+              e.preventDefault();
+              e.stopPropagation();
+              onEnd();
+            }
           }}
         />
       </label>

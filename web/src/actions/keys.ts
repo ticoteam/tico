@@ -54,6 +54,10 @@ const typing = (t: EventTarget | null) =>
   t instanceof HTMLElement &&
   (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable || !!t.closest('[contenteditable]:not([contenteditable="false"])'));
 
+const MODAL = '.vw, [role="dialog"]:not(.ly), [role="alertdialog"]';
+const modalOpen = (t: EventTarget | null) =>
+  (t instanceof Element && !!t.closest(MODAL)) || (typeof document !== 'undefined' && !!document.querySelector(MODAL));
+
 /** The step a key press spells, in the same form as `normal`. */
 export function stepOf(e: KeyboardEvent, mac: boolean): string {
   const key = e.key.toLowerCase();
@@ -79,17 +83,19 @@ export function keyHandler(
     if (['Meta', 'Control', 'Alt', 'Shift'].includes(e.key)) return null;
     const step = stepOf(e, mac);
     const inField = typing(e.target);
+    const blocked = modalOpen(e.target);
     const prior = first && e.timeStamp - first.at <= SEQUENCE_MS ? first.step : null;
     first = null;
     const hit =
       (prior && table.find((s) => s.combo === `${prior} ${step}`)) || table.find((s) => s.combo === step) || null;
     if (hit) {
+      if (blocked && hit.id !== 'search.open') return null;
       if (inField && !hit.combo.startsWith('mod+')) return null;
       e.preventDefault();
       fire(hit);
       return hit;
     }
-    if (!inField && table.some((s) => s.combo.startsWith(`${step} `))) first = { step, at: e.timeStamp };
+    if (!inField && !blocked && table.some((s) => s.combo.startsWith(`${step} `))) first = { step, at: e.timeStamp };
     return null;
   };
 }

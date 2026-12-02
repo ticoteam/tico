@@ -11,7 +11,7 @@ import * as copy from './copy';
 import { loaded, loadProviders, providers, type Lead, type SearchHit, type SearchProvider } from './providers';
 import { gather, highlight, isExact, isViewHit, pillsOf, remember, sharedTitles, shownTitle, showsAside, TASKS, type Group } from './results';
 import './search.css';
-import { caught, closeSearch, released, useSearchState } from './state';
+import { caught, clearSearchOpener, closeSearch, released, searchOpener, useSearchState } from './state';
 
 /* The palette from pages/8-settings/more.html?screen=search: it drops from the menu's head and covers the menu and the
    page, which dim; Tico stays lit, since the Ask Tico button in the foot hands the words to it. Base UI's dialog
@@ -21,7 +21,11 @@ export function SearchDialog() {
   // over a task open over the page, in its layer: the task's dialog hides all outside it from a screen reader
   const over = useTopLayer();
   return (
-    <Dialog.Root open={open} onOpenChange={(next) => !next && closeSearch()}>
+    <Dialog.Root
+      open={open}
+      onOpenChange={(next) => !next && closeSearch()}
+      onOpenChangeComplete={(now) => !now && clearSearchOpener()}
+    >
       <Dialog.Portal container={over ?? undefined}>
         {/* clear, over the whole app: a click anywhere off the palette closes it. Base UI closes a modal only on a press
             that lands on its backdrop, and its own unstyled one sits under the shell, which takes every click. */}
@@ -86,8 +90,10 @@ function Palette({ n, opened }: { n: number; opened: string }) {
   // Enter pressed while the results for these words were still on their way: it acts once they are in
   const waiting = useRef<string>(undefined);
   const [drop] = useState(dropAt);
+  const [restore] = useState(searchOpener);
   const field = useRef<HTMLInputElement>(null);
   const popup = useRef<HTMLDivElement>(null);
+  const acted = useRef(false);
   useVisible(popup);
 
   // the cursor moves from the catcher to the field as it draws, so the keyboard a tap raised stays up
@@ -167,16 +173,19 @@ function Palette({ n, opened }: { n: number; opened: string }) {
   };
   const choose = (hit: SearchHit | undefined) => {
     if (!hit) return;
+    acted.current = true;
     closeSearch();
     // a Recent views row is that list's own, not Search's
     if (!isViewHit(hit)) remember(hit);
     void run(hit.run.id, hit.run.input, { via: 'search' });
   };
   const addTask = () => {
+    acted.current = true;
     closeSearch();
     void run('tasks.compose', words ? { title: words } : {}, { via: 'search' });
   };
   const askTico = () => {
+    acted.current = true;
     closeSearch();
     void run('tico.ask', { text: ask }, { via: 'search' });
   };
@@ -243,7 +252,14 @@ function Palette({ n, opened }: { n: number; opened: string }) {
     ]);
 
   return (
-    <Dialog.Popup ref={popup} className="pal is-drop" aria-label={copy.label} style={drop} initialFocus={field}>
+    <Dialog.Popup
+      ref={popup}
+      className="pal is-drop"
+      aria-label={copy.label}
+      style={drop}
+      initialFocus={field}
+      finalFocus={() => (!acted.current && restore?.isConnected && !restore.closest('[inert]') ? restore : false)}
+    >
       <label className="pal-field" data-target="search:field">
         <Icon name="search" />
         <input

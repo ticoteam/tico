@@ -1,7 +1,7 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterProvider } from '@tanstack/react-router';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { Profiler, type ReactNode } from 'react';
+import { Profiler, useState, type ReactNode } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActionsRoot } from '@/actions';
 import { queryClient, recordVisit } from '@/data';
@@ -12,6 +12,10 @@ import { taskRefQuery } from './queries';
 import { forgetRecentViews, noteView, readRecentViews, setRecentHere, useOpenTask } from '@/data/recentViews';
 import { renderHook } from '@testing-library/react';
 import { TaskModal } from './TaskModal';
+import { TaskHead } from './TaskHead';
+import { Inline } from './Fact';
+import { Viewer } from '@/kit/Viewer';
+import { run } from '@/actions';
 
 /* The task open over a page (plan: the task modal): Comments | Details on a phone, an old tab link's preview sheet, what Esc closes first, the keyboard on a
    phone, what it lets go once closed, and the page under it left alone. */
@@ -240,6 +244,7 @@ describe('on a computer', () => {
 
 describe('the list pulled out', () => {
   it('puts what it covers out of reach, and Esc folds it back to what pulled it out', async () => {
+    Object.defineProperty(window, 'innerWidth', { value: 900, configurable: true });
     show('/tasks?task=12');
     const sheet = await screen.findByRole('dialog', { name: 'Ship the order' });
     const pull = within(sheet).getByRole('button', { name: 'Show the list' });
@@ -255,6 +260,7 @@ describe('the list pulled out', () => {
 
 describe('Esc', () => {
   it('folds the list pulled out over it first, leaves another layer’s and a field’s own Esc alone, then closes the task', async () => {
+    Object.defineProperty(window, 'innerWidth', { value: 900, configurable: true });
     const router = show('/tasks?task=12');
     await waitFor(() => expect(modal()).toBeTruthy());
     const sheet = await screen.findByRole('dialog', { name: 'Ship the order' });
@@ -347,5 +353,104 @@ describe('the page under it', () => {
     await act(() => router.navigate({ to: '.', search: { task: 13, list: 'p1' } as never }));
     expect(draws - before).toBe(0);
     cleanup();
+  });
+});
+
+describe('narrow-to-wide drawer lockout (T1)', () => {
+  it('clears inert and resets drawer state when widening past 1100px with list open', async () => {
+    const listeners = new Set<() => void>();
+    const mq = {
+      matches: true,
+      media: '(width < 1100px)',
+      addEventListener: (_: string, fn: () => void) => listeners.add(fn),
+      removeEventListener: (_: string, fn: () => void) => listeners.delete(fn),
+    };
+    vi.stubGlobal('matchMedia', () => mq);
+    Object.defineProperty(window, 'innerWidth', { value: 900, configurable: true });
+    show('/tasks?task=12');
+    const sheet = await screen.findByRole('dialog', { name: 'Ship the order' });
+    const pull = within(sheet).getByRole('button', { name: 'Show the list' });
+    fireEvent.click(pull);
+    expect(modal()!.classList.contains('is-list-up')).toBe(true);
+    expect(modal()!.querySelector('.tmd-chat')!.hasAttribute('inert')).toBe(true);
+    expect(modal()!.querySelector('.tmd-task')!.hasAttribute('inert')).toBe(true);
+
+    // Widen past 1100px
+    act(() => {
+      mq.matches = false;
+      Object.defineProperty(window, 'innerWidth', { value: 1280, configurable: true });
+      listeners.forEach((fn) => fn());
+      window.dispatchEvent(new Event('resize'));
+    });
+    expect(modal()!.classList.contains('is-list-up')).toBe(false);
+    expect(modal()!.querySelector('.tmd-chat')!.hasAttribute('inert')).toBe(false);
+    expect(modal()!.querySelector('.tmd-task')!.hasAttribute('inert')).toBe(false);
+    expect(modal()!.querySelector('.tmd-panes')!.hasAttribute('inert')).toBe(false);
+
+    // Narrowing again must NOT pop the drawer back open
+    act(() => {
+      mq.matches = true;
+      Object.defineProperty(window, 'innerWidth', { value: 900, configurable: true });
+      listeners.forEach((fn) => fn());
+      window.dispatchEvent(new Event('resize'));
+    });
+    expect(modal()!.classList.contains('is-list-up')).toBe(false);
+    expect(modal()!.querySelector('.tmd-chat')!.hasAttribute('inert')).toBe(false);
+  });
+});
+
+describe('Inline Escape inside Viewer (O2)', () => {
+  it('cancels inline edit on Escape without closing the surrounding Viewer/TaskModal', async () => {
+    const onClose = vi.fn();
+    const onEnd = vi.fn();
+    render(
+      <Viewer open onClose={(esc) => !esc?.defaultPrevented && onClose()} title="Ship the order">
+        <Inline label="Estimate" initial="2d" onSave={async () => null} onEnd={onEnd} />
+      </Viewer>,
+    );
+    const input = await screen.findByRole('textbox', { name: 'Estimate' });
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(onEnd).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+});
+
+describe('TaskHead task switching resets local state (T2)', () => {
+  it('resets Title rename state and MoreMenu delete dialog when switching cached tasks', async () => {
+    const t1 = task({ id: 't1', number: 12, title: 'Task Alpha' });
+    const t2 = task({ id: 't2', number: 13, title: 'Task Beta' });
+    let cur = t1;
+    let redraw!: () => void;
+    const Host = () => {
+      const [, bump] = useState(0);
+      redraw = () => bump((n) => n + 1);
+      return <TaskHead t={cur} view="comments" onView={() => {}} onClose={() => {}} tabs={false} />;
+    };
+    const root = createRootRoute({ component: Host });
+    const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ['/'] }) });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>,
+    );
+    // Start renaming Task Alpha
+    fireEvent.click(await screen.findByRole('heading', { name: 'Task Alpha' }));
+    const titleInput = screen.getByRole('textbox', { name: 'Title' }) as HTMLInputElement;
+    fireEvent.change(titleInput, { target: { value: 'Edited Alpha' } });
+
+    // Open Delete dialog on Task Alpha
+    fireEvent.click(screen.getByRole('button', { name: 'More' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete' }));
+    expect(await screen.findByRole('alertdialog', { name: /Delete “Task Alpha”/ })).toBeTruthy();
+
+    // Switch to cached Task Beta
+    act(() => {
+      cur = t2;
+      redraw();
+    });
+    expect(screen.queryByRole('textbox', { name: 'Title' })).toBeNull();
+    expect(screen.getByRole('heading', { name: 'Task Beta' })).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    void run;
   });
 });

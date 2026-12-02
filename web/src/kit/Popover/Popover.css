@@ -10,8 +10,9 @@
 /* On the phone's cards a menu or a select's list is a sheet (parts.css .menu.is-sheet): pinned to the bottom edge above
    a scrim, rising translateY(100%) -> 0 on the card spring and leaving the same way (motion.md G10, F1). With Motion off
    it fades instead. */
-.kit-sheet{z-index:var(--z-dialog)}
-.kit-dim{z-index:var(--z-scrim);transition:opacity var(--dur) var(--ease)}
+.kit-sheet{z-index:var(--z-menu)}
+/* stylelint-disable-next-line declaration-property-value-allowed-list -- one step below --z-menu so a phone sheet's dim sits over a dialog */
+.kit-dim,.scrim.kit-dim{z-index:calc(var(--z-menu) - 1);transition:opacity var(--dur) var(--ease)}
 /* a select mounts its scrim, hidden, as soon as its button takes focus (a dialog's first field): .scrim's display must
    not undo [hidden], or the closed scrim covers the dialog */
 .kit-dim[hidden]{display:none}
