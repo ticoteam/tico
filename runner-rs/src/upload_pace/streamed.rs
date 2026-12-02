@@ -29,6 +29,10 @@ struct Kept {
     /// Input poll handler times.
     polls: Vec<Duration>,
     refused: Vec<String>,
+    /// Body sizes of the events uploads refused as too large.
+    too_large: Vec<usize>,
+    /// Body sizes of the events uploads taken.
+    sizes: Vec<usize>,
 }
 
 struct Hub {
@@ -49,6 +53,8 @@ struct Behaviour {
     drop_answer: HashSet<usize>,
     /// When set, the first events upload is not answered (nor stored) until this is notified.
     hold_first: Option<Arc<Notify>>,
+    /// Request bodies over this many bytes are refused with 413 before anything else, as the hub's middleware does.
+    body_limit: Option<usize>,
 }
 
 /// The hub runs on its own runtime and threads, as a server does: the runner's work never delays its answers.
@@ -120,10 +126,21 @@ async fn serve(k: Arc<Mutex<Kept>>, b: Arc<Behaviour>, ready: std::sync::mpsc::S
                     let began = Instant::now();
                     let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
                     let (status, answer, drop) = match parts.as_slice() {
+                        [.., "attempts", _, "events"]
+                            if b.body_limit.is_some_and(|l| length > l) =>
+                        {
+                            kept.lock().unwrap().too_large.push(length);
+                            (
+                                413,
+                                json!({"detail": "Request exceeds the upload limit"}),
+                                false,
+                            )
+                        }
                         [.., "attempts", aid, "events"] => {
                             let mut lock = writer.lock().await;
                             let n = *lock;
                             *lock += 1;
+                            kept.lock().unwrap().sizes.push(length);
                             let events = body["events"].as_array().cloned().unwrap_or_default();
                             tokio::time::sleep(b.write + b.per_event * events.len() as u32).await;
                             if let (0, Some(hold)) = (n, &b.hold_first) {
@@ -454,6 +471,53 @@ async fn ac6_ac7_failed_and_lost_answer_uploads_store_every_event_once_in_order_
     assert_eq!(last, stored.len() as i64);
     std::fs::remove_dir_all(old_dir).ok();
     std::fs::remove_dir_all(new_dir).ok();
+}
+
+/// `rows` deltas of `bytes` each recorded on a fresh attempt, flushed against a hub refusing bodies over `limit`.
+async fn flush_large(rows: usize, bytes: usize, limit: usize) -> (Kept, Vec<(i64, String, Value)>) {
+    let hub = hub(Behaviour {
+        body_limit: Some(limit),
+        ..Default::default()
+    })
+    .await;
+    let (runner, dir) = runner_at(&hub.url, ADAPTIVE);
+    let aid = "a-large".to_string();
+    runner.state.record(&json!({"id": aid})).unwrap();
+    for n in 0..rows {
+        let text = format!("{n}").repeat(bytes);
+        runner
+            .state
+            .append(&aid, "delta", &json!({"text": text}))
+            .unwrap();
+    }
+    runner.flush(&aid).await.unwrap();
+    let local = local(&runner, &aid);
+    let kept = std::mem::take(&mut *hub.kept.lock().unwrap());
+    std::fs::remove_dir_all(dir).ok();
+    (kept, local)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn large_output_goes_up_in_batches_under_the_hubs_body_limit() {
+    let (kept, local) = flush_large(6, 500_000, 2_000_000).await;
+    assert!(kept.too_large.is_empty(), "{:?}", kept.too_large);
+    assert!(
+        kept.sizes.len() > 1
+            && kept
+                .sizes
+                .iter()
+                .all(|s| *s <= crate::runner::HUB_BODY_BYTES)
+    );
+    assert_eq!(kept.stored["a-large"], local);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_batch_the_hub_refuses_as_too_large_is_sent_again_in_halves() {
+    let (kept, local) = flush_large(8, 150_000, 400_000).await;
+    assert!(!kept.too_large.is_empty());
+    assert!(kept.refused.is_empty(), "{:?}", kept.refused);
+    assert_eq!(kept.stored["a-large"].len(), 8);
+    assert_eq!(kept.stored["a-large"], local);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
