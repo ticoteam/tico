@@ -7,7 +7,6 @@ from typing import Any
 
 import pytest
 
-from backend import bot_settings as BS
 from backend import bot_stops, execution, holds, login_holds, task_wakes, views
 from backend.store import H
 from backend.tests.helpers import engine as X
@@ -279,9 +278,13 @@ def test_a_page_asking_every_bot_reads_their_rows_once_and_answers_as_each_alone
         together = {slug: holds.why(c, slug, kinds=holds.STOPS) for slug in bots}
         c.set_trace_callback(None)
     assert together == alone
-    # The first two bots read their own computer and configuration; the rest come from one read of every bot's.
-    one_bot = [s for s in seen if s.startswith((execution.PLACE_SQL[:-1], BS.ONE_SQL[:-1]))]  # the trace has values
-    assert len(one_bot) == 4, one_bot
+    # The first two bots read their own assignments. The third primes all assignments and configurations.
+    # The earlier individual answers have warmed the shared configuration read.
+    one_bot = [s for s in seen if s.startswith(execution.PLACE_SQL[:-1])]  # the trace has values
+    assert len(one_bot) == 2, one_bot
+    assert seen.count("SELECT runner_id,bot FROM assignments") == 1
+    configs = [s for s in seen if "FROM bot_config bc " in s]
+    assert len(configs) == 1, configs
     with store.transaction() as c:
         assert [holds.why(c, slug, kinds=holds.STOPS) for slug in bots[:3]] == [holds.USAGE_LIMIT] * 3
         login_holds.clear(c, rig["runner_id"], "", "fake")
