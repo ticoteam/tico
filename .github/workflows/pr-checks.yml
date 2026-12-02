@@ -371,8 +371,9 @@ jobs:
 
   web:
     # The web app (web/): its types (with the routes and API types it generates; the API's come from backend/openapi_v2.py,
-    # so the venv is installed), its lint (eslint, stylelint and its copy and jade checks) and its vitest suite. On a ready
-    # pull request from this repository and on a queue group's merge commit, like the tests job: nothing else runs them.
+    # so the venv is installed), its lint (eslint, stylelint and its copy and jade checks), its vitest suite, and its build
+    # held to the first-load bundle budget. On a ready pull request from this repository and on a queue group's merge
+    # commit, like the tests job: nothing else runs them.
     name: web
     if: ${{ github.event_name == 'merge_group' || (github.event_name == 'pull_request' && !github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: ubuntu-24.04
@@ -420,6 +421,14 @@ jobs:
       - name: Web tests (vitest)
         working-directory: web
         run: npx --no-install vitest run
+      # The first load's weight (web/bundle-budget.json): the build's entry and what it imports statically, against
+      # their ceilings, and no library the first page does not need (scripts/check-bundle-budget.mjs).
+      - name: Web build
+        working-directory: web
+        run: npm run build
+      - name: Web bundle budget
+        working-directory: web
+        run: npm run test:bundle && npm run check:bundle
 
   formal:
     # The formal verification gate (scripts/check_formal.py): model-checks every TLA+ spec under formal/ (fixed must
