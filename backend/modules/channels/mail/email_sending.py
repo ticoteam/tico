@@ -1779,6 +1779,7 @@ def rule_gate(app, store, who, snap):
     groups = snap["recipient_headers"]
     to, cc = groups["to"], [*groups["cc"], *groups["bcc"]]
     addresses = [*groups["to"], *groups["cc"], *groups["bcc"]]
+    prep_failed = False
     try:
         prep = rules.mail_prepare(
             store,
@@ -1791,12 +1792,22 @@ def rule_gate(app, store, who, snap):
             snap["body"],
             contacts=addresses,
         )
-    except Exception as exc:  # noqa: BLE001  (the judged check fails open, as every judged check does)
+    except Exception as exc:  # noqa: BLE001
         LOG.warning("The org rule check of an email failed: %s", type(exc).__name__)
         prep = None
+        prep_failed = True
 
     def gate(c):
         if prep is None:
+            if prep_failed and H.is_bot(found[0]) and rules.mail_has_external(c, addresses):
+                recs = rules.mail_recipients(c, addresses)
+                if rules._enforcing_matched(c, found[0], recs):
+                    raise Problem(
+                        "check_unavailable",
+                        "The rule check for this external email failed before enqueue. Retry after 5 seconds.",
+                        503,
+                        retryable=True,
+                    )
             result = rules.mail_unprepared(c, found, to, cc, snap["subject"], snap["body"], addresses)
         else:
             result = rules.mail_decide(c, prep)

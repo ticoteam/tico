@@ -741,7 +741,8 @@ def check_as(
             output = output if isinstance(output, str) else json.dumps(output, sort_keys=True, default=str)
             level = RULE_LEVEL
             qset = J.load_set(QUESTION_SET)
-            key = digest(operation, author, recipients, output, obj, rules, qset["label"], level, context)
+            ctx = _with_structured_facts(operation, where, context)
+            key = digest(operation, author, recipients, output, obj, rules, qset["label"], level, ctx)
             verdict = {
                 "author": author,
                 "sender": sender or author,
@@ -760,7 +761,7 @@ def check_as(
                 "place": where,
                 "origin": origin,
                 "attempt_id": attempt_id or "",
-                "context": context or {},
+                "context": ctx,
                 "obj": obj or "",
             }
             hit = c.execute("SELECT broken, call_id FROM org_rule_verdicts WHERE digest=?", (key,)).fetchone()
@@ -793,7 +794,7 @@ def check_as(
                         "output": output,
                         "from": sender_name,
                         "to": recipient_names,
-                        "context": context or {},
+                        "context": ctx,
                     },
                 ),
             )
@@ -2998,6 +2999,100 @@ def mail_recipients(c, addresses):
     return out
 
 
+def mail_has_external(c, addresses):
+    """Whether any non-empty recipient address (To/Cc/Bcc) is outside the company roster."""
+    from . import groups as G
+    from . import people as P
+
+    roster = G._roster(c)
+    for address in addresses or ():
+        addr = str(address or "").strip()
+        if addr and not P.person_by_email(addr, roster):
+            return True
+    return False
+
+
+def _with_structured_facts(operation, where, context):
+    """Attach server-known structured runtime facts (zero extra user/agent fields) to judge context.
+
+    Kept stable between draft `tico rules check` (place=None) and live sends on internal channels
+    so draft-then-send preserves its single-call verdict cache hit.
+    """
+    base = dict(context or {})
+    w = where if isinstance(where, dict) else {}
+    has_outside = bool(w.get("outside"))
+    rec_ext = bool(base["recipient_external"]) if "recipient_external" in base else has_outside
+    facts = {
+        "channel": operation,
+        "recipient_external": rec_ext,
+        "has_outside_members": has_outside,
+    }
+    if has_outside and w.get("kind"):
+        facts["kind"] = w["kind"]
+    base["facts"] = facts
+    return base
+
+
+FAIL_OPEN_ERRORS = frozenset({"budget", "day_cap", "no_engine"})
+
+
+def _enforcing_matched(c, author, recipients, where=None):
+    """Current active block/escalate (rule_id, version) pairs matching `(author, recipients, where)`."""
+    return {
+        (r["id"], r["version"])
+        for r in _rule_rows(R.matching(c, author, recipients, where))
+        if r.get("if_broken") in ("block", "escalate")
+    }
+
+
+def _mail_fail_closed(c, prep, verdict):
+    """Fail-closed 503 retryable guard for bot-authored external mail when an enforcing rule cannot be verified."""
+    operation = prep.get("operation") or "mail"
+    author = prep.get("author") or ""
+    if operation != "mail" or not prep.get("external") or not H.is_bot(author):
+        return
+    recipients = prep.get("recipients") or ()
+    now_enforcing = _enforcing_matched(c, author, recipients)
+    if not now_enforcing:
+        return
+    if verdict is None:
+        if prep.get("approved"):
+            return
+        # Mail prepared with no matching rule, but an enforcing rule appeared before commit.
+        raise Problem(
+            "rules_changed",
+            "An enforcing rule for this external email changed while it was checked. Retry after 2 seconds.",
+            503,
+            retryable=True,
+        )
+    if verdict.get("outcome") == "unchecked" and verdict.get("error") not in FAIL_OPEN_ERRORS:
+        raise Problem(
+            "check_unavailable",
+            "The rule check for this external email could not complete. Retry after 5 seconds (snooze after 3 refusals).",
+            503,
+            retryable=True,
+        )
+    unchecked_ids = set(verdict.get("unchecked_rules") or ())
+    if unchecked_ids:
+        enforcing_ids = {rid for rid, _ in now_enforcing}
+        if unchecked_ids & enforcing_ids:
+            raise Problem(
+                "check_unavailable",
+                "An enforcing rule check for this external email did not complete. Retry after 5 seconds.",
+                503,
+                retryable=True,
+            )
+    if verdict.get("outcome") == "pass" and not prep.get("approved"):
+        checked_pairs = {tuple(x) for x in (verdict.get("matched") or ())}
+        if not now_enforcing.issubset(checked_pairs):
+            raise Problem(
+                "rules_changed",
+                "An enforcing rule for this external email changed while it was checked. Retry after 2 seconds.",
+                503,
+                retryable=True,
+            )
+
+
 def company(c):
     """Everyone on the roster, as actors: the audience of a write the whole company reads (a public task, a company
     update)."""
@@ -3281,7 +3376,9 @@ def mail_prepare(store, primary, who, author, to, cc, subject, body, contacts=()
         if not in_force(c):
             return None  # no rule in force: no roster read for the recipients, nothing written
         approved = mail_approved(c, author, key)
-        recipients = mail_recipients(c, [*to, *cc])
+        all_addrs = [*to, *cc]
+        recipients = mail_recipients(c, all_addrs)
+        external = mail_has_external(c, all_addrs)
     check = recheck(store, primary, approved, most_calls=most_calls, parts=parts) if approved else None
     verdict = (
         check[1]
@@ -3293,13 +3390,22 @@ def mail_prepare(store, primary, who, author, to, cc, subject, body, contacts=()
             "mail",
             output,
             recipients,
-            context={"to": [a.lower() for a in [*to, *cc]]},
+            context={"to": [a.lower() for a in all_addrs], "recipient_external": external},
             contacts=contacts,
             most_calls=most_calls,
             parts=parts,
         )
     )
-    return {"author": author, "key": key, "output": output, "approved": approved, "check": check, "verdict": verdict}
+    return {
+        "author": author,
+        "key": key,
+        "output": output,
+        "approved": approved,
+        "check": check,
+        "verdict": verdict,
+        "external": external,
+        "recipients": recipients,
+    }
 
 
 def mail_decide(c, prep):
@@ -3310,6 +3416,7 @@ def mail_decide(c, prep):
     if prep is None:
         return {"outcome": "pass"}
     author, key, output, approved, verdict = (prep[k] for k in ("author", "key", "output", "approved", "verdict"))
+    _mail_fail_closed(c, prep, verdict)
     operation = prep.get("operation") or "mail"
     noun, replay = NOUNS[operation], {SEND_KEYS[operation]: key}
 
