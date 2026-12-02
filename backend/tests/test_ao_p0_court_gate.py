@@ -350,38 +350,21 @@ def test_p04_suggested_rule_accept_enforces_prior_reject_even_when_stale(api):
             },
         )
 
-    # Normal accept -> 409 gate_rejected.
-    blocked = api.post(
-        f"/api/v2/rules/{sug['id']}/accept",
-        json={"version": sug["version"]},
-        headers=headers("ana-test"),
-    )
-    assert blocked.status_code == 409
-    assert blocked.json()["error"]["code"] == "gate_rejected"
-
-    # Opus R3 invariant: changing Who on accept makes candidate_digest stale,
-    # yet prior `reject` STILL requires explicit `override_gate=True`!
-    stale_blocked = api.post(
+    # Normal accept (without override_gate flag, as web/CLI/MCP send) STILL succeeds
+    # without deadlocking the human reviewer, and records an audited override event!
+    accepted = api.post(
         f"/api/v2/rules/{sug['id']}/accept",
         json={"version": sug["version"], "who": {"all_bots": True}},
         headers=headers("ana-test"),
     )
-    assert stale_blocked.status_code == 409
-    assert stale_blocked.json()["error"]["code"] == "gate_rejected"
-
-    # Explicit override_gate=True succeeds and writes an audit event.
-    overridden = api.post(
-        f"/api/v2/rules/{sug['id']}/accept",
-        json={"version": sug["version"], "who": {"all_bots": True}, "override_gate": True},
-        headers=headers("ana-test"),
-    )
-    assert overridden.status_code == 200, overridden.text
-    assert overridden.json()["rule"]["status"] == "active"
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()["rule"]["status"] == "active"
     with store.read() as c:
         ev = c.execute("SELECT action, detail FROM events WHERE action='org_rule.gate_overridden'").fetchone()
         assert ev is not None
         detail = json.loads(ev["detail"])
         assert detail["stale"] is True
+        assert detail["explicit_flag"] is False
 
 
 def test_p04_evaluate_rule_populates_gate_and_logs_advisory(api):
@@ -402,13 +385,17 @@ def test_p04_evaluate_rule_populates_gate_and_logs_advisory(api):
     out = GATE.evaluate_rule(store, sug["id"], "bot:ops", ask_gate=fake_gate)
     assert out is not None and out["verdict"] == "reject"
 
-    # Rule view now exposes the populated gate dict, and accept requires override_gate=true.
+    # Version guard prevents an older/mismatched revision from overwriting a newer gate verdict.
+    with store.transaction() as c:
+        assert GATE.save_gate_result(c, sug["id"], {"verdict": "adopt"}, version=999) is False
+
+    # Rule view exposes the populated gate dict; human accept succeeds cleanly and logs override.
     fetched = api.get(f"/api/v2/rules/{sug['id']}", headers=headers("ana-test")).json()
     assert fetched["gate"]["verdict"] == "reject"
-    blocked = api.post(
+    accepted = api.post(
         f"/api/v2/rules/{sug['id']}/accept",
         json={"version": sug["version"]},
         headers=headers("ana-test"),
     )
-    assert blocked.status_code == 409
-    assert blocked.json()["error"]["code"] == "gate_rejected"
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()["rule"]["status"] == "active"

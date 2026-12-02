@@ -848,9 +848,12 @@ def check_as(
         from . import org_rule_court
 
         if org_rule_court.eligible(res):
-            ruling = org_rule_court.review_inline(store, res, output)
-            if ruling is not None:
-                res["court"] = ruling
+            try:
+                ruling = org_rule_court.review_inline(store, res, output)
+                if ruling is not None:
+                    res["court"] = ruling
+            except Exception as exc:  # noqa: BLE001 - a court fault never fails the write
+                LOG.warning("Inline rule court failed: %s", type(exc).__name__)
         return res
     except Exception as exc:
         # Only the judge being out fails open (`_ask` turns its failures into error codes: a timeout, an error, a
@@ -1716,13 +1719,16 @@ def apply(
     if isinstance(ruling, dict) and not too_large and mode == "block" and not repeat:
         from . import org_rule_court
 
-        court_mode = ruling.get("mode") or org_rule_court.mode(c)
+        court_mode = org_rule_court.mode(c)
         court_outcome = ruling.get("outcome")
+        same_const = not ruling.get("constitution_hash") or ruling.get(
+            "constitution_hash"
+        ) == org_rule_court.constitution_hash(c)
         if court_mode == "advise":
             if court_outcome != "skip":
                 org_rule_court.record_ruling_event(c, verdict, ruling, "advised")
         elif court_mode == "release":
-            if court_outcome == "permit" and not verdict.get("unchecked_rules"):
+            if court_outcome == "permit" and same_const and not verdict.get("unchecked_rules"):
                 org_rule_court.record_ruling_event(c, verdict, ruling, "permitted")
                 warn_only = [r for r in broken if r["if_broken"] == "warn"]
                 if warn_only:
