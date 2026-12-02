@@ -131,9 +131,43 @@ def until_of(value: object) -> str:
     return stamp
 
 
+def _task_ask(c: Any, auth: Any, who: Any, ask_id: str) -> Item | None:
+    """The ask `ask_id` on its own task, as the caller's whole Needs you lists it, or None when it is not one there.
+    Needs you's asks come from waiting_on.needs on the caller's candidate tasks, kept to the tasks they may read
+    (views' _needs_items); nothing after that leaves an ask out or changes the fields a snooze keeps (`kind`,
+    `task_id`, `since`, `requirement_id`). So only the ask's own task is worked out, not every task that waits on them:
+    the snooze runs under the write lock."""
+    from . import waiting_on
+
+    visit_id, _, requirement_id = ask_id.partition(":")
+    found = c.execute("SELECT task_id FROM visits WHERE id=?", (visit_id,)).fetchone() if requirement_id else None
+    if found is None:
+        return None
+    task_id = str(found[0])
+    for entry in waiting_on.needs(
+        c, str(who.actor), "keep", among=lambda tasks: [t for t in tasks if t == task_id], shots=True
+    ):
+        if entry["kind"] == "ask" and waiting_on.ask_id(entry) == ask_id:
+            visible = auth.task_sql(c, who)
+            if not c.execute(f"SELECT 1 FROM tasks WHERE id=? AND ({visible})", (task_id,)).fetchone():
+                return None
+            return {
+                "kind": "ask",
+                "id": ask_id,
+                "task_id": entry["task_id"],
+                "requirement_id": entry["requirement_id"],
+                "since": entry["since"],
+            }
+    return None
+
+
 def _ask(c: Any, auth: Any, who: Any, ask_id: str) -> dict[str, Any]:
     """The ask `ask_id` in the caller's Needs you, snoozed or not: refused when it is not an ask that waits on them
-    (another person's, one they may not read, one answered or gone)."""
+    (another person's, one they may not read, one answered or gone). A task's ask is found on its own task
+    (`_task_ask`); a ❓, a row without a task and anything not found there are looked for in the whole list."""
+    found = _task_ask(c, auth, who, ask_id)
+    if found is not None:
+        return found
     for item in _needs(c, auth, who, count_only=True, snoozed="keep"):
         # a ❓ too (backend/question_marks.py), and a row without a task (TASKLESS)
         if item["kind"] in SNOOZABLE and str(item["id"]) == ask_id:
