@@ -926,7 +926,7 @@
         },
         "was": {
           "owner": "human:ana",
-          "pipeline": "general",
+          "pipeline": null,
           "status": "open"
         }
       },
@@ -1342,7 +1342,7 @@
         },
         "was": {
           "owner": "bot:ops",
-          "pipeline": "general",
+          "pipeline": null,
           "status": "open"
         }
       },
