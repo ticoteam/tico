@@ -235,6 +235,17 @@ def prime(conn: "sqlite3.Connection", tasks: Iterable[Row]) -> None:
     _prime_linked_done(conn, tasks)
 
 
+def prime_stages(conn: "sqlite3.Connection", stage_ids: Iterable[str]) -> None:
+    """Read the requirements of many stages together, for the `on_stage` reads that follow in this snapshot (a list of
+    pipeline records). Nothing outside a snapshot."""
+    values = read_cache.cache(conn)
+    if values is None:
+        return
+    unread = sorted({str(s) for s in stage_ids if s and ("requirements_on_stage", str(s)) not in values})
+    for key, rows in _by(conn, STAGE_SQL, "stage_id", unread).items():
+        values.setdefault(("requirements_on_stage", key), rows)
+
+
 def _prime_pages(conn: "sqlite3.Connection", tasks: list[Row]) -> None:
     """What a page requirement's standing (`_page`, `_one_page`) reads of each of these tasks, together: the pages
     attached on its open visit, Jev's verdict on each, its newest send back on the visit, and the task's PRs. A few

@@ -826,6 +826,16 @@ def read(conn: "sqlite3.Connection", pipeline_id: str) -> Row | None:
     return out
 
 
+def prime(conn: "sqlite3.Connection", pipeline_ids: list[str]) -> None:
+    """Read what `read` takes of many pipelines together, for the `read` of each that follows in this snapshot: their
+    rows, their stages and their stages' requirements, one statement a table however many pipelines."""
+    task_engine.prime_parts(conn, (), pipeline_ids)
+    task_engine.prime_stages(conn, pipeline_ids)
+    R.prime_stages(
+        conn, [s["id"] for pid in pipeline_ids for s in task_engine.stages(conn, pid) if s["kind"] == "work"]
+    )
+
+
 # ----------------------------------------------------------------------------- the shape of a record
 def _text(value: object, what: str, problems: list[str]) -> str:
     if value is None:
@@ -1349,11 +1359,11 @@ def company_admin(conn: "sqlite3.Connection", by: str) -> bool:
     return bool(email) and email in set(Access.owner_and_admin_emails(conn))
 
 
-def may_change(conn: "sqlite3.Connection", by: str, pipeline_row: Row | None) -> bool:
+def may_change(conn: "sqlite3.Connection", by: str, pipeline_row: Row | None, admin: bool | None = None) -> bool:
     """Who may change a pipeline: the company's owner and Admins, the pipeline's owner and its manager (a manager bot
     included: "Customers and manager bots can edit all of it"). Only the company's owner and Admins make a new one. The
-    engine itself may do both."""
-    if company_admin(conn, by):
+    engine itself may do both. `admin` is `company_admin(conn, by)` when the caller has it already."""
+    if company_admin(conn, by) if admin is None else admin:
         return True
     if not pipeline_row:
         return False
