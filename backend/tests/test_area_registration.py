@@ -374,7 +374,8 @@ def test_a_start_reaches_market_through_its_hook_only_after_it_registers(tmp_pat
     store = Store(settings)
     store.initialize(seed_market=seed_market)
 
-    assert calls == (["ensure_curator", "seed"] if seed_market else ["ensure_curator"])
+    # After the goals step, then again (idempotent) with the snapshot, as before M-1.
+    assert calls == (["ensure_curator", "ensure_curator", "seed"] if seed_market else ["ensure_curator"])
     assert _librarian_routines(store) == {"curate-the-market", "urgent-market-insight"}
     with store.read() as c:
         seeded = c.execute("SELECT 1 FROM entities WHERE id='company/northwind'").fetchone() is not None
@@ -446,3 +447,38 @@ def test_a_restore_start_with_no_goals_file_leaves_the_market_analyst_and_its_wo
     with store.read() as c:
         assert H.bot(c, "market-analyst")["state"] == "active"
         assert c.execute("SELECT owner_id FROM tasks WHERE id=?", (task["id"],)).fetchone()[0] == "bot:market-analyst"
+
+
+def test_a_goals_start_retires_the_market_analyst_before_the_temporary_assignments(tmp_path, monkeypatch):
+    """At a start that reads a goals file, Market's curator step runs right after the goals step, as before M-1, so the
+    old Market Analyst is archived before temporary assignments retire (backend/shared_bots.py): an assignment that
+    came from it keeps its open task (Paused), never handed to the analyst and then on to the Librarian."""
+    from backend import bot_settings as BS
+    from backend.config import Settings
+    from backend.store import H, Store
+
+    settings = Settings(db_path=tmp_path / "hub.db", registry_dir=_registry(tmp_path))
+    Store(settings).initialize(seed_market=False)
+    with Store(settings).transaction() as c:
+        for slug, name in (("librarian", "Librarian"), ("market-analyst", "Market Analyst"), ("ma-temp", "Temp")):
+            c.execute(
+                "INSERT INTO bots(id,slug,display_name,effort,state,created_at) VALUES(?,?,?,'','active',?)",
+                (slug, slug, name, H.now()),
+            )
+            c.execute("INSERT INTO bot_config(bot,team,owner_id) VALUES(?,NULL,'ana')", (slug,))
+            BS.write(c, slug, {"runtime": "fake", "host": "keeper"})
+        BS.write(
+            c,
+            "ma-temp",
+            {"runtime": "fake", "host": "keeper", "assignment_branch": "tico/x", "shared_from": "market-analyst"},
+        )
+        task = H.task_create(c, H.TICO_ACTOR, "Check Northwind pricing", "", "bot:ma-temp", lint=False)
+    _a_new_process_reaching(monkeypatch, [])
+
+    store = Store(settings)
+    store.initialize(seed_market=False)
+
+    with store.read() as c:
+        assert H.bot(c, "market-analyst")["state"] == "archived"
+        assert H.bot(c, "ma-temp")["state"] == "archived"
+        assert c.execute("SELECT owner_id FROM tasks WHERE id=?", (task["id"],)).fetchone()[0] == "bot:ma-temp"

@@ -998,7 +998,20 @@ class Store:
                 from . import plan_exits
 
                 plan_exits.initialize(c)
-                goals_read = self.seed_goals(c) is not None
+                # Every module fills Core's hooks first (backend/api_routing.py `register_modules`: no database work), so
+                # the steps below reach Market through its hook (backend/area_hooks.py) in the order they always ran.
+                # Every process that initializes registers here, a standalone backup restore or `manage.py init`
+                # included.
+                from . import area_hooks
+                from .api_routing import register_modules
+
+                register_modules()
+                # Market's curator step (the Librarian's market routines, the old Market Analyst retired) right after a
+                # goals file is read, before temporary assignments retire below: an assignment from a retired Market
+                # Analyst keeps its open tasks. A restore with no goals file (backend/backup.py, seed_market=False) never
+                # reaches it and leaves the restored bots as they were.
+                if self.seed_goals(c) is not None:
+                    area_hooks.market().ensure_curator(c)
                 # Notes a completed run carried are settled (hubdb.notes_settle): one pass settles the ones from before the
                 # column, in one UPDATE. Unversioned and idempotent; it reads only the small unsettled-carried index.
                 H.notes_settle_catch_up(c, None)
@@ -1033,10 +1046,8 @@ class Store:
                 # waiting on audio or transcription with what it has. Idempotent, no migration number. Every process
                 # that initializes registers first, a standalone backup restore or `manage.py init` included, so the
                 # step runs before a restore requeues service jobs (backend/backup.py restore_snapshot).
-                from .api_routing import register_modules
                 from .channel_hooks import started as channels_started
 
-                register_modules()
                 # Each module's schema compatibility step (backend/custody_hooks.py `on_init`), whether or not it runs
                 # for this company: Finance's org-chart triggers (backend/modules/finance/finance/store/tico.py watch_org).
                 from . import custody_hooks
@@ -1044,16 +1055,8 @@ class Store:
                 custody_hooks.on_init(c)
                 channels_started(c)
                 retire_health_rows(c)
-                # Market is reached through its hook (backend/area_hooks.py), so only once register_modules above has
-                # filled it. The curator step (the Librarian's market routines, the old Market Analyst retired) runs
-                # where it always did: after a goals file was read, or at a start that seeds the market. A restore
-                # (backend/backup.py, seed_market=False) with no goals file leaves the restored bots as they were.
-                from . import area_hooks
-
-                seeds_market = seed_market and not self.settings.test_identities
-                if goals_read or seeds_market:
+                if seed_market and not self.settings.test_identities:
                     area_hooks.market().ensure_curator(c)
-                if seeds_market:
                     area_hooks.market().seed_snapshot(c, self.settings.registry_dir)
                 # The Directory's boot step: flags Market's company/self as self, and the kind of each organization Market
                 # wrote without one (backend/entities/store.py boot). Idempotent.
