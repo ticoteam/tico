@@ -742,11 +742,11 @@ def _complete(store: Any, cid: str, now: str) -> None:
         banking.mark_opened(ctx, cid, opened)
 
 
-def _changed(ctx: Ctx, money: Any, t: F.FeedTxn) -> F.FeedTxn | None:
-    """What banking.ingest is given for one Brex row: the row itself when it is new; None when it is in and unchanged (a
-    re-read changes nothing); the row with the next version when Brex has changed it since it was taken in, so ingest
-    restates it. Brex sends no version, so the stored raw body is what is compared."""
-    row = SK.feed_row(ctx.c, str(money["id"]), t.provider_id)
+def _changed(t: F.FeedTxn, row: Any) -> F.FeedTxn | None:
+    """What banking.ingest is given for one Brex row, against its stored feed row (`row`, None when there is none): the
+    row itself when it is new; None when it is in and unchanged (a re-read changes nothing); the row with the next version
+    when Brex has changed it since it was taken in, so ingest restates it. Brex sends no version, so the stored raw body
+    is what is compared."""
     if row is None:
         return t
     if SK.loads(row["raw"]) == t.raw:
@@ -792,6 +792,8 @@ def _take(
     predates the opening is skipped, the opening holding it. A row that cannot be read stops the page: the rows before it stay
     in, and the next pass reads the page again (an unchanged row is then skipped, see _changed). While a cash account's sign is
     unchecked, the Brex amounts of the rows taken in are summed into `sign_pending` (_sign_check)."""
+    if _unchanged(store, cid, money, rows, counted):
+        return []  # the catch-up's re-read of rows already in: nothing to write, so the writer is never taken
     problems: list[str] = []
     is_card = str(money["kind"]) == "card_program"
     account = str(money["provider_account_id"] or "")
@@ -825,7 +827,7 @@ def _take(
                 if t.card_id:
                     _ensure_card(ctx, money, t.card_id)
                 prior = SK.feed_row(ctx.c, str(money["id"]), t.provider_id)
-                taken = _changed(ctx, money, t)
+                taken = _changed(t, prior)
                 if taken is not None:
                     banking.ingest(ctx, cid, taken)
                     if checking:
@@ -846,6 +848,44 @@ def _take(
             _note_unknown(c, cid, unknown, now)
         _note_rows(c, cid, now, foreign, unamounted, moved if checking else 0)
     return problems
+
+
+def _unchanged(store: Any, cid: str, money: Any, rows: list[dict[str, Any]], counted: Collection[str]) -> bool:
+    """Whether taking this page in would write nothing, read in a snapshot: every row is in the feed with the raw body
+    Brex sends now (_changed), its card is made, and nothing is to be noted (a row in another currency or with no amount,
+    a card type not noted yet). The catch-up re-reads the last CATCH_UP_DAYS every pass, so most of its pages are this,
+    and `_take` then holds no writer for them. Any doubt (a row that does not read) answers False: `_take` does the
+    page as ever."""
+    is_card = str(money["kind"]) == "card_program"
+    account = str(money["provider_account_id"] or "")
+    money_id = str(money["id"])
+    with store.read_transaction() as c:
+        book = SL.book(c)
+        if book is None:
+            return False
+        conf = _settings(SK.get(c, "fin_connections", cid))
+        noted = dict(conf.get("unknown") or {})
+        opening = SK.opening_entry(c, book.id, money_id)
+        opened_day = str(opening["entry_date"]) if opening is not None else ""
+        wanted: list[F.FeedTxn] = []
+        for raw in rows:
+            rid = str(raw.get("id") or "")
+            if _money_of(raw.get("amount"))[0] is None or _currency(raw) != book.base_currency.upper():
+                return False
+            if rid in counted and opened_day and str(raw.get("posted_at_date") or "") < opened_day:
+                continue
+            kind = str(raw.get("type") or "")
+            if is_card and kind not in F.BREX_KNOWN and (kind or "none") not in noted:
+                return False
+            try:
+                wanted.append(F.brex_card_txn(raw, account) if is_card else F.brex_cash_txn(raw, account))
+            except Exception:  # noqa: BLE001 - _take reads it again, catching as widely
+                return False
+        stored = SK.feed_raws(c, money_id, [t.provider_id for t in wanted])
+        cards = {t.card_id for t in wanted if t.card_id}
+        if any(SK.card_by_provider(c, "brex", card) is None for card in cards):
+            return False
+        return all(t.provider_id in stored and SK.loads(stored[t.provider_id]) == t.raw for t in wanted)
 
 
 def _note_rows(

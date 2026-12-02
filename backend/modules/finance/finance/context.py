@@ -2,6 +2,9 @@
 each teammate's rights and view, loaded once per call and never across calls (a revoked grant is gone on the next)."""
 
 import sqlite3
+from collections.abc import Generator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -92,7 +95,33 @@ def owner(c: sqlite3.Connection) -> str:
     return tico.owner_person(c, fallback if isinstance(fallback, str) else "")
 
 
+# The one Ctx a `shared` read hands every load on its connection at its time: (connection, at, the Ctx once loaded).
+_shared: ContextVar[tuple[sqlite3.Connection, str, list[Ctx]] | None] = ContextVar("finance_shared_ctx", default=None)
+
+
+@contextmanager
+def shared(c: sqlite3.Connection, at: str) -> Generator[None]:
+    """Within it, every `load(c, at)` (this connection, this exact time) gets one Ctx, loaded on the first: a read made
+    of many reads (the brief: budgets, cash, burn, Watch, subscriptions, receipts) then reads the book, the chart, the
+    org and each view once instead of once per read. Only for reads that write nothing, in one snapshot: a Ctx caches
+    what it read, which a write would make stale. A load on another connection or at another time loads its own."""
+    token = _shared.set((c, at, []))
+    try:
+        yield
+    finally:
+        _shared.reset(token)
+
+
 def load(c: sqlite3.Connection, at: str | None = None) -> Ctx:
+    scope = _shared.get()
+    if scope is not None and at is not None and scope[0] is c and scope[1] == at:
+        if not scope[2]:
+            scope[2].append(_load(c, at))
+        return scope[2][0]
+    return _load(c, at)
+
+
+def _load(c: sqlite3.Connection, at: str | None) -> Ctx:
     book = SL.book(c)
     if book is None:
         raise FinanceError(NOT_FOUND, "Finance is not set up on this install")
@@ -103,4 +132,4 @@ def is_set_up(c: sqlite3.Connection) -> bool:
     return SL.book(c) is not None
 
 
-__all__ = ["Ctx", "load", "owner", "now", "is_set_up", "SYSTEM"]
+__all__ = ["Ctx", "load", "shared", "owner", "now", "is_set_up", "SYSTEM"]

@@ -10,14 +10,32 @@ from . import banking as SK
 
 # The journal sources a person or an import made: a bank or card entry is matched through its feed row instead.
 MANUAL_SOURCES = ("manual", "import")
+IDS_PER_READ = 900  # under SQLite's bound-variable limit, however many rows a file has
 
 
 def feed_rows_between(c: sqlite3.Connection, money_account_id: str, start: str, end: str) -> list[Any]:
-    """Every feed row of a money account dated in a window, of any status (a row already in Tico is a duplicate)."""
+    """Every feed row of a money account dated in a window, of any status (a row already in Tico is a duplicate), with
+    only what a duplicate is matched on: never `raw`, which a wide file's window would copy for thousands of rows."""
     return c.execute(
-        "SELECT * FROM fin_feed_txns WHERE money_account_id=? AND txn_date BETWEEN ? AND ? ORDER BY txn_date, id",
+        "SELECT id, txn_date, amount, vendor_key, counterparty, description FROM fin_feed_txns "
+        "WHERE money_account_id=? AND txn_date BETWEEN ? AND ? ORDER BY txn_date, id",
         (money_account_id, start, end),
     ).fetchall()
+
+
+def feed_ids_by_provider(c: sqlite3.Connection, money_account_id: str, provider_ids: Sequence[str]) -> dict[str, str]:
+    """{provider id: feed row id} for those of these provider ids a money account already holds: one read per chunk of
+    the unique (account, provider id) key, where a file's rows would otherwise each be read on their own."""
+    found: dict[str, str] = {}
+    ids = list(dict.fromkeys(provider_ids))
+    for part in (ids[i : i + IDS_PER_READ] for i in range(0, len(ids), IDS_PER_READ)):
+        marks = ",".join("?" * len(part))
+        rows = c.execute(
+            f"SELECT provider_id, id FROM fin_feed_txns WHERE money_account_id=? AND provider_id IN ({marks})",
+            (money_account_id, *part),
+        ).fetchall()
+        found.update({str(r[0]): str(r[1]) for r in rows})
+    return found
 
 
 def journal_lines_between(c: sqlite3.Connection, book_id: str, account_id: str, start: str, end: str) -> list[Any]:

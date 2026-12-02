@@ -590,8 +590,12 @@ def finance_statement_preview(request: Request, body: FinanceStatementPreviewReq
     if body.signs != "auto":
         payload["signs"] = body.signs
     try:
+        # Parsing and matching a file against the account's window read thousands of rows: a read snapshot does it,
+        # and the write only checks the reviewer again and stores the token.
+        with cast("AbstractContextManager[sqlite3.Connection]", store.read_transaction()) as c:
+            done = statement_upload.review(finance_context.load(c), who.actor, payload)
         with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
-            review = statement_upload.preview(finance_context.load(c), who.actor, payload)
+            review = statement_upload.keep(finance_context.load(c), who.actor, done)
     except finance.FinanceError as e:
         raise problem(e) from None
     return audited(store, review)

@@ -46,11 +46,10 @@ from .... import hubdb as H
 from . import receipts as RCP
 from . import reads as R
 from . import subscriptions as SUB
-from .context import Ctx, is_set_up, load
+from .context import Ctx, is_set_up, load, shared
 from .core import dates
 from .core.errors import FinanceError
 from .core.view import View
-from .store import access as SA
 from .store import ledger as SL
 
 MAX_LINES = 6  # a briefing is a few lines, not a report
@@ -194,9 +193,10 @@ def _loose_lines(c: sqlite3.Connection, ctx: Ctx, view: View, private: dict[str,
     return [f"Unattributed in your team: {_money(amount)} ({_lines_word(n)})."] if n else []
 
 
-def _company_lines(c: sqlite3.Connection, reader: str, at: str) -> list[str]:
+def _company_lines(c: sqlite3.Connection, reader: str, at: str, room: int = MAX_LINES) -> list[str]:
     """Cash, burn, Watch findings and the bank sync time. Each is left out when the reader's view does not cover it:
-    cash and burn need the balance sheet (the owner's unless granted)."""
+    cash and burn need the balance sheet (the owner's unless granted). With `room` lines left in the brief, Watch (the
+    dearest read) is not run once cash and burn fill it: the brief would cut its line."""
     out: list[str] = []
     cash: Row | None = None
     try:
@@ -206,7 +206,7 @@ def _company_lines(c: sqlite3.Connection, reader: str, at: str) -> list[str]:
         out.append(f"Burn {_money(_int(burn['value']))} this month.")
     except FinanceError:
         cash = None
-    if cash is not None:
+    if cash is not None and len(out) < room:
         try:
             findings = R.watch_findings(c, reader, at)
         except FinanceError:
@@ -229,14 +229,20 @@ def compute(c: sqlite3.Connection, reader: str, at: str) -> list[str]:
     Reads only."""
     if not is_set_up(c):
         return []
-    ctx = load(c, at)
-    view = ctx.view(reader)
-    if not view.sees_anything():
-        return _own_lines(c, reader, at)  # a teammate always reads their own budgets (handlers.reads_budget)
-    lines = _budget_lines(c, reader, at)
-    lines += _loose_lines(c, ctx, view, SA.private_lines(c), at)
-    lines += _company_lines(c, reader, at)
-    lines += _later_lines(c, reader, at)
+    # Every read below loads its Ctx on this connection at this time: they share one (the book, the chart, the org and
+    # the reader's view read once, and cash read once for cash and runway). A line past MAX_LINES is never shown, so
+    # once the lines are full nothing after them is read.
+    with shared(c, at):
+        ctx = load(c, at)
+        view = ctx.view(reader)
+        if not view.sees_anything():
+            return _own_lines(c, reader, at)  # a teammate always reads their own budgets (handlers.reads_budget)
+        lines = _budget_lines(c, reader, at)
+        lines += _loose_lines(c, ctx, view, ctx.private(), at)
+        if len(lines) < MAX_LINES:
+            lines += _company_lines(c, reader, at, MAX_LINES - len(lines))
+        if len(lines) < MAX_LINES:
+            lines += _later_lines(c, reader, at)
     return [_short(line) for line in lines][:MAX_LINES]
 
 
@@ -259,15 +265,12 @@ def _save(
     """Store the brief when its numbers moved (`as_of` moves, `changed_since` keeps the old one). With `deliver`, the
     fingerprint handed at turn start is recorded as well. Writes nothing when nothing moved."""
     version = R.view_version(c)
+    got = _answer(row, lines, digest, now, version)
     if row is not None and row["fingerprint"] == digest:
-        # The numbers did not move: the stored lines (with the pace of the time they were issued) stand.
-        lines = json.loads(row["lines"])
-        as_of, changed_since = row["as_of"], row["changed_since"]
         if deliver and row["delivered_fingerprint"] != digest:
             c.execute("UPDATE fin_briefs SET delivered_fingerprint=? WHERE reader=?", (digest, reader))
     else:
-        as_of = now
-        changed_since = row["as_of"] if row is not None else None
+        lines, as_of, changed_since = got["lines"], got["as_of"], got["changed_since"]
         delivered = digest if deliver else (row["delivered_fingerprint"] if row is not None else "")
         c.execute(
             "INSERT INTO fin_briefs(reader, fingerprint, lines, as_of, changed_since, view_version, created_at, "
@@ -277,7 +280,25 @@ def _save(
             "delivered_fingerprint=excluded.delivered_fingerprint",
             (reader, digest, json.dumps(lines, ensure_ascii=False), as_of, changed_since, version, now, delivered),
         )
-    return {"lines": lines, "as_of": as_of, "changed_since": changed_since, "version": version}
+    return got
+
+
+def _answer(row: Row | None, lines: list[str], digest: str, now: str, version: int) -> Row:
+    """The brief as `_save` stores it against `row`: the stored lines and their `as_of` when the numbers did not move
+    (with the pace of the time they were issued), else these lines as of now, changed since the stored `as_of`."""
+    if row is not None and row["fingerprint"] == digest:
+        return {
+            "lines": json.loads(row["lines"]),
+            "as_of": row["as_of"],
+            "changed_since": row["changed_since"],
+            "version": version,
+        }
+    return {
+        "lines": lines,
+        "as_of": now,
+        "changed_since": row["as_of"] if row is not None else None,
+        "version": version,
+    }
 
 
 def brief(c: sqlite3.Connection, reader: str, at: str | None = None) -> Row:
@@ -303,9 +324,11 @@ def on_demand(store: Any, reader: str, at: str | None = None) -> Row:
             row = _row(c, reader)
             if row == seen and R.view_version(c) == version:
                 return _save(c, reader, lines, fingerprint(lines), now, row, deliver=False)
-    # Moved under it twice: worked out under the write lock, as before.
-    with store.transaction() as c:
-        return brief(c, reader, now)
+    # Moved under it twice: answered from one more snapshot, as that snapshot's view reads it, and stored by the next
+    # brief. Working it out under the write lock would hold every other write for as long as the ledger read takes.
+    with store.read_transaction() as c:
+        lines = compute(c, reader, now)
+        return _answer(_row(c, reader), lines, fingerprint(lines), now, R.view_version(c))
 
 
 def turn_start(
