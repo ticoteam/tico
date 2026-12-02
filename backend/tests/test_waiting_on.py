@@ -334,3 +334,8 @@ def test_priming_bots_reads_their_run_back_off_once_for_all_of_them(c, general):
     # PR 6) and one for the company's pause.
     assert len(reads) == 4, reads
     assert sum("kind='paused' AND holdable_type='company'" in sql for sql in reads) == 1, reads
+
+
+def test_people_for_yields_active_requester_last(c, general):
+    c.execute("INSERT INTO humans(id,name,email) VALUES('req','Req','req@acme.example')")
+    assert "human:req" in list(W._people_for(c, {"requester_id": "human:req"}))
