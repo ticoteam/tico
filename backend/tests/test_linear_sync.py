@@ -454,7 +454,7 @@ def test_the_fake_s_batch_filter_matches_uuids_only_as_linear_s_does_while_issue
     assert by_key is not None and by_key == by_id
 
 
-def test_read_many_batches_uuids_and_reads_each_identifier_on_its_own(api, fake, bound):
+def test_read_many_batches_uuids_then_reads_each_identifier_on_its_own(api, fake, bound):
     for n in (1, 2, 3):
         fake.issues[f"ENG-{n}"] = LF.Issue(f"Issue {n}", "s-doing")
     one = LF.uuid_of("ENG-1")
@@ -463,7 +463,7 @@ def test_read_many_batches_uuids_and_reads_each_identifier_on_its_own(api, fake,
     assert (found["ENG-2"].external_id, found["ENG-2"].key) == (LF.uuid_of("ENG-2"), "ENG-2")
     assert found["eng-3"].key == "ENG-3" and found[one].key == "ENG-1"
     reads = [c for c in fake.calls if c[0] in ("look", "read")]
-    assert reads == [("look", "ENG-2"), ("look", "ENG-3"), ("look", "ENG-404"), ("read", (one,))]
+    assert reads == [("read", (one,)), ("look", "ENG-2"), ("look", "ENG-3"), ("look", "ENG-404")]
 
 
 def test_read_many_reads_identifiers_one_by_one_only_while_the_pass_budget_lasts(api, fake, bound, monkeypatch):
@@ -499,6 +499,45 @@ def test_an_identifier_read_that_fails_keeps_what_was_read_and_with_none_read_te
     fake.answers.append((200, _errors("FORBIDDEN")))
     with pytest.raises(LS.Refusal):
         LS.SYNC.read_many(on(api, bound), ["ENG-1"])
+
+
+def test_read_many_reads_uuids_first_and_keeps_time_for_an_identifier_look(api, fake, bound, monkeypatch):
+    for n in range(1, 6):
+        fake.issues[f"ENG-{n}"] = LF.Issue(f"Issue {n}", "s-doing")
+    fake.per_call = 8.0
+    monkeypatch.setattr(LS, "CLOCK", lambda: fake.now)
+    monkeypatch.setattr(LS, "PAGE", 1)  # a query a UUID: four queries would spend the whole pass
+    uuids = [LF.uuid_of(f"ENG-{n}") for n in range(1, 5)]
+    found = LS.SYNC.read_many(on(api, bound), ["ENG-5", *uuids])
+    reads = [c for c in fake.calls if c[0] in ("look", "read")]
+    # UUID queries start only while the time kept for identifiers (one call's timeout) is still ahead
+    assert reads == [("read", (uuids[0],)), ("read", (uuids[1],)), ("read", (uuids[2],)), ("look", "ENG-5")]
+    assert set(found) == {*uuids[:3], "ENG-5"}
+
+
+def test_identifiers_that_never_answer_block_neither_uuids_nor_the_other_identifiers_pass_after_pass(
+    api, fake, bound, monkeypatch
+):
+    for n in range(1, 8):
+        fake.issues[f"ENG-{n}"] = LF.Issue(f"Issue {n}", "s-doing")
+    fake.per_call = 12.0
+    monkeypatch.setattr(LS, "CLOCK", lambda: fake.now)
+    stuck = {"ENG-1", "ENG-2", "ENG-3"}
+
+    def stuck_ones_time_out():
+        if fake.calls[-1][1] in stuck:
+            raise httpx.ReadTimeout("synthetic: no answer")
+
+    fake.before_look = stuck_ones_time_out
+    healthy = LF.uuid_of("ENG-7")
+    asked = [*sorted(stuck), "ENG-4", "ENG-5", "ENG-6", healthy]  # as the sweep's page asks, the same every pass
+    read: set[str] = set()
+    for _ in range(6):
+        fake.calls.clear()
+        found = LS.SYNC.read_many(on(api, bound), asked)
+        assert healthy in found  # every pass reads the UUID pair
+        read |= set(found)
+    assert {"ENG-4", "ENG-5", "ENG-6"} <= read  # each identifier Linear answers is read within a few passes
 
 
 def test_a_team_is_never_read_out_of_a_uuid():

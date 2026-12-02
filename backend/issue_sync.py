@@ -1299,9 +1299,13 @@ def occurrence_key(pair: Row, field: str, value: str) -> str:
 
 def _send(c: Any, settings: Any, pair: Row, field: str, value: str, payload: Row, stage: str = "") -> Row:
     """Queue the field's write to the issue in the outbound gate, under the pair's generation; the field is pending on
-    it. The same value queued before in this generation and already ended takes a new generation (the key would
+    it. A pair promoted to the issue's id writes to that id, its payload naming the key (`issue`) for an OK to show. The same value queued before in this generation and already ended takes a new generation (the key would
     answer the old row)."""
     OA = _oa()
+
+    key = str(pair.get("external_key") or "")
+    if key and key != str(pair["external_id"]):  # what a person asked to OK it reads: the key, not a raw id
+        payload = {**payload, "issue": key}
 
     def queue(p: Row) -> tuple[Row, bool]:
         return OA.enqueue(

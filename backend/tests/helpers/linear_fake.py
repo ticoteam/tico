@@ -208,6 +208,7 @@ def install(monkeypatch) -> FakeLinear:
     fake = FakeLinear()
     monkeypatch.setattr(egress, "resolve", lambda host: [ipaddress.ip_address(PUBLIC)])
     monkeypatch.setattr(LS, "TRANSPORT", httpx.MockTransport(fake))
+    monkeypatch.setattr(LS, "_TURN", {})  # each test's passes start at its first identifier
     return fake
 
 

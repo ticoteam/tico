@@ -75,6 +75,13 @@ def moved(w: World, old: str, new: str, scope: str) -> None:
         w.fake.moved[old] = new  # Jira still answers the old key
 
 
+def jira_only(w: World) -> None:
+    """Only Jira's link reads keep the issue's id in item_metadata (`fields.issue_id`): a Linear pair is always
+    consented by its key, and a second pair on the same issue is found at its first read (the two-pairs tests)."""
+    if w.flavor.name != F.JIRA.name:
+        pytest.skip("Linear writes no item_metadata: its pairs consent by key")
+
+
 def second_task(w: World, key: str) -> tuple[str, str]:
     return F.linked_task(w.api, w.flavor, w.tool, key=key, title="The login page again", pipeline="eng")
 
@@ -100,6 +107,7 @@ def test_linear_reads_a_pair_saved_under_its_identifier_one_by_one_then_batches_
 
 
 def test_consent_keeps_the_immutable_id_tico_last_read_for_the_link(world):
+    jira_only(world)
     w = paired(world, read={"issue_id": world.fake.id_of("ENG-7")})
     assert stored(w) == (w.fake.id_of("ENG-7"), "ENG-7")
 
@@ -111,6 +119,16 @@ def test_after_promotion_a_write_goes_to_the_issue_s_id_and_is_not_taken_for_sta
     turn(w)
     assert sent_to(w) == [w.fake.id_of("ENG-7")]
     assert writes(w) == [("set_title", "ENG-7", "Ours")] and field(w, "title")["shown"] == "matching"
+
+
+def test_a_write_to_a_promoted_pair_names_the_issue_s_key_where_a_person_asked_to_ok_it_reads(world):
+    w = paired(world)
+    turn(w)
+    retitle(w, "Ours")
+    turn(w, deliver=False)  # an OK of the write shows the frozen action: its destination is the raw id
+    with w.store.read() as c:
+        payload = json.loads(c.execute("SELECT payload FROM outbound_actions WHERE task_id=?", (w.tid,)).fetchone()[0])
+    assert payload["issue"] == "ENG-7" and payload["title"] == "Ours"
 
 
 def test_a_write_queued_before_promotion_still_lands_after_it(world):
@@ -142,6 +160,7 @@ def test_an_issue_moved_to_another_project_or_team_keeps_syncing_under_its_new_k
 
 
 def test_a_write_through_a_link_whose_key_tico_read_as_another_issue_is_stale(world):
+    jira_only(world)
     w = paired(world)
     turn(w)
     moved(w, "ENG-7", "OPS-3", "OPS")
@@ -229,6 +248,7 @@ def test_consenting_again_by_key_after_a_stop_starts_past_the_promoted_pair_s_ge
 
 
 def test_the_preview_names_the_issue_by_its_key_beside_the_id_the_pair_will_keep(world):
+    jira_only(world)
     w = world
     w.fake.issues["ENG-7"] = F.Issue("Fix the login page", "s-doing")
     w.tid, w.lid = F.linked_task(w.api, w.flavor, w.tool, key="ENG-7", pipeline="eng")
