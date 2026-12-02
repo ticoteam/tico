@@ -482,6 +482,15 @@ describe('Tasks board and list @s0 @s9 @s10', () => {
     expect(within(await screen.findByTitle('Fix the export')).getByText('Blocks E613, #633')).toBeTruthy();
   });
 
+  it('a task that holds up many names two in its Blocks pill and the rest as +N, every one in its tooltip', async () => {
+    serve(() => ({ status: 200, body: {} }));
+    const blocks = Array.from({ length: 12 }, (_, i) => ({ id: `b${i}`, number: 600 + i, label: `E${i + 1}` }));
+    seed([task('a1', 7, 'Fix the export', 's1', { blocks })]);
+    show(<TasksPage pipeline="eng" search={{ view: 'list' }} />, '/tasks/eng?view=list');
+    const pill = within((await screen.findByTitle('Fix the export')).closest('a') as HTMLElement).getByText('Blocks E1, E2 +10');
+    expect(pill.getAttribute('title')).toBe(`Blocks ${blocks.map((b) => b.label).join(', ')}`);
+  });
+
   it("a phone's head keeps ＋ and \"⋯\": Search, Filter and the other view are in it", async () => {
     document.documentElement.dataset.layout = 'cards';
     try {
@@ -602,11 +611,18 @@ describe('Tasks: more of the page @s0 @s9 @s10', () => {
       show(<ArchivedSections p={PIPE} filters={{}} shelves={{ snoozed: empty, done: { ...empty, tasks: done }, closed: empty }} />, '/tasks/eng');
       const paid = (await screen.findByTitle('Paid shots')).closest('.task') as HTMLElement;
       const plain = screen.getByTitle('Plain').closest('.task') as HTMLElement;
-      // jsdom computes no grid: the tracks are the last tasks.css rule that sets them and matches the row
-      const tracks = (row: HTMLElement) =>
-        [...style.sheet!.cssRules].filter((r): r is CSSStyleRule => r instanceof CSSStyleRule && !!r.style.gridTemplateColumns && row.matches(r.selectorText)).at(-1)!.style.gridTemplateColumns.split(' ').length;
-      expect(tracks(paid)).toBe(paid.children.length);
-      expect(tracks(plain)).toBe(plain.children.length);
+      // jsdom computes no grid: the tracks are the last tasks.css rule that sets them and matches the row, one per cell
+      const tracks = (row: HTMLElement) => {
+        const rule = [...style.sheet!.cssRules].filter((r): r is CSSStyleRule => r instanceof CSSStyleRule && !!r.style.gridTemplateColumns && row.matches(r.selectorText)).at(-1)!;
+        const sizes = rule.style.gridTemplateColumns.match(/(?:[^\s(]+|\([^)]*\))+/g)!;
+        return new Map([...row.children].map((cell, i) => [cell.className, sizes[i]] as const));
+      };
+      const cells = tracks(paid);
+      expect(cells.size).toBe(paid.children.length);
+      // the stage in its fixed column, as on every archived row; the reconcile pill after it, as wide as its words
+      expect([cells.get('row-stage'), cells.get('pill')]).toEqual(['104px', 'auto']);
+      expect(tracks(plain).get('row-stage')).toBe('104px');
+      expect([...tracks(plain).values()].every(Boolean)).toBe(true);
     } finally {
       style.remove();
     }
@@ -1110,7 +1126,9 @@ describe('Needs you @s5 @s112', () => {
     // the row says what it asks, without its mark; it opens the task
     const row = await screen.findByTitle('Switch the HeyGen check to the new address?');
     expect(row.closest('a')?.getAttribute('href')).toBe('/task/7');
-    // the card under it holds the rest of the question (slim): never its first line again, nor who asks
+    // the row says the question whole (is-q: its title wraps), and the card under it holds the rest (slim): never its
+    // first line again, nor who asks
+    expect(row.closest('.flow-row')?.classList.contains('is-q')).toBe(true);
     const card = screen.getByRole('region', { name: 'Question' });
     expect(card.textContent).not.toContain('Switch the HeyGen check to the new address?');
     expect(card.querySelector('.askcard-top')).toBeNull();

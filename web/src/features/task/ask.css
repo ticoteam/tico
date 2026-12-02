@@ -46,6 +46,9 @@
 .askcard-text{white-space:pre-wrap}
 /* no head line (AskCard headless): what comes first starts the card */
 .askcard.is-headless>:first-child{margin-top:0}
+/* and a held reply says so before its reason, the two apart by a gap */
+.askcard-held{display:flex;flex-wrap:wrap;column-gap:var(--s-2)}
+.askcard-held>:first-child{color:var(--muted)}
 .askcard-rule .facts .fact{align-items:start;padding-top:var(--s-1);padding-bottom:var(--s-1)}
 .askcard-files{display:flex;flex-wrap:wrap;gap:var(--s-1h);margin-top:var(--s-1h)}
 .askcard-files .file{height:28px;margin-top:0;min-width:0;max-width:100%;padding:0 var(--s-2h);border-radius:var(--r-chip);font-size:var(--t-sm);color:var(--ink-2)}

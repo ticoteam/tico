@@ -86,6 +86,19 @@ describe('QuestionCard', () => {
     await waitFor(() => expect(sent.map((s) => s.body)).toEqual([{ text: 'Yes', ask: 'qmark:q1' }]));
   });
 
+  it('slim and held, says Held and its reason apart, with no middle dot and no question', async () => {
+    reply = () => ({ body: { held: { id: 'h1', reason: 'Waiting on a reviewer' } } });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <QuestionCard id="qmark:q9" task="t1" line="❓ Ship the launch note on Friday?" choices={['Yes']} who="bot:gm" slim />
+      </QueryClientProvider>,
+    );
+    fireEvent.click(within(card()).getByRole('button', { name: 'Yes' }));
+    expect(await within(card()).findByText('Held')).toBeTruthy();
+    expect(within(card()).getByText('Waiting on a reviewer')).toBeTruthy();
+    expect(card().textContent).not.toMatch(/·|Ship the launch note/);
+  });
+
   it('keeps two answers whole when their labels are the same, never one button', async () => {
     show(['Plan A | East', 'Plan A | West']);
     const box = card();

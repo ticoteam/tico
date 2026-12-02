@@ -101,7 +101,8 @@ function FlowRow({ it, entry, contact, snooze }: { it: FlowItem; entry?: FlowEnt
     />
   );
   return (
-    <div className="flow-row">
+    // a ❓'s row is its question's one place (its card under it does not say it again): it says it whole
+    <div className={entry?.question ? 'flow-row is-q' : 'flow-row'}>
       {snooze ? <Swipe left={snooze}>{row}</Swipe> : row}
       <Popover trigger={<IconButton icon="info" label={`Why here for ${title}`} size="sm" quiet className="flow-why-btn" />} className="flow-why" label="Why here" align="end">
         <OriginDetails it={it} reason={entry ? entry.line : it.reason} />

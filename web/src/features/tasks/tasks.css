@@ -13,9 +13,12 @@ button.row-more{width:100%;border:0;background:none;font:inherit;font-size:var(-
 
 /* a row's or a card's "⋯": shown under a pointer and on focus, over the row's right end */
 .tk-item{position:relative}
-.tk-item>.tk-more{position:absolute;top:50%;right:0;margin-top:calc(var(--ctl-sm)/-2);opacity:0}
+/* unseen, it takes no press: a tap at a card's corner opens the card, never a menu nobody could see */
+.tk-item>.tk-more{position:absolute;top:50%;right:0;margin-top:calc(var(--ctl-sm)/-2);opacity:0;pointer-events:none}
 .tk-item>.card~.tk-more{top:6px;right:6px;margin-top:0}
-.tk-item:hover>.tk-more,.tk-item>.tk-more:focus-visible,.tk-item>.tk-more[aria-expanded="true"]{opacity:1}
+.tk-item:hover>.tk-more,.tk-item>.tk-more:focus-visible,.tk-item>.tk-more[aria-expanded="true"]{opacity:1;pointer-events:auto}
+/* a touch screen has no pointer to hover with: there it always shows, as a stage head's do */
+@media (hover:none){.tk-item>.tk-more{opacity:1;pointer-events:auto}}
 .tk-item:hover>.row{--surface:var(--hover);background:var(--hover)}
 .tk-item>.tk-more:not(:hover){background:var(--surface)}
 /* a card's "⋯" is its sibling, not its child: it takes the card's surface (raised, hovered, picked), never the column's */
@@ -81,7 +84,7 @@ html[data-layout="cards"] .tasks-page.pk-list .filter-row[data-phone]{display:fl
 .arch-done .ico{width:14px;height:14px}
 /* paid shots to reconcile take an auto track of their own, so the row stays one line */
 :where(html:not([data-layout="cards"])) .task.is-arch{grid-template-columns:24px minmax(0,1fr) 104px var(--av-sm) 38px}
-:where(html:not([data-layout="cards"])) .task.is-arch:has(>.pill){grid-template-columns:24px minmax(0,1fr) auto 104px var(--av-sm) 38px}
+:where(html:not([data-layout="cards"])) .task.is-arch:has(>.pill){grid-template-columns:24px minmax(0,1fr) 104px auto var(--av-sm) 38px}
 :where(html[data-layout="cards"]) .task.is-arch .row-stage{grid-area:pills;padding:0}
 
 /* Edit pipeline: the stages in order down one line; a side stage hangs off it (more.css) */
@@ -160,6 +163,10 @@ html[data-layout="cards"] .stage-fold a{min-height:var(--ctl);display:inline-fle
 .flow-archive .stage .stage-head{padding-inline-start:calc(var(--page-x) + var(--s-2))}
 .flow-shelf-state{padding-inline-start:var(--page-x);color:var(--muted)}
 :where(html[data-layout="cards"]) .flow-reason{max-width:none;white-space:normal}
+/* a ❓'s row says its question whole, over as many lines as it takes; its face and age stay on its first line */
+.flow-row.is-q .task{height:auto;min-height:var(--row);align-items:start}
+:where(html:not([data-layout="cards"])) .flow-row.is-q .task{padding-block:var(--s-1h)}
+.flow-row.is-q .task .row-title{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}
 
 /* Mine: one list in Tico's order (NeedsYouPage.tsx); while Tico sorts it, the rows past the top few wait, dimmed */
 .flow-contact{align-self:center;max-width:16ch;overflow:hidden;text-overflow:ellipsis}
@@ -179,12 +186,11 @@ html[data-layout="cards"] .stage-fold a{min-height:var(--ctl);display:inline-fle
 /* and its answers share a line while they fit, each wrapping whole onto the next rather than squeezed into a column */
 :where(html[data-layout="cards"]) .flow-card .an-row .btn.askcard-choice{flex:1 0 auto}
 
-/* For you on Tasks: Mine's rows straight under the pills. On a phone a row's Why here ⓘ sits at the end of its second
-   line, so the title keeps the row's width. */
+/* For you on Tasks: Mine's rows straight under the pills. On a phone Why here's ⓘ keeps a whole tap in the row's end
+   slot, apart from the swipe; an ask's row keeps the same slot, so their ages line up. */
 .ny-list{display:contents}
-:where(html[data-layout="cards"]) .ny-list .flow-row{display:block;position:relative}
-:where(html[data-layout="cards"]) .ny-list .flow-row .task .row-pills{display:flex;min-height:1lh;padding-inline-end:var(--s-10)}
-:where(html[data-layout="cards"]) .ny-list .flow-row>.flow-why-btn{position:absolute;inset-inline-end:0;bottom:var(--s-1);width:var(--s-8);height:var(--s-8)}
+:where(html[data-layout="cards"]) .flow-row{grid-template-columns:minmax(0,1fr) minmax(var(--tap),auto)}
+:where(html[data-layout="cards"]) .flow-row>.flow-why-btn{width:var(--tap);height:var(--tap)}
 
 /* The board's Log (⋯ › Log): one line per change, newest first; a save's other changes open under it. */
 .board-log-lines { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s-3); max-height: 60vh; overflow: auto; }

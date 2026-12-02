@@ -133,7 +133,14 @@ export function QuestionCard({ id, task = '', thread, line, detail, choices = []
           )
         }
       >
-        <p className="askcard-what">{slim ? `Held · ${held.why}` : held.why}</p>
+        {slim ? (
+          <p className="askcard-what askcard-held">
+            <span>Held</span>
+            <span>{held.why}</span>
+          </p>
+        ) : (
+          <p className="askcard-what">{held.why}</p>
+        )}
       </AskCard>
     );
   }
