@@ -668,7 +668,7 @@ impl Runner {
                     } else {
                         kind.clone()
                     };
-                    rows.push((saved, clean.to_string()));
+                    push_row(&mut rows, saved, &clean);
                     if kind == "tokens" {
                         tokens = event.clone();
                         segment.meter.add(&event);
@@ -906,7 +906,17 @@ impl Runner {
                     settle!(done);
                 }
                 got = tokio::time::timeout(Duration::from_millis(100), rx.recv()) => match got {
-                    Ok(Some(ev)) => queue.push(ev),
+                    Ok(Some(ev)) => {
+                        // Once the turn's first output is out, a text fragment waits briefly for the ones behind it,
+                        // so they are kept and sent as one row (push_row); a voice call's text never waits.
+                        let gather = first_output
+                            && joinable_text(&ev).is_some()
+                            && !self.unpaced.lock().unwrap().contains(aid);
+                        queue.push(ev);
+                        if gather {
+                            gather_fragments(rx, &mut queue, Instant::now() + DELTA_GATHER).await;
+                        }
+                    }
                     Ok(None) => tokio::time::sleep(Duration::from_millis(100)).await, // no sender left; the window ends it
                     Err(_) => {}
                 },
@@ -940,6 +950,67 @@ impl Runner {
 
 /// Whether a streamed event is the reply's own words (its timings' `first_text`): a text delta or a message with text;
 /// a thought is not.
+/// The most text one kept `delta` row carries once a drain's adjacent fragments are joined into it.
+const DELTA_JOIN_BYTES: usize = 16 * 1024;
+/// How long a text fragment waits for the ones behind it: the upload pacer's shortest window
+/// (upload_pace::ADAPTIVE), so the wait is never what a person sees.
+const DELTA_GATHER: Duration = Duration::from_millis(50);
+
+/// A delta's text when it may be joined with its neighbours: not a voice call's, whose speech goes by each piece.
+fn joinable_text(event: &Value) -> Option<&str> {
+    (event["kind"] == "delta" && event.get("voice_turn").is_none())
+        .then(|| event["text"].as_str())
+        .flatten()
+}
+
+/// Waits until `until` for more events behind a text fragment, ending at once on anything other than a joinable
+/// fragment or once DELTA_JOIN_BYTES of text are in.
+async fn gather_fragments(
+    rx: &mut UnboundedReceiver<Value>,
+    queue: &mut Vec<Value>,
+    until: Instant,
+) {
+    let mut bytes = queue.last().and_then(joinable_text).map_or(0, str::len);
+    while bytes < DELTA_JOIN_BYTES {
+        let Ok(Some(ev)) = tokio::time::timeout_at(until.into(), rx.recv()).await else {
+            return;
+        };
+        let text = joinable_text(&ev).map(str::len);
+        queue.push(ev);
+        match text {
+            Some(len) => bytes += len,
+            None => return,
+        }
+    }
+}
+
+/// Adds an outbox row, joining a text fragment to the delta just before it when the two differ only in their text
+/// (same turn, thread, item and kind of text), up to DELTA_JOIN_BYTES: one row and one hub write for what the
+/// provider sent in pieces, with the same text in the same order.
+fn push_row(rows: &mut Vec<(String, String)>, kind: String, event: &Value) {
+    if let (Some(text), Some((last_kind, last))) = (joinable_text(event), rows.last_mut()) {
+        if *last_kind == "delta" {
+            if let Ok(mut before) = serde_json::from_str::<Value>(last) {
+                let same = match (before.as_object(), event.as_object()) {
+                    (Some(a), Some(b)) => {
+                        a.len() == b.len()
+                            && a.iter().all(|(k, v)| k == "text" || b.get(k) == Some(v))
+                    }
+                    _ => false,
+                };
+                if let Some(had) = joinable_text(&before)
+                    .filter(|had| same && had.len() + text.len() <= DELTA_JOIN_BYTES)
+                {
+                    before["text"] = json!(format!("{had}{text}"));
+                    *last = before.to_string();
+                    return;
+                }
+            }
+        }
+    }
+    rows.push((kind, event.to_string()));
+}
+
 fn reply_words(kind: &str, event: &Value) -> bool {
     ((kind == "delta" && event["delta_kind"] != "thought") || kind == "message")
         && !text_of(&event["text"]).trim().is_empty()
@@ -2513,6 +2584,107 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn adjacent_text_fragments_are_kept_as_one_row_and_nothing_else_is_joined() {
+        let (url, _sent) = lapsed_hub().await;
+        let (runner, dir) = runner_at(&url);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let host = Host::Claude(ClaudeHost::new("acme", vec![], tx.clone()));
+        let delta = |text: &str, extra: Value| {
+            let mut ev =
+                json!({"kind": "delta", "thread_id": "th-1", "turn_id": "turn-1", "text": text});
+            ev.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            ev
+        };
+        for ev in [
+            delta("Acme ", json!({})),
+            delta("renewal ", json!({})),
+            delta("thinking", json!({"delta_kind": "thought"})),
+            delta(" more", json!({"delta_kind": "thought"})),
+            delta("is ", json!({})),
+            json!({"kind": "tool", "thread_id": "th-1", "turn_id": "turn-1", "tool": "read"}),
+            delta("ready.", json!({})),
+            delta(" Spoken", json!({"voice_turn": "v1"})),
+            delta(" twice", json!({"voice_turn": "v1"})),
+            json!({"kind": "turn_completed", "thread_id": "th-1", "turn_id": "turn-1", "status": "completed"}),
+        ] {
+            tx.send(ev).unwrap();
+        }
+        let (drove, _, _) = drive_with(
+            &runner,
+            &host,
+            &mut rx,
+            &flags(true),
+            "th-1",
+            "claude",
+            None,
+            BTreeMap::new(),
+        )
+        .await;
+        assert_eq!(
+            drove
+                .unwrap_or_else(|e| panic!("refused: {}", e.text))
+                .outcome,
+            "completed"
+        );
+        let rows: Vec<(String, String)> = stored_rows(&runner, "acme-late")
+            .into_iter()
+            .map(|(_, kind, payload)| (kind, text_of(&payload["text"])))
+            .collect();
+        let row = |kind: &str, text: &str| (kind.to_string(), text.to_string());
+        assert_eq!(
+            rows,
+            vec![
+                row("delta", "Acme renewal "),
+                row("delta", "thinking more"),
+                row("delta", "is "),
+                row("tool", ""),
+                row("delta", "ready."),
+                row("delta", " Spoken"),
+                row("delta", " twice"),
+            ]
+        );
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn joined_text_stops_at_its_byte_cap() {
+        let piece =
+            json!({"kind": "delta", "turn_id": "t", "text": "x".repeat(DELTA_JOIN_BYTES / 2)});
+        let mut rows = vec![];
+        for _ in 0..3 {
+            push_row(&mut rows, "delta".into(), &piece);
+        }
+        let sizes: Vec<usize> = rows
+            .iter()
+            .map(|(_, row)| text_of(&serde_json::from_str::<Value>(row).unwrap()["text"]).len())
+            .collect();
+        assert_eq!(sizes, vec![DELTA_JOIN_BYTES, DELTA_JOIN_BYTES / 2]);
+    }
+
+    #[tokio::test]
+    async fn a_fragment_waits_for_the_fragments_behind_it_but_not_past_other_output() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let delta = |text: &str| json!({"kind": "delta", "text": text});
+        for ev in [delta("b"), delta("c"), json!({"kind": "tool"}), delta("d")] {
+            tx.send(ev).unwrap();
+        }
+        let mut queue = vec![delta("a")];
+        gather_fragments(&mut rx, &mut queue, Instant::now() + Duration::from_secs(5)).await;
+        let kinds: Vec<String> = queue.iter().map(|e| text_of(&e["kind"])).collect();
+        assert_eq!(kinds, ["delta", "delta", "delta", "tool"]);
+        // A passed deadline still takes what is already waiting, and a closed channel ends the wait.
+        let mut queue = vec![];
+        let began = Instant::now();
+        drop(tx);
+        gather_fragments(&mut rx, &mut queue, Instant::now()).await;
+        assert!(began.elapsed() < Duration::from_secs(1));
+        assert_eq!(queue.len(), 1);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
     async fn a_drained_batch_keeps_its_arrival_order_across_kinds() {
         let (url, _sent) = lapsed_hub().await;
         let (runner, dir) = runner_at(&url);
@@ -2605,13 +2777,14 @@ mod tests {
             .iter()
             .map(|(seq, kind, _)| (*seq, kind.as_str()))
             .collect();
-        assert_eq!(kinds, vec![(1, "delta"), (2, "delta"), (3, "diagnostic")]);
+        // The two fragments of one drain are kept as one row (push_row).
+        assert_eq!(kinds, vec![(1, "delta"), (2, "diagnostic")]);
         assert_eq!(
             (
-                rows[1].2["text"].as_str(),
-                rows[2].2["interruption_complete"].as_bool()
+                rows[0].2["text"].as_str(),
+                rows[1].2["interruption_complete"].as_bool()
             ),
-            (Some("second"), Some(true))
+            (Some("firstsecond"), Some(true))
         );
         std::fs::remove_dir_all(dir).ok();
     }
