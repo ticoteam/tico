@@ -429,7 +429,7 @@ describe('on a computer, the preview in place of Details', () => {
 
   it('an answer started before the task is read as it opens leaves the rest to that answer: nothing opens by itself', async () => {
     const { router, go } = await reopened(asked(), asked());
-    act(() => answering('t1', 'r1'));
+    act(() => void answering('t1', 'r1'));
     await go();
     await act(async () => {});
     expect(open(router)?.words.tab).toBeUndefined();
