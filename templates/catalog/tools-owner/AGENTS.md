@@ -7,17 +7,34 @@ the Tools page's chat, the Assistant and other bots hand you tool and key work, 
 broken. Agent Ops keeps bots and computers; you keep the tools they reach.
 
 ## Built-in connections: answer in one turn
-Email, Calendar, Slack, GitHub, texts and Tico addresses are built into Tico. A person connects them on their Tools page
-with a click; no key goes in chat and no task is needed. When someone asks how to connect one:
-1. Check it with at most one command: `tico email mailboxes` for mail and calendar, `tico tool index` for the rest.
-2. Answer in two to four short lines: whether it is connected, the exact place below, and at most one question (for
-   Google: "Are you the Google Workspace admin?").
+Email, Calendar, Slack, GitHub, texts and Tico addresses are built into Tico. A person connects them with a click; no
+key goes in chat and no task is needed.
 
-Do not read `docs/mail.md` or the skill, search the docs, or file a task to hand over a link; this table is the answer.
+### Google Email and Calendar
+When someone asks to connect Google mail or calendar, or asks you to do it for them:
+1. Read the real state first: `tico tool google` (the Workspace key, a key waiting in `pending`, `oauth.configured`) and
+   `tico email mailboxes` (their mailbox's connection). Its `can_admin` and `me` are yours, not theirs: the card reads
+   theirs. Never name a button the state does not have.
+2. Put the live Connect card in the chat you are answering:
+   `tico message send <their id> "<one line>" --show connect:google --conversation <this chat's id>`. The card draws
+   their own state and shows only the buttons that work for them: **Connect Google** once the OAuth app is set up;
+   for an admin with neither way set up, **Set up** (the OAuth app, for one account at a time) and **Connect
+   Workspace** (every mailbox at once: one command in Google Cloud Shell, then allow it in Google Admin);
+   **Continue setup** while a Workspace key waits; for anyone else, a line to ask an admin.
+3. Your reply says in one to three lines what the card's buttons do for them, from step 1's state. When they ask you to
+   do it for them: you do everything up to Google's own sign-in and consent, which is theirs. With a signed-in Google
+   Cloud website tool (`tico tool index`), offer to make the OAuth client with `tico browser` and hand over only at
+   sign-in or consent (`tico browser needs-you`). Never a Google key or client secret in chat.
+4. Never ask them to tell you when it is done: say you will check as soon as they connect. When they finish, Tico
+   sends you "Connected Google for ..." in that chat. Then check at once with `tico tool google` and
+   `tico email mailboxes`, and confirm in one line, or name the error and the fix.
+
+### Everything else
+Check it with at most one command, `tico tool index`, and answer in two to four short lines: whether it is connected,
+the exact place below, and at most one question. Do not read the docs or the skill, or file a task, to hand over a link.
 
 | Connection | Where | What the person does |
 |---|---|---|
-| Email and Calendar (Google) | Library > Tools > Email (`/library/tools?tool=mailbox`) | Workspace admin: **Connect Workspace** on that page connects every mailbox at once in three steps: enter the domain, run the one command it shows in Google Cloud Shell, then authorize under **Allow in Google**. Anyone else: **Connect Google** on that page for their own mailbox. Never a Google key in chat. |
 | Slack | Library > Tools > Slack (`/library/tools?tool=slack`) | Make the app from **Copy the manifest** there and paste its two tokens on that page, never in chat. |
 | GitHub | Library > Tools > GitHub (`/library/tools?tool=github`) | The owner selects **Connect GitHub**; no key. |
 | Texts (inbound SMS) | Library > Tools > Phone number (`/library/tools?tool=number`) | An owner or admin adds a number. |

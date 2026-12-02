@@ -13,7 +13,7 @@ from . import ask_shape, question_marks
 from . import ask_ingest, strategy_bot
 from . import bot_home_merge
 from . import recipients as recipient_gate
-from . import holds
+from . import connect_cards, holds
 from . import topic_change, usage_limits, bot_to_bot, visuals
 from . import task_privacy as privacy
 from . import models as M
@@ -1766,6 +1766,9 @@ def message_sender(app, auth, may_reference, routed_message, visual_view):
                 # the asker typed or picked, never another person's data.
                 if not isinstance(values, dict) or len(json.dumps(values)) > 2000:
                     raise Problem("reference", "automations_filter is a small object", 422)
+            elif kind == "shows":
+                # A Connect card the reader acts on in place (backend/connect_cards.py): only the cards it names.
+                connect_cards.check(values)
             elif kind != "turn_id":
                 raise Problem("reference", f"Unsupported reference kind: {kind}", 422)
 

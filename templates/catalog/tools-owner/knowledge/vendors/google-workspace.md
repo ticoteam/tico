@@ -4,7 +4,10 @@ Docs: https://developers.google.com/workspace/guides/create-credentials, https:/
 
 Tico has its own built-in Google mail and calendar connection (worktree `docs/mail.md`). Use it first: Library > Tools > Email (`/library/tools?tool=mailbox`).
 - **Whole Workspace**: a Workspace admin clicks **Connect Workspace** on that page and follows its three steps: enter the domain; run the one Cloud Shell command it shows (makes a service account, turns on Gmail and Calendar, sends the key to Tico); then open **Allow in Google** > Admin console and authorize the client id and scopes Tico shows (domain-wide delegation). Or upload a key file made by hand.
-- **Just their own mailbox**: one person clicks **Connect Google** on that page and signs in with Google.
+- **Just their own mailbox**: one person clicks **Connect Google** on that page and signs in with Google. That button
+  is there only once an OAuth app is set up (`oauth.configured` in `tico tool google`); before that an admin adds one
+  with **Set up**.
+- In chat, `tico message send <their id> "<line>" --show connect:google` puts the same live buttons in the chat.
 - Tico asks only read scopes (`gmail.readonly`, `calendar.readonly`) unless an admin turns on Organize, Send or Change calendar.
 
 ## Credential (for a bot's own API use, outside the built-in connection)

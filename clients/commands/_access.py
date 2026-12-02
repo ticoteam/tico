@@ -459,6 +459,7 @@ ASSISTANT_TOOLS = frozenset(
         "tico_meeting_pending",
         "tico_meeting_approve",
         "tico_tool_list",
+        "tico_tool_google",
         # Goals and strategy (the owner's read-back).
         "tico_goal_list",
         "tico_goal_show",

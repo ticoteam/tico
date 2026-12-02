@@ -321,6 +321,27 @@ function Browsers({ m, me }: { m: ChatMessage; me: string | undefined }) {
   );
 }
 
+/** Whether a message shows its reader the live Connect Google card (`refs.shows`, `connect:google`,
+    backend/connect_cards.py): to any person who reads it but its sender, question or not, until it is deleted. The
+    card reads the reader's own Google state, so it never offers a button that does not work for them. */
+export function connectsGoogle(m: Pick<ChatMessage, 'refs' | 'deleted' | 'sender_id'>, me: string | undefined): boolean {
+  const shows: unknown = m.refs?.shows;
+  return !m.deleted && !!me?.startsWith('human:') && m.sender_id !== me && Array.isArray(shows) && shows.includes('connect:google');
+}
+
+// Loaded when first shown: the card is the library feature's, and the chat never imports a feature up front.
+const InlineGoogleConnect = lazy(() => import('@/features/library/exports').then((m) => ({ default: m.InlineGoogleConnect })));
+
+/** The Connect Google card a message shows, in place. */
+function ConnectCards({ m, me }: { m: ChatMessage; me: string | undefined }) {
+  if (!connectsGoogle(m, me)) return null;
+  return (
+    <Suspense fallback={null}>
+      <InlineGoogleConnect />
+    </Suspense>
+  );
+}
+
 const ASKED: Record<string, string> = { done: 'Done', running: 'Doing it now', failed: 'Did not work', canceled: 'Turned down', expired: 'Expired' };
 
 /** An agent asks first: the filled button names the act, "Not now" turns it down. Answered, one quiet line. */
@@ -545,6 +566,7 @@ export function Message({ m, variant, me, cont, onRetry, card, below, onReply, q
                 <Shelf m={m} onPicture={pics.openAt} />
                 {aid && <Proposal aid={aid} />}
                 <Browsers m={m} me={me} />
+                <ConnectCards m={m} me={me} />
                 {m.refs?.slack && <FromSlack m={m} onRead={() => setReading(true)} />}
               </>
             )}

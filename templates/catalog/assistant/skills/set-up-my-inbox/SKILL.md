@@ -16,8 +16,10 @@ When a person asks to set up their inbox, configure mail triage, or connect an i
 1. **Check the connection first.** Run `tico email mailboxes` before anything else.
    - If their mailbox is missing, shows `connection none`, or the list says "No readable mailboxes", stop here: do not ask
      the setup questions yet. Reply in two short lines, for example:
-     "Your inbox isn't connected yet. Open [Library > Tools > Email](/library/tools?tool=mailbox) and click **Connect Workspace** if you're the Google Workspace admin, or **Connect Google** for just your mailbox.
-     Tell me once it's connected and I'll set up your rules and digest."
+     "Your inbox isn't connected yet. Open [Library > Tools > Email](/library/tools?tool=mailbox) and click **Connect Google** for just your mailbox.
+     Once it's connected I'll set up your rules and digest."
+     Read `tico tool google` first and name only a button it has: **Connect Google** once `oauth.configured`; for an
+     admin with no OAuth app, **Connect Workspace** (every mailbox) or **Set up** (the OAuth app); anyone else asks an admin.
    - If it shows an error, name it in one line with the same link and stop.
 2. **Read before you ask.**
    - `tico email inbox <address>` to see roughly how much is waiting and who writes most, so your questions are concrete.
