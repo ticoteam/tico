@@ -788,18 +788,15 @@ mod tests {
         let (exe, runs) = (dir.join("chromium"), dir.join("runs"));
         // Chromium where no sandbox can start: it says so and exits, unless told --no-sandbox (then it exits anyway:
         // this one speaks no CDP). `--version` (asked before a headless start on Linux) is not a start.
-        std::fs::write(
+        crate::util::write_script(
             &exe,
-            format!(
+            &format!(
                 "#!/bin/sh\ncase \"$*\" in --version) echo 'Chromium 156.0.8078.79'; exit 0 ;; \
                  *--no-sandbox*) echo unsandboxed >> {runs} ;; *) echo sandboxed >> {runs}; \
                  echo '[1:1:FATAL:zygote_host_impl_linux.cc(128)] No usable sandbox! See the docs.' >&2 ;; esac\nexit 1\n",
                 runs = runs.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&exe, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .unwrap();
+        );
         let profile = dir.join("profile");
         let first = launch(&exe, &profile, None).await.err().unwrap();
         assert!(
@@ -819,18 +816,17 @@ mod tests {
 
         // A Chrome that fails for another reason is never started without its sandbox.
         let other = dir.join("google-chrome");
-        std::fs::write(
+        crate::util::write_script(
             &other,
-            format!(
+            &format!(
                 "#!/bin/sh\n[ \"$*\" = --version ] && exit 0\necho \"$*\" >> {}\nexit 1\n",
                 dir.join("other").display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&other, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .unwrap();
-        assert!(launch(&other, &dir.join("p2"), None).await.is_err());
-        let args = std::fs::read_to_string(dir.join("other")).unwrap();
+        );
+        let error = launch(&other, &dir.join("p2"), None).await.err().unwrap();
+        let args = std::fs::read_to_string(dir.join("other")).unwrap_or_else(|e| {
+            panic!("the fake Chrome did not record its arguments ({e}): {error}")
+        });
         assert_eq!(args.lines().count(), 1);
         assert!(!args.contains("--no-sandbox"));
         let _ = std::fs::remove_dir_all(&dir);
