@@ -52,6 +52,13 @@ describe('a page against an older version', () => {
     expect(html).toMatch(/<script nonce="[a-z0-9]+">/);
   });
 
+  it('omits script injection and locks script-src to none when both marked and escape are false', () => {
+    const doc = parsePage('<h1>Plain page</h1><script>alert(1)</script>');
+    const html = frameDoc(doc, false, false);
+    expect(html).toContain("script-src 'none'");
+    expect(html).not.toContain('<script');
+  });
+
   it('reads a Markdown version as its text', () => {
     const doc = parsePage('# Title\n\n<b>not markup</b>', true);
     expect(doc.querySelector('pre')?.textContent).toBe('# Title\n\n<b>not markup</b>');

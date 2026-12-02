@@ -66,11 +66,14 @@ describe('LibraryPage sandbox', () => {
     const unmarked = document.querySelector('iframe[title="Launch report"]')!;
     expect(unmarked.getAttribute('sandbox')).not.toContain('allow-scripts');
     expect(unmarked.getAttribute('sandbox')).toContain('allow-popups');
+    expect(unmarked.getAttribute('srcdoc')).not.toContain('<script');
+    expect(unmarked.getAttribute('srcdoc')).toContain("script-src 'none'");
     cleanup();
 
     at('/library/pages?file=p1&vs=1', <LibraryPage id="p1" search={{ file: 'p1', vs: 1 }} />);
     await waitFor(() => expect(document.querySelector('iframe[title="Launch report"]')).toBeTruthy());
     const marked = document.querySelector('iframe[title="Launch report"]')!;
     expect(marked.getAttribute('sandbox')).toContain('allow-scripts');
+    expect(marked.getAttribute('srcdoc')).toMatch(/<script nonce="[a-z0-9]+">/);
   });
 });
