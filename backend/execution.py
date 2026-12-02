@@ -519,7 +519,7 @@ def current_task_goal(c, bot, task):
     """task_goal with the bot's config as its turns read it (shared_bots.follow)."""
     from .shared_bots import follow
 
-    found = c.execute(BS.ONE_SQL, (bot,)).fetchone()
+    found = BS.one(c, bot)
     return task_goal(c, bot, follow(c, bot, json.loads(found[0] or "{}")) if found else {}, task)
 
 
@@ -1331,7 +1331,7 @@ class Execution:
             task = H.give_task_room(c, task)
         from .shared_bots import follow
 
-        followed = follow(c, row["bot_id"], json.loads(c.execute(BS.ONE_SQL, (row["bot_id"],)).fetchone()[0]))
+        followed = follow(c, row["bot_id"], json.loads(BS.one(c, row["bot_id"])[0]))
         followed = meeting_model(c, self.store.settings, followed, row["bot_id"], who.runner_id, row["id"], live_ref)
         task_id = task["id"] if task else None
         check = check_models.of(c, task_id, row["bot_id"]) if task_id else None

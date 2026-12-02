@@ -1,6 +1,7 @@
 """Pooled reads (backend/store.py Store.read): reused, rolled back, and never carrying a caller's state."""
 
 import gc
+import json
 import os
 import sqlite3
 import weakref
@@ -379,6 +380,69 @@ def test_sweep_deltas_drops_a_finished_runs_text_pieces_after_a_day_only(tmp_pat
     # Only a-old and f-final-text lose their two text pieces; the thought, the message and the tool all stay.
     assert left == everything - {("a-old", 1), ("a-old", 2), ("f-final-text", 1), ("f-final-text", 2)}
     assert sweep_deltas(s, now) == 0, "the mark moved past what was swept"
+
+
+def test_a_run_the_sweeps_passed_before_it_could_go_is_swept_once_it_can(tmp_path):
+    # Before: the creation-order walk passed a run still running or held for review for good, so its text pieces and
+    # token rows were never swept. Now it waits beside the mark and goes once finished, settled and out of review.
+    from backend.store import H, sweep_deltas, sweep_tokens
+
+    s = store(tmp_path)
+    now = H.now()
+    day = lambda n, at=now: H.shift(at, days=-n)
+    runs = {  # (created, finished, job state)
+        "late": (day(9), None, None),  # still running when both walks pass it
+        "review": (day(9), day(8), "uncertain"),  # finished, but held for review
+        "stale": (day(40), None, None),  # begun more than SWEEP_WAITING_DAYS ago: let go, its rows stay
+    }
+    with s.transaction() as c:
+        c.execute(
+            "CREATE TABLE attempts(id TEXT PRIMARY KEY, created_at TEXT, finished_at TEXT, final_text TEXT, "
+            "settled_at TEXT, input_tokens INTEGER, usage_reason TEXT)"
+        )
+        c.execute("CREATE TABLE jobs(id TEXT PRIMARY KEY, attempt_id TEXT, state TEXT)")
+        c.execute(
+            "CREATE TABLE attempt_events(id INTEGER PRIMARY KEY, attempt_id TEXT, seq INTEGER, kind TEXT, "
+            "payload TEXT, created_at TEXT, UNIQUE(attempt_id,seq))"
+        )
+        c.execute("CREATE TABLE registry_metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        for aid, (created, finished, job) in runs.items():
+            settled = (finished, 100) if finished else (None, None)
+            c.execute("INSERT INTO attempts VALUES(?,?,?,'Hi',?,?,NULL)", (aid, created, finished, *settled))
+            if job:
+                c.execute("INSERT INTO jobs VALUES(?,?,?)", ("job-" + aid, aid, job))
+            for seq, kind in ((1, "delta"), (2, "tokens"), (3, "tool")):
+                c.execute(
+                    "INSERT INTO attempt_events(attempt_id,seq,kind,payload,created_at) VALUES(?,?,?,'{}',?)",
+                    (aid, seq, kind, created),
+                )
+
+    def left():
+        with s.read() as c:
+            return {(r[0], r[1]) for r in c.execute("SELECT attempt_id,kind FROM attempt_events WHERE kind<>'tool'")}
+
+    def waiting(key):
+        with s.read() as c:
+            return {
+                i
+                for _, i in json.loads(
+                    c.execute("SELECT value FROM registry_metadata WHERE key=?", (key,)).fetchone()[0]
+                )
+            }
+
+    everything = {(a, k) for a in runs for k in ("delta", "tokens")}
+    assert (sweep_deltas(s, now), sweep_tokens(s, now)) == (0, 0)
+    assert waiting("delta-sweep-mark-waiting") == waiting("tokens-sweep-mark-waiting") == {"late", "review"}
+    with s.transaction() as c:
+        c.execute("UPDATE jobs SET state='done'")
+        c.execute("UPDATE attempts SET finished_at=?,settled_at=?,input_tokens=5 WHERE id='late'", (now, now))
+    assert (sweep_deltas(s, now), sweep_tokens(s, now)) == (1, 1)  # review now; late finished inside both retentions
+    assert left() == everything - {("review", "delta"), ("review", "tokens")}
+    later = H.shift(now, days=8)
+    assert (sweep_deltas(s, later), sweep_tokens(s, later)) == (1, 1)
+    assert left() == {("stale", "delta"), ("stale", "tokens")}
+    assert waiting("delta-sweep-mark-waiting") == waiting("tokens-sweep-mark-waiting") == set()
+    assert (sweep_deltas(s, later), sweep_tokens(s, later)) == (0, 0)
 
 
 def test_sweep_events_drops_noise_after_a_week_and_the_rest_after_thirty_in_bounded_passes(tmp_path):

@@ -635,16 +635,23 @@ def cooling_off_loads(c: Any):
     """What cooling_off reads, for a page that asks it of many bots in one snapshot (holds._usage_limit): the claim's
     loads (backend/claim_loads.py: the company's providers, each bot's payer picks, every open hold and every assigned
     computer's row, read once, as Health passes them). Each bot's computer (PLACE_SQL) and configuration (BS.ONE_SQL)
-    are primed in the snapshot's read cache. A row a page primed already stays. None outside a snapshot. Only computers not
-    revoked are in it: a revoked one is judged without loads (holds._usage_limit), as the loads read a revoked
-    computer differently in places (model_subscriptions.held_plan's live=True)."""
+    are primed in the snapshot's read cache, the configurations from every bot's declaration as the roster shares it
+    between requests (roster_clock.configs, as BS.one reads it), and built here only when it cannot be shared. A row a
+    page primed already stays. None outside a snapshot. Only computers not revoked are in it: a revoked one is judged
+    without loads (holds._usage_limit), as the loads read a revoked computer differently in places
+    (model_subscriptions.held_plan's live=True)."""
     E = _E()
-    from . import claim_loads
+    from . import claim_loads, roster_clock
     from .read_cache import cache, prime
 
     if cast(Any, cache)(c) is None:
         return None
-    configs = {r["bot"]: r for r in c.execute(f"SELECT {E.BS.CONFIG} AS config,bc.bot FROM bot_config bc {E.BS.JOIN}")}
+    shared = roster_clock.configs(c)
+    configs = (
+        {r["bot"]: r for r in c.execute(f"SELECT {E.BS.CONFIG} AS config,bc.bot FROM bot_config bc {E.BS.JOIN}")}
+        if shared is None
+        else {bot: E.BS.OneRow((text,)) for bot, text in shared.items()}
+    )
     places = {r["bot"]: r for r in c.execute("SELECT runner_id,bot FROM assignments")}
     bots = configs.keys() | places.keys()
     cast(Any, prime)(c, E.BS.ONE_SQL, {(b,): configs.get(b) for b in bots})

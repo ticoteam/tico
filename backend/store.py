@@ -191,6 +191,84 @@ def sweep_idempotency(store, now=None, batch=5000):
 
 DELTA_RETENTION_DAYS = 1
 DELTA_SWEEP_MAX = 200_000  # rows one hourly pass deletes at most, so a first backlog drains over hours
+# A run the creation-order walk passes before it can be swept (still running, finished inside the retention, held for
+# review, not yet settled) waits in a list beside the walk's mark and is looked at again first on each pass. The list
+# keeps the newest SWEEP_WAITING_MAX and lets go of a run begun more than SWEEP_WAITING_DAYS ago, which keeps its rows.
+SWEEP_WAITING_MAX = 2000
+SWEEP_WAITING_DAYS = 30
+SWEEP_RUN_PAGE = 200  # runs read per read transaction
+_UNCERTAIN = "EXISTS(SELECT 1 FROM jobs j WHERE j.attempt_id=a.id AND j.state='uncertain')"
+
+
+def _sweep_runs(store, key, ready, wait, delete, created_before, cutoff, at, batch, most):
+    """Delete `delete`'s rows (attempt_events of the runs it names in `%s`, ending in `LIMIT ?`) of every run that
+    `ready` (SQL over `attempts a`, `:cutoff` bound) holds for, in short writes; returns the count.
+
+    Runs begun before `created_before` are walked in creation order from the mark kept under `key`, so a pass never
+    rescans the table. A run passed while `wait` holds (it may still become ready) is kept under `<key>-waiting` and
+    read again by id at the start of each pass, until it is swept, can no longer become ready, or is let go."""
+    waiting_key = key + "-waiting"
+    with store.read() as c:
+        saved = dict(
+            tuple(row)
+            for row in c.execute("SELECT key,value FROM registry_metadata WHERE key IN (?,?)", (key, waiting_key))
+        )
+    mark = json.loads(saved[key]) if key in saved else ["", ""]
+    waiting = {ident: created for created, ident in json.loads(saved.get(waiting_key) or "[]")}
+    columns = f"SELECT a.id,a.created_at,coalesce({ready},0) AS ready,coalesce({wait},0) AS wait FROM attempts a"
+    deleted = 0
+
+    def drain(ids):
+        """Delete the runs' rows; whether none were left behind by the cap."""
+        nonlocal deleted
+        while ids and deleted < most:
+            removed = _delete_in_writes(store, delete % ",".join("?" * len(ids)), tuple(ids), batch)
+            deleted += removed
+            if removed < batch:
+                return True
+        return not ids
+
+    def save():
+        give_up = H.shift(at, days=-SWEEP_WAITING_DAYS)
+        kept = sorted(((created, ident) for ident, created in waiting.items() if created >= give_up), reverse=True)
+        with store.transaction() as c:
+            for name, value in ((key, mark), (waiting_key, kept[:SWEEP_WAITING_MAX])):
+                c.execute(
+                    "INSERT INTO registry_metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    (name, json.dumps(value)),
+                )
+
+    names = list(waiting)
+    for start in range(0, len(names), SWEEP_RUN_PAGE):
+        part = names[start : start + SWEEP_RUN_PAGE]
+        holes = ",".join(f":w{n}" for n in range(len(part)))
+        with store.read() as c:
+            rows = c.execute(
+                f"{columns} WHERE a.id IN ({holes})", {"cutoff": cutoff, **{f"w{n}": v for n, v in enumerate(part)}}
+            ).fetchall()
+        found = {row["id"]: row for row in rows}
+        for ident in part:
+            if ident not in found or not (found[ident]["ready"] or found[ident]["wait"]):
+                del waiting[ident]  # gone, or passed for good (its reply is not whole anywhere, nothing settled it)
+        swept = [row["id"] for row in rows if row["ready"]]
+        if drain(swept):
+            for ident in swept:
+                del waiting[ident]
+    while deleted < most:
+        with store.read() as c:
+            rows = c.execute(
+                f"{columns} WHERE a.created_at<:before AND (a.created_at,a.id)>(:at,:id) "
+                f"ORDER BY a.created_at,a.id LIMIT {SWEEP_RUN_PAGE}",
+                {"cutoff": cutoff, "before": created_before, "at": mark[0], "id": mark[1]},
+            ).fetchall()
+        if not rows or not drain([row["id"] for row in rows if row["ready"]]):
+            break  # done, or the cap was reached inside this page: it is taken up again next pass
+        waiting.update((row["id"], row["created_at"]) for row in rows if row["wait"] and not row["ready"])
+        mark = [rows[-1]["created_at"], rows[-1]["id"]]
+        if len(rows) < SWEEP_RUN_PAGE:
+            break
+    save()
+    return deleted
 
 
 def sweep_deltas(store, now=None, batch=5000, most=DELTA_SWEEP_MAX):
@@ -201,54 +279,29 @@ def sweep_deltas(store, now=None, batch=5000, most=DELTA_SWEEP_MAX):
     it. A run still held for review (a job 'uncertain') keeps them: review_jobs shows its output, and
     auto_reconcile reads the deltas (hop_failed, empty_fallback_interruption) to decide. The pieces only typed the
     live reply (turns.reply_parts, read while a run is live). Thought deltas stay: a turn's steps show them (turns.py).
-    Attempts are walked in creation order from a mark kept in registry_metadata, so a pass never rescans the table;
-    one created before the cutoff and still unfinished, or not whole, is passed over for good (its pieces stay)."""
+    Runs are walked from the mark 'delta-sweep-mark' (`_sweep_runs`); one still running, finished inside the day or
+    held for review when the walk passes it waits under 'delta-sweep-mark-waiting' and is swept once it may be. One
+    finished with no whole reply keeps its pieces."""
     at = now or H.now()
-    cutoff = H.shift(at, days=-DELTA_RETENTION_DAYS)
-    created_before = H.shift(at, days=-DELTA_RETENTION_DAYS - 1)  # a run finishing a day after it began is late
-    with store.read() as c:
-        mark = c.execute("SELECT value FROM registry_metadata WHERE key='delta-sweep-mark'").fetchone()
-    mark = json.loads(mark[0]) if mark else ["", ""]
-    deleted = 0
-    while deleted < most:
-        with store.read() as c:
-            rows = c.execute(
-                "SELECT a.id,a.created_at,a.finished_at,"
-                "((a.final_text IS NOT NULL AND a.final_text<>'') OR EXISTS(SELECT 1 FROM attempt_events m "
-                "WHERE m.attempt_id=a.id AND m.kind='message' AND json_valid(m.payload) "
-                "AND json_extract(m.payload,'$.final')=1)) "
-                "AND NOT EXISTS(SELECT 1 FROM jobs j WHERE j.attempt_id=a.id AND j.state='uncertain') AS whole "
-                "FROM attempts a WHERE a.created_at<? AND (a.created_at,a.id)>(?,?) ORDER BY a.created_at,a.id LIMIT 200",
-                (created_before, *mark),
-            ).fetchall()
-        done = [r["id"] for r in rows if r["whole"] and r["finished_at"] and r["finished_at"] < cutoff]
-        while done and deleted < most:
-            removed = _delete_in_writes(
-                store,
-                "DELETE FROM attempt_events WHERE id IN (SELECT id FROM attempt_events WHERE attempt_id IN (%s) "
-                "AND kind='delta' AND CASE WHEN json_valid(payload) THEN "
-                "json_extract(payload,'$.delta_kind') END IS NOT 'thought' LIMIT ?)" % ",".join("?" * len(done)),
-                tuple(done),
-                batch,
-            )
-            deleted += removed
-            if removed < batch:
-                break
-        else:
-            if done:
-                break  # the cap was reached inside this group: it is taken up again next pass
-        if not rows:
-            break
-        mark = [rows[-1]["created_at"], rows[-1]["id"]]
-        with store.transaction() as c:
-            c.execute(
-                "INSERT INTO registry_metadata VALUES('delta-sweep-mark',?) "
-                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                (json.dumps(mark),),
-            )
-        if len(rows) < 200:
-            break
-    return deleted
+    whole = (
+        "((a.final_text IS NOT NULL AND a.final_text<>'') OR EXISTS(SELECT 1 FROM attempt_events m "
+        "WHERE m.attempt_id=a.id AND m.kind='message' AND json_valid(m.payload) "
+        "AND json_extract(m.payload,'$.final')=1))"
+    )
+    return _sweep_runs(
+        store,
+        "delta-sweep-mark",
+        f"a.finished_at<:cutoff AND {whole} AND NOT {_UNCERTAIN}",
+        f"a.finished_at IS NULL OR a.finished_at>=:cutoff OR {_UNCERTAIN}",
+        "DELETE FROM attempt_events WHERE id IN (SELECT id FROM attempt_events WHERE attempt_id IN (%s) "
+        "AND kind='delta' AND CASE WHEN json_valid(payload) THEN "
+        "json_extract(payload,'$.delta_kind') END IS NOT 'thought' LIMIT ?)",
+        H.shift(at, days=-DELTA_RETENTION_DAYS - 1),  # a run finishing a day after it began is late
+        H.shift(at, days=-DELTA_RETENTION_DAYS),
+        at,
+        batch,
+        most,
+    )
 
 
 TOKEN_RETENTION_DAYS = 7
@@ -261,48 +314,23 @@ def sweep_tokens(store, now=None, batch=5000, most=DELTA_SWEEP_MAX):
     Money and usage never come from these rows: a run's totals are its attempts row (input_tokens, cached_tokens,
     output_tokens, est_cost_usd, written by turn_finish), usage_facts and attempts.result. The rows go only
     once that run is settled with its totals written, and no job of the run is 'uncertain': auto_reconcile's hop_failed
-    and review_jobs read them there. Attempts are walked in creation order from the mark 'tokens-sweep-mark', as
-    sweep_deltas does; one still unfinished when the walk passes it keeps its rows."""
+    and review_jobs read them there. Runs are walked from the mark 'tokens-sweep-mark' as sweep_deltas does; one not
+    yet finished a week, settled or out of review waits under 'tokens-sweep-mark-waiting'."""
     at = now or H.now()
-    cutoff = H.shift(at, days=-TOKEN_RETENTION_DAYS)
-    created_before = H.shift(at, days=-TOKEN_RETENTION_DAYS - 1)  # a run finishing a day after it began is late
-    with store.read() as c:
-        mark = c.execute("SELECT value FROM registry_metadata WHERE key='tokens-sweep-mark'").fetchone()
-    mark = json.loads(mark[0]) if mark else ["", ""]
-    deleted = 0
-    while deleted < most:
-        with store.read() as c:
-            rows = c.execute(
-                "SELECT a.id,a.created_at,a.finished_at,(a.settled_at IS NOT NULL "
-                "AND (a.input_tokens IS NOT NULL OR a.usage_reason IS NOT NULL)) "
-                "AND NOT EXISTS(SELECT 1 FROM jobs j WHERE j.attempt_id=a.id AND j.state='uncertain') AS recorded "
-                "FROM attempts a WHERE a.created_at<? AND (a.created_at,a.id)>(?,?) ORDER BY a.created_at,a.id LIMIT 200",
-                (created_before, *mark),
-            ).fetchall()
-        if not rows:
-            break
-        done = [r["id"] for r in rows if r["recorded"] and r["finished_at"] and r["finished_at"] < cutoff]
-        while done:
-            removed = _delete_in_writes(
-                store,
-                "DELETE FROM attempt_events WHERE id IN (SELECT id FROM attempt_events "
-                "WHERE attempt_id IN (%s) AND kind='tokens' LIMIT ?)" % ",".join("?" * len(done)),
-                tuple(done),
-                batch,
-            )
-            deleted += removed
-            if removed < batch:
-                break
-        mark = [rows[-1]["created_at"], rows[-1]["id"]]
-        with store.transaction() as c:
-            c.execute(
-                "INSERT INTO registry_metadata VALUES('tokens-sweep-mark',?) "
-                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                (json.dumps(mark),),
-            )
-        if len(rows) < 200:
-            break
-    return deleted
+    return _sweep_runs(
+        store,
+        "tokens-sweep-mark",
+        "a.finished_at<:cutoff AND a.settled_at IS NOT NULL "
+        f"AND (a.input_tokens IS NOT NULL OR a.usage_reason IS NOT NULL) AND NOT {_UNCERTAIN}",
+        f"a.finished_at IS NULL OR a.finished_at>=:cutoff OR a.settled_at IS NULL OR {_UNCERTAIN}",
+        "DELETE FROM attempt_events WHERE id IN (SELECT id FROM attempt_events "
+        "WHERE attempt_id IN (%s) AND kind='tokens' LIMIT ?)",
+        H.shift(at, days=-TOKEN_RETENTION_DAYS - 1),  # a run finishing a day after it began is late
+        H.shift(at, days=-TOKEN_RETENTION_DAYS),
+        at,
+        batch,
+        most,
+    )
 
 
 # The `events` log keeps every action except these bookkeeping ones, which the hourly sweep drops once they are older
