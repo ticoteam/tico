@@ -9,7 +9,7 @@
 # gate: its plan goes one level further (two, at most nineteen Python VMs) and keeps every other job's condition. A fork's
 # pull request keeps the cheap checks only, and a draft runs nothing.
 # A ready pull request from this repository also runs every other job a queue group runs, under the same conditions, so
-# a failure shows before the change is enqueued: the Rust lint, advisories and Linux Caddy jobs when the
+# a failure shows before the change is enqueued: the Rust lint, desktop, advisories and Linux Caddy jobs when the
 # change touches what they check. The plan decides (scripts/pr_checks.py queue_jobs, caddy), so an untouched job starts
 # no VM, on a pull request and in a group alike. The timing receipt, flake artifact and merge commit checks are
 # queue-only (a pull request's own static checks job runs the same list on its own head).
@@ -69,6 +69,7 @@ jobs:
       caddy: ${{ steps.plan.outputs.caddy }}
       rust_lint: ${{ steps.plan.outputs.rust_lint }}
       advisories: ${{ steps.plan.outputs.advisories }}
+      desktop: ${{ steps.plan.outputs.desktop }}
     steps:
       - id: checkout_first
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -600,6 +601,38 @@ jobs:
       - name: Known advisories (pinned OSV-Scanner)
         run: python3 scripts/osv_gate.py scan
 
+  desktop:
+    # Merge queue groups, and a ready pull request from this repository: Electron shell typecheck, lint and unit tests
+    # when the plan sees a change under desktop/ (pr_checks.QUEUE_JOB_PATHS). No VM starts when none changed.
+    name: desktop
+    needs: plan
+    if: ${{ (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && !github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository)) && needs.plan.outputs.desktop == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    steps:
+      - id: checkout_first
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+        timeout-minutes: 3
+        continue-on-error: true
+      - if: ${{ steps.checkout_first.outcome == 'failure' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+        timeout-minutes: 3
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.22.3'
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - name: Desktop install, typecheck, lint and tests
+        run: cd desktop && npm ci --no-audit --no-fund && npm run typecheck && npm run lint && npm test
+
   caddy-linux:
     # Merge queue groups, and a ready pull request from this repository, when the plan selects the Caddy image.
     needs: plan
@@ -693,7 +726,7 @@ jobs:
     # Merge queue groups only. A failed tests leg cancels the run, and a canceled run ends here: a final job
     # queued after the cancellation can wait for a RunsOn runner that never comes. It gates nothing: the receipt is cosmetic.
     if: ${{ !cancelled() && github.event_name == 'merge_group' }}
-    needs: [plan, tests, caddy-linux, static, web, formal, merge-checks, rust-lint]
+    needs: [plan, tests, caddy-linux, static, web, formal, merge-checks, rust-lint, desktop]
     runs-on: ubuntu-24.04
     outputs:
       flaky: ${{ steps.flaky.outputs.tests }}
@@ -766,7 +799,7 @@ jobs:
     # tests and the Rust and Caddy jobs, and a draft pull request skips every job.
     name: checks
     if: ${{ always() && !github.event.pull_request.draft }}
-    needs: [plan, static, web, formal, merge-checks, tests, rust-lint, caddy-linux, advisories]
+    needs: [plan, static, web, formal, merge-checks, tests, rust-lint, caddy-linux, advisories, desktop]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -784,6 +817,9 @@ jobs:
           RUST_LINT: ${{ needs.rust-lint.result }}
           CADDY: ${{ needs.caddy-linux.result }}
           ADVISORIES: ${{ needs.advisories.result }}
+          DESKTOP: ${{ needs.desktop.result }}
+          NEED_DESKTOP: ${{ needs.plan.outputs.desktop }}
+          SAME_REPO: ${{ github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository }}
           GH_TOKEN: ${{ github.token }}
         run: |
           status=0
@@ -804,6 +840,12 @@ jobs:
           check rust-lint "$RUST_LINT"
           check caddy-linux "$CADDY"
           check advisories "$ADVISORIES"
+          if [ "$NEED_DESKTOP" = true ] && [ "${SAME_REPO:-true}" = true ] && [ "$DESKTOP" = skipped ]; then
+            echo "::error::desktop was selected by plan but ended with skipped" >&2
+            status=1
+          else
+            check desktop "$DESKTOP"
+          fi
           # A failed leg cancels the whole run, itself included, so its job reads "cancelled". Name the step that
           # really failed, or say that nothing did (cancelled from outside: a superseded queue group, or by hand).
           # The names are this job's `failed` output: a queue group with one goes to the Release Owner (release-owner).
