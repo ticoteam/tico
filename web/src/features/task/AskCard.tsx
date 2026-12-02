@@ -33,11 +33,15 @@ export interface AskCardProps {
   target?: string;
   /** Every word shown, never cut short: a request, whose name and level say what Grant gives. */
   whole?: boolean;
+  /** Under what it decides, which names it already (a computer's preview): no head line, its buttons' row alone, whose
+      `actions` carry what it still says. */
+  slim?: boolean;
   children?: ReactNode;
 }
 
-export function AskCard({ name, note, who, pill, end, asked, asking, actions, error, href, label = 'The decision', target, whole, children }: AskCardProps) {
-  const className = ['answer askcard', asked && 'is-asked', asking && 'is-asking', href && 'is-link', whole && 'is-whole'].filter(Boolean).join(' ');
+export function AskCard({ name, note, who, pill, end, asked, asking, actions, error, href, label = 'The decision', target, whole, slim, children }: AskCardProps) {
+  const row = !!slim && !!actions;
+  const className = ['answer askcard', asked && 'is-asked', asking && 'is-asking', href && 'is-link', whole && 'is-whole', row && 'is-slim'].filter(Boolean).join(' ');
   // On a computer what answering does sits at the left of the buttons' row while that row ends the card, and goes while
   // "What should change?" is open; on a phone, or with no row, it stays in the top line.
   const cards = useCards();
@@ -45,18 +49,20 @@ export function AskCard({ name, note, who, pill, end, asked, asking, actions, er
   const noted = <span className="askcard-note">{note}</span>;
   const inner = (
     <>
-      <div className="askcard-top">
-        {asked ? <i className="hollow" /> : <FlowMark />}
-        <b className="an-name">{name}</b>
-        {where === 'top' && noted}
-        <span className="grow" />
-        {pill}
-        {end ?? <Face id={who} />}
-      </div>
+      {!row && (
+        <div className="askcard-top">
+          {asked ? <i className="hollow" /> : <FlowMark />}
+          <b className="an-name">{name}</b>
+          {where === 'top' && noted}
+          <span className="grow" />
+          {pill}
+          {end ?? <Face id={who} />}
+        </div>
+      )}
       {children}
       {actions && (
         <div className="an-row">
-          {where === 'row' && noted}
+          {!row && where === 'row' && noted}
           {actions}
         </div>
       )}

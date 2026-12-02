@@ -35,7 +35,8 @@ const modal = (page: Page, title?: string) => {
 };
 /** The layers open: the task, a file over it. */
 const layers = (page: Page) => page.locator('.vw');
-const preview = (page: Page) => layers(page).filter({ has: page.locator('.tv-preview') });
+/** A page, a file or an email of the task open: on a computer in Details' place, on a phone a layer of its own. */
+const preview = (page: Page) => page.locator('.tv-pane, .vw:has(.tv-preview)');
 const comments = (task: Locator) => task.getByRole('complementary', { name: 'Comments', exact: true });
 const approveEmail = (sheet: Locator) => sheet.getByRole('button', { name: 'Approve', exact: true });
 /** The address's search, as the app wrote it. */
@@ -281,9 +282,11 @@ test('one history path: a row, a file from Details opened and closed, Close, the
   const gallery = over.getByRole('region', { name: 'Pages and files' });
   await gallery.getByRole('button', { name: /Pages and files/ }).click();
   await gallery.getByRole('link', { name: 'launch-notes', exact: true }).click();
-  await expect(layers(page)).toHaveCount(2);
+  // on a computer it opens in Details' place, no layer over the task
   await expect(preview(page)).toContainText('Launch on Friday.');
+  await expect(layers(page)).toHaveCount(1);
   await page.keyboard.press('Escape');
+  await expect(preview(page)).toHaveCount(0);
   await expect(layers(page)).toHaveCount(1);
   await over.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(layers(page)).toHaveCount(0);
@@ -362,7 +365,8 @@ test("an approval card in an agent's chat opens the case over the agent's page; 
   const email = preview(page);
   await expect(email.locator('.ap-subj')).toHaveText(subject);
   expect(new URL(page.url()).pathname).toBe('/team/engineering-manager');
-  await email.getByRole('button', { name: 'Close', exact: true }).click();
+  // the crumb's ✕, apart from the task's own Close
+  await email.getByRole('button', { name: 'Close preview', exact: true }).click();
   await expect(email).toHaveCount(0);
   await expect(comments(over)).toBeVisible();
   await over.getByRole('button', { name: 'Close', exact: true }).click();

@@ -364,3 +364,22 @@ html[data-layout="cards"] .tv .pk-head .ib{margin-top:calc((var(--t-fig) * var(-
 .tv-preview>.tv-view{overflow:auto}
 .tv-preview-foot{flex:none;padding:var(--s-2) var(--page-x) var(--s-3);box-shadow:inset 0 1px 0 var(--line)}
 .tv-preview-foot:empty{display:none}
+
+/* A computer's preview in place of Details, Comments beside it (TaskPage): a crumb back to Details naming the thing
+   and its version, the thing, its decision held at the foot */
+.tv-pane{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;overflow:hidden;background:var(--sheet)}
+.tv-pane>.tv-view{overflow:auto}
+/* ⤢: the same preview over the whole window, so nothing in it is drawn again */
+.tv-pane.is-full{position:fixed;inset:0;z-index:var(--z-overlay)}
+/* the height of Details' own bar, its Details where that bar's name stands, so going between them moves nothing */
+.tv-crumb{flex:none;display:flex;align-items:center;gap:var(--s-1);height:var(--s-10);min-width:0;padding:0 var(--s-2) 0 calc(var(--s-5) - var(--s-1h));border-bottom:1px solid var(--line);background:var(--sheet)}
+.tv-crumb-back{flex:none;height:28px;padding:0 var(--s-1h);border:0;border-radius:var(--r-ctl);background:none;color:var(--muted);font:inherit;font-size:var(--t-sm);cursor:pointer}
+.tv-crumb-back:hover{background:var(--hover);color:var(--ink)}
+.tv-crumb-sep{flex:none;width:14px;height:14px;color:var(--faint)}
+.tv-crumb-what{display:flex;align-items:center;gap:var(--s-1h);min-width:0;font-size:var(--t-sm);font-weight:var(--w-strong);color:var(--ink)}
+.tv-crumb-what>.ico{flex:none;width:15px;height:15px;color:var(--muted)}
+.tv-crumb-what>.dot{flex:none}
+.tv-crumb-what>.pill{flex:none;font-weight:var(--w-text)}
+.tv-crumb-name{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.tv-crumb>.grow{flex:1 1 0;min-width:var(--s-2)}
+.tv-crumb>:is(.ib,.tv-ver,.tv-chg){flex:none}
