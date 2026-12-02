@@ -1310,6 +1310,7 @@ describe('Google', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Google OAuth app' })).toBeNull());
     expect(list(sent)).toEqual([['PUT', '/api/v2/google/oauth-client', { client_id: 'app-id.example.test', client_secret: 'fake-secret-3333' }]]);
+    expect(await screen.findByText('Google OAuth app saved. Connect Google to sign in.')).toBeTruthy();
     expect(cached()).not.toContain('fake-secret-3333');
 
     state = google({ me: ME_BOX, oauth: { ...app, configured: true, source: 'settings', client_id: 'app-id.example.test' } });
@@ -1328,6 +1329,38 @@ describe('Google', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Google settings' }));
     await screen.findByRole('menuitem', { name: 'Upload key' });
     expect(screen.queryByRole('menuitem', { name: 'Google OAuth app' })).toBeNull();
+  });
+
+  it('reads a saved OAuth app with no sign-in yet as ready, with Connect Google beside it', async () => {
+    const app = { configured: true, source: 'settings' as const, redirect_uri: 'https://tico.example.test/api/v2/mail/google/callback', client_id: 'app-id' };
+    for (const source of ['settings', 'env'] as const) {
+      const state = google({ me: ME_BOX, oauth: { ...app, source } });
+      serve((url) => (url === '/api/v2/google' ? state : url.endsWith('/mail/google') ? NOT_CONNECTED : undefined));
+      queryClient.setQueryData(googleQuery.queryKey, state);
+      queryClient.setQueryData(myGoogleQuery.queryKey, NOT_CONNECTED);
+      at('/library/tools?tool=mailbox', <ToolsPage search={{ tool: 'mailbox' }} />);
+      expect(await screen.findByRole('button', { name: 'Connect Google' })).toBeTruthy();
+      // the Workspace line says Not connected too; an app from the server's environment was not saved here
+      expect(screen.queryByText('Ready to sign in') !== null).toBe(source === 'settings');
+      expect(screen.getAllByText('Not connected')).toHaveLength(source === 'settings' ? 1 : 2);
+      cleanup();
+    }
+  });
+
+  it('says a replaced OAuth app was saved without asking a signed-in person to connect again', async () => {
+    const app = { configured: true, source: 'settings' as const, redirect_uri: 'https://tico.example.test/api/v2/mail/google/callback', client_id: 'app-id' };
+    const on = { configured: true, mailbox: 'alex@example.test', status: 'connected', message: null };
+    const state = google({ me: ME_BOX, oauth: app });
+    serve((url) => (url === '/api/v2/google' ? state : url.endsWith('/mail/google') ? on : url.endsWith('/oauth-client') ? { oauth: app } : undefined));
+    queryClient.setQueryData(googleQuery.queryKey, state);
+    queryClient.setQueryData(myGoogleQuery.queryKey, on);
+    at('/library/tools?tool=mailbox', <ToolsPage search={{ tool: 'mailbox' }} />);
+    await pick('Google settings', 'Google OAuth app');
+    const dialog = await screen.findByRole('dialog', { name: 'Google OAuth app' });
+    fireEvent.change(within(dialog).getByLabelText('Client secret'), { target: { value: 'fake-secret-4444' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText('Google OAuth app saved')).toBeTruthy();
+    expect(screen.queryByText('Google OAuth app saved. Connect Google to sign in.')).toBeNull();
   });
 
   it('a non-admin without OAuth sees a hint to ask an admin', async () => {

@@ -981,7 +981,9 @@ def draft_get(c, mailbox, draft_id):
         except google_mcp.McpFallback:
             pass
         except Problem as missing:
-            if missing.code in ("not_found", "gmail_query", "google_mcp_error"):
+            # Google refuses a message id as a draft id with INVALID_ARGUMENT; any other tool error is not an answer.
+            refused_id = missing.code == "google_mcp_error" and missing.extra.get("mcp_status") == "INVALID_ARGUMENT"
+            if missing.code in ("not_found", "gmail_query") or refused_id:
                 return None
             raise
     try:

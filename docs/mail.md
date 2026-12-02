@@ -68,6 +68,12 @@ MCP access to Gmail and Calendar through an OAuth client with the **"Use this cl
 - **`TICO_GOOGLE_MCP`**: controls whether Tico uses the Workspace MCP servers. `auto` (default) enables them when
   the MCP APIs are reachable; `on` requires them (fails if unreachable); `off` disables them and uses only the
   built-in connection.
+- **When an MCP call fails**: in `auto`, a disabled API, an unflagged client or a missing endpoint switches that
+  mailbox to the built-in connection for ten minutes, and a timeout or Google outage retries only that call there.
+  A Workspace policy block (`google_mcp_policy_blocked`, check Admin console > Agents and Rules/DLP), an approval
+  Tico cannot give (`google_mcp_approval_required`), a missing item, quota and other tool errors end the call with
+  no retry elsewhere. Each failure logs one `tico.google_mcp` warning naming the service, tool, statuses, Google's
+  status and reason words and the classification, never message content, ids or addresses.
 
 ## Organizing live
 
