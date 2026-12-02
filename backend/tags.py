@@ -4,7 +4,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from fastapi import Request
+from fastapi import Request, Response
 from pydantic import Field
 
 from .models import Contract, ID
@@ -67,12 +67,22 @@ router = api_routing.router()
 
 
 @router.get("/api/v2/tags", **api_v2("Tags", "listTags", "Tags and templates", TagList))
-def list_tags(request: Request, deps: Injected, is_template: bool | None = None):
+def list_tags(request: Request, response: Response, deps: Injected, is_template: bool | None = None):
+    from . import task_reads
+
     store = deps.store
     auth = deps.auth
-    auth.domain(request.state.identity)
-    with store.read() as c:
-        return {"tags": privacy.tags_readable(c, request.state.identity, H.tags(c, is_template))}
+    who = request.state.identity
+    auth.domain(who)
+    # One snapshot, so the read checks share its read cache (a plain read keeps none).
+    with store.read_transaction() as c:
+        answer = {"tags": privacy.tags_readable(c, who, H.tags(c, is_template))}
+    # The validator is the answer itself and who asked: a list read again unchanged sends no body.
+    tag = task_reads.etag("tags", who.actor, answer)
+    if task_reads.fresh(request, tag):
+        return task_reads.not_modified(tag)
+    response.headers["ETag"] = tag
+    return answer
 
 
 @router.get("/api/v2/tags/{tag_id}", **api_v2("Tags", "getTag", "A tag and its visible tasks", TagDetail))

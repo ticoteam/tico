@@ -616,14 +616,13 @@ def fleet_snapshot(c, auth, identity, task_view):
     from .privacy_index import ReadIndex
 
     index = ReadIndex(c, principal)
+    # Only what the read check takes: a queued message's whole row (its body) is never shown here.
     for m in c.execute(
-        "SELECT m.*,j.bot_id,j.attempt_id FROM jobs j JOIN messages m ON m.id=j.message_id WHERE j.state='queued'"
+        "SELECT m.id,m.conversation_id,m.refs,m.in_reply_to,j.bot_id,j.attempt_id FROM jobs j "
+        "JOIN messages m ON m.id=j.message_id WHERE j.state='queued' AND IFNULL(m.deleted_at,'')=''"
     ):
-        if (
-            not dict(m).get("deleted_at")
-            and not dict(m).get("deleted")
-            and index.message(m["id"], m["conversation_id"], m["refs"], m["in_reply_to"])
-            and (not m["attempt_id"] or index.attempt(m["attempt_id"]))
+        if index.message(m["id"], m["conversation_id"], m["refs"], m["in_reply_to"]) and (
+            not m["attempt_id"] or index.attempt(m["attempt_id"])
         ):
             queued[m["bot_id"]] = queued.get(m["bot_id"], 0) + 1
     # One pass for every live attempt: the per-bot SELECT below used to pay once per writable bot.

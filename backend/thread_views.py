@@ -1183,8 +1183,17 @@ def prime_members(c: Any, who: Any, conversation_ids: Any, *, roots: Any = None)
                 "SELECT id,root_id FROM conversations WHERE id IN (%s)" % ",".join("?" * len(part)), part
             ):
                 roots.add(r["root_id"] or r["id"])
+    prime_viewer_members(c, v, roots)
+
+
+def prime_viewer_members(c: Any, v: Any, roots: Any) -> None:
+    """Seed `_is_member` of the viewer `v` (a person's, or a bot's from actor_viewer) for these rooms, in one query a
+    chunk, for the checks that follow in this snapshot."""
+    T = _T()
+    if read_cache.cache(c) is None:
+        return
     names = v.member_names(c)
-    member = T._prefetch_members(c, v, sorted(roots))
+    member = T._prefetch_members(c, v, sorted(set(roots)))
     read_cache.prime(c, T._member_sql(names), {(tid, *names): (1,) if yes else None for tid, yes in member.items()})
 
 
