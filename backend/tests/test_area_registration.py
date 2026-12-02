@@ -1,7 +1,9 @@
 """Core reaches Finance (its reads and the Finance Owner), Market and the lenses only through backend/area_hooks.py,
 which backend/modules/finance/registration.py (Finance) and backend/modules/areas/registration.py (Market and the
-lenses) fill from api_routing.register_modules. That no Core file but
-backend/app.py and backend/store.py imports any of them is scripts/tests/test_landmines.py's to check."""
+lenses) fill from api_routing.register_modules. That no Core file but backend/app.py imports any of them is
+scripts/tests/test_landmines.py's to check."""
+
+from pathlib import Path
 
 import pytest
 
@@ -295,3 +297,118 @@ def test_finances_setup_at_each_start_reaches_finance_through_its_hook(monkeypat
     )
     assert area_hooks.finance().ensure_setup("conn", "owner@example.test") is True
     assert set_up == [("conn", "owner@example.test")]
+
+
+class _RecordedMarket:
+    """backend/market.py as the registration reaches it, noting the boot's calls: the real module answers each one."""
+
+    def __init__(self, calls: list[object]):
+        from backend import market
+
+        self._real = market
+        self._calls = calls
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._real, name)
+
+    def ensure_curator(self, c: object) -> object:
+        self._calls.append("ensure_curator")
+        return self._real.ensure_curator(c)
+
+    def seed(self, c: object, document: object = None) -> object:
+        self._calls.append("seed")
+        return self._real.seed(c, document=document)
+
+
+def _a_new_process_reaching(monkeypatch: pytest.MonkeyPatch, calls: list[object]) -> None:
+    """A process that has not registered Market yet (no create_app, no manage.py, no test session), whose Market the
+    boot's own register_modules call fills with the recorded stand-in."""
+    from backend.modules.areas import registration as areas
+
+    monkeypatch.setattr(area_hooks, "_market", None)
+    monkeypatch.setattr(areas, "_market", _RecordedMarket(calls))
+
+
+def _registry(tmp_path):
+    import shutil
+
+    import yaml
+
+    registry = tmp_path / "registry"
+    registry.mkdir()
+    (registry / "hub-access.yaml").write_text(yaml.safe_dump({"owner": "ana@acme.example"}))
+    (registry / "goals.yaml").write_text("")  # an install that ships goals: the goals step runs at each start
+    shutil.copy(Path(__file__).parent / "fixtures" / "registry" / "market.yaml", registry / "market.yaml")
+    return registry
+
+
+def _librarian_routines(store) -> set[str]:
+    """The market routines the Librarian was given: the start's move to Automations (backend/redesign_migration.py)
+    retires each row it carries over, so a given routine is a row, retired or not."""
+    with store.read() as c:
+        return {r[0] for r in c.execute("SELECT routine_key FROM schedules WHERE bot='librarian'")}
+
+
+@pytest.mark.parametrize("seed_market", [True, False])
+def test_a_start_reaches_market_through_its_hook_only_after_it_registers(tmp_path, monkeypatch, seed_market):
+    """Store.initialize gives the Librarian its market routines and seeds the market snapshot through
+    area_hooks.market(), after its own register_modules: a process that starts a store before anything registered
+    Market never meets "Market is not registered". The routines come whether or not the start seeds the market."""
+    from backend import bot_settings as BS
+    from backend.config import Settings
+    from backend.store import H, Store
+
+    settings = Settings(db_path=tmp_path / "hub.db", registry_dir=_registry(tmp_path))
+    Store(settings).initialize(seed_market=False)  # the database an earlier start made
+    with Store(settings).transaction() as c:
+        c.execute(
+            "INSERT INTO bots(id,slug,display_name,effort,state,created_at) "
+            "VALUES('librarian','librarian','Librarian','','active',?)",
+            (H.now(),),
+        )
+        c.execute("INSERT INTO bot_config(bot,team,owner_id) VALUES('librarian',NULL,'ana')")
+        BS.write(c, "librarian", {"runtime": "fake", "host": "keeper"})
+    calls: list[object] = []
+    _a_new_process_reaching(monkeypatch, calls)
+
+    store = Store(settings)
+    store.initialize(seed_market=seed_market)
+
+    assert calls == (["ensure_curator", "seed"] if seed_market else ["ensure_curator"])
+    assert _librarian_routines(store) == {"curate-the-market", "urgent-market-insight"}
+    with store.read() as c:
+        seeded = c.execute("SELECT 1 FROM entities WHERE id='company/northwind'").fetchone() is not None
+    assert seeded is seed_market
+
+
+def test_a_registry_import_gives_a_seeded_librarian_its_market_routines_through_the_hook(tmp_path, monkeypatch):
+    """Store.seed, the first import of the roster, gives a Librarian it brings its market routines at once, through
+    area_hooks.market(), as the start that registered Market already did before it."""
+    import yaml
+
+    from backend.config import Settings
+    from backend.store import Store
+
+    registry = _registry(tmp_path)
+    (registry / "people.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "default_user": "ana",
+                "teams": {},
+                "people": [{"id": "ana", "name": "Ana", "email": "ana@acme.example", "primary_for": ["*"]}],
+            }
+        )
+    )
+    (registry / "employees.yaml").write_text(
+        yaml.safe_dump({"employees": [{"name": "librarian", "display_name": "Librarian", "status": "active"}]})
+    )
+    calls: list[object] = []
+    _a_new_process_reaching(monkeypatch, calls)
+    store = Store(Settings(db_path=tmp_path / "hub.db", registry_dir=registry))
+    store.initialize(seed_market=False)
+    calls.clear()
+
+    store.seed()
+
+    assert calls == ["ensure_curator"]
+    assert _librarian_routines(store) == {"curate-the-market", "urgent-market-insight"}

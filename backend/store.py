@@ -1044,11 +1044,13 @@ class Store:
                 custody_hooks.on_init(c)
                 channels_started(c)
                 retire_health_rows(c)
-                if seed_market and not self.settings.test_identities:
-                    from . import market as Market
+                # Market is reached through its hook (backend/area_hooks.py), so only once register_modules above has
+                # filled it: the Librarian's market routines at every start, whatever it seeds (idempotent).
+                from . import area_hooks
 
-                    Market.ensure_curator(c)
-                    Market.seed(c, document=Market.load_snapshot(self.settings.registry_dir))
+                area_hooks.market().ensure_curator(c)
+                if seed_market and not self.settings.test_identities:
+                    area_hooks.market().seed_snapshot(c, self.settings.registry_dir)
                 # The Directory's boot step: flags Market's company/self as self, and the kind of each organization Market
                 # wrote without one (backend/entities/store.py boot). Idempotent.
                 from .entities import store as Directory
@@ -1425,11 +1427,7 @@ class Store:
             return []
         from . import goals as G  # local: keeps goals out of the selector's fan-in
 
-        added = G.seed(c, document, lambda owner: H.resolve_actor(c, owner))
-        from . import market as Market
-
-        Market.ensure_curator(c)
-        return added
+        return G.seed(c, document, lambda owner: H.resolve_actor(c, owner))
 
     def seed(self, entries=None, roster=None):
         """Explicit initial import only; stale local checkouts never overwrite assignments."""
@@ -1496,6 +1494,11 @@ class Store:
                     declared.update(NEW_BOT_ACCESS[new_bot_default(c)])
                 BS.write(c, slug, declared)
             self.seed_goals(c)
+            # A Librarian the roster brings gets its market routines now, not at the next start (initialize registered
+            # Market before any import).
+            from . import area_hooks
+
+            area_hooks.market().ensure_curator(c)
             from . import groups as Groups
 
             Groups.migrate(c, self.settings)
