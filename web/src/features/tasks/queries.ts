@@ -1161,6 +1161,9 @@ export interface Flow {
   order?: string[];
   /** Tico is sorting the list: its top rows stay live and the rest wait for the new order. */
   sorting?: boolean;
+  /** The server's version of the list as read (needsYouRead): a live `needs` event naming this version changed
+      nothing here, so the list is not read again for it (live/patch.ts). */
+  version?: string | null;
   /** While `sorting`: when its claim runs out (`useNeedsYouSort` stops showing it and reads the list again then). */
   sortingUntil?: string | null;
   /** Every Needs-you item's id, a task's second ask and a question with no task included. */
@@ -1317,7 +1320,7 @@ export const flowQuery = queryOptions({
     const asks: NonNullable<Flow['asks']> = [];
     const order: string[] = [];
     const itemOrder: string[] = [];
-    const { items: needs, sorting, sortingUntil, nextWake } = await needsYouRead();
+    const { items: needs, sorting, sortingUntil, nextWake, version } = await needsYouRead();
     for (const it of needs) {
       // whose it is, as the server's needs_actor reads it (backend/views.py): a ❓'s agent; an ask's asker, else, for an OK
       // the stage asks for, the task's owner, then who asked for the task, whichever is an agent
@@ -1371,7 +1374,7 @@ export const flowQuery = queryOptions({
       items.push(flowItemOf(it, t, wait));
       order.push(t.id);
     }
-    return { count: items.length + requests.length, items, requests, task_ids: [...named], waits, approvals: [...approvals.values()], asks, order, sorting, sortingUntil, itemIds: needs.map((it) => it.id), itemOrder, nextWake, ...(taskless.length ? { taskless } : {}) };
+    return { count: items.length + requests.length, items, requests, task_ids: [...named], waits, approvals: [...approvals.values()], asks, order, sorting, sortingUntil, version, itemIds: needs.map((it) => it.id), itemOrder, nextWake, ...(taskless.length ? { taskless } : {}) };
   },
 });
 

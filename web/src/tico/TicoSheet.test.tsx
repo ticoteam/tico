@@ -23,7 +23,7 @@ let shown: QueryClient;
 async function show(tree: () => ReactNode, read = false, room: string | null = null) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   shown = client;
-  // `read`: the power and the room come from the server (GET /api/v2/assistant), not the cache
+  // `read`: the power and the room come from the server (GET /api/v2/assistant/info), not the cache
   if (!read) {
     client.setQueryData(ticoPowerQuery.queryKey, { available: true, bot: 'assistant', can_turn_on: false, state: 'active' });
     client.setQueryData(ticoRoomQuery.queryKey, room);
@@ -304,11 +304,11 @@ describe("Tico's sheet when its read fails", () => {
   });
 
   const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
-  /** GET /api/v2/assistant fails as a restart does until `back` is set, then answers `info`. */
+  /** GET /api/v2/assistant/info fails as a restart does until `back` is set, then answers `info`. */
   function assistant(info: object) {
     const server: { back: boolean; asked: number; held: Promise<void> | null } = { back: false, asked: 0, held: null };
     vi.stubGlobal('fetch', async (url: string) => {
-      if (String(url) !== '/api/v2/assistant') return json(404, { error: { code: 'not_found', detail: 'No.' } });
+      if (String(url) !== '/api/v2/assistant/info') return json(404, { error: { code: 'not_found', detail: 'No.' } });
       server.asked++;
       await server.held;
       return server.back
@@ -355,7 +355,7 @@ describe("Tico's sheet when its read fails", () => {
   it('a stopped company is not read again by itself: Try again reads it', async () => {
     let asked = 0;
     vi.stubGlobal('fetch', async (url: string) => {
-      if (String(url) !== '/api/v2/assistant') return json(404, { error: { code: 'not_found', detail: 'No.' } });
+      if (String(url) !== '/api/v2/assistant/info') return json(404, { error: { code: 'not_found', detail: 'No.' } });
       asked++;
       return json(503, { error: { code: 'stopped', detail: 'Stopped.' } });
     });

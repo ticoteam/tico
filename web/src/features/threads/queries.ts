@@ -213,13 +213,6 @@ export const mailboxesQuery = queryOptions({
   queryFn: async ({ signal }) => (await api.get<{ mailboxes?: Mailbox[] }>('/api/v2/mail/mailboxes', { signal })).mailboxes ?? [],
 });
 
-/** A mailbox's inbox, its first page: what the menu's Threads list shows from it (the mailbox page reads the rest). */
-export const inboxQuery = (box: string) =>
-  queryOptions({
-    queryKey: [...mailKeys.list(box), 'inbox'] as const,
-    queryFn: ({ signal }) => api.get<{ messages: Letter[] }>(`/api/v2/mail/messages${qs({ mailbox: box, label: INBOX, limit: PAGE })}`, { signal }),
-  });
-
 export const letterQuery = (box: string, id: string) =>
   queryOptions({
     queryKey: mailKeys.letter(box, id),
@@ -254,13 +247,9 @@ const organize = (box: string, action: OrganizeMailMessagesBody['action'], ids: 
 export function archiveMail(box: string, thread: string, letters: string[]) {
   return write({
     key: mailLists(box),
-    // the mailbox page's lists and the menu's inbox (one page, no `pages`)
+    // the mailbox's lists: its inbox (the Mail page's and the menu's) and each search
     wait: true,
-    optimistic: (d: MailList | { messages: Letter[] } | undefined) => {
-      const keep = (list: Letter[]) => list.filter((l) => l.thread_id !== thread);
-      if (!d) return d;
-      return 'pages' in d ? { ...d, pages: d.pages.map((p) => ({ ...p, messages: keep(p.messages) })) } : { ...d, messages: keep(d.messages) };
-    },
+    optimistic: (d: MailList | undefined) => d && { ...d, pages: d.pages.map((p) => ({ ...p, messages: p.messages.filter((l) => l.thread_id !== thread) })) },
     send: (idempotencyKey) => organize(box, 'archive', letters, idempotencyKey),
   });
 }
@@ -269,11 +258,8 @@ export function archiveMail(box: string, thread: string, letters: string[]) {
 export function markMailUnread(box: string, letter: string) {
   return write({
     key: mailLists(box),
-    optimistic: (d: MailList | { messages: Letter[] } | undefined) => {
-      const mark = (list: Letter[]) => list.map((l) => (l.msg_id === letter ? { ...l, labels: [...(l.labels ?? []), 'UNREAD'] } : l));
-      if (!d) return d;
-      return 'pages' in d ? { ...d, pages: d.pages.map((p) => ({ ...p, messages: mark(p.messages) })) } : { ...d, messages: mark(d.messages) };
-    },
+    optimistic: (d: MailList | undefined) =>
+      d && { ...d, pages: d.pages.map((p) => ({ ...p, messages: p.messages.map((l) => (l.msg_id === letter ? { ...l, labels: [...(l.labels ?? []), 'UNREAD'] } : l)) })) },
     send: (idempotencyKey) => organize(box, 'mark_unread', [letter], idempotencyKey),
   });
 }
@@ -635,7 +621,8 @@ export function removeViewer(bot: string) {
 
 /** The inbox, or with words every mail they find (as Gmail searches). Gmail's list with neither is all mail, archived
     too: an archived mail would come back on the next read. While new words load, the rows already shown stay (the
-    search field keeps focus). */
+    search field keeps focus). The inbox is also what the menu's Threads list shows of the mailbox, its first page:
+    one read for both (each read of a page is one Gmail list and a request per mail). */
 export const mailFindQuery = (box: string, q?: string) =>
   infiniteQueryOptions({
     queryKey: [...mailKeys.list(box), { q: q ?? '' }] as const,
@@ -650,3 +637,13 @@ export const mailFindQuery = (box: string, q?: string) =>
     placeholderData: (previous, last) => (last?.queryKey[2] === box ? previous : undefined),
     enabled: !!box,
   });
+
+/** The mailbox's inbox down to its first page, as the Mail page leaves it: the menu still shows that page, and every
+    page held would be read again on each refresh of it. Stale stays stale. */
+export function keepInboxFirstPage(box: string): void {
+  const key = mailFindQuery(box).queryKey;
+  const state = queryClient.getQueryState(key);
+  if (!state?.data || state.data.pages.length < 2) return;
+  queryClient.setQueryData(key, (d) => d && { pages: d.pages.slice(0, 1), pageParams: d.pageParams.slice(0, 1) }, { updatedAt: state.dataUpdatedAt });
+  if (state.isInvalidated) void queryClient.invalidateQueries({ queryKey: key, exact: true, refetchType: 'none' });
+}

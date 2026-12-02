@@ -741,6 +741,26 @@ describe('read-again topics', () => {
     expect(queryClient.getQueryState(held)?.isInvalidated).toBe(true);
   });
 
+  it('reads Needs you again only when a `needs` frame names a version other than the one held', () => {
+    const list = (version: string, sorting = false) => queryClient.setQueryData(['flow'], { count: 1, items: [], version, sorting });
+    const needs = (seq: number, version: string) => {
+      FakeEventSource.last.feed(frame(seq, 'needs', { seq, actor: 'human:p1', at: AT, count: 1, version, base: version, changed: [], removed: [] }));
+      flushFrame();
+    };
+    const stale = (key: unknown[]) => queryClient.getQueryState(key)?.isInvalidated;
+    list('v1');
+    queryClient.setQueryData(['flow', 'count'], { count: 1, wakeAt: null });
+    needs(901, 'v1');
+    expect([stale(['flow']), stale(['flow', 'count'])]).toEqual([false, true]);
+    // Tico mid-sort: its end may leave the version as it was, and the list says it sorts until read again
+    list('v1', true);
+    needs(902, 'v1');
+    expect(stale(['flow'])).toBe(true);
+    list('v1');
+    needs(903, 'v2');
+    expect(stale(['flow'])).toBe(true);
+  });
+
   it('keeps a read-after-the-one-in-flight ask that comes while a read already waits for its gap', async () => {
     queryClient.setQueryData(['needs'], { items: [] });
     // a plain read of the same key, after the stream's own (which reads after the read in flight)

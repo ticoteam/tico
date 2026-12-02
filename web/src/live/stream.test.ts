@@ -324,6 +324,30 @@ describe('follows', () => {
     expect(read).not.toHaveBeenCalled();
   });
 
+  it('opens no new stream for a follow the open one already covers', () => {
+    const board = follow({ allTasks: true });
+    startLive();
+    FakeEventSource.last.feed(opening(900));
+    // a task, or a person's tasks, opened over a board that follows every task: the stream already sends them
+    const task = follow({ task: 't1' });
+    const party = follow({ party: 'human:a' });
+    vi.advanceTimersByTime(30);
+    task();
+    party();
+    vi.advanceTimersByTime(30);
+    expect(FakeEventSource.all).toHaveLength(1);
+    // a thread is new to it: a new stream, and another once it is left
+    const thread = follow({ thread: 'th1' });
+    vi.advanceTimersByTime(30);
+    expect(FakeEventSource.all).toHaveLength(2);
+    thread();
+    vi.advanceTimersByTime(30);
+    expect(FakeEventSource.all).toHaveLength(3);
+    expect(FakeEventSource.last.params.has('thread')).toBe(false);
+    board();
+    vi.advanceTimersByTime(5030);
+  });
+
   it('keeps one held restart timer when two opening frames without a change number each release one', () => {
     // FV-9 (formal/LiveStream.tla, AtMostOneRetryTimer): a held restart armed while an earlier one waits replaces it,
     // so stopLive leaves no timer behind to reconnect after it.

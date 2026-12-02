@@ -1,6 +1,6 @@
 import { useInfiniteQuery, useQueries, useQuery, useSuspenseQuery } from '@tanstack/react-query';
 import { defaultStringifySearch } from '@tanstack/react-router';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ApiError } from '@/api/client';
 import { clock, dayKey, dayLabel, MessageBones, stamp } from '@/conversation';
 import { Ago } from '@/kit/Ago';
@@ -19,7 +19,7 @@ import { VirtualList } from '@/kit/VirtualList';
 import { faultHides, ItemHead, type ItemHeadProps, ListAndItem, PageMore, ReadFault } from '@/pagekinds';
 import { contactsOf, letterAt, letterRows, letterUnread, senderName, type Letter, type LetterRow, type Text } from './model';
 import { ChatWith, press } from './people';
-import { letterQuery, mailboxesQuery, mailFindQuery, mailInstructionsQuery, textListQuery, textQuery, textsBySenderQuery, type Mailbox } from './queries';
+import { keepInboxFirstPage, letterQuery, mailboxesQuery, mailFindQuery, mailInstructionsQuery, textListQuery, textQuery, textsBySenderQuery, type Mailbox } from './queries';
 import { AgentBox } from './AgentBox';
 import './threads.css';
 
@@ -49,6 +49,9 @@ export function MailPage({ box, open, view, q: words }: MailPageProps) {
   // Nothing can read a mailbox until someone connects Google for it: ask for nothing, show the way there.
   const cut = mailbox?.connection === 'none';
   const list = useInfiniteQuery(mailFindQuery(cut ? '' : current, words));
+  // the inbox left holds its first page alone: the menu's Threads list keeps that one read, not every page read here
+  const inbox = cut ? '' : current;
+  useEffect(() => (inbox ? () => keepInboxFirstPage(inbox) : undefined), [inbox]);
   const rows = letterRows(list.data?.pages.flatMap((p) => p.messages) ?? []);
   // An opened mail keeps the words it was found by.
   const keep: Record<string, string> = words ? { q: words } : {};

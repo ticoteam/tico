@@ -122,7 +122,7 @@ describe('Calendar', () => {
     if (!available) {
       expect(picker.getByText('Tico Meet is not set up on this server')).toBeTruthy();
       fireEvent.click(go);
-      expect(fetches).not.toContain('/api/v2/assistant');
+      expect(fetches).not.toContain('/api/v2/assistant/info');
       expect(picker.getByRole('checkbox', { name: 'Just Tico', checked: true })).toBeTruthy();
     }
   });

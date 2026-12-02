@@ -50,7 +50,23 @@ function scope(): StreamScope {
   out.topics = [...topics];
   return out;
 }
-setScopeSource(scope);
+
+/** A scope as the server reads it: the same follows in any order are the same stream. */
+const scopeKey = (s: StreamScope): string => JSON.stringify(Object.entries(s).map(([k, v]) => [k, [...v].sort()]).sort());
+
+// The scope the stream last opened with (read as it opens): a follow that leaves it as it is opens no new stream,
+// so a task opened over a board that follows every task, or one left again, costs the server no new start.
+let opened: string | undefined;
+setScopeSource(() => {
+  const s = scope();
+  opened = scopeKey(s);
+  return s;
+});
+
+/** The follows changed: a new stream, unless the one open already sends just that. */
+const scopeChanged = () => {
+  if (opened === undefined || scopeKey(scope()) !== opened) restartLive();
+};
 
 function fed(scope: FollowScope): QueryKey[] {
   if ('allTasks' in scope) return [['tasks', 'list'], ['tasks', 'flow']];
@@ -71,9 +87,9 @@ export function follow(scope: FollowScope, feeds?: QueryKey[]): () => void {
   if ('allTasks' in scope && tasksExpiry !== undefined) {
     clearTimeout(tasksExpiry);
     tasksExpiry = undefined;
-  } else if (!n) restartLive();
+  } else if (!n) scopeChanged();
   const stop = () => {
-    restartLive();
+    scopeChanged();
     for (const queryKey of feeds ?? fed(scope)) void queryClient.invalidateQueries({ queryKey, refetchType: 'none' });
   };
   let released = false;
@@ -107,4 +123,5 @@ export function resetFollows(): void {
   clearTimeout(tasksExpiry);
   tasksExpiry = undefined;
   counts.clear();
+  opened = undefined;
 }

@@ -3,7 +3,7 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import { createElement, type ReactNode } from 'react';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { GetOrgResponse } from '@/api/schema';
-import { buildDirectory, useActor, useDirectory, useDirectoryShape, useWorking, withStatus, type Directory } from './directory';
+import { buildDirectory, useActor, useDirectory, useDirectoryShape, useWorking, withStatus, withStatuses, type Directory } from './directory';
 import { keys } from './keys';
 import { queryClient } from './query-client';
 
@@ -93,6 +93,24 @@ describe('directory', () => {
     expect(next.byId['human:p1']).toBe(d.byId['human:p1']);
     expect(next.teams).toBe(d.teams);
     expect(withStatus(d, 'newcomer', null)).toBeNull();
+  });
+
+  it('applies a frame of status lines at once, the last line of an agent winning', () => {
+    const d = dir();
+    const next = withStatuses(d, [
+      ['builder', { bot: 'builder', state: 'idle', focus: 'Done' }],
+      ['p1', { bot: 'p1', state: 'running', focus: 'Reading mail' }],
+      ['builder', { bot: 'builder', state: 'running', focus: 'Fixing the signup page' }],
+    ]) as Directory;
+    expect(next.byId['bot:builder']).toMatchObject({ status: 'Fixing the signup page', working: true });
+    expect(next.byId['builder']).toBe(next.byId['bot:builder']);
+    expect(next.byId['bot:p1']).toMatchObject({ status: 'Reading mail', working: true });
+    expect(next.byId['p1']).toBe(next.byId['bot:p1']);
+    expect(next.byId['human:p1']).toBe(d.byId['human:p1']);
+    expect(next.actors.filter((a) => a.kind === 'agent')).toEqual([next.byId['bot:builder'], next.byId['bot:p1']]);
+    // a frame that ends where it began changes nothing; one naming an agent not held reads the directory again
+    expect(withStatuses(d, [['builder', null], ['builder', { bot: 'builder', state: 'running', focus: 'Fixing the login page' }]])).toBe(d);
+    expect(withStatuses(d, [['builder', null], ['newcomer', null]])).toBeNull();
   });
 
   it('keeps a row still when another agent changes', () => {

@@ -175,15 +175,30 @@ export function buildDirectory(org: GetOrgResponse, lines: StatusLine[]): Direct
  * The directory with one agent's status line changed (a `bots` event). The same directory when nothing changed;
  * null when it does not hold that agent (read it again). Only that agent's object is new, so only its rows redraw.
  */
-export function withStatus(dir: Directory, bot: string, line: StatusLine | null | undefined): Directory | null {
-  const held = dir.byId[`bot:${bot}`];
-  if (!held) return null;
-  const next = statusOf(line);
-  if (held.status === next.status && held.working === next.working) return dir;
-  const actor = { ...held, ...next };
+export const withStatus = (dir: Directory, bot: string, line: StatusLine | null | undefined): Directory | null => withStatuses(dir, [[bot, line]]);
+
+/**
+ * The directory with a frame's status lines changed, in order (a bot named twice ends on its last line): one copy of
+ * the directory for all of them, never one each. The same directory when nothing changed; null when it does not hold
+ * one of those agents (read it again). Only the changed agents' objects are new, so only their rows redraw.
+ */
+export function withStatuses(dir: Directory, lines: Iterable<readonly [string, StatusLine | null | undefined]>): Directory | null {
+  const last = new Map<string, StatusLine | null | undefined>();
+  for (const [bot, line] of lines) last.set(bot, line);
+  const moved = new Map<Actor, Actor>();
+  for (const [bot, line] of last) {
+    const held = dir.byId[`bot:${bot}`];
+    if (!held) return null;
+    const next = statusOf(line);
+    if (held.status !== next.status || held.working !== next.working) moved.set(held, { ...held, ...next });
+  }
+  if (!moved.size) return dir;
   const byId = { ...dir.byId };
-  for (const k of Object.keys(byId)) if (byId[k] === held) byId[k] = actor;
-  return { ...dir, actors: dir.actors.map((a) => (a === held ? actor : a)), byId };
+  for (const k of Object.keys(byId)) {
+    const actor = moved.get(byId[k]!);
+    if (actor) byId[k] = actor;
+  }
+  return { ...dir, actors: dir.actors.map((a) => moved.get(a) ?? a), byId };
 }
 
 // Renames, titles and team moves come as the `org` area's event (live/patch.ts reads it again), after the person's own
