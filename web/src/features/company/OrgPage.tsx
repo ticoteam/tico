@@ -2,7 +2,8 @@ import { useQuery, useSuspenseQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useState } from 'react';
 import { reasonIn, useAction } from '@/actions';
-import { meQuery, useActor, useActors } from '@/data';
+import { meQuery } from '@/data';
+import { useActorCount, useActorIdentity } from '@/data/directory';
 import type { FactoryMap } from '@/api/schema';
 import { Button } from '@/kit/Button';
 import { Field } from '@/kit/Field';
@@ -42,7 +43,7 @@ export function OrgTab({ head, search }: { head: Head; search: { panel?: string 
   const all = useSuspenseQuery(groupsQuery).data;
   const me = useQuery(meQuery).data;
   const access = useQuery(accessQuery).data;
-  const actors = useActors();
+  const teammates = useActorCount();
   const close = useDo('company.closePanel');
   const open = useDo('company.openPanel');
   const add = useDo('shell.addTeammate');
@@ -59,7 +60,7 @@ export function OrgTab({ head, search }: { head: Head; search: { panel?: string 
   }
   const teams = byParent.get('') ?? [];
   const requested = search.panel?.startsWith('mate:') ? search.panel.slice(5) : null;
-  const mate = useActor(requested)?.id ?? requested;
+  const mate = useActorIdentity(requested)?.id ?? requested;
   return (
     <List
       {...head}
@@ -96,7 +97,7 @@ export function OrgTab({ head, search }: { head: Head; search: { panel?: string 
                 <span>Tico</span>
               </span>
               <span className="grow" />
-              <span className="stage-n">{actors.length} teammates</span>
+              <span className="stage-n">{teammates} teammates</span>
             </header>
             {teams.map((t) => (
               <OrgTeam key={t.id} team={t} byParent={byParent} open={mate} admin={maker} />
@@ -240,7 +241,7 @@ function treeOrder(groups: readonly Team[]): Team[] {
 /** A teammate's sheet: its group and what it leads, Move to, its page, and a call for an agent. */
 function MateSheet({ who, groups, admin, onClose }: { who: string; groups: readonly Team[]; admin: boolean; onClose: () => void }) {
   const me = useQuery(meQuery).data;
-  const a = useActor(who);
+  const a = useActorIdentity(who);
   const move = useDo('org.move');
   const call = useDo('calls.start');
   const home = groups.find((g) => members(g).includes(who))?.id ?? '';

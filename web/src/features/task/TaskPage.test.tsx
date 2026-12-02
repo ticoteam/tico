@@ -824,6 +824,19 @@ describe('a page’s versions, a new page and a picture', () => {
     expect(screen.getByRole('button', { name: 'Next change' })).toBeTruthy();
   });
 
+  it('opens the newest version without reading the one before until the browser is idle, then counts its changes', async () => {
+    const idle: (() => void)[] = [];
+    vi.stubGlobal('requestIdleCallback', (fn: () => void) => idle.push(fn));
+    vi.stubGlobal('cancelIdleCallback', () => {});
+    serve((url) => (url.includes('/api/v2/tasks/%2312') || url.endsWith('/api/v2/tasks/t1') ? { status: 200, body: detail(withVersions()) } : (html(url) ?? base(url))));
+    show(<TaskPage task="12" tab="spec" />, '/tasks/p1/12/spec');
+    expect(await screen.findByRole('button', { name: 'Changes' })).toBeTruthy();
+    await waitFor(() => expect(idle.length).toBeGreaterThan(0));
+    expect(calls.filter((c) => c.includes('/api/v2/files/f1?v='))).toEqual([]);
+    act(() => idle.splice(0).forEach((fn) => fn()));
+    expect(await screen.findByRole('button', { name: '1 change' })).toBeTruthy();
+  });
+
   it('shows the selected older version even if the read for its change count fails', async () => {
     const t = withVersions();
     const doc = t.documents![0]!;

@@ -2,7 +2,7 @@ import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { useRouter } from '@tanstack/react-router';
 import { useState } from 'react';
 import type { Page } from '@/api/schema';
-import { useDirectory } from '@/data';
+import { useIdentities } from '@/data/directory';
 import { tagsQuery } from '@/features/tasks/routing';
 import { Button } from '@/kit/Button';
 import { Dialog } from '@/kit/Dialog';
@@ -36,7 +36,7 @@ function PagesList({ filters }: { filters: PageFilters }) {
   const query = searching ? found : list;
   const rows: readonly PageListRow[] = searching ? found.data ?? [] : list.data?.pages.flatMap((p) => p.pages) ?? [];
   const update = (change: PageFilters) => void router.navigate({ href: pageHref({ ...filters, ...change }), replace: true });
-  const directory = useDirectory((d) => d.actors) ?? [];
+  const directory = useIdentities()?.actors ?? [];
   const writers = new Map(directory.map((actor) => [actor.id, actor.name]));
   const links = new Map<string, string>();
   for (const page of rows) {

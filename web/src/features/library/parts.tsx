@@ -1,7 +1,7 @@
 import { useLocation } from '@tanstack/react-router';
 import { useState, type ReactNode } from 'react';
 import { refusal, run } from '@/actions';
-import { useActor, type Directory } from '@/data';
+import { useActorIdentity, useWorking, type Directory } from '@/data/directory';
 import { Avatar } from '@/kit/Avatar';
 import { Button, usePress, type PressHandler } from '@/kit/Button';
 import { SettledSearch } from '@/kit/Field';
@@ -22,17 +22,18 @@ const hueOf = (s: string) => {
 
 /** A teammate's face from the directory. `bot:<slug>`, `human:<id>`, a bare slug or id all resolve. */
 export function Face({ actor, name, size = 22 }: { actor: string | null | undefined; name?: string | null; size?: 22 | 28 }) {
-  const who = useActor(actor);
+  const who = useActorIdentity(actor);
+  const working = useWorking(actor ?? '');
   if (!actor && !name) return null;
   const kind = who?.kind ?? (actor?.startsWith('bot:') ? 'agent' : 'person');
   const shown = who?.name ?? name ?? (kind === 'agent' ? 'Agent' : 'Person');
   // Someone outside the directory (a contact) gets a steady hue from their name, so a list of them is not one colour.
-  return <Avatar kind={kind} name={shown} hue={who?.hue ?? hueOf(actor ?? shown)} live={who?.working} size={size} />;
+  return <Avatar kind={kind} name={shown} hue={who?.hue ?? hueOf(actor ?? shown)} live={working} size={size} />;
 }
 
 /** A face and the name beside it (`.doc-owner`, a fact's value). */
 export function Who({ actor, name, className = 'doc-owner' }: { actor: string | null | undefined; name?: string | null; className?: string }) {
-  const who = useActor(actor);
+  const who = useActorIdentity(actor);
   const shown = who?.name ?? name;
   if (!shown) return <span className={className} />;
   return (
@@ -45,7 +46,8 @@ export function Who({ actor, name, className = 'doc-owner' }: { actor: string | 
 
 /** A teammate's face that opens their chat beside the page (a file's maker, a page's owner). */
 export function ChatWith({ actor }: { actor: string | null }) {
-  const who = useActor(actor);
+  const who = useActorIdentity(actor);
+  const working = useWorking(actor ?? '');
   // `chat` is the shell's, in no route's search schema: built as an address, it keeps the page's own filters.
   const href = useLocation({
     select: (l) => {
@@ -56,7 +58,7 @@ export function ChatWith({ actor }: { actor: string | null }) {
   });
   if (!actor) return null;
   const kind = who?.kind ?? (actor.startsWith('bot:') ? 'agent' : 'person');
-  return <KitOwnerButton name={who?.name ?? 'the owner'} kind={kind} hue={who?.hue} live={who?.working} href={href} />;
+  return <KitOwnerButton name={who?.name ?? 'the owner'} kind={kind} hue={who?.hue} live={working} href={href} />;
 }
 
 /** The head's search (the page kind's `search` slot): the field itself, first of the head's controls as the Library

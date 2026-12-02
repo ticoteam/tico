@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { run } from '@/actions';
 import type { TaskDocument } from '@/api/schema';
 import { Icon } from '@/kit/Icon';
@@ -35,8 +35,75 @@ export interface Versions {
   failed: FailedRead[];
 }
 
+/** A comparison of two versions, made once: how many changes, and the newer page marked (framed when first drawn). */
+interface Prepared {
+  count: number;
+  page: Document | null;
+  html: string | null;
+}
+
+/** How many prepared versions are kept: a page's comparisons and the versions just looked at. */
+const KEPT = 8;
+// A version never changes once written, so what is made from its text is kept by its file, number and kind; the texts
+// it was made from are checked too (the same strings: one comparison by reference), so another company's file of the
+// same id never answers.
+const prepared = new Map<string, { texts: readonly string[]; made: Prepared | string }>();
+
+function kept<T extends Prepared | string>(key: string, texts: readonly string[], make: () => T): T {
+  const held = prepared.get(key);
+  prepared.delete(key);
+  if (held && held.texts.length === texts.length && held.texts.every((t, i) => t === texts[i])) {
+    prepared.set(key, held);
+    return held.made as T;
+  }
+  const made = make();
+  prepared.set(key, { texts, made });
+  if (prepared.size > KEPT) prepared.delete(prepared.keys().next().value!);
+  return made;
+}
+
+/** `newer` marked with what changed since `older`, made once per pair. */
+function comparison(file: string, older: number, newer: number, md: boolean, olderText: string, newerText: string): Prepared {
+  return kept(`${file}:${older}:${newer}:${md ? 'md' : 'html'}`, [olderText, newerText], () => {
+    const page = parsePage(newerText, md);
+    return { count: markChanges(parsePage(olderText, md), page), page, html: null };
+  });
+}
+
+const markedHtml = (p: Prepared): string => {
+  if (p.html == null) {
+    p.html = frameDoc(p.page!, true);
+    p.page = null;
+  }
+  return p.html;
+};
+
+/** A version as its frame draws it, unmarked, made once. */
+const plainHtml = (file: string, n: number, md: boolean, text: string): string => kept(`${file}:${n}:${md ? 'md' : 'html'}:plain`, [text], () => frameDoc(parsePage(text, md)));
+
+/** Whether the browser has had an idle moment since `key` was last set: work no one has asked for yet waits for it,
+    after the page is drawn. Empty, never. */
+function useIdle(key: string): boolean {
+  const [idle, setIdle] = useState('');
+  useEffect(() => {
+    if (!key) return;
+    const done = () => setIdle(key);
+    if (typeof window.requestIdleCallback === 'function' && typeof window.cancelIdleCallback === 'function') {
+      // Bound now: the cleanup runs against the window this effect asked.
+      const cancel = window.cancelIdleCallback.bind(window);
+      const handle = window.requestIdleCallback(done, { timeout: 2000 });
+      return () => cancel(handle);
+    }
+    // No idle callback (Safari): soon after the page is drawn.
+    const handle = window.setTimeout(done, 200);
+    return () => window.clearTimeout(handle);
+  }, [key]);
+  return !!key && idle === key;
+}
+
 /** `pinned`, the version an ask is about, opens unless the address names another; it is read by its number even when
-    the page's list of versions does not reach back to it. */
+    the page's list of versions does not reach back to it. The count on a closed Changes reads both versions and
+    compares their words once the page is drawn and the browser is idle; marked, or an older version shown, at once. */
 export function useVersions(doc: TaskDocument | undefined, v?: number, vs?: number, pinned?: number): Versions | null {
   const list = [...(doc?.versions ?? [])].sort((a, b) => b.n - a.n);
   // A version the address names opens, read by its number even when the list does not reach it.
@@ -46,17 +113,19 @@ export function useVersions(doc: TaskDocument | undefined, v?: number, vs?: numb
   const before = marked ? vs : list.find((x) => x.n < shown)?.n;
   const newest = shown === doc?.version;
   const file = doc?.file_id ?? '';
-  const older = useQuery({ ...pageVersionQuery(file, before ?? 0), enabled: !!doc && !!before });
-  const newer = useQuery({ ...pageVersionQuery(file, shown), enabled: !!doc && (!!before || !newest) });
+  const idle = useIdle(doc && before ? `${file}:${before}:${shown}` : '');
+  const compare = !!doc && !!before && (marked || !newest || idle);
+  const older = useQuery({ ...pageVersionQuery(file, before ?? 0), enabled: compare });
+  const newer = useQuery({ ...pageVersionQuery(file, shown), enabled: !!doc && (compare || !newest) });
   const md = doc?.kind === 'markdown';
   let count: number | null = null;
   let html: string | null = null;
-  if (older.data != null && newer.data != null) {
-    const page = parsePage(newer.data, md);
-    count = markChanges(parsePage(older.data, md), page);
-    if (marked) html = frameDoc(page, true);
+  if (compare && older.data != null && newer.data != null) {
+    const made = comparison(file, before!, shown, md, older.data, newer.data);
+    count = made.count;
+    if (marked) html = markedHtml(made);
   }
-  if (!marked && !newest && newer.data != null) html = frameDoc(parsePage(newer.data, md));
+  if (!marked && !newest && newer.data != null) html = plainHtml(file, shown, md, newer.data);
   if (!doc) return null;
   return {
     doc,
