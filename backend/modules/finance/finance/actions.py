@@ -1028,6 +1028,9 @@ def help(kind: str | None = None) -> dict[str, object]:
 # What the server, the scheduler and the run hooks call (part B).
 ensure_setup = jobs.ensure_setup
 drain_events = jobs.drain
+DRAIN_CHUNK, DRAIN_MOST = jobs.DRAIN_CHUNK, jobs.DRAIN_MOST
+watch_reads = jobs.watch_reads
+subscription_charges = subscriptions.detect_charges
 open_next_period = jobs.open_next_period
 amortize_prepaids = jobs.amortize
 watch_documents = jobs.watch

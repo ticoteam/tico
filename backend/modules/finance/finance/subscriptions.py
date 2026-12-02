@@ -233,12 +233,23 @@ def _upsert_found(c: sqlite3.Connection, book_id: str, found: Found, today: date
     return False
 
 
-def detect(c: sqlite3.Connection, at: str | None = None) -> dict[str, int]:
+def detect_charges(c: sqlite3.Connection, at: str | None = None) -> list[W.Charge] | None:
+    """The daily look's long read, DETECT_DAYS of the book's charges, for a read snapshot before `detect`'s write
+    transaction (Finance upkeep). None before Finance is set up."""
+    from . import reads as FR  # reads imports this module
+
+    if not is_set_up(c):
+        return None
+    return FR.watch_charges(c, SYSTEM, load(c, at).at, DETECT_DAYS)
+
+
+def detect(c: sqlite3.Connection, at: str | None = None, charges: Sequence[W.Charge] | None = None) -> dict[str, int]:
     """The daily look (Finance upkeep): suggest new repeats; move each row's last charge and next charge on from
     the book's latest charge with its key (confirmed rows included: only their dates and last amount move); revive a
     cancelled row the system cancelled when it is charged again (suggested); and cancel a suggested or active row that has
     missed MISSED_PERIODS cadence periods (clearing its confirmation). Returns how many repeats were found, how many
-    suggestions were made, and how many rows were cancelled."""
+    suggestions were made, and how many rows were cancelled. `charges` is `detect_charges`, read before this write
+    transaction; each row is read again here, so a row confirmed since is judged as it is now."""
     from . import reads as FR  # reads imports this module
 
     if not is_set_up(c):
@@ -246,7 +257,7 @@ def detect(c: sqlite3.Connection, at: str | None = None) -> dict[str, int]:
     ctx = load(c, at)
     book_id = ctx.book.id
     today = date.fromisoformat(ctx.today)
-    charges = FR.watch_charges(c, SYSTEM, ctx.at, DETECT_DAYS)
+    charges = list(charges) if charges is not None else FR.watch_charges(c, SYSTEM, ctx.at, DETECT_DAYS)
     found = find(charges, today)
     new = sum(1 for f in found if _upsert_found(c, book_id, f, today, ctx.at))
     latest = _latest_by_key(charges)

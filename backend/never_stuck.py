@@ -3,7 +3,7 @@
 
     check(conn, now=None) -> dict[str, int]      one pass over every open task, on the Heartbeat every 10 seconds
     check_read_first(store, locked, now, failures)   the Heartbeat's pass: in a read snapshot first, under the write
-                                                 lock only when it has something to write
+                                                 lock only for the tasks and steps that have something to write
     rules_hold(conn) -> list[str]                the seven rules that hold at all times; empty when they do (each
                                                  sentence a `Break`, carrying the ids of the tasks it is about)
 
@@ -38,16 +38,19 @@ harmless: every wake has a key made from the task's visit, the level, the try an
 The Heartbeat runs the pass in a read snapshot first (`check_read_first`), where every statement that would write is
 refused. Nearly every pass writes nothing (TIDY, Nov 19: 27 of 3,037 passes did something, each holding the write lock
 about 0.4 s, 5-95 s on a busy host). Such a pass is done: it is the pass a write transaction at that snapshot would have
-run. A pass that asks to write is thrown away, and run again under the write lock from the start.
+run. In a pass that asks to write, only the units that asked (a task, a step) run again under the write lock, each read
+afresh, a few tasks to a transaction: running the whole pass again there held every writer 10-49 s (TIDY, Dec 1). A task
+that has work only because another one moved in the same pass (room in a stage) is found by the next pass.
 
 Names and signatures are in docs/dev/pipelines-v3-build.md.
 """
 
+import json
 import logging
 import sqlite3
 import threading
 from collections.abc import Callable, Generator, Iterable
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from typing import TYPE_CHECKING, Any, cast
 
 from . import (
@@ -105,6 +108,11 @@ _OPEN = (
     "AND NOT EXISTS(SELECT 1 FROM events e WHERE e.action='dream.auto' AND e.target=t.id) "
     "ORDER BY v.entered_at, v.id"
 )
+# The same, for the tasks a read pass found work on (`Redo`), given as one JSON list.
+_OPEN_OF = _OPEN.replace(
+    " ORDER BY v.entered_at", " AND t.id IN (SELECT value FROM json_each(?)) ORDER BY v.entered_at"
+)
+CHUNK = 20  # tasks one write transaction of a redo holds, at most (`check_read_first`)
 
 
 def _h() -> Any:
@@ -149,27 +157,41 @@ def check(
     conn: "sqlite3.Connection",
     now: str | None = None,
     failures: list[tuple[str, Exception]] | None = None,
-    stop: "Callable[[], bool] | None" = None,
+    *,
+    plan: "_Plan | None" = None,
+    redo: "Redo | None" = None,
 ) -> dict[str, int]:
     """One pass. Returns what it did: snoozes ended, tasks moved, bots woken, tasks handed to a manager bot, tasks
     whose ladder rests (`to_person`). A task that raised is rolled back on its own and added to
-    `failures` with its error; without the list, the error is raised. `stop` (the read pass's, `check_read_first`) is
-    asked before each task: once it says so the pass ends with `Stopped`."""
+    `failures` with its error; without the list, the error is raised. `plan` is the read pass's (`check_read_first`):
+    it notes each unit of the pass (a task, a step) that asked to write. `redo` runs only the units a read pass
+    noted, each read again, under the write lock."""
     H = _h()
     at: str = now or H.now()
     done = {"snoozes_ended": 0, "moved": 0, "woken": 0, "to_manager": 0, "to_person": 0}
     seen: dict[str, str | None] = {}
+
+    def unit(key: str) -> AbstractContextManager[None]:
+        return plan.unit(key, done) if plan is not None else nullcontext()
+
+    def runs(key: str) -> bool:
+        return redo is None or key in redo.steps
+
     live = task_wakes.live_bots(conn, at)  # a pass starts no run: read once
-    _ready_snoozes(conn, done, failures)
+    _ready_snoozes(conn, done, failures, unit, None if redo is None else redo.steps)
     # A ❓ whose person can no longer answer it (a change the roster and readers hooks did not see) goes nowhere.
-    question_marks.clear_gone(conn)
+    if runs("clear_gone"):
+        with unit("clear_gone"):
+            question_marks.clear_gone(conn)
     from . import dream_auto  # lazy: dream_auto reads the views, which read this module
 
     # An auto dream that never ran goes quietly: nobody waits on it, and the ladder passes it over (_OPEN).
     stamp = H.parse_ts(at)
-    if stamp is not None:
-        dream_auto.close_stale(conn, stamp)
-    spans = wait_spans.open_spans(conn)  # each task's open wait span, compared with what the pass reads of it
+    if stamp is not None and runs("close_stale"):
+        with unit("close_stale"):
+            dream_auto.close_stale(conn, stamp)
+    # Each task's open wait span, compared with what the pass reads of it. A redo with no task reads none.
+    spans = wait_spans.open_spans(conn) if redo is None or redo.tasks or "wait_spans" in redo.steps else {}
     wanted: dict[str, wait_spans.Key | None] = {}  # and the span each should have, written after every read
     # A snooze of a task that was deleted, or is not on the engine, is no task's: it is left alone.
     due = conn.execute(
@@ -178,16 +200,27 @@ def check(
         (at,),
     ).fetchall()
     todo = [(str(found[0]), True) for found in due]
-    todo += [(str(found[0]), False) for found in conn.execute(_OPEN).fetchall()]
-    # The open tasks the ladder does not check (by hand, blocked, snoozed): only their wait spans are kept, from the
-    # same first read.
-    listed = {each for each, _ in todo}
-    others = [str(found[0]) for found in conn.execute(wait_spans.OPEN_TASKS) if str(found[0]) not in listed]
+    if redo is None:
+        todo += [(str(found[0]), False) for found in conn.execute(_OPEN).fetchall()]
+        # The open tasks the ladder does not check (by hand, blocked, snoozed): only their wait spans are kept, from
+        # the same first read.
+        listed = {each for each, _ in todo}
+        others = [str(found[0]) for found in conn.execute(wait_spans.OPEN_TASKS) if str(found[0]) not in listed]
+    else:
+        # Only the tasks the read pass would have written for, each still one the ladder checks: no whole-hub read
+        # under the write lock.
+        mine = set(redo.tasks)
+        todo = [each for each in todo if each[0] in mine]
+        todo += [(str(found[0]), False) for found in conn.execute(_OPEN_OF, (json.dumps(redo.tasks),)).fetchall()]
+        listed = {each for each, _ in todo}
+        others = (
+            [str(found[0]) for found in conn.execute(wait_spans.OPEN_TASKS) if str(found[0]) not in listed]
+            if "wait_spans" in redo.steps
+            else []
+        )
     ahead: Ahead | None = None
     quiet = 0  # tasks in a row that changed nothing
     for n, (task_id, wake_up) in enumerate(todo):
-        if stop is not None and stop():
-            raise Stopped
         read: tuple[Row, list[R.Standing], list[W.Wait]] | None = None
         if not wake_up:
             # Every task still to do is read together. A task that changed something (a move may make room in a
@@ -203,34 +236,35 @@ def check(
             if ahead and ahead.changes == conn.total_changes:
                 read = ahead.found.get(task_id)
         changes = conn.total_changes
-        _keeping_reads(conn, "SAVEPOINT never_stuck_task")
-        rolled_back = False
-        try:
-            if wake_up:
-                E.unsnooze(conn, task_id, SYSTEM, expired_at=at)
-                done["snoozes_ended"] += 1
-            else:
-                read = read or _read(conn, task_id, seen)  # the one read `_one` and the span check share
-                handed = (done["to_manager"], done["to_person"])
-                _one(conn, task_id, at, done, seen, live, read)
-                # A flip no write made (checks finished, out of credit, room). What was read still holds after a wake;
-                # a hand-off down the ladder can change whose turn it is, so then the task is read again. A move
-                # synced its own span.
-                fresh = handed == (done["to_manager"], done["to_person"])
-                wanted[task_id] = wait_spans.want_of(conn, task_id, read if fresh else None)
-        except Exception as error:
-            # SQLite may already have ended the transaction (a full disk, an I/O error): that stops the pass.
-            if failures is None or not conn.in_transaction or storage_error(error):
-                raise
-            conn.execute("ROLLBACK TO never_stuck_task")
-            rolled_back = True
-            failures.append((task_id, error))
-        finally:
-            if conn.in_transaction:
-                if rolled_back:
-                    conn.execute("RELEASE never_stuck_task")
+        with unit(f"task:{task_id}"):
+            _keeping_reads(conn, "SAVEPOINT never_stuck_task")
+            rolled_back = False
+            try:
+                if wake_up:
+                    E.unsnooze(conn, task_id, SYSTEM, expired_at=at)
+                    done["snoozes_ended"] += 1
                 else:
-                    _keeping_reads(conn, "RELEASE never_stuck_task")
+                    read = read or _read(conn, task_id, seen)  # the one read `_one` and the span check share
+                    handed = (done["to_manager"], done["to_person"])
+                    _one(conn, task_id, at, done, seen, live, read)
+                    # A flip no write made (checks finished, out of credit, room). What was read still holds after a
+                    # wake; a hand-off down the ladder can change whose turn it is, so then the task is read again. A
+                    # move synced its own span.
+                    fresh = handed == (done["to_manager"], done["to_person"])
+                    wanted[task_id] = wait_spans.want_of(conn, task_id, read if fresh else None)
+            except Exception as error:
+                # SQLite may already have ended the transaction (a full disk, an I/O error): that stops the pass.
+                if failures is None or not conn.in_transaction or storage_error(error):
+                    raise
+                conn.execute("ROLLBACK TO never_stuck_task")
+                rolled_back = True
+                failures.append((task_id, error))
+            finally:
+                if conn.in_transaction:
+                    if rolled_back:
+                        conn.execute("RELEASE never_stuck_task")
+                    else:
+                        _keeping_reads(conn, "RELEASE never_stuck_task")
         quiet = quiet + 1 if conn.total_changes == changes else 0
 
     def room() -> int:
@@ -239,18 +273,34 @@ def check(
         W.prime(conn, others)
         return _requests(conn)
 
-    done["moved"] += _step(conn, "room", failures, room)
+    if runs("room"):
+        with unit("room"):
+            done["moved"] += _step(conn, "room", failures, room)
     # Stage rules whose When is a timer: tables only, no model (backend/stage_rule_timers.py).
     timers: Any = stage_rule_timers
-    _step(conn, "stage_rules", failures, lambda: timers.sweep(conn, at))
-    # Every other open task's span, then those of tasks that ended. Nobody is woken for them.
-    _step(
-        conn,
-        "wait_spans",
-        failures,
-        lambda: wait_spans.write(conn, {**wanted, **wait_spans.wants(conn, others)}, spans),
-    )
-    _step(conn, "ended_spans", failures, lambda: wait_spans.close_ended(conn))
+    if runs("stage_rules"):
+        with unit("stage_rules"):
+            _step(conn, "stage_rules", failures, lambda: timers.sweep(conn, at))
+
+    def write_spans() -> int:
+        # Every other open task's span. The read pass plans its writes, and a redo makes them against the spans they
+        # were planned from: one that moved since is left for the next pass (wait_spans.write).
+        every = {**wanted, **wait_spans.wants(conn, others)}
+        if plan is not None:
+            plan.spans(every, spans)
+            return 0
+        if redo is None:
+            return wait_spans.write(conn, every, spans)
+        planned = {task_id: want for task_id, want in redo.spans.items() if task_id not in every}
+        return wait_spans.write(conn, every, spans) + wait_spans.write(conn, planned, redo.have)
+
+    if redo is None or redo.tasks or redo.spans or "wait_spans" in redo.steps:
+        with unit("wait_spans"):
+            _step(conn, "wait_spans", failures, write_spans)
+    # Then those of tasks that ended. Nobody is woken for them.
+    if runs("ended_spans"):
+        with unit("ended_spans"):
+            _step(conn, "ended_spans", failures, lambda: wait_spans.close_ended(conn))
     return done
 
 
@@ -302,23 +352,109 @@ _READ_ACTIONS = {
 _READ_PRAGMAS = {"data_version", "table_info", "table_xinfo", "index_list", "index_info", "index_xinfo"}
 
 
-class Stopped(Exception):
-    """The read pass asked to write: it is run again under the write lock."""
-
-
 class _Refused:
-    """The read snapshot's authorizer: it allows reads and refuses, and remembers, every statement that would write.
+    """The read snapshot's authorizer: it allows reads and refuses, and counts, every statement that would write.
     SQLite asks it as each statement is compiled, and installing it recompiles any statement the connection kept, so
-    no write runs unasked. The pass may catch the refusal as an error of its own: `asked` still says it wanted to."""
+    no write runs unasked. The pass may catch the refusal as an error of its own: `denied` still says it wanted to."""
 
     def __init__(self) -> None:
-        self.asked = False
+        self.denied = 0
 
     def __call__(self, action: int, first: str | None, second: str | None, _db: str | None, _source: str | None) -> int:
         if action in _READ_ACTIONS or (action == sqlite3.SQLITE_PRAGMA and first in _READ_PRAGMAS):
             return sqlite3.SQLITE_OK
-        self.asked = True
+        self.denied += 1
         return sqlite3.SQLITE_DENY
+
+
+class Redo:
+    """The units of a pass a read pass found work on, run again under the write lock (`check(redo=...)`): `tasks` in
+    the pass's order, the `steps` by name (`snoozed:<task id>` for a bot's own snooze), and the wait spans it planned
+    (`spans`, each against the open span it was planned from, `have`)."""
+
+    def __init__(self) -> None:
+        self.tasks: list[str] = []
+        self.steps: set[str] = set()
+        self.spans: dict[str, wait_spans.Key | None] = {}
+        self.have: dict[str, wait_spans.Key] = {}
+
+    def __bool__(self) -> bool:
+        return bool(self.tasks or self.steps or self.spans)
+
+    def chunks(self, most: int | None = None) -> "list[Redo]":
+        """The redo as write transactions of at most `most` tasks each, in order: the steps before the tasks go with
+        the first, the steps after them and the planned spans with the last."""
+        most = most or CHUNK
+        parts = [self.tasks[n : n + most] for n in range(0, len(self.tasks), most)] or [[]]
+        before = {step for step in self.steps if step in _BEFORE_TASKS or step.startswith("snoozed:")}
+        out: list[Redo] = []
+        for n, tasks in enumerate(parts):
+            part = Redo()
+            part.tasks = tasks
+            first, last = n == 0, n == len(parts) - 1
+            part.steps = (before if first else set()) | (self.steps - before if last else set())
+            if last:
+                part.spans, part.have = self.spans, self.have
+            out.append(part)
+        return out
+
+
+_BEFORE_TASKS = {"clear_gone", "close_stale"}
+
+
+class _Plan:
+    """The read pass's eye on each unit of the pass (a task, a step). A unit that asked to write (a refused statement),
+    left after-commit work or raised is noted in `redo`, and what it did in the read pass is taken back: its counts,
+    its held log lines, its failure. Each other unit wrote nothing, so the read pass is its whole run."""
+
+    conn: "sqlite3.Connection"
+    held: "_HeldLogs"
+
+    def __init__(self, refused: _Refused, tried: list[Any]) -> None:
+        self.refused, self.tried = refused, tried
+        self.redo = Redo()
+        self.denied = 0  # the refusals inside units: any other means a write the units cannot account for
+
+    def _after(self) -> list[Any]:
+        found: list[Any] | None = getattr(self.conn, "after_commit", None)
+        return found if found is not None else []
+
+    @contextmanager
+    def unit(self, key: str, done: dict[str, int]) -> Generator[None]:
+        denied, after, tried, logged, counted = (
+            self.refused.denied,
+            len(self._after()),
+            len(self.tried),
+            len(self.held.records),
+            dict(done),
+        )
+        failed = False
+        try:
+            yield
+        except Exception as error:
+            # SQLite may have ended the snapshot (a full disk, an I/O error): the whole pass goes to the write lock.
+            if not self.conn.in_transaction or storage_error(error):
+                raise
+            failed = True
+        self.denied += self.refused.denied - denied
+        if failed or self.refused.denied != denied or len(self._after()) != after or len(self.tried) != tried:
+            if key.startswith("task:"):
+                self.redo.tasks.append(key.removeprefix("task:"))
+            else:
+                self.redo.steps.add(key)
+            done.clear()
+            done.update(counted)
+            del self._after()[after:]
+            del self.tried[tried:]
+            del self.held.records[logged:]
+
+    def spans(self, wanted: dict[str, wait_spans.Key | None], have: dict[str, wait_spans.Key]) -> None:
+        """The span writes the read pass found, for tasks it is not running again (those write their own)."""
+        again = set(self.redo.tasks)
+        self.redo.spans = {
+            task_id: want for task_id, want in wanted.items() if task_id not in again and want != have.get(task_id)
+        }
+        self.redo.have = {task_id: have[task_id] for task_id in self.redo.spans if task_id in have}
 
 
 class _HeldLogs(logging.Filter):
@@ -357,13 +493,16 @@ def check_read_first(
     now: str | None = None,
     failures: list[tuple[str, Exception]] | None = None,
 ) -> dict[str, int]:
-    """`check`, first in one read snapshot with every write refused. When the pass wrote nothing (asked for no write,
-    left no after-commit work, failed on no task) and no write transaction would have had work of its own to do before
-    committing, it is the whole pass. Otherwise it is thrown away and `check` runs again from the start in `locked()`,
-    the step's write transaction, as it always did."""
+    """`check`, first in one read snapshot with every write refused. Each unit of the pass (a task, a step) that wrote
+    nothing (asked for no write, left no after-commit work, failed on nothing) is done: it is what a write transaction
+    at that snapshot would have run. The units that asked to write are run again, read afresh, in `locked()` (the
+    step's write transaction), at most CHUNK tasks to a transaction; a pass with no such unit takes the lock only when
+    a write transaction has work of its own to do before committing. A write the units cannot account for, or a read
+    pass that failed, runs the whole pass again in `locked()`."""
     at: str = now or _h().now()
     tried: list[tuple[str, Exception]] = []
     refused, done = _Refused(), None
+    plan = _Plan(refused, tried)
     # The snapshot is taken behind every writer already queued, as the write transaction would have been: a due snooze
     # a writer ahead of the pass is committing is in it.
     gate: Any = store.writer
@@ -375,22 +514,37 @@ def check_read_first(
         with snapshot as c:
             c.set_authorizer(refused)
             try:
-                done = check(c, at, tried, stop=lambda: refused.asked)
+                plan.conn, plan.held = c, held
+                done = check(c, at, tried, plan=plan)
             except Exception:  # noqa: BLE001 - any error: the pass runs again under the write lock, which raises it
                 done = None
             finally:
                 c.set_authorizer(None)
             after: list[Any] = getattr(c, "after_commit", None) or []
-            refused.asked = refused.asked or bool(after) or _owed(c)
+            # A write asked for outside every unit (the pass's own reads) cannot be run again alone: the whole pass is.
+            stray = refused.denied != plan.denied or bool(after) or bool(tried)
+            owed = _owed(c)
             after.clear()
-        wrote_nothing = done is not None and not refused.asked and not tried
-        records = held.records if wrote_nothing else []
+        whole = done is None or stray
+        records = [] if whole else held.records
     for record in records:
         logging.getLogger(record.name).handle(record)
-    if wrote_nothing and done is not None:
+    if whole or done is None:
+        with locked() as c:
+            return check(c, at, failures)
+    if not plan.redo:
+        if owed:
+            with locked():
+                pass  # the write transaction does the owed work before it commits
         return done
-    with locked() as c:
-        return check(c, at, failures)
+    # Only the units that asked to write, each read again under the lock, a few tasks to a transaction: a pass where
+    # one task moves holds the lock for that task, not for a read of every open task.
+    for part in plan.redo.chunks():
+        with locked() as c:
+            more = check(c, at, failures, redo=part)
+        for key, n in more.items():
+            done[key] = done.get(key, 0) + n
+    return done
 
 
 def _owed(c: "sqlite3.Connection") -> bool:
@@ -416,7 +570,11 @@ _OWN_SNOOZES = (
 
 
 def _ready_snoozes(
-    conn: "sqlite3.Connection", done: dict[str, int], failures: "list[tuple[str, Exception]] | None"
+    conn: "sqlite3.Connection",
+    done: dict[str, int],
+    failures: "list[tuple[str, Exception]] | None",
+    unit: "Callable[[str], AbstractContextManager[None]]" = lambda _key: nullcontext(),
+    only: "set[str] | None" = None,
 ) -> None:
     """A snooze the owner bot set on its own task does not hold it once everything the stage asks is met and the next
     stage has room: the bot was waiting for that (its PR's checks), so the snooze ends and the task moves on
@@ -424,19 +582,23 @@ def _ready_snoozes(
     was written, a result that was lost. A person's snooze, another bot's, or a task still missing something stays.
     *Nov 12: Tico Team's Build tasks sat for hours, snoozed "until checks pass", with their checks passed.*"""
     for (task_id,) in conn.execute(_OWN_SNOOZES).fetchall():
-        _keeping_reads(conn, "SAVEPOINT never_stuck_snoozed")
-        try:
-            if E.move_on_past_own_snooze(conn, str(task_id), "Everything this stage asks is met"):
-                done["snoozes_ended"] += 1
-                done["moved"] += 1
-        except Exception as error:
-            if failures is None or not conn.in_transaction or storage_error(error):
-                raise
-            conn.execute("ROLLBACK TO never_stuck_snoozed")
-            failures.append((str(task_id), error))
-        finally:
-            if conn.in_transaction:
-                conn.execute("RELEASE never_stuck_snoozed")
+        key = f"snoozed:{task_id}"
+        if only is not None and key not in only:
+            continue
+        with unit(key):
+            _keeping_reads(conn, "SAVEPOINT never_stuck_snoozed")
+            try:
+                if E.move_on_past_own_snooze(conn, str(task_id), "Everything this stage asks is met"):
+                    done["snoozes_ended"] += 1
+                    done["moved"] += 1
+            except Exception as error:
+                if failures is None or not conn.in_transaction or storage_error(error):
+                    raise
+                conn.execute("ROLLBACK TO never_stuck_snoozed")
+                failures.append((str(task_id), error))
+            finally:
+                if conn.in_transaction:
+                    conn.execute("RELEASE never_stuck_snoozed")
 
 
 # ----------------------------------------------------------------------------- room after a by-hand stage

@@ -82,13 +82,28 @@ def batch_start(request: Request, body: M.BatchStart, deps: Injected):
     mutate = deps.mutate
     task_view = _services(request).task_view
     who = request.state.identity
+    reader = privacy.actor(who)
     views.human_only(who)
+    # Everything a new batch reads, in one read snapshot before the write lock: the fleet's alerts (a read of every
+    # open task) and the candidates held writers 30-38 s when read inside it (TIDY, Dec 1).
+    with deps.store.read_transaction() as c:
+        resuming = batch.current(c, who.actor) is not None
+        seen = None if resuming else views.fleet_snapshot(c, auth, who, task_view)
+        found = batch.prepare(c, who.actor, reader)
+        scope = body.bot if body.bot == batch.NEXT else (H.resolve_bot(c, body.bot) or {}).get("id", body.bot)
 
     def work(c):
-        privacy.require_batch(c, who, batch.current(c, who.actor))
-        snapshot = views.fleet_snapshot(c, auth, who, task_view)
-        scope = body.bot if body.bot == batch.NEXT else (H.resolve_bot(c, body.bot) or {}).get("id", body.bot)
-        return batch.start(c, who.actor, snapshot, scope=scope, reader=privacy.actor(who))
+        # Under the lock: the batch open now (a start that raced this one is resumed, never doubled) and what the
+        # person may read now.
+        open_ = batch.current(c, who.actor)
+        privacy.require_batch(c, who, open_)
+        if open_ is None:  # the items as a new batch keeps them, each still readable by the person
+            privacy.require_payload(
+                c, who, [{k: v for k, v in r.items() if k != "_report"} for r in found[0] + found[1]]
+            )
+        # The open batch seen in the read ended since: the alerts are read here, as they always were.
+        snapshot = seen if seen is not None or open_ else views.fleet_snapshot(c, auth, who, task_view)
+        return batch.start(c, who.actor, snapshot, scope=scope, reader=reader, found=found)
 
     return mutate(request, body, work)
 

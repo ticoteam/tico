@@ -217,7 +217,8 @@ class Upkeep:
     def jobs(self, at: datetime, failures: list[dict[str, str]]) -> None:
         finance = _actions()
         gateway_sync, sync, _books, _ads = _workers()
-        steps: list[tuple[str, Callable[[Any], object]]] = []
+        steps: list[tuple[str, Callable[[], object]]] = []
+        write, read_first = self._written, self._read_first
         try:
             # Finance's reads and its Finance Owner (backend/modules/finance/registration.py)
             books = area_hooks.finance()
@@ -233,29 +234,46 @@ class Upkeep:
             return
         if not ready:
             if self.due("setup", at, timedelta(hours=1)):
-                steps.append(("finance_setup", lambda c: finance.ensure_setup(c, self.store.settings.owner_email)))
+                steps.append(
+                    ("finance_setup", write(lambda c: finance.ensure_setup(c, self.store.settings.owner_email)))
+                )
                 if self.onboarding is not None:  # its own step: a Finance set up now builds the Finance Owner now
-                    steps.append(("bookkeeper", lambda c: books.ensure_owner(c, self.onboarding, self.auth)))
+                    steps.append(("bookkeeper", write(lambda c: books.ensure_owner(c, self.onboarding, self.auth))))
         else:
             if waiting:
-                steps.append(("finance_events", lambda c: finance.drain_events(c, stamp(at))))
+                steps.append(("finance_events", lambda: self._drain(stamp(at))))
             if self.due("holds", at, timedelta(minutes=10)):
-                steps.append(("finance_holds", lambda c: finance.expire_holds(c, stamp(at))))
+                steps.append(("finance_holds", write(lambda c: finance.expire_holds(c, stamp(at)))))
             if self.due("usage", at, timedelta(hours=1)):
-                steps.append(("finance_usage", lambda c: finance.post_usage(c, stamp(at))))
+                steps.append(("finance_usage", write(lambda c: finance.post_usage(c, stamp(at)))))
             if self.due("prepaids", at, timedelta(hours=1)):
-                steps.append(("finance_prepaids", lambda c: finance.amortize_prepaids(c, stamp(at))))
+                steps.append(("finance_prepaids", write(lambda c: finance.amortize_prepaids(c, stamp(at)))))
             if self.due("documents", at, timedelta(hours=1)):
-                steps.append(("finance_documents", lambda c: finance.watch_documents(c, stamp(at))))
+                steps.append(
+                    (
+                        "finance_documents",
+                        read_first(
+                            lambda r: finance.watch_reads(r, stamp(at)),
+                            lambda c, found: finance.watch_documents(c, stamp(at), found),
+                        ),
+                    )
+                )
             if self.due("period", at, timedelta(days=1)):
-                steps.append(("finance_period", lambda c: finance.open_next_period(c, stamp(at))))
+                steps.append(("finance_period", write(lambda c: finance.open_next_period(c, stamp(at)))))
             if self.due("subscriptions", at, timedelta(days=1)):  # suggests and cancels (subscriptions.py)
-                steps.append(("finance_subscriptions", lambda c: finance.detect_subscriptions(c, stamp(at))))
+                steps.append(
+                    (
+                        "finance_subscriptions",
+                        read_first(
+                            lambda r: finance.subscription_charges(r, stamp(at)),
+                            lambda c, charges: finance.detect_subscriptions(c, stamp(at), charges),
+                        ),
+                    )
+                )
         failed = 0
         for name, step in steps:
             try:
-                with self.store.transaction() as c:
-                    step(c)
+                step()
             except Exception as exc:  # noqa: BLE001 - one step's fault goes on the pass's run row; the next still runs
                 failures.append({name: type(exc).__name__})
                 failed += 1
@@ -266,6 +284,41 @@ class Upkeep:
         else:
             run.did(SR.count_words(len(steps), "step ran", "steps ran") if steps else "Nothing due", quiet=not steps)
         SR.write(self.store, run)
+
+    def _written(self, step: Callable[[Any], object]) -> Callable[[], object]:
+        """A step in one short write transaction of its own."""
+
+        def run() -> object:
+            with self.store.transaction() as c:
+                return step(c)
+
+        return run
+
+    def _read_first(self, read: Callable[[Any], Any], write: Callable[[Any, Any], object]) -> Callable[[], object]:
+        """A step whose long read runs in a read snapshot, and whose write transaction holds the lock only to write
+        what it found: a 400-day charge scan or the close checklists inside it held every writer 15-25 s (TIDY)."""
+
+        def run() -> object:
+            with self.store.read_transaction() as r:
+                found = read(r)
+            with self.store.transaction() as c:
+                return write(c, found)
+
+        return run
+
+    def _drain(self, at: str) -> int:
+        """Waiting `finance.*` events, DRAIN_CHUNK to a write transaction and up to DRAIN_MOST a pass: each event is
+        marked drained in the transaction that hands it on, so a chunk that fails leaves the rest for the next pass."""
+        finance = _actions()
+        drained = 0
+        while drained < finance.DRAIN_MOST:
+            most = min(finance.DRAIN_CHUNK, finance.DRAIN_MOST - drained)
+            with self.store.transaction() as c:
+                n = finance.drain_events(c, at, most)
+            drained += n
+            if n < most:
+                break
+        return drained
 
     def approvals(self, at: datetime, failures: list[dict[str, str]]) -> None:
         """Hourly: a Finance action whose OK was given or taken back ends now (its hold released)."""
