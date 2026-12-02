@@ -26,8 +26,8 @@ class FakeRoom {
   localParticipant = {
     identity: 'human:me',
     audioLevel: 0,
-    publishTrack: vi.fn(async () => undefined),
-    setMicrophoneEnabled: vi.fn(async () => undefined),
+    publishTrack: vi.fn(async (): Promise<void> => undefined),
+    setMicrophoneEnabled: vi.fn(async (): Promise<void> => undefined),
     setScreenShareEnabled: vi.fn(async (): Promise<void> => undefined),
     getTrackPublication: vi.fn(() => undefined),
   };
