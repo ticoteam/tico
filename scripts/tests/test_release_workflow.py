@@ -261,6 +261,10 @@ def test_a_new_electron_build_keeps_the_earlier_blockmaps_and_uploads_its_feeds_
     assert "--pattern '*.blockmap'" in steps["Carry the previous release's Electron files forward"]["run"]
     upload = steps["Add the Electron files to the release"]["run"].strip().splitlines()
     assert "! -name 'latest*.yml'" in "\n".join(upload[:-1]) and '"${feeds[@]}"' in upload[-1]
+    report = steps["Report desktop asset upload failure"]
+    assert report["if"] == "failure()" and report["continue-on-error"] is True
+    assert "release-train" in report["run"]
+    assert JOBS["electron-assets"]["permissions"] == {"contents": "write", "issues": "write"}
 
 
 @pytest.mark.slow

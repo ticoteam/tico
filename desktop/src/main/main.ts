@@ -72,6 +72,10 @@ function start(): void {
     () => shell?.callLive ?? false,
     () => log('info', `update ${updater.state.state} ${updater.state.version ?? ''}`),
     () => shell?.setQuitting(),
+    {
+      installedVersion: version,
+      companies: () => shell?.companies ?? file.companies,
+    },
   );
   const portal = portalOrigin(process.env.TICO_PORTAL_URL);
   shell = new Shell({
@@ -82,6 +86,7 @@ function start(): void {
     changed: () => {
       if (shell) buildMenus(shell, updater);
     },
+    onSignedIn: () => updater.recheckAfterSignIn(),
     portalSignIn: () => {
       const s = shell;
       if (s) openPortalSignIn(s.win, portal, userAgent, (picks, from) => s.addPicks(picks, from));

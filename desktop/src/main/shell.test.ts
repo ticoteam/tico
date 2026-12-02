@@ -710,4 +710,25 @@ describe('Shell lifecycle: local pages, removal, quitting', () => {
     shell.hideLocal();
     expect(shell.visibleContents()).toBe(wcOf(shell, 'cbeta'));
   });
+
+  it('notifies onSignedIn once per sign-in and again after signing out', () => {
+    const onSignedIn = vi.fn();
+    const shell = new Shell({
+      dataDir,
+      version: '0.1.0',
+      userAgent: 'TicoDesktop/3',
+      file: C.addCompany(C.emptyFile(), 'https://acme.example', 'cacme').file,
+      portalSignIn: vi.fn(),
+      changed: vi.fn(),
+      onSignedIn,
+    });
+    shell.reportSelf('cacme', { name: 'Acme', email: 'a@acme.example', signedOut: false });
+    shell.reportSelf('cacme', { name: 'Acme', email: 'a@acme.example', signedOut: false });
+    expect(onSignedIn).toHaveBeenCalledTimes(1);
+    shell.signingOut('cacme');
+    shell.reportSelf('cacme', { name: 'Acme', email: 'a@acme.example', signedOut: true });
+    expect(onSignedIn).toHaveBeenCalledTimes(1);
+    shell.reportSelf('cacme', { name: 'Acme', email: 'a@acme.example', signedOut: false });
+    expect(onSignedIn).toHaveBeenCalledTimes(2);
+  });
 });
