@@ -6,7 +6,7 @@ had none on Nov 19 (1.9 GB), and one read scanned 29k messages per row.
 The scheduler calls `refresh` on its first pass after a start and hourly after that, for the tables that are stale:
 never analysed, given an index with no statistics (a migration's), or grown or shrunk tenfold since (PRAGMA optimize).
 Every table is analysed again (`every`) once FULL_EVERY has passed since the last full pass, on an hourly pass, never
-the first after a start: on TIDY a full pass 44 s after a start, from a cold page cache, held the write lock 7.8 s and
+the first after a start: on a large hosted deployment a full pass 44 s after a start, from a cold page cache, held the write lock 7.8 s and
 8.2 s.
 Each table is analysed in its own write transaction, so the write lock is held for one table's scan at a time; on a
 fictional 1.8 GB company of TIDY's shape the longest hold (events, 364k rows, seven indexes) was 0.19 s and the whole
