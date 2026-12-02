@@ -787,3 +787,62 @@ test("Library: an app page an agent made is marked App in Pages; it opens as a p
   await expect(page.locator('.page-line').filter({ hasText: 'Creative library' })).toBeVisible();
   clean(page);
 });
+
+test("startup: Tasks with Tico folded reads no thread list and no full assistant; off Tasks Needs you is never paged; a board's list read answers 304 to its own tag", async ({ browser, hub }) => {
+  const page = await open(browser, hub, '/tasks');
+  await expect(forYouTasks(page)).toHaveCount(2);
+  await page.locator('[data-sheet="tico"] .tico-head').getByRole('button', { name: 'Fold Tico' }).click();
+  const openTico = page.getByRole('button', { name: 'Open Tico' });
+  await expect(openTico).toBeVisible();
+
+  // a fresh start of the app (the fold is remembered on this device): every API read it sends
+  const reads: URL[] = [];
+  page.on('request', (r) => {
+    const url = new URL(r.url());
+    if (r.method() === 'GET' && url.pathname.startsWith('/api/')) reads.push(url);
+  });
+  await page.reload();
+  await expect(openTico).toBeVisible();
+  await expect(forYouTasks(page)).toHaveCount(2);
+  const at = (path: string) => reads.filter((u) => u.pathname === path);
+  // the stream opens after Tico's compact read, once the shell has mounted: what the shell reads went out by then
+  await expect.poll(() => at('/api/v2/assistant/info').length).toBeGreaterThan(0);
+  await expect.poll(() => at('/api/v2/events').length).toBeGreaterThan(0);
+  expect(at('/api/v2/threads').map(String), "the ranked thread list is the Threads tab's and page's, never the shell's").toEqual([]);
+  expect(at('/api/v2/assistant').map(String), "Tico's 200 messages are its chat's to read, never the shell's").toEqual([]);
+
+  // Off Tasks with Tico folded, Needs you is the menu's count (?count=true) only: its full list belongs to For you,
+  // an open Tico, and agent bars, and Learned (Tico's own page) has none of them.
+  const from = reads.length;
+  const needsCount = page.waitForResponse((r) => {
+    const url = new URL(r.url());
+    return r.request().method() === 'GET' && url.pathname === '/api/v2/needs-you' && url.searchParams.get('count') === 'true' && r.status() === 200;
+  });
+  await page.goto(`${hub.url}/learned`);
+  await expect(page.locator('.pk-head h1')).toHaveText('Learned');
+  await needsCount;
+  const since = (path: string) => reads.slice(from).filter((u) => u.pathname === path);
+  await expect.poll(() => since('/api/v2/events').length).toBeGreaterThan(0);
+  expect(
+    since('/api/v2/needs-you').filter((u) => u.searchParams.get('count') !== 'true').map(String),
+    'off Tasks with Tico folded, Needs you is read only as count=true, never as a paged list',
+  ).toEqual([]);
+
+  // A board's list: the app's own read again with the tag it got answers 304 with no body (backend/task_list_routes.py),
+  // so a read the stream asks for again costs nothing while the list is unchanged.
+  const listed = page.waitForResponse((r) => {
+    const url = new URL(r.url());
+    return r.request().method() === 'GET' && url.pathname === '/api/v2/tasks' && url.searchParams.get('pipeline') === hub.facts.board.pipeline && r.status() === 200;
+  });
+  await page.goto(`${hub.url}/tasks/${encodeURIComponent(hub.facts.board.pipeline)}`);
+  const list = await listed;
+  const tag = await list.headerValue('etag');
+  expect(tag, `an ETag on ${list.url()}`).toBeTruthy();
+  const again = await page.evaluate(
+    async ([url, etag]) => (await fetch(url, { headers: { Accept: 'application/json', 'If-None-Match': etag }, credentials: 'same-origin', cache: 'no-store' })).status,
+    [list.url(), tag!] as const,
+  );
+  expect(again, `GET ${new URL(list.url()).search} with its own tag`).toBe(304);
+  await expect(page.getByText(hub.facts.board.tasks[0]!.title)).toBeVisible();
+  clean(page);
+});
