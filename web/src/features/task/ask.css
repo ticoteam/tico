@@ -97,3 +97,6 @@
 .askcard.is-slim .an-row{flex-wrap:nowrap;justify-content:flex-start;margin-top:0}
 .askcard.is-slim .an-row>.grow{flex:1 1 0;min-width:var(--s-2)}
 .askcard.is-slim .an-row>.askcard-note{flex:0 1 auto;margin-right:0}
+/* the thing it asks about is open beside it (a computer's preview): flat in place, the same size, saying so quietly */
+.answer.askcard.is-current{background:var(--selected);box-shadow:inset 0 0 0 1px var(--line-strong)}
+.askcard-reviewing{display:inline-flex;align-items:center;height:var(--ctl);padding:0 var(--s-3);font-size:var(--t-sm);color:var(--muted)}

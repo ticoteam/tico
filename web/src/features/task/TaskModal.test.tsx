@@ -271,6 +271,35 @@ describe('on a computer', () => {
   });
 });
 
+// Read with node's fs (tests load no CSS, not even ?raw), and web's types leave node out.
+const fs = (await import(/* @vite-ignore */ 'node:' + 'fs')) as { readFileSync(file: URL, encoding: 'utf8'): string };
+const here = import.meta.url; // not inline: Vite would turn `new URL('…', import.meta.url)` into an asset import
+
+describe('the layer’s bar over the task', () => {
+  it.each([
+    ['a computer', 'sheets'],
+    ['a phone', 'cards'],
+  ])('on %s: folded away on a computer (the dialog still named), its grip kept on a phone', async (_, layout) => {
+    const style = document.createElement('style');
+    style.textContent = ['../../kit/Viewer/Viewer.css', './modal.css'].map((f) => fs.readFileSync(new URL(f, here), 'utf8')).join('\n');
+    document.head.append(style);
+    document.documentElement.dataset.layout = layout;
+    try {
+      show('/tasks?task=12');
+      await waitFor(() => expect(modal()).toBeTruthy());
+      const layer = modal()!.closest<HTMLElement>('.vw')!;
+      const bar = layer.querySelector<HTMLElement>(':scope>.vw-bar')!;
+      expect(await screen.findByRole('dialog', { name: 'Ship the order' })).toBeTruthy();
+      const folded = [getComputedStyle(bar).position, getComputedStyle(layer).rowGap, getComputedStyle(layer).gridTemplateRows];
+      expect(folded).toEqual(layout === 'cards' ? ['relative', '0px', 'auto minmax(0px, 1fr)'] : ['absolute', '0px', 'minmax(0px, 1fr)']);
+      // the chat's head is one compact row on a computer: its face the small one
+      if (layout !== 'cards') await waitFor(() => expect(modal()!.querySelector('.tmd-chat>.side-head .av-22')).toBeTruthy());
+    } finally {
+      style.remove();
+    }
+  });
+});
+
 describe('the list pulled out', () => {
   it('puts what it covers out of reach, and Esc folds it back to what pulled it out', async () => {
     Object.defineProperty(window, 'innerWidth', { value: 900, configurable: true });

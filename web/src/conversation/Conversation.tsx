@@ -699,7 +699,7 @@ export function Conversation({ id, variant, title, actor, session, from, starter
   });
   useEffect(() => land(), [drawn, focusKey, items.length]);
 
-  /* ---- "Your turn · N ↑" over the box while an open ask is out of view (N: every open ask on it) */
+  /* ---- Your turn and its count over the box while an open ask is out of view (N: every open ask on it) */
   const askKeys = (asks ?? []).map(askItem);
   const askSig = askKeys.join(' ');
   const [away, setAway] = useState(false);

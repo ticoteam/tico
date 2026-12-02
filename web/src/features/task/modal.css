@@ -20,6 +20,18 @@
 .tmd>.tmd-task .tv>.pk-head{display:none}
 /* the task's own way back is the layer's Close */
 .tmd .pk-back,html[data-layout="cards"] .tmd .pk .pk-back{display:none}
+/* On a computer that leaves the layer's bar empty: it folds away (still the dialog's name, read out), so the sheet
+   starts at the viewport's own top padding with no dark strip over it. A phone keeps its grip bar (below). */
+html:not([data-layout="cards"]) .vw:has(>.vw-body>.tmd){grid-template-rows:minmax(0,1fr);gap:0}
+html:not([data-layout="cards"]) .vw:has(>.vw-body>.tmd)>.vw-bar{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+/* Two rails across the modal on a computer. The list's head ends on the task's head's line: that head is its 40px row,
+   its 4px padding above and below and its 1px line, each border-box, so the list's head is as tall line included. The
+   chat's head is one 40px row on the line Details' bar (and a preview's crumb) draws beside it: the face small, which
+   chat it is said after the name on the same line. */
+html:not([data-layout="cards"]) .tmd>.tmd-list .li-head{height:calc(var(--s-10) + var(--s-2) + 1px);border-bottom:1px solid var(--line)}
+html:not([data-layout="cards"]) .tmd>.tmd-chat>.side-head{height:var(--s-10);gap:var(--s-2);padding:0 var(--s-2) 0 var(--s-4);font-size:var(--t-sm)}
+html:not([data-layout="cards"]) .tmd>.tmd-chat>.side-head .head-who{flex-direction:row;align-items:baseline;gap:var(--s-2);overflow:hidden;white-space:nowrap}
+html:not([data-layout="cards"]) .tmd>.tmd-chat>.side-head .head-sub{min-width:0;overflow:hidden;text-overflow:ellipsis}
 /* a file opened from Details, one layer up */
 .vw-body>.tv-layer{min-height:0;display:flex;flex-direction:column;overflow:hidden}
 
@@ -32,9 +44,9 @@
   .tmd.is-list-up>.tmd-list{transform:none;visibility:visible;transition:transform var(--dur-enter) var(--ease-arrive)}
   .tmd.is-list-up>.tmd-dim{display:block;position:absolute;inset:0;z-index:var(--z-stick);border:0;padding:0;background:var(--scrim);opacity:.25}
   .tmd .tmd-fold{display:inline-flex}
-  .tmd>.tmd-tab{display:flex;align-items:center;justify-content:center;position:absolute;left:0;top:var(--s-3);z-index:var(--z-stick);width:28px;height:var(--s-10);padding:0;border:1px solid var(--line);border-left:0;border-radius:0;border-top-right-radius:var(--r-ctl);border-bottom-right-radius:var(--r-ctl);background:var(--raised);color:var(--muted);cursor:pointer}
+  /* the list's tab sits in the task's head, clear of its line (that head's 40px row, 4px in) */
+  .tmd>.tmd-tab{display:flex;align-items:center;justify-content:center;position:absolute;left:0;top:var(--s-1);z-index:var(--z-stick);width:28px;height:var(--s-10);padding:0;border:1px solid var(--line);border-left:0;border-radius:0;border-top-right-radius:var(--r-ctl);border-bottom-right-radius:var(--r-ctl);background:var(--raised);color:var(--muted);cursor:pointer}
   .tmd>.tmd-tab:hover{color:var(--ink)}
-  .tmd>.tmd-chat .side-head{padding-left:var(--s-8)}
 }
 
 :where(html[data-layout="cards"]){
