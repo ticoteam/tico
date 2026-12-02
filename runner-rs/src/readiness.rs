@@ -1461,7 +1461,7 @@ pub fn changed_agent_instructions(
     budget: usize,
 ) -> (Map<String, Value>, Vec<(String, Option<(i128, u64)>)>, bool) {
     let mine = config.runner_id();
-    let (mut result, mut versions, mut bytes) = (Map::new(), vec![], 0);
+    let (mut result, mut versions, mut bytes, mut more) = (Map::new(), vec![], 0, false);
     for entry in assignments {
         if mine.is_empty() || text_of(&entry["runner_id"]) != mine {
             continue;
@@ -1498,13 +1498,14 @@ pub fn changed_agent_instructions(
         };
         let size = entry_bytes(&bot, &content);
         if bytes + size > budget {
-            return (result, versions, true);
+            more = true;
+            continue;
         }
         bytes += size;
         result.insert(bot.clone(), json!(content));
         versions.push((bot, version));
     }
-    (result, versions, false)
+    (result, versions, more)
 }
 
 #[cfg(test)]
