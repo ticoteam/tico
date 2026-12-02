@@ -249,11 +249,14 @@ export async function gather(
   return groups();
 }
 
-/** A Recent view's icon, by the first part of its address: the menu's own mark where there is one, else a clock. */
+/** A Recent view's icon, by the first part of its address: the menu's own mark where there is one, else a clock. Read
+    by pattern, not `new URL`: a stored address can be one URL would throw on ('//['). */
 const VIEW_ICONS: Record<string, IconName> = {
   task: 'tasks',
   tasks: 'tasks',
   'needs-you': 'tasks',
+  roadmap: 'tasks',
+  updates: 'updates',
   threads: 'threads',
   library: 'file',
   settings: 'gear',
@@ -262,7 +265,7 @@ const VIEW_ICONS: Record<string, IconName> = {
 };
 export function viewIcon(v: RecentView): IconName {
   if (v.key.startsWith('task:')) return 'tasks';
-  const top = new URL(v.to, 'http://x').pathname.split('/')[1] ?? '';
+  const top = /^\/([^/?#]+)/.exec(v.to)?.[1] ?? '';
   return VIEW_ICONS[top] ?? 'clock';
 }
 
