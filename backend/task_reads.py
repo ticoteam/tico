@@ -669,9 +669,11 @@ def status_moved(
             "SELECT id FROM tasks WHERE status='open' AND owner_id IN (SELECT value FROM json_each(?1)) UNION "
             + " UNION ".join(
                 # A requirement sits on a visit or on a stage, one branch each: an OR of the two joins stepped
-                # through every open visit inside the writer.
-                "SELECT v.task_id FROM requirements r JOIN visits v ON v.left_at IS NULL AND " + join + " "
-                "JOIN tasks t ON t.id = v.task_id AND t.status = 'open' "
+                # through every open visit inside the writer. CROSS JOIN keeps this order (the agents' requirements
+                # first): with ANALYZE statistics the planner began the stage branch at every open task instead
+                # (scripts/check_scale_plans.py).
+                "SELECT v.task_id FROM requirements r CROSS JOIN visits v ON v.left_at IS NULL AND " + join + " "
+                "CROSS JOIN tasks t ON t.id = v.task_id AND t.status = 'open' "
                 "WHERE r.person_id IN (SELECT value FROM json_each(?1)) AND r.withdrawn_at IS NULL"
                 for join in ("v.id = r.visit_id", "v.stage_id = r.stage_id")
             ),
