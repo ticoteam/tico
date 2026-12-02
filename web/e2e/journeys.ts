@@ -687,7 +687,7 @@ test("a read that failed says why in the page's one line; a restart has no Try a
   expect(page.problems.filter((p) => p !== '503 GET /api/v2/usage')).toEqual([]);
 });
 
-test("phone: a case opening shows its page while it loads; its chat's card for the email raises the email with its Approve", async ({ browser, hub }) => {
+test('phone: a case shows its page while it loads; Review in Comments opens the email with its Approve button', async ({ browser, hub }) => {
   const { subject, number } = hub.facts.mail;
   const page = await open(browser, hub, '/tasks', PHONE);
   const row = forYouTasks(page).and(page.locator(`[href="${taskLink(number)}"]`));
@@ -708,7 +708,8 @@ test("phone: a case opening shows its page while it loads; its chat's card for t
   const chat = comments(over);
   await expect(chat).toBeVisible();
   await expect(approveEmail(over)).toHaveCount(0);
-  await chat.locator('a[data-target^="approval:"]').tap();
+  await chat.getByRole('region', { name: 'Waits on you', exact: true })
+    .getByRole('button', { name: 'Review ›', exact: true }).tap();
   await expect(email.locator('.ap-subj')).toHaveText(subject);
   await expect(approveEmail(email)).toBeEnabled();
   await email.getByRole('button', { name: 'Close', exact: true }).tap();
