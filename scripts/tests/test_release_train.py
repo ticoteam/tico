@@ -543,6 +543,53 @@ def test_the_ceiling_job_counts_as_a_stop_only_on_its_own_message(monkeypatch):
     assert not gh.ceiling_stopped({"id": 9})
 
 
+@pytest.mark.parametrize("cap_reached", [True, False])
+def test_train_classifies_a_ceiling_failure_when_gh_guards_the_job_log(monkeypatch, cap_reached):
+    cut = pt(2026, 11, 5, 15, 5)
+    validation = run(C, id=9, conclusion="failure", at=cut)
+    gh = FakeGitHub([validation])
+    github = rt.GitHub("acme/tico", "token")
+    monkeypatch.setattr(
+        github, "pages", lambda *args, **kwargs: [{"id": 5, "name": "ceiling", "conclusion": "failure"}]
+    )
+    monkeypatch.setattr(gh, "ceiling_stopped", github.ceiling_stopped)
+    # Actions prints the shell source too, even on a failure before the cap check.
+    log = (
+        '\x1b[36;1mif [ "$count" -ge "$CAP" ]; then echo "::error::$CAP full runs today; ceiling reached"; exit 1; fi'
+        "\x1b[0m\n"
+    )
+    if cap_reached:
+        log += "2026-11-05T23:05:00Z ##[error]10 full runs today; ceiling reached\n"
+    else:
+        log += "2026-11-05T23:05:00Z gh: HTTP 502\n"
+
+    def read_log(argv, **kwargs):
+        assert argv[:3] == ["gh", "api", "repos/acme/tico/actions/jobs/5/logs"]
+        assert kwargs["capture_output"]
+        if "--allow-escape-sequences" in argv:
+            return SimpleNamespace(returncode=0, stdout=log, stderr="")
+        return SimpleNamespace(
+            returncode=1,
+            stdout="",
+            stderr="the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway",
+        )
+
+    monkeypatch.setattr(rt.subprocess, "run", read_log)
+    finished = {"conclusion": "failure", "title": validation["display_title"], "url": validation["html_url"]}
+    before_reset = rt.plan_step(gh, cut + timedelta(minutes=5), finished=finished)
+    after_reset = rt.plan_step(gh, pt(2026, 11, 5, 17, 0), finished=finished)
+
+    if cap_reached:
+        assert (before_reset["action"], before_reset["why"], rt.problems(before_reset)) == ("wait", CEILING_HOLD, [])
+        assert (after_reset["action"], after_reset["mode"], rt.problems(after_reset)) == ("dispatch", "full", [])
+    else:
+        for picked in (before_reset, after_reset):
+            assert picked["action"] == "wait" and "cut window 15:00 PST already ran" in picked["why"]
+            assert rt.problems(picked) == [
+                "Candidate v0.6.201 at %s ended failure: %s" % (C[:12], validation["html_url"])
+            ]
+
+
 class FakeCheckout:
     """The checkout's answers: the tokens a range selects (None when its diff cannot be read) and the plan it makes."""
 
