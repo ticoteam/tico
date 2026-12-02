@@ -22,6 +22,7 @@ import { loadTask, openCold } from './routing';
 import { answered, answering } from './answered';
 import { TaskChat, TaskPage } from './TaskPage';
 import { Answer } from './Answer';
+import { plainTaskUrl } from '@/test/taskReads';
 
 /* The decision (plan/approvals.html): the thing asked about opens in the preview sheet from Review › in Comments, one
    box at its foot decides it, Approve is bound to what was shown, Request changes is a message to the agent. Made-up rows only; every answer is stubbed. */
@@ -106,11 +107,12 @@ beforeEach(() => {
   queryClient.setQueryData(['me'], { id: 'human:me', email: '', role: 'person', slug: null });
   const actors = [{ id: 'bot:lo', kind: 'agent', name: 'Legal Owner' }];
   queryClient.setQueryData(['directory'], { actors, byId: Object.fromEntries(actors.map((a) => [a.id, a])) });
-  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+  vi.stubGlobal('fetch', async (sentUrl: string, init?: RequestInit) => {
+    const url = plainTaskUrl(String(sentUrl));
     const method = init?.method ?? 'GET';
-    if (method !== 'GET') sent.push({ url: String(url), body: typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : {} });
+    if (method !== 'GET') sent.push({ url, body: typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : {} });
     if (method !== 'GET') keysSent.push(new Headers(init?.headers).get('Idempotency-Key'));
-    const r = await (reply(String(url), method) ?? base(String(url)));
+    const r = await (reply(url, method) ?? base(url));
     if (r.text !== undefined) return new Response(r.text, { status: r.status ?? 200 });
     return new Response(JSON.stringify(r.body), { status: r.status ?? 200, headers: { 'Content-Type': 'application/json' } });
   });

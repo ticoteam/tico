@@ -26,10 +26,16 @@ export async function loadTask(client: QueryClient, param: string, tab?: string,
       // owner's main chat, that chat
       const cid = t.conversation_id;
       const view = typeof session === 'string' && session.startsWith('bot:') ? { session } : null;
-      void client
-        .fetchQuery(threadQuery(cid))
-        .then((room) => client.prefetchInfiniteQuery(timelineQuery(cid, room.task_id === t.id ? view : null)))
-        .catch(() => undefined);
+      if (typeof t.own_thread === 'boolean') {
+        // the task read says whether the thread is its own: its timeline is read beside the thread, not after it
+        void client.prefetchQuery(threadQuery(cid));
+        void client.prefetchInfiniteQuery(timelineQuery(cid, t.own_thread ? view : null));
+      } else {
+        void client
+          .fetchQuery(threadQuery(cid))
+          .then((room) => client.prefetchInfiniteQuery(timelineQuery(cid, room.task_id === t.id ? view : null)))
+          .catch(() => undefined);
+      }
     }
     void client.prefetchQuery(taskFilesQuery(id));
     // An email's OK hung on it waits on the person: it opens on the email, no page to read.

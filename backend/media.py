@@ -14,7 +14,7 @@ from email.parser import BytesParser
 from email.policy import HTTP
 from functools import partial
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from fastapi import FastAPI, Query, Request, Response
 
@@ -836,11 +836,18 @@ async def task_upload(request: Request, deps: Injected):
 @router.get(
     "/api/v2/tasks/{tid}/files", **api_v2("Tasks", "listTaskFiles", "Files and versions on a task", TaskFileList)
 )
-def task_files(request: Request, tid: str, deps: Injected, all_pages: bool = Query(default=False, alias="all")):
+def task_files(
+    request: Request,
+    tid: str,
+    deps: Injected,
+    all_pages: bool = Query(default=False, alias="all"),
+    versions: Literal["latest", "all"] = "all",
+):
+    """`versions=latest`: each file with its current version alone (a task's first read); `all`, its history too."""
     store, auth, files = deps.store, deps.auth, _services(request).files
     with store.read_transaction() as c:
         task_id = auth.resolve_task(c, request.state.identity, tid)
-        return files.task_listing(c, request.state.identity, task_id, all_pages=all_pages)
+        return files.task_listing(c, request.state.identity, task_id, all_pages=all_pages, latest=versions == "latest")
 
 
 @router.post(

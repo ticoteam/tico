@@ -20,7 +20,7 @@ import { failedToast, isPage } from './model';
 import { Face } from './parts';
 import { frameDoc, parsePage } from './changes';
 import { useTaskWords } from './routing';
-import { fileMetaQuery, pageShownQuery, pageVersionQuery, taskFilesQuery, type TaskData } from './queries';
+import { fileMetaQuery, pageShownQuery, pageVersionQuery, taskFileVersionsQuery, taskFilesQuery, type TaskData } from './queries';
 import { isWord, WordPages } from './Word';
 
 /* What a task shows in its page sheet: one of its pages (a tab), or one of its files opened from Details. Both keep
@@ -146,19 +146,28 @@ function Body({ f, v, onPicture, signable = false }: { f: TaskFileView; v: FileV
   return <FileFrame id={f.id} version={v.n} mime={v.mime} title={`${name}, v${v.n}`} url={v.url} name={stored} size={v.size} poster={v.poster_url} signable={signable} />;
 }
 
+/** The file as the task's listing holds it, with the versions its history read adds (the listing's own first). */
+function withVersions(f: TaskFileView | undefined, history: TaskFileView | undefined): TaskFileView | undefined {
+  if (!f || !history) return f;
+  const known = new Set(f.versions.map((v) => v.n));
+  return { ...f, versions: [...f.versions, ...history.versions.filter((v) => !known.has(v.n))].sort((a, b) => b.n - a.n) };
+}
+
 /** A file open one layer over the task (more.js fileBar): back to the tab under it, its name, which of the task's files
     it is, and its ⋯ (Download, its versions, Compare, Remove). The address keeps its version (`fv`) and the one compared
     with (`fvs`), apart from the tab's own (`v`, `vs`): closing it leaves the tab as it was read. `back` names that tab;
     `onClose` takes the file away, back to it. */
 export function FileView({ t, file, full, back, onClose }: { t: TaskData; file: string; full?: string; back: string; onClose: () => void }) {
   const files = useQuery(taskFilesQuery(t.id));
+  // The task's listing holds each file's current version; its earlier ones come with this read, as the file opens.
+  const history = useQuery(taskFileVersionsQuery(t.id)).data?.find((x) => x.id === file);
   const me = useQuery(meQuery);
   const search = useTaskWords();
   const navigate = useNavigate();
   // An archived file opens from the Archive menu too; it is not one of the task's files to step through.
   const list = (files.data ?? []).filter((f) => !f.archived);
   const i = list.findIndex((f) => f.id === file);
-  const f = (files.data ?? []).find((x) => x.id === file);
+  const f = withVersions((files.data ?? []).find((x) => x.id === file), history);
   const current = f && currentOf(f);
   // The version the address names (`fv`), else its current one. The listing keeps only a file's newest versions: one
   // past them is read by the file's id, its own name and type, and says so when it cannot be read; never the current.

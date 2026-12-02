@@ -98,6 +98,29 @@ describe("a pipeline's list", () => {
     await waitFor(() => expect(titles()).toEqual(['Rate fallback', 'Bulk edit stock']));
   });
 
+  it('reads a task the pointer rests on, never one it sweeps past or the one open', async () => {
+    show({ list: 'eng', open: '7', current: cur(row(7, 'Bulk edit stock', 'review')) });
+    const rate = await screen.findByRole('link', { name: /Rate fallback/ });
+    const bulk = screen.getByRole('link', { name: /Bulk edit stock/ });
+    const reads = (n: number) => calls.filter((c) => c.includes(`/api/v2/tasks/%23${n}`));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      fireEvent.pointerEnter(rate);
+      vi.advanceTimersByTime(30);
+      fireEvent.pointerLeave(rate);
+      fireEvent.pointerEnter(bulk);
+      vi.advanceTimersByTime(200);
+      expect(reads(5)).toEqual([]);
+      expect(reads(7)).toEqual([]);
+      fireEvent.pointerEnter(rate);
+      vi.advanceTimersByTime(60);
+    } finally {
+      vi.useRealTimers();
+    }
+    await waitFor(() => expect(reads(5)).toHaveLength(1));
+    expect(reads(7)).toEqual([]);
+  });
+
   it('sorted, a failed read says why, though the open task names its stage', async () => {
     changeBoardSearch('eng', { sort: 'oldest' });
     vi.stubGlobal('fetch', async (url: string) => {

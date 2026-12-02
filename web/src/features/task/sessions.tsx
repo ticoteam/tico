@@ -18,14 +18,18 @@ import { sessionRunQuery, type SessionRun as RunSnapshot, type TaskData, type Ta
 
 /** Whether the task's conversation is its own thread (`task_id` is the task), or undefined until that is read. A task
     filed in its owner's main chat has no comments or sessions of its own: its chat is that chat. */
-export function useOwnThread(t: Pick<TaskData, 'id' | 'conversation_id'> | undefined): boolean | undefined {
+export function useOwnThread(t: Pick<TaskData, 'id' | 'conversation_id' | 'own_thread'> | undefined): boolean | undefined {
   return useThreadRead(t).own;
 }
 
 /** `useOwnThread`, and whether the thread's read failed (with nothing held), with a way to read it again. */
-export function useThreadRead(t: Pick<TaskData, 'id' | 'conversation_id'> | undefined) {
+export function useThreadRead(t: Pick<TaskData, 'id' | 'conversation_id' | 'own_thread'> | undefined) {
   const room = useQuery({ ...threadQuery(t?.conversation_id ?? ''), enabled: !!t?.conversation_id });
-  return { own: room.data ? room.data.task_id === t?.id : undefined, failed: room.isError && !room.data, room };
+  // The task read says whether the thread is its own, so the chat opens its timeline beside the thread's read, not
+  // after it; a copy without the answer waits for the thread.
+  const said = typeof t?.own_thread === 'boolean' && !!t.conversation_id;
+  const own = said ? t.own_thread : room.data ? room.data.task_id === t?.id : undefined;
+  return { own, failed: room.isError && !room.data, room };
 }
 
 /** In place of a task's chat whose thread did not read: says why. */

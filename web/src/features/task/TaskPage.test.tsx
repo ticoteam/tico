@@ -11,6 +11,7 @@ import { answered, answering } from './answered';
 import { pageVersionQuery, taskFilesQuery, type TaskData } from './queries';
 import { loadTask } from './routing';
 import { TaskChat, TaskPage } from './TaskPage';
+import { plainTaskUrl } from '@/test/taskReads';
 
 vi.mock('@/live/follow', () => ({ useFollow: vi.fn() }));
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
@@ -26,12 +27,13 @@ const calls: string[] = [];
 const sent: { method: string; url: string; body: Record<string, unknown> }[] = [];
 /** Anything `reply` leaves (undefined) gets `base`'s answer. */
 function serve(reply: (url: string, method: string, body: Record<string, unknown>) => Reply | Promise<Reply> | undefined) {
-  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+  vi.stubGlobal('fetch', async (sentUrl: string, init?: RequestInit) => {
+    const url = plainTaskUrl(String(sentUrl));
     const method = init?.method ?? 'GET';
-    calls.push(`${method} ${String(url)}`);
+    calls.push(`${method} ${url}`);
     const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : {};
-    if (method !== 'GET') sent.push({ method, url: String(url), body });
-    const r = (await reply(String(url), method, body)) ?? base(String(url));
+    if (method !== 'GET') sent.push({ method, url, body });
+    const r = (await reply(url, method, body)) ?? base(url);
     return new Response(JSON.stringify(r.body), { status: r.status, headers: { 'Content-Type': 'application/json' } });
   });
 }

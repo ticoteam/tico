@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { Suspense, lazy, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { ApiError } from '@/api/client';
@@ -18,6 +18,7 @@ import { HITS } from '@/search/helpers';
 import { boardSearch, hearPlaces, holdRow, keptRows, NEEDS_YOU, noteList, type ListRow } from '@/lib';
 import { stripTitleTags } from '@/lib/titleTags';
 import { faultHides, ReadFault, type FailedRead } from '@/pagekinds';
+import { loadTask } from './routing';
 
 /* The list beside a task open over a page (plan: the task modal): the list it was opened from. A board's stage (its
    pipeline's id), Needs you (none), an agent's or a person's open tasks (their id), search hits (`search:<words>`), or
@@ -141,10 +142,27 @@ function ListFace({ id }: { id: string | null | undefined }) {
   return id ? <Avatar decorative kind={who?.kind ?? (id.startsWith('bot:') ? 'agent' : 'person')} name={who?.name ?? (id.startsWith('bot:') ? 'Agent' : 'Person')} hue={who?.hue} live={who?.working} size={22} /> : null;
 }
 
+/** How long the pointer (or focus) rests on a row before its task is read: a sweep across the list reads none. */
+const HOVER_READ_MS = 60;
+
+/** Read a row's task as the pointer rests on it (loadTask: the task, its chat, its files), so its click draws at once. */
+function useHoverRead(n: string, on: boolean) {
+  const client = useQueryClient();
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  const start = () => {
+    clearTimeout(timer.current);
+    if (!on) timer.current = setTimeout(() => void loadTask(client, n), HOVER_READ_MS);
+  };
+  const stop = () => clearTimeout(timer.current);
+  return { onPointerEnter: start, onPointerLeave: stop, onFocus: start, onBlur: stop };
+}
+
 /** A task beside the open one, on one line: mark, title, who, age. Late and other status words show inside the task. */
 function Row({ to, n, on, title, mark, who, at }: { to: string; n: string; on: boolean; title: string; mark?: ReactNode; who?: string | null; at?: string | null }) {
+  const hover = useHoverRead(n, on);
   return (
-    <Link to={to as never} className={on ? 'li is-on' : 'li'} title={title} data-target={`task:${n}`} aria-current={on ? 'true' : undefined}>
+    <Link to={to as never} className={on ? 'li is-on' : 'li'} title={title} data-target={`task:${n}`} aria-current={on ? 'true' : undefined} {...hover}>
       <span className="li-mark">{mark}</span>
       <span className="li-main">
         <span className="li-title">{stripTitleTags(title)}</span>

@@ -2,7 +2,7 @@ import { keepPreviousData, queryOptions, type QueryKey } from '@tanstack/react-q
 import { answered, ApiError, api, operation, toError, type OperationAnswer, type OperationInput } from '@/api/client';
 import type { HistoryEvent } from './Delegated';
 import type { PagePublished, PageShown, TaskDetail, TaskDetailChild, TaskLinkView, TaskRequirement, TaskResult } from '@/api/schema';
-import { asksGone, keys, meQuery, queryClient, quietRoot, write } from '@/data';
+import { asksGone, keys, meQuery, queryClient, quietRoot, readLanded, readStarts, write } from '@/data';
 import { newId } from '@/lib/ids';
 import { timelineQuery } from '@/conversation';
 import { flowQuery, flowSnoozedAsksQuery, leaveNeedsYou, pipelinesQuery, settleNeedsYou } from '@/features/tasks/routing';
@@ -41,6 +41,9 @@ export type TaskData = TaskDetail['task'] & {
   note?: string | null;
   /** Its history as the task read gives it (Details draws the OKs given via the person's Assistant from it). */
   events?: HistoryEvent[];
+  /** Whether its chat is its own thread (else its owner's main chat): the chat opens on it without reading the
+      thread first. Undefined on a copy made before the read said. */
+  own_thread?: boolean;
 };
 
 /** An agent on the task with its session view; `last_seq`, the newest message that view shows (null before one). */
@@ -62,14 +65,20 @@ function flat(d: TaskDetail): TaskData {
     can_close: d.can_close ?? false,
     stopped_agent: d.stopped_agent ?? null,
     events: d.events ?? [],
+    own_thread: d.own_thread,
   };
 }
 
 /** What a person types in the address: a task's number (412) or its id. The server reads `#412` as a number. */
 export const refOf = (param: string): string => (/^\d+$/.test(param) ? `#${param}` : param);
 
+/** `view: 'detail'`: the task alone. Its chat reads the thread's timeline and its run /execution, so the comments,
+    messages and runs the full read adds would be read only to be dropped here. */
 async function readTask(ref: string, signal?: AbortSignal): Promise<TaskData> {
-  return flat(await operation('GET /api/v2/tasks/{tid}', { path: { tid: ref } }, { signal }));
+  const n = readStarts();
+  const t = flat(await operation('GET /api/v2/tasks/{tid}', { path: { tid: ref }, query: { view: 'detail' } }, { signal }));
+  readLanded(t.id, n);
+  return t;
 }
 
 /** The address's task to its id. Reading it fills the detail too, so the page draws from one read. */
@@ -118,10 +127,19 @@ export const sessionRunQuery = (task: string, agent: string) =>
       (await api.get<{ execution: SessionRun | null }>(`${taskPath(task)}/execution?agent=${enc(agent)}`, { signal })).execution,
   });
 
-/** The task's files, pages first (GET /api/v2/tasks/{tid}/files). */
+/** The task's files, pages first, each at its current version alone (GET /api/v2/tasks/{tid}/files?versions=latest):
+    what a task's tabs, Details and cards read. A file's earlier versions are `taskFileVersionsQuery`'s. */
 export const taskFilesQuery = (id: string) =>
   queryOptions({
     queryKey: [...keys.tasks.detail(id), 'files'] as const,
+    queryFn: async ({ signal }) => (await operation('GET /api/v2/tasks/{tid}/files', { path: { tid: id }, query: { all: true, versions: 'latest' } }, { signal })).files,
+  });
+
+/** The task's files with their versions (GET /api/v2/tasks/{tid}/files): an open file's version list. Under the
+    files key, so whatever re-reads the task's files re-reads this too. */
+export const taskFileVersionsQuery = (id: string) =>
+  queryOptions({
+    queryKey: [...keys.tasks.detail(id), 'files', 'versions'] as const,
     queryFn: async ({ signal }) => (await operation('GET /api/v2/tasks/{tid}/files', { path: { tid: id }, query: { all: true } }, { signal })).files,
   });
 

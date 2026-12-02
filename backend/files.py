@@ -1420,11 +1420,27 @@ TASK_VERSIONS_SQL = (
 )
 
 
-def task_file_versions(c, actor, file_ids, *, limit):
-    """Batch the latest version rows and their reviews for a task's visible files."""
+# Each file's current version alone (its newest when the current one has no row, as task_listing falls back), with its
+# review: a task's listing that leaves the versions before it to the file.
+TASK_CURRENT_VERSIONS_SQL = (
+    "SELECT v.*,r.note,r.comment_id FROM json_each(?) ids JOIN bot_files f ON f.id=ids.value "
+    "JOIN bot_file_versions v ON v.file_id=f.id AND v.version=coalesce((SELECT o.version FROM bot_file_versions o "
+    "WHERE o.file_id=f.id AND o.version=f.current_version),(SELECT max(o.version) FROM bot_file_versions o "
+    "WHERE o.file_id=f.id)) "
+    "LEFT JOIN task_file_reviews r ON r.file_id=v.file_id AND r.version=v.version ORDER BY v.file_id"
+)
+
+
+def task_file_versions(c, actor, file_ids, *, limit, current_only=False):
+    """Batch the latest version rows and their reviews for a task's visible files. `current_only`: each file's
+    current version alone."""
     if not file_ids:
         return {}
-    rows = c.execute(TASK_VERSIONS_SQL, (json.dumps(sorted(set(file_ids))), limit, max(0, limit - 1))).fetchall()
+    ids = json.dumps(sorted(set(file_ids)))
+    if current_only:
+        rows = c.execute(TASK_CURRENT_VERSIONS_SQL, (ids,)).fetchall()
+    else:
+        rows = c.execute(TASK_VERSIONS_SQL, (ids, limit, max(0, limit - 1))).fetchall()
     H.prime_messages(c, {v["comment_id"] for v in rows if v["comment_id"]})
     out = defaultdict(list)
     for v in rows:
@@ -2086,7 +2102,8 @@ class Files:
                     (*[media[key] for key in FIELDS], fid, number),
                 )
 
-    def task_listing(self, c, who, task_id, *, all_pages=False):
+    def task_listing(self, c, who, task_id, *, all_pages=False, latest=False):
+        """`latest`: each file with its current version alone, for a task's first read; its versions list reads all."""
         self.auth.task(c, who, task_id)
         from . import page_links
 
@@ -2095,7 +2112,9 @@ class Files:
         candidates = visible_rows(c, self.auth, who, sql, params)
         rows = list(islice(candidates, limit) if all_pages else candidates)
         actor = privacy.actor(who)
-        histories = task_file_versions(c, actor, [r["id"] for r in rows], limit=50 if all_pages else 0)
+        histories = task_file_versions(
+            c, actor, [r["id"] for r in rows], limit=50 if all_pages else 0, current_only=latest
+        )
         from .file_signings import signed_versions
 
         signed = signed_versions(c, [r["id"] for r in rows if r["mime"] == "application/pdf"])

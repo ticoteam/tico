@@ -29,6 +29,7 @@ export { write, NeedsConnection, isNetworkError, quietRoot, isQuiet, QUIET_STALE
 export { clearHeld, heldCount, onConnectionStatus, sessionEpoch, useHeldCount, type ConnectionStatus, type HeldCount } from './held';
 export { directoryQuery, useActor, useActors, useDirectory, withStatus, type Actor, type Directory, type StatusLine, type Team } from './directory';
 export { asksGone, needsYouItems, needsYouRead } from './needs';
+export { readJustNow, readLanded, readStarts, taskMoved } from './taskReads';
 export { pageOwnersQuery, type PageOwnerRow, type PageOwners } from './pageOwners';
 export { rangeBytes, rangeText, rangeTextQuery, textOf, transient, zipList, zipListQuery, ZIP_NAMES, type Bytes, type Text, type ZipList } from './range';
 export { APP_FRAMES, APP_SANDBOX, bridge, useActSheet, useAppBridge, useAppSlot, type ActLine, type ActSheet, type AppPage } from './pageApp';

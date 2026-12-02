@@ -23,9 +23,11 @@ export type FollowScope =
 const BASE: Topic[] = ['bots', 'needs', 'threads', 'calendar', 'setup', 'screen'];
 
 const counts = new Map<string, number>();
-// A quick trip away from a board can reuse its large list while the stream still covers it.
-const TASK_LIST_GRACE_MS = 5000;
-let tasksExpiry: ReturnType<typeof setTimeout> | undefined;
+// A quick trip away from a board, a task or a thread (one task to the next in the task modal) can reuse what it read
+// while the stream still covers it, and the stream does not reconnect to drop it and again to take it back.
+const GRACE_MS = 5000;
+const expiries = new Map<string, ReturnType<typeof setTimeout>>();
+const graced = (scope: FollowScope): boolean => 'allTasks' in scope || 'task' in scope || 'thread' in scope;
 
 const idOf = (scope: FollowScope): string => {
   const [kind, value] = Object.entries(scope)[0] as [string, unknown];
@@ -34,9 +36,9 @@ const idOf = (scope: FollowScope): string => {
 
 function scope(): StreamScope {
   const out: StreamScope = { topics: [...BASE], conversation: [], thread: [], task: [], party: [], meeting: [], place: [] };
-  let allTasks = tasksExpiry !== undefined;
+  let allTasks = false;
   const topics = new Set<Topic>(BASE);
-  for (const id of counts.keys()) {
+  for (const id of new Set([...counts.keys(), ...expiries.keys()])) {
     const [kind, value] = id.split('\u0000') as [string, string];
     if (kind === 'allTasks') allTasks = true;
     else if (kind === 'topic') topics.add(value as Topic);
@@ -68,9 +70,10 @@ export function follow(scope: FollowScope, feeds?: QueryKey[]): () => void {
   const id = idOf(scope);
   const n = counts.get(id) ?? 0;
   counts.set(id, n + 1);
-  if ('allTasks' in scope && tasksExpiry !== undefined) {
-    clearTimeout(tasksExpiry);
-    tasksExpiry = undefined;
+  const pending = expiries.get(id);
+  if (pending !== undefined) {
+    clearTimeout(pending);
+    expiries.delete(id);
   } else if (!n) restartLive();
   const stop = () => {
     restartLive();
@@ -83,11 +86,14 @@ export function follow(scope: FollowScope, feeds?: QueryKey[]): () => void {
     const left = (counts.get(id) ?? 1) - 1;
     if (left > 0) return void counts.set(id, left);
     counts.delete(id);
-    if ('allTasks' in scope) {
-      tasksExpiry = setTimeout(() => {
-        tasksExpiry = undefined;
-        stop();
-      }, TASK_LIST_GRACE_MS);
+    if (graced(scope)) {
+      expiries.set(
+        id,
+        setTimeout(() => {
+          expiries.delete(id);
+          stop();
+        }, GRACE_MS),
+      );
     } else stop();
   };
 }
@@ -104,7 +110,7 @@ export function useFollow(scope: FollowScope | null | undefined, feeds?: QueryKe
 
 /** Tests: forget every follow. */
 export function resetFollows(): void {
-  clearTimeout(tasksExpiry);
-  tasksExpiry = undefined;
+  for (const t of expiries.values()) clearTimeout(t);
+  expiries.clear();
   counts.clear();
 }

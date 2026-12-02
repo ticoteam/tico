@@ -90,8 +90,8 @@ describe('task reads by operation', () => {
     await queryClient.fetchQuery(retiredStagesQuery('old pipe'));
     await queryClient.fetchQuery(pageShownQuery('t1', 'p 1'));
     expect(urls()).toEqual([
-      'GET /api/v2/tasks/%23412',
-      'GET /api/v2/tasks/t%201/files?all=true',
+      'GET /api/v2/tasks/%23412?view=detail',
+      'GET /api/v2/tasks/t%201/files?all=true&versions=latest',
       'GET /api/v2/tasks/t1/meetings?limit=20',
       'GET /api/v2/goals/g%2F1',
       'GET /api/v2/pipelines/old%20pipe',
