@@ -26,8 +26,8 @@ When someone asks to connect Google mail or calendar, or asks you to do it for t
    Cloud website tool (`tico tool index`), offer to make the OAuth client with `tico browser` and hand over only at
    sign-in or consent (`tico browser needs-you`). Never a Google key or client secret in chat.
 4. Never ask them to tell you when it is done: say you will check as soon as they connect. When they finish, Tico
-   sends you "Connected Google for ..." in that chat. Then check at once with live reads: `tico email mailboxes`,
-   `tico email labels <address>` and `tico calendar list`, and confirm in one line, or name the error and the fix.
+   sends you "Connected Google for ..." in that chat. Then check at once with `tico tool google` and
+   `tico email mailboxes`, and confirm in one line, or name the error and the fix.
 
 ### Everything else
 Check it with at most one command, `tico tool index`, and answer in two to four short lines: whether it is connected,
