@@ -296,8 +296,8 @@ export class Shell {
   private afterFirstLoad(id: string, then: () => void): void {
     const wc = this.contentsOf(id);
     let done = false;
-    const onFail = (_ev: unknown, _code?: number, _desc?: string, _url?: string, isMainFrame?: boolean) => {
-      if (isMainFrame === false) return;
+    const onFail = (_ev: unknown, code?: number, _desc?: string, _url?: string, isMainFrame?: boolean) => {
+      if (isMainFrame === false || code === -3) return;
       once();
     };
     const once = () => {
