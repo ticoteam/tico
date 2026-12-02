@@ -80,7 +80,7 @@ function serve(record: SetupRecord, subs: unknown = READY) {
     'POST /api/v2/setup/complete': { body: { ...record, completed: record.completed ?? 'now', live_owed: false, needed: false } },
     'PUT /api/v2/setup': { body: record },
     'POST /api/v2/flow/ping': { body: { pinged: [] } },
-    'GET /api/v2/assistant': { body: { available: true, bot: 'assistant', can_turn_on: false, state: 'active', room_id: 'room-1' } },
+    'GET /api/v2/assistant/info': { body: { available: true, bot: 'assistant', can_turn_on: false, state: 'active', room_id: 'room-1' } },
     'POST /api/v2/assistant/messages': { body: { id: 'm1' } },
   };
 }

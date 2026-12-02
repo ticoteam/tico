@@ -178,7 +178,7 @@ it('finishes the route’s Needs you read when the shell unsubscribes', async ()
   const stop = new QueryObserver(queryClient, flowQuery).subscribe(() => {});
   stop();
   respond({ status: 200, body: { items: [] } });
-  await expect(loaded).resolves.toEqual({ count: 0, items: [], requests: [], task_ids: [], waits: {}, approvals: [], asks: [], order: [], sorting: false, sortingUntil: null, itemIds: [], itemOrder: [], nextWake: null });
+  await expect(loaded).resolves.toEqual({ count: 0, items: [], requests: [], task_ids: [], waits: {}, approvals: [], asks: [], order: [], sorting: false, sortingUntil: null, version: null, itemIds: [], itemOrder: [], nextWake: null });
 });
 
 it('keeps the Reconcile summary on a Needs you row that folds several items of one task', async () => {
@@ -1419,19 +1419,20 @@ describe('Needs you @s5 @s112', () => {
     serve((url) => {
       asked.push(url);
       if (!url.includes('/needs-you')) return { status: 200, body: {} };
-      if (!url.includes('cursor=')) return { status: 200, body: { actor: ME, items: [need('a1', 7, 'Approve the copy')], next: 'v1.1' } };
+      if (!url.includes('cursor=')) return { status: 200, body: { actor: ME, items: [need('a1', 7, 'Approve the copy')], version: 'v1', next: 'v1.1' } };
       if (moved) {
         moved = false;
-        return { status: 200, body: { actor: ME, items: [need('a3', 9, 'Sign the lease')], next: 'v2.1', restart: true } };
+        return { status: 200, body: { actor: ME, items: [need('a3', 9, 'Sign the lease')], version: 'v2', next: 'v2.1', restart: true } };
       }
-      return { status: 200, body: { actor: ME, items: [need('a2', 8, 'Check the totals')], next: null } };
+      return { status: 200, body: { actor: ME, items: [need('a2', 8, 'Check the totals')], version: 'v2', next: null } };
     });
     queryClient.setQueryData(pipelinesQuery.queryKey, [PIPE]);
     show(<NeedsYouPage />, '/needs-you');
     expect(await screen.findByTitle('Check the totals')).toBeTruthy();
     expect(screen.getByTitle('Sign the lease')).toBeTruthy();
     expect(screen.queryByTitle('Approve the copy')).toBeNull();
-    expect(queryClient.getQueryData<{ count: number }>(['flow'])?.count).toBe(2);
+    // the version the rows are from: the page it started over at (a live `needs` event naming it reads nothing)
+    expect(queryClient.getQueryData<{ count: number; version: string }>(['flow'])).toMatchObject({ count: 2, version: 'v2' });
     expect(asked.filter((u) => u.includes('/needs-you?')).map((u) => new URL(u, 'http://x').searchParams.get('cursor'))).toEqual([null, 'v1.1', 'v2.1']);
   });
 

@@ -1,14 +1,15 @@
-import { QueryClientProvider } from '@tanstack/react-query';
+import { InfiniteQueryObserver, QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRouter, defaultParseSearch, defaultStringifySearch, RouterProvider } from '@tanstack/react-router';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { run } from '@/actions';
 // eslint-disable-next-line no-restricted-imports -- the test lends its router to dispatch, as the shell's ActionsRoot does
 import { bind } from '@/actions/bind';
 import { queryClient } from '@/data';
 import { MailPage, MessagingPage } from './MailPage';
-import { mailboxesQuery } from './queries';
+import { MenuThreads } from './MenuThreads';
+import { mailboxesQuery, mailFindQuery } from './queries';
 
 vi.mock('@/live/follow', () => ({ useFollow: vi.fn() }));
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
@@ -113,6 +114,35 @@ describe('Mail @s159', () => {
     fireEvent.click(screen.getAllByRole('button', { name: 'Try again' })[0]!);
     await waitFor(() => expect(mail().length).toBeGreaterThan(before));
     expect(mail()[before]).not.toContain('cursor=');
+  });
+
+  it('reads the inbox once for the menu and Mail together, and leaves only its first page held once Mail closes', async () => {
+    serve((url) =>
+      url.includes('/mail/messages')
+        ? ok(url.includes('cursor=c2') ? { messages: [letter({ msg_id: 'l2', thread_id: 'th2', subject: 'Older' })], next_cursor: null } : { messages: [letter()], next_cursor: 'c2' })
+        : undefined,
+    );
+    queryClient.setQueryData(mailboxesQuery.queryKey, [{ address: 'help@example.test', connection: 'workspace' }]);
+    let close = () => {};
+    function Both() {
+      const [mail, setMail] = useState(true);
+      close = () => setMail(false);
+      return (
+        <>
+          <MenuThreads asks={new Set()} />
+          {mail ? <MailPage box="help@example.test" /> : null}
+        </>
+      );
+    }
+    show(<Both />, '/threads/mail?box=help%40example.test');
+    expect(await screen.findByTitle('Sam Lee: Invoice question')).toBeTruthy(); // the menu's row
+    const key = mailFindQuery('help@example.test').queryKey;
+    await new InfiniteQueryObserver(queryClient, mailFindQuery('help@example.test')).fetchNextPage();
+    expect(all('GET', '/mail/messages').map((c) => new URL(c.url, location.origin).searchParams.get('cursor'))).toEqual([null, 'c2']);
+    expect(queryClient.getQueryData<{ pages: unknown[] }>(key)?.pages).toHaveLength(2);
+    act(() => close());
+    expect(queryClient.getQueryData<{ pages: unknown[] }>(key)?.pages).toHaveLength(1);
+    expect(screen.getByTitle('Sam Lee: Invoice question')).toBeTruthy();
   });
 
   it('the box talks only to the mailbox\'s agent, about this mail, never to whoever wrote', async () => {

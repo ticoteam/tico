@@ -5,7 +5,7 @@ import { keys } from '@/data/keys';
 import { invalidateOnScreen, tabHidden, takeOwed, under } from '@/data/onScreen';
 import { asksGone } from '@/data/needs';
 import { taskMoved } from '@/data/taskReads';
-import { withStatus, type Directory, type StatusLine } from '@/data/directory';
+import { withStatuses, type Directory, type StatusLine } from '@/data/directory';
 import type { Topic, LiveEvent } from './stream';
 
 // How the stream's rows reach the cache. A feature registers, once, what a topic's events do to its query keys:
@@ -688,6 +688,13 @@ function patchMessages(batch: MessageEvent[]): void {
   }
 }
 
+/** Whether Needs you's list as held (features/tasks flowQuery, under ['flow']) is the server's at `version`: the
+    version covers every item and its place (backend/views_needs.py needs_marks), so its rows are the server's own. */
+function heldNeedsVersion(version: string | null | undefined): boolean {
+  const held = queryClient.getQueryData<{ version?: string | null; sorting?: boolean }>(['flow']);
+  return !!version && held?.version === version && !held.sorting;
+}
+
 // ---------------------------------------------------------------- agents' status lines
 
 /** backend/events.py `_bots`: an agent's status line; `status` is null before it has one. `sidebar`: its slug, when its
@@ -711,8 +718,8 @@ const runOnly = (e: TaskEvent) => !e.gone && !e.bulk && (e.kinds?.length ? e.kin
 function patchDirectory(batch: BotEvent[]): void {
   const held = queryClient.getQueryData<Directory>(keys.directory());
   if (!held) return;
-  let dir: Directory | null = held;
-  for (const e of batch) if (dir && e.bot) dir = withStatus(dir, e.bot, e.status);
+  // the frame's lines in one copy of the directory, never one copy per agent
+  const dir = withStatuses(held, batch.flatMap((e) => (e.bot ? [[e.bot, e.status] as const] : [])));
   if (!dir) refetchSoon(keys.directory()); // an agent it does not hold yet
   else if (dir !== held) queryClient.setQueryData(keys.directory(), dir);
 }
@@ -929,7 +936,9 @@ export function installPatchers(): void {
   // reviewer's call, its author's withdraw, its expiry) moves the Needs you of each person it names
   // (backend/events_triggers.py changes_org_rule_holds_update): the holds on screen read again, so a held reply's card
   // follows its decision without polling (features/task/QuestionCard.tsx).
-  onRefetch('needs', () => [['flow'], ['needs'], ['rules', 'holds']], true);
+  // An event naming the version of the list already held (and not mid-sort, whose end may keep the order) changed
+  // none of its rows: the list is not read again, only the rest under ['flow'] (the count, a row's origin).
+  onRefetch<{ version?: string | null }>('needs', (e) => [...(heldNeedsVersion(e.version) ? [['flow', 'count'], ['flow', 'origin']] : [['flow']]), ['needs'], ['rules', 'holds']], true);
   // The snoozed asks (a slow read, off ['flow']) move only by a snooze or its end, which read them again themselves: a
   // `needs` event marks them stale, for the next page that shows them (again once a read out settles: its answer
   // clears the mark and may predate the change).

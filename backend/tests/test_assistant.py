@@ -817,3 +817,19 @@ def test_the_assistant_routes_keep_the_settings_they_were_set_up_with(api):
         store.settings = kept
     assert answer.status_code == 200, answer.text
     assert answer.json()['name'] == kept.assistant_name
+
+
+def test_the_assistant_info_opens_the_same_room_without_reading_the_chat(api):
+    """The app's start reads GET /api/v2/assistant/info: the room it opens is the one the full chat shows, and an
+    Assistant that is off opens none."""
+    first = get(api, "assistant/info", "ben-test")  # Ben's first read of either opens his room
+    assert first["available"] and first["room_id"] and "messages" not in first
+    say(api, "Plan my week", "ben-test")
+    full = room(api, "ben-test")
+    assert {k: full[k] for k in first} == first
+    assert get(api, "assistant/info", "ben-test") == first  # read again, never a second room
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE bots SET state='planned' WHERE id=?", (first["bot"],))
+    off = get(api, "assistant/info", "cara-test")
+    assert (off["available"], off["state"], off["room_id"]) == (False, "planned", None)
+    assert get(api, "assistant/info", "ben-test")["room_id"] == first["room_id"]  # a room already open stays named

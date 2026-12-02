@@ -2251,6 +2251,30 @@ def assistant(request: Request, deps: Injected):
         return _view(request.app, settings, c, who, room)
 
 
+@router.get(
+    "/api/v2/assistant/info",
+    **api_v2(
+        "Assistant",
+        "getAssistantInfo",
+        "The caller's Assistant without its chat: whether it is on, its bot, who may turn it on, and their private room id (opened as GET /api/v2/assistant opens it)",
+        "AssistantInfo",
+    ),
+)
+def assistant_info(request: Request, deps: Injected):
+    """What an app needs to start (its live stream follows the room): GET /api/v2/assistant without the messages,
+    run, cards and earlier chat it reads for them. A confirm left running is expired where those cards are read."""
+    store, settings = deps.store, _settings(request)
+    who = _own(request, settings)
+    with store.read() as c:
+        info = availability(c, settings, who)
+        room = find_room(c, who.actor)
+    if not room and info["available"]:
+        with store.transaction() as c:
+            info = availability(c, settings, who)
+            room = chat_room(c, settings, who, create=info["available"])
+    return {**info, "room_id": room["id"] if room else None}
+
+
 def _chat_bot_for(auth: "Auth", settings: "Settings", c, who):
     """The bot this person's chat posts to, refusing a chat that is off or is not theirs."""
     info = availability(c, settings, who)
