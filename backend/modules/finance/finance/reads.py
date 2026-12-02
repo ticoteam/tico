@@ -1441,9 +1441,16 @@ def budgets(
     rows: list[Row] = []
     netted = False
     # One memo between the budgets' reads (one viewer, this snapshot): what they have in common is read once, and each
-    # budget still says for itself whether something was netted out of it.
-    read = budgeting.shared_reads(s.view)
-    budgeting.preload_versions(s.ctx, read(), [b.id for b in seen[:most]])
+    # budget still says for itself whether something was netted out of it. Only share across a real read snapshot so an
+    # autocommit caller never mixes allocations and live spend from two different commits.
+    if c.in_transaction:
+        read = budgeting.shared_reads(s.view)
+        budgeting.preload_versions(s.ctx, read(), [b.id for b in seen[:most]])
+    else:
+
+        def read() -> budgeting.Netted:
+            return budgeting.Netted(s.view)
+
     for b in seen[:most]:
         st = budgeting.state(s.ctx, b.id, day, read=read(), live=True)
         state_row = _state_row(s, b, st)

@@ -219,9 +219,9 @@ def audited(store, result):
     return result
 
 
-def read(store, fn):
+def read(store, fn, *, snapshot: bool = False):
     try:
-        with store.read() as c:
+        with store.read_transaction() if snapshot else store.read() as c:
             result = fn(c)
     except finance.FinanceError as e:
         raise problem(e) from None
@@ -291,7 +291,11 @@ def finance_budgets(
     `at` in the period holding that day: the amount of the version in effect then."""
     store = deps.store
     actor = as_viewer(request, view_as)
-    return read(store, lambda c: finance_reads.budgets(c, actor, include_inactive=include_inactive, limit=limit, on=at))
+    return read(
+        store,
+        lambda c: finance_reads.budgets(c, actor, include_inactive=include_inactive, limit=limit, on=at),
+        snapshot=True,
+    )
 
 
 @router.get(
