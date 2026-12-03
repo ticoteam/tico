@@ -78,7 +78,8 @@ def test_another_persons_assistant_cannot_turn_the_owners_suggestion_down(api):
     assert proposals(api) == []
 
 
-def test_the_default_citation_can_use_an_older_typed_no(api):
+@pytest.mark.parametrize("citation", [{}, {"X-Tico-On-Behalf-Of": "turn"}], ids=["default", "explicit"])
+def test_the_citation_can_use_an_older_typed_no(api, citation):
     """A queued turn can record the owner's typed no using the message that started it."""
     strategy_bot(api)
     g = goal(api, "Get 100 companies to try Tico", owner="ops")
@@ -88,8 +89,12 @@ def test_the_default_citation_can_use_an_older_typed_no(api):
             "UPDATE messages SET created_at=? WHERE id=?",
             (H.shift(H.now(), seconds=-31 * 60), turn_message(api, attempt)),
         )
-    out = post(api, "proposals/turned-down", suggestion(g["id"]), token=attempt["token"])["proposal"]
-    assert (out["status"], out["decision_note"]) == ("rejected", "No, leave it.")
+    response = api.post(
+        "/api/v2/proposals/turned-down", json=suggestion(g["id"]), headers={**headers(attempt["token"]), **citation}
+    )
+    assert response.status_code == 200, response.text
+    out = response.json()["proposal"]
+    assert (out["status"], out["decision_note"], out["decided_by"]) == ("rejected", "No, leave it.", "human:ana")
 
 
 @pytest.mark.parametrize(
