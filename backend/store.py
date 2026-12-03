@@ -1699,8 +1699,11 @@ class Store:
                 for task_id in task_ids:
                     replay_auth.task(c, replay_principal, task_id)
                 # A replayed claim is checked as the first answer was (task_privacy.require_payload): a person's own
-                # Assistant room turn as that person.
-                privacy.require_payload(c, replay_principal, result, privacy.attempt_reader(c, replay_principal, aid))
+                # Assistant room turn as that person, its room history without what the run no longer reads.
+                reader = privacy.attempt_reader(c, replay_principal, aid)
+                if operation == "/api/v2/jobs/claim":
+                    privacy.drop_unreadable_history(c, replay_principal, result, reader)
+                privacy.require_payload(c, replay_principal, result, reader)
                 if '/meetings/' in operation or operation.endswith('/meetings'):
                     from .channel_hooks import calls
 

@@ -9,6 +9,7 @@ import json
 import pytest
 
 from backend import hubdb as H
+from backend import rooms
 from backend import task_privacy
 from backend.auth import Identity
 from backend.store import Problem
@@ -135,7 +136,8 @@ def test_a_task_the_person_cannot_read_is_still_refused_on_their_turn(api):
     bot = Identity("bot:assistant", "bot", attempt_id=first["id"])
     with api.app.state.store.read() as c:
         assert task_privacy.attempt_reader(c, bot, first["id"]) == "human:ben"
-        for payload in ({"attempt_id": first["id"], "task_id": hidden}, {"attempt": first, "task_id": hidden}):
+        attempt = {**first, "bot_id": "assistant"}
+        for payload in ({"attempt_id": first["id"], "task_id": hidden}, {"attempt": attempt, "task_id": hidden}):
             with pytest.raises(Problem) as refused:
                 task_privacy.require_payload(c, runner, payload)
             assert refused.value.status == 403
@@ -184,3 +186,144 @@ def test_a_make_page_request_lends_the_persons_rights_only_by_their_own_hand(api
         for via in ("token", "assistant"):
             asked = message(room, make_page=page, via=via)
             assert task_privacy.make_page_actor(c, "bot:assistant", asked) == "bot:assistant"
+
+
+def private_task(api, reader):
+    with api.app.state.store.transaction() as c:
+        tid = H.task_create(c, "bot:ops", "Send an email", "To the landlord.", "bot:ops", private=True)["id"]
+        c.execute("UPDATE tasks SET readers=? WHERE id=?", (json.dumps([reader]), tid))
+    return tid
+
+
+def answered(api, machine, attempt, text):
+    post(api, f"attempts/{attempt['id']}/started", {"thread_id": "turn-" + attempt["id"]}, token=machine["token"])
+    done = {"outcome": "completed", "last_seq": 0, "text": text}
+    return post(api, f"attempts/{attempt['id']}/complete", done, token=machine["token"])["message"]
+
+
+def leased(api):
+    with api.app.state.store.read() as c:
+        return c.execute("SELECT count(*) FROM attempts WHERE state IN ('leased','running')").fetchone()[0]
+
+
+def test_a_claim_refused_for_privacy_commits_no_lease_and_holds_its_job_with_the_reason(api):
+    """The ghost lease: the claim's answer was checked after its lease committed, so the computer got a 403, never
+    learned the run and the lease lapsed 90 s later as "Runner lease expired". Now nothing is leased, the job waits on
+    its claim hold with the real reason, and the computer is told to wait."""
+    machine, first = assistant_turn(api, "ben-test", "Hello")
+    answered(api, machine, first, "Hi")
+    hidden = private_task(api, "human:ben")
+    say(api, f"Look at [Send an email](#/task/{hidden})", "ben-test")
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE tasks SET readers=? WHERE id=?", (json.dumps(["human:ana"]), hidden))
+    answer = post(api, "jobs/claim", {}, token=machine["token"])
+    assert answer["attempt"] is None
+    assert answer["waiting"].startswith("privacy: ")
+    assert leased(api) == 0
+    with api.app.state.store.read() as c:
+        job = c.execute(
+            "SELECT id,state,attempt_id FROM jobs WHERE id<>? ORDER BY created_at DESC LIMIT 1", (first["job_id"],)
+        ).fetchone()
+        assert job["state"] == "queued" and job["attempt_id"] is None
+        hold = c.execute(
+            "SELECT details FROM holds WHERE kind='claim_error' AND holdable_id=? AND released_at IS NULL", (job["id"],)
+        ).fetchone()
+        assert json.loads(hold["details"])["error"] == answer["waiting"]
+    assert post(api, "jobs/claim", {}, token=machine["token"])["attempt"] is None
+    assert leased(api) == 0
+
+
+def test_a_message_the_run_no_longer_reads_is_left_out_of_the_rooms_history(api):
+    """Fail-soft history: an older reply linking a task the person has since lost no longer refuses every later claim
+    of their room; it is only left out of what the run is handed."""
+    machine, first = assistant_turn(api, "ben-test", "Is my email working?")
+    tid = private_task(api, "human:ben")
+    stale = answered(api, machine, first, f"Two replies wait: [Send an email](#/task/{tid})")["id"]
+    say(api, "Anything else?", "ben-test")
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE tasks SET readers=? WHERE id=?", (json.dumps(["human:ana"]), tid))
+    claimed = claimed_twice(api, machine)
+    assert claimed["history"]
+    assert stale not in {item["id"] for item in claimed["history"]}
+
+
+def scope(api, attempt):
+    with api.app.state.store.read() as c:
+        return rooms.run_scope(c, attempt["id"])
+
+
+@pytest.mark.parametrize(
+    ("change", "person"),
+    [
+        ({}, "human:ana"),
+        ({"refs": {"assistant": True, "via": "token"}}, "human:ana"),
+        ({"refs": {"assistant": True, "via": "assistant"}}, ""),
+        ({"refs": {"assistant": True, "via": "botops"}}, ""),
+        ({"refs": {}}, ""),
+        ({"sender_id": "human:ben"}, ""),
+        ({"sender_id": H.TICO_ACTOR}, ""),
+        ({"recipient_id": "bot:ops"}, ""),
+        ({"deleted_at": "2026-01-01T00:00:00Z"}, ""),
+    ],
+)
+def test_one_rule_names_whose_own_turn_a_message_is(api, change, person):
+    """rooms.assistant_turn_person is the one rule the claim's check (task_privacy.assistant_room_actor), the run's
+    reads (rooms.run_scope) and the run's own calls (auth.assistant_principal) take."""
+    say(api, "Hello", "ana-test")
+    with api.app.state.store.read() as c:
+        sent = {**message(ana_room(api)), **change}
+        assert rooms.assistant_turn_person(c, sent, "bot:assistant") == person
+        assert task_privacy.assistant_room_actor(c, "bot:assistant", sent) == (person or "bot:assistant")
+
+
+def test_no_ones_turn_once_the_room_is_closed_or_its_person_may_not_sign_in(api):
+    machine, first = assistant_turn(api, "ana-test", "Hello")
+    sent = message(ana_room(api))
+    assert scope(api, first) == ("person", "human:ana")
+    sign_in_off(api, "ana")
+    with api.app.state.store.read() as c:
+        assert rooms.assistant_turn_person(c, sent, "bot:assistant") == ""
+    assert scope(api, first) == ("gone", "")
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE conversations SET closed_at=? WHERE id=?", (H.now(), ana_room(api)))
+        assert rooms.assistant_root(c, ana_room(api)) is None
+    assert scope(api, first) == ("", "")
+
+
+def wake(api, machine, room, sender):
+    with api.app.state.store.transaction() as c:
+        note = H.say(c, sender, "bot:assistant", "A reminder", room)
+        c.execute(
+            "INSERT INTO jobs(id,message_id,bot_id,created_at) VALUES(?,?,?,?)",
+            (note["id"], note["id"], "assistant", H.now()),
+        )
+    return claimed_twice(api, machine)
+
+
+@pytest.mark.parametrize("sender", [H.TICO_ACTOR, "bot:ops"])
+def test_a_turn_woken_by_no_person_in_the_room_reads_as_its_person(api, sender):
+    """A morning brief, a notice or another bot's wake in the person's room: not their own message, so the Assistant
+    bot is checked for it, yet the run reads as the room's person (run_scope) and its claim is handed out."""
+    machine, _, room = linked(api)
+    claimed = wake(api, machine, room, sender)
+    assert scope(api, claimed) == ("person", "human:ana")
+
+
+def test_a_voice_call_pinned_to_someone_gone_reads_nothing(api):
+    """A voice session pinned to its person at its claim (pin_call_lease) reads nothing once they may not sign in."""
+    machine, first = assistant_turn(api, "ana-test", "Hello")
+    with api.app.state.store.transaction() as c:
+        H.event(c, H.TICO_ACTOR, rooms.CALL_LEASE, first["id"], {"person": "human:ben"})
+    assert scope(api, first) == ("person", "human:ana")
+    sign_in_off(api, "ben")
+    assert scope(api, first) == ("gone", "")
+
+
+def test_a_run_is_refused_to_a_computer_that_no_longer_hosts_its_bot(api):
+    machine, first = assistant_turn(api, "ana-test", "Hello")
+    runner = Identity("runner:" + machine["runner_id"], "runner", runner_id=machine["runner_id"])
+    with api.app.state.store.transaction() as c:
+        c.execute("DELETE FROM assignments WHERE bot='assistant' AND runner_id=?", (machine["runner_id"],))
+        with pytest.raises(Problem) as refused:
+            task_privacy.require_payload(c, runner, {"attempt": first})
+    assert refused.value.status == 403 and "no longer assigned" in refused.value.detail
