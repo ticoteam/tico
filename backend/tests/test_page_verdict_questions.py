@@ -21,7 +21,9 @@ from backend import task_pages as P
 from backend import task_requirements as R
 from backend.blobs import Blobs
 from backend.store import H
+from backend.item_sources import github as F
 from backend.tests.helpers import engine as X
+from backend.tests.helpers import stage_inputs as T
 from backend.tests.helpers.page_requirement import _page
 
 ANA, BEN = X.ANA, "human:ben"
@@ -292,3 +294,103 @@ def test_a_pass_in_flight_when_the_questions_change_does_not_hold_the_gate(store
         assert "jev_verdict" not in X.events(c, row["id"]), "nor nudge the task"
     assert len(_jev(store, monkeypatch)) == 1
     assert _standing(store, row, QA) == PASSED
+
+
+def test_questions_changed_between_choosing_a_page_and_asking_jev_record_nothing(store, monkeypatch):
+    """The shared question set is read again when the Jev call is built (a registry reload). A verdict asked under other
+    questions than its row is keyed by is never saved under that key: the row stays owed, and once the set is back, it
+    is judged under the questions its key names."""
+    row, pinned = _setup(store, pages=(QA,))
+    calls = []
+    monkeypatch.setattr(PJ, "ENGINE", _engine(calls))
+    judge = PJ.judge_many
+
+    def reload_meanwhile(store_, jobs):
+        with pytest.MonkeyPatch.context() as mp:
+            _reword(mp)  # the set reloads after the rows were chosen, before the call is built
+            return judge(store_, jobs)
+
+    monkeypatch.setattr(PJ, "judge_many", reload_meanwhile)
+    V.run(store, H.shift(H.now(), seconds=1))
+    assert calls == [], "not asked under questions its key does not name"
+    assert [v["verdict"] for v in _verdicts(store, pinned[QA])] == [None], "and nothing saved under that key"
+    monkeypatch.setattr(PJ, "judge_many", judge)
+    assert len(_jev(store, monkeypatch)) == 1, "the set back as it was: judged once"
+    assert [v["verdict"] for v in _verdicts(store, pinned[QA])] == ["met"]
+    assert _standing(store, row, QA) == PASSED
+
+
+def test_a_question_set_with_no_met_question_fails_through_the_retry_path(store, monkeypatch):
+    """A broken shared set (no `met` question) keys a check as unreadable: attach and standings still read, a pass under
+    the readable set no longer holds, and the Jev step fails its call and tries again later."""
+    row, pinned = _setup(store, pages=(QA,))
+    _jev(store, monkeypatch)
+    monkeypatch.setattr(PJ.J, "load_set", lambda name, *a, **k: {"questions": {"unclear": {"instructions": "x"}}})
+    assert _standing(store, row, QA) == CHECKING
+    with store.transaction() as c:
+        _attach(c, row, SPEC, "page:" + _page(c, store)[0])
+    calls = _jev(store, monkeypatch)
+    assert calls == [], "no call made with a set that has no question to ask"
+    owed = [v for v in _verdicts(store, pinned[QA]) if v["verdict"] is None]
+    assert len(owed) == 1 and owed[0]["tries"] == 1, "the call failed on the queue's own back-off"
+    assert _standing(store, row, QA) == CHECKING
+
+
+def test_a_rollback_before_the_pending_verdict_was_given_is_judged_at_once(store, monkeypatch):
+    """A page owed a verdict, its check changed (its owed row put off as an orphan), then changed back before any
+    verdict was given: the row it is keyed by again is due now, not a day later."""
+    row, pinned = _setup(store, pages=(QA,))
+    with pytest.MonkeyPatch.context() as strict:
+        _tighten(strict)
+        V.run(store, H.shift(H.now(), seconds=1))
+    assert len(_verdicts(store, pinned[QA])) == 2, "the first key put off, the stricter one owed"
+    calls = _jev(store, monkeypatch)
+    assert [keys for _ref, keys in calls] == [sorted(p.key for p in PJ.CHECKS["qa"])]
+    assert _standing(store, row, QA) == PASSED
+
+
+def test_an_ok_shows_the_parts_of_the_check_its_pass_was_judged_by(store, monkeypatch):
+    """A requirement edited to another check after its page passed: the pass, judged by the pinned rubric, still shows
+    that rubric's parts, never parts of the check the requirement has now."""
+    row, pinned = _setup(store, pages=(QA,))
+    _jev(store, monkeypatch)
+    page = pinned[QA]
+    qa = [part.found for part in PJ.CHECKS["qa"] if part.found]
+    with store.transaction() as c:
+        assert V.checks_of(c, page["file_id"], page["version"]) == qa
+        c.execute(
+            "UPDATE requirements SET settings=json_set(settings, '$.rubric', ?) WHERE id=?",
+            (S.SPEC_RUBRIC, page["requirement_id"]),
+        )
+    with store.read_transaction() as c:
+        assert V.checks_of(c, page["file_id"], page["version"]) == qa
+
+
+def test_a_review_passed_on_its_recheck_still_counts_as_the_review_of_its_commit(company):
+    """A Review page judged again because its check changed, and passed: it is the review of the commit it was attached
+    at, so a commit pushed after it is one no bot reviewed (`_new_heads`), as after any passed review."""
+    with company.transaction() as c:
+        _product, eng = T._filed_engineering(c)
+        T._move(c, eng, "engineering-build")
+        T._link_pr(c, eng, 12, "aaa")
+        T._push(c, 12, "aaa")
+        T._move(c, eng, "engineering-review-2")
+        task = E.task(c, eng)
+        rid = c.execute(
+            "SELECT id FROM requirements WHERE stage_id=? AND kind='page' AND withdrawn_at IS NULL", (task["stage_id"],)
+        ).fetchone()[0]
+        X.stub_document(c, eng, rid, "f-rev2", "bot:rev-b", 1)
+        c.execute(
+            "INSERT INTO requirement_pages (id, visit_id, requirement_id, file_id, version, item_versions, "
+            "attached_by_id, rubric_hash, created_at) VALUES (?,?,?,'f-rev2',1,?,'bot:rev-b','before',?)",
+            (H.new_id(), task["visit"]["id"], rid, json.dumps(F.heads(c, eng)), H.now()),
+        )
+        V.record(c, V.owe(c, "f-rev2", 1, "before")["id"], {"verdict": "not_met", "p": 0.1, "reason": "stale"})
+    assert V.recheck(company) == 1
+    with company.transaction() as c:
+        owed = next(v for v in V.owed(c, H.shift(H.now(), seconds=1)) if v["file_id"] == "f-rev2")
+        V.record(c, owed["id"], {"verdict": "met", "p": 0.9, "reason": "Reviewed"})
+    with company.transaction() as c:
+        T._push(c, 12, "bbb")
+    with company.read_transaction() as c:
+        assert R._new_heads(c, E.task(c, eng)) == [(f"{T.REPO}#12", "bbb")]

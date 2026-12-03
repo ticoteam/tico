@@ -64,8 +64,25 @@ def key_now(conn: "sqlite3.Connection", page: Row, requirement: Row | None = Non
     at attach time, kept as it was; a verdict counts for the pin only under this one, so a check changed since
     (a deploy, the shared question set) owes the pin a new verdict (`recheck`) and an old one, or one still in flight,
     holds nothing. Each rubric's fingerprint is read once a snapshot."""
+    judged: Row = json.loads(page.get("judged_against") or "{}")
+    rubric = _rubric(conn, page, requirement)
+    return rubric_hash(
+        rubric, judged.get("context") or {}, list(judged.get("rules") or []), questions=_fingerprint(conn, rubric)
+    )
+
+
+def _fingerprint(conn: "sqlite3.Connection", rubric: str) -> str:
+    """pipeline_judges.fingerprint of a rubric, read once a snapshot: `key_now` and the Jev step's job (`_job`) read the
+    same one, so a job is asked under the key its pins wait on."""
     from . import pipeline_judges as PJ
     from . import read_cache
+
+    return read_cache.value(conn, ("judge_fingerprint", rubric), lambda: PJ.fingerprint(rubric), shared=True)
+
+
+def _rubric(conn: "sqlite3.Connection", page: Row, requirement: Row | None = None) -> str:
+    """The rubric a pin is judged by: the one it was attached against (`judged_against`), else its requirement's name, as
+    the Jev step asks it (`job_of`)."""
     from . import task_requirements as R
 
     judged: Row = json.loads(page.get("judged_against") or "{}")
@@ -73,8 +90,15 @@ def key_now(conn: "sqlite3.Connection", page: Row, requirement: Row | None = Non
     if not rubric:
         found = requirement if requirement is not None else R.get(conn, str(page["requirement_id"]))
         rubric = R.name_of(found) if found else ""
-    questions = read_cache.value(conn, ("judge_fingerprint", rubric), lambda: PJ.fingerprint(rubric), shared=True)
-    return rubric_hash(rubric, judged.get("context") or {}, list(judged.get("rules") or []), questions=questions)
+    return rubric
+
+
+def judged_key(page: Row) -> str:
+    """The key a pin was last owed a verdict under, to read its verdict as it was given (a replaced page, a left visit,
+    its rounds): the key `recheck` moved it to (`judged_key` in its `judged_against`), else the key it was attached
+    under. `rubric_hash` itself stays the attach-time key, for the record. task_requirements.JUDGED_KEY is this in SQL."""
+    judged: Row = json.loads(page.get("judged_against") or "{}")
+    return str(judged.get("judged_key") or page.get("rubric_hash") or "")
 
 
 def _one(conn: "sqlite3.Connection", sql: str, args: tuple[Any, ...]) -> Row | None:
@@ -143,6 +167,7 @@ PASSED = (
 
 
 def _passed(conn: "sqlite3.Connection", file_ids: list[str]) -> dict[str, list[tuple[int, str]]]:
+    """Each page's (version, the rubric its pass was judged by), as PASSED orders them."""
     out: dict[str, list[tuple[int, str]]] = {fid: [] for fid in file_ids}
     if file_ids:
         cursor = conn.execute(PASSED, (json.dumps(file_ids),))
@@ -150,7 +175,7 @@ def _passed(conn: "sqlite3.Connection", file_ids: list[str]) -> dict[str, list[t
         for found in cursor.fetchall():
             page = dict(zip(names, found, strict=True))
             if key_now(conn, page) == page["passed_under"]:
-                out[str(page["file_id"])].append((int(page["version"]), str(page["requirement_id"])))
+                out[str(page["file_id"])].append((int(page["version"]), _rubric(conn, page)))
     return out
 
 
@@ -175,13 +200,12 @@ def checks_of(conn: "sqlite3.Connection", file_id: str, version: int | None = No
     question; [] when no verdict on it passed, or its check is a company's own."""
     from . import pipeline_judges as PJ
     from . import read_cache
-    from . import task_requirements as R
 
     passed = read_cache.value(conn, (PASSED, file_id), lambda: _passed(conn, [file_id])[file_id], shared=True)
-    found = next((rid for at, rid in passed if version is None or at == int(version)), None)
-    requirement: Row = (R.get(conn, found) if found else None) or {}
-    settings: Row = requirement.get("settings") or {}
-    check = PJ.check_of(settings.get("rubric"))
+    # The rubric the pass was judged by, not the requirement's as it is now: a requirement edited to another check
+    # since never shows parts this pass was not asked.
+    rubric = next((said for at, said in passed if version is None or at == int(version)), None)
+    check = PJ.check_of(rubric) if rubric is not None else None
     return [part.found for part in PJ.CHECKS[check] if part.found] if check else []
 
 
@@ -295,26 +319,39 @@ ACTIVE_SQL = (
 )
 
 
-def stale(conn: "sqlite3.Connection") -> list[tuple[str, int, str]]:
-    """The keys active pins are judged under now (`key_now`) that have no verdict row yet: each (file id, version, key)
-    once, however many pins share it. A pin attached under today's check already has its row (`owe` at attach), so
-    these are the pins whose check changed since, and pins from before the key held the questions."""
+def stale(conn: "sqlite3.Connection") -> list[tuple[str, str, int, str]]:
+    """The active pins whose key now (`key_now`) is not the one they were last owed a verdict under (`judged_key`), or
+    has no verdict row: (pin id, file id, version, key now). A pin attached under today's check is neither; these are
+    the pins whose check changed since (a deploy, the shared question set, a change and its rollback), and pins from
+    before the key held the questions."""
     cursor = conn.execute(ACTIVE_SQL)
     names = [d[0] for d in cursor.description]
-    wanted: dict[tuple[str, int, str], None] = {}
-    for found in cursor.fetchall():
-        page = dict(zip(names, found, strict=True))
-        wanted.setdefault((str(page["file_id"]), int(page["version"]), key_now(conn, page)), None)
-    prime(conn, wanted)
-    return [key for key in wanted if get(conn, *key) is None]
+    pins = [dict(zip(names, found, strict=True)) for found in cursor.fetchall()]
+    keyed = [(page, key_now(conn, page)) for page in pins]
+    prime(conn, {(str(page["file_id"]), int(page["version"]), key): None for page, key in keyed})
+    out: list[tuple[str, str, int, str]] = []
+    for page, key in keyed:
+        if judged_key(page) != key or get(conn, str(page["file_id"]), int(page["version"]), key) is None:
+            out.append((str(page["id"]), str(page["file_id"]), int(page["version"]), key))
+    return out
 
 
 def recheck(store: Any) -> int:
-    """Owe one verdict for each key `stale` finds, in one short write that reads them again: the Jev step then judges
-    them on its own queue (`owed`, BATCH a beat, RETRY_S after a failed call). `run` calls it when its read found any,
-    so nothing is written when nothing changed. Returns how many were owed."""
+    """For each pin `stale` finds, in one short write that reads them again: mark the key it is now owed under
+    (`judged_key`, read by JUDGED_KEY) and `owe` that key's verdict, once a key however many pins share it. `owe` makes a
+    new row due now, and makes a row still owed under that key due again (one put off as an orphan while its check was
+    changed, then rolled back), keeping a failed call's back-off; a verdict already given under it is reused. The Jev
+    step judges them on its own queue (`owed`, BATCH a beat, RETRY_S). `run` calls it when its read found any, so
+    nothing is written when nothing changed. Returns how many keys were owed."""
     with store.transaction() as c:
-        keys = stale(c)
+        found = stale(c)
+        keys: dict[tuple[str, int, str], None] = {}
+        for pin, file_id, version, key in found:
+            c.execute(
+                "UPDATE requirement_pages SET judged_against=json_set(COALESCE(judged_against, '{}'), '$.judged_key', ?) WHERE id=?",
+                (key, pin),
+            )
+            keys.setdefault((file_id, version, key), None)
         for key in keys:
             owe(c, *key)
     return len(keys)
@@ -342,6 +379,7 @@ def _job(conn: "sqlite3.Connection", row: Row, page: Row) -> tuple[Row, Row]:
         if version
         else (None, False)
     )
+    fingerprint = _fingerprint(conn, _rubric(conn, page, requirement))
     links = conn.execute(
         "SELECT repo, number, detail FROM task_links WHERE task_id=? AND kind='pr' AND repo IS NOT NULL "
         "AND number IS NOT NULL ORDER BY created_at, id",
@@ -357,11 +395,19 @@ def _job(conn: "sqlite3.Connection", row: Row, page: Row) -> tuple[Row, Row]:
         # The work's repo, PR and PR author, as an attachment is judged with (pipeline_judges.pr_work), when the task
         # links one PR. With more, each PR and its newest commit are in the context's `heads`.
         {"repo": links[0][0], "number": links[0][1], "detail": links[0][2]} if len(links) == 1 else None,
+        fingerprint,
     )
 
 
 def job_of(
-    requirement: Row, task: Row, page: Row, text: str | None, cut: bool, judged: Row, link: Row | None = None
+    requirement: Row,
+    task: Row,
+    page: Row,
+    text: str | None,
+    cut: bool,
+    judged: Row,
+    link: Row | None = None,
+    fingerprint: str | None = None,
 ) -> tuple[Row, Row]:
     """`_job` with nothing read: the requirement (its id and name), the task (title, request, version, pipeline), the page
     (file_id, version, digest), its text and whether it was cut, what it is judged against (`judged_against`: the
@@ -379,6 +425,9 @@ def job_of(
         "pipeline_id": task.get("pipeline_id"),
         # The rules added to the check when the page was attached (task_pages.judged_against): each one more part.
         **({"rules": list(judged["rules"])} if judged.get("rules") else {}),
+        # The questions and scoring the verdict is keyed under (pipeline_judges.fingerprint): the judge answers moved
+        # instead of judging when the set it is about to ask is another (a registry reload since this was read).
+        **({"fingerprint": fingerprint} if fingerprint else {}),
     }
     ref = f"page:{page['file_id']}@{page['version']}"
     attachment: Row = {
@@ -485,7 +534,8 @@ def run(store: Any, now: str | None = None) -> int:
     now = str(now or H.now())
     jobs: list[tuple[Row, Row, Row]] = []
     orphans: list[Row] = []
-    with store.read() as c:
+    # One snapshot, so `key_now` and each job read the questions' fingerprint once (read_cache) and agree.
+    with store.read_transaction() as c:
         rechecks = stale(c)
         for row in owed(c, now, BATCH):
             pages = _waiting(c, row)
@@ -511,6 +561,8 @@ def run(store: Any, now: str | None = None) -> int:
             again = _one(c, "SELECT verdict FROM page_verdicts WHERE id=?", (row["id"],))
             if not again or again["verdict"] is not None:
                 continue  # given meanwhile: nothing to record or nudge
+            if result.get("moved"):
+                continue  # asked under questions the row is not keyed by: still owed, `recheck` owes the new key
             saved = record(c, str(row["id"]), result, failed=bool(result.get("failed")))
             if saved["verdict"] is None:
                 continue

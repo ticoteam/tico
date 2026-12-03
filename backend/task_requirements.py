@@ -668,10 +668,13 @@ def _second_review(conn: "sqlite3.Connection", task: Row, requirement: Row, file
 # The five kinds the Product and Engineering pipelines bring. Each is its own function so each lands on its own:
 # `_page` with backend/task_pages.py and Jev's verdicts (page_verdicts), the four GitHub kinds with backend/item_sources/github.py.
 # The lines each one says are in docs/dev/pipelines-v3-build.md ("Standings of the Product and Engineering kinds").
+# The key a pin was last owed a verdict under (page_verdicts.judged_key): where `recheck` moved it when its check changed,
+# else its attach-time key. A replaced or left pin's verdict, and the Review a pin passed, are read under it.
+JUDGED_KEY = "COALESCE(json_extract(p.judged_against, '$.judged_key'), p.rubric_hash)"
 # A person already decided an earlier page of this requirement on this visit that Jev was unsure of or could not check.
 ASKED_ONCE_SQL = (
     "SELECT 1 FROM requirement_pages p JOIN page_verdicts v ON v.file_id = p.file_id AND v.version = p.version "
-    "AND v.rubric_hash = p.rubric_hash JOIN answers a ON a.visit_id = p.visit_id AND a.requirement_id = p.requirement_id "
+    f"AND v.rubric_hash = {JUDGED_KEY} JOIN answers a ON a.visit_id = p.visit_id AND a.requirement_id = p.requirement_id "
     "AND a.page_version = p.version AND a.undone_at IS NULL AND a.created_at >= p.created_at "
     "WHERE p.visit_id=? AND p.requirement_id=? AND p.replaced_at IS NOT NULL AND v.verdict IN ('unsure', 'failed') "
     "AND a.answer IN ('ok', 'no') LIMIT 1"
@@ -679,7 +682,7 @@ ASKED_ONCE_SQL = (
 # Jev was unsure of an earlier page of this requirement on this visit (one since replaced): the bot had its one round.
 UNSURE_BEFORE_SQL = (
     "SELECT 1 FROM requirement_pages p JOIN page_verdicts v ON v.file_id = p.file_id AND v.version = p.version "
-    "AND v.rubric_hash = p.rubric_hash WHERE p.visit_id=? AND p.requirement_id=? AND p.replaced_at IS NOT NULL "
+    f"AND v.rubric_hash = {JUDGED_KEY} WHERE p.visit_id=? AND p.requirement_id=? AND p.replaced_at IS NOT NULL "
     "AND v.verdict = 'unsure' LIMIT 1"
 )
 # Jev sent back an earlier page of this requirement on this visit (one since replaced): on a page a person OKs anyway,
@@ -1135,7 +1138,7 @@ REVIEWED_SQL = (
     "JOIN requirements r ON r.id = p.requirement_id WHERE v.task_id=? AND p.replaced_at IS NULL "
     "AND json_valid(r.settings) AND json_extract(r.settings, '$.at_head') "
     "AND (EXISTS (SELECT 1 FROM page_verdicts j WHERE j.file_id = p.file_id AND j.version = p.version "
-    "AND j.rubric_hash = p.rubric_hash AND j.verdict = 'met') "
+    f"AND j.rubric_hash = {JUDGED_KEY} AND j.verdict = 'met') "
     "OR EXISTS (SELECT 1 FROM answers a WHERE a.visit_id = p.visit_id AND a.requirement_id = p.requirement_id "
     "AND a.page_version = p.version AND a.answer = 'ok' AND a.undone_at IS NULL))"
 )
