@@ -149,12 +149,13 @@ export function useLeaving<T extends { key: string }>(items: readonly T[]): (T &
   return out;
 }
 
-/** The first `n` dots that stay, and the ones leaving among them (the last one too, as the strip empties): a dot "+N"
-    takes in never shrinks out. */
+/** The first `n` dots that stay, and the ones leaving among them that were in sight (the last one too, as the strip
+    empties): a dot "+N" held never mounts to shrink out. */
 export function shownOf<T extends { leaving?: boolean }>(dots: readonly T[], n: number): T[] {
   const out: T[] = [];
   let kept = 0;
   for (const d of dots) {
+    if (kept >= Math.max(n, 1)) break;
     if (!d.leaving) {
       if (kept >= n) break;
       kept++;
@@ -275,13 +276,6 @@ export function sidesOf(r: TrackRow, me: string): { right?: TrackSide; left?: Tr
   return { right, left };
 }
 
-/** The rows, and each row flying out that the data already dropped, back in the place it had. */
-export function withFlying(rows: readonly TrackRow[], flying: readonly { row: TrackRow; at: number }[]): TrackRow[] {
-  const out = [...rows];
-  for (const f of [...flying].sort((a, b) => a.at - b.at)) if (!out.some((r) => r.key === f.row.key)) out.splice(Math.min(f.at, out.length), 0, f.row);
-  return out;
-}
-
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 /** The strip for `me`, the signed-in person, in Tico's chat `room`. */
@@ -296,9 +290,7 @@ export function AskStrip({ me, room }: { me: string; room?: string | null }) {
   const heldFailed = reads.some((r) => r.isError && r.data === undefined);
   const on = held ? followed(held, lines, me) : [];
   const all = trackDots(lines, on);
-  // a row flying out stays drawn, where it was, until its exit ends (the task's own change may drop it sooner)
-  const [flying, setFlying] = useState<readonly { row: TrackRow; at: number }[]>([]);
-  const rows = withFlying(byWorker(trackRows(lines, on)), flying);
+  const rows = byWorker(trackRows(lines, on));
   const nums = new Map(on.map((t) => [t.id, t.number != null ? String(t.number) : undefined]));
   // both reads in (or the tasks' failed): only then is a dot that comes new
   const settled = !!flow.data && (!!held || heldFailed);
@@ -414,18 +406,15 @@ export function AskStrip({ me, room }: { me: string; room?: string | null }) {
               </button>
             );
             const { right, left } = sidesOf(r, me);
-            const at = rows.indexOf(r);
             return (
               <li key={r.key} data-key={r.key}>
                 {right || left ? (
                   <TrackSwipe
                     right={right}
                     left={left}
-                    onGo={(how) => {
-                      if (how === 'still') stillRef.current = true;
-                      else setFlying((f) => [...f.filter((x) => x.row.key !== r.key), { row: r, at }]);
+                    onStill={(on) => {
+                      stillRef.current = on;
                     }}
-                    onSettle={() => setFlying((f) => f.filter((x) => x.row.key !== r.key))}
                   >
                     {link}
                   </TrackSwipe>

@@ -1,10 +1,11 @@
 import { QueryClientProvider } from '@tanstack/react-query';
-import { act, fireEvent, render, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { run } from '@/actions';
 import { queryClient } from '@/data';
-import { AskStrip, sidesOf } from './AskStrip';
+import { AskStrip, shownOf, sidesOf } from './AskStrip';
+import { TrackSwipe } from './TrackSwipe';
 import { byWorker, followed, swipeEnd, trackDots, type TrackRow } from './tracker';
 
 vi.mock('@/live/follow', () => ({ useFollow: vi.fn(), follow: vi.fn(() => () => {}) }));
@@ -129,14 +130,41 @@ describe("Tico's tracker list", () => {
 });
 
 describe("Tico's tracker swipe", () => {
-  it('past the line runs Done (the task action); a short swipe springs back and runs nothing', async () => {
+  it('past the line flies the row out, then runs Done (the task action); a short swipe springs back and runs nothing', async () => {
     const { page, button } = await opened();
     fireEvent.click(button);
-    swipe(rowOf(page, 'Task k2'), 40);
+    // while it moves, its buttons are hidden (they would cover the word under it)
+    const k2 = rowOf(page, 'Task k2');
+    fireEvent.pointerDown(k2, { pointerId: 1, pointerType: 'mouse', isPrimary: true, clientX: 200, clientY: 100 });
+    fireEvent.pointerMove(k2, { pointerId: 1, pointerType: 'mouse', isPrimary: true, buttons: 1, clientX: 240, clientY: 100 });
+    expect(k2.closest('.tr')?.className).toBe('tr is-moving');
+    fireEvent.pointerUp(k2, { pointerId: 1, pointerType: 'mouse', isPrimary: true, clientX: 240, clientY: 100 });
     expect(run).not.toHaveBeenCalled();
-    expect(rowOf(page, 'Task k2').closest('.tr')?.className).toBe('tr');
-    await act(async () => swipe(rowOf(page, 'Task k1'), 140));
-    expect(run).toHaveBeenCalledExactlyOnceWith('task.done', { task: 'k1' }, { via: 'click' });
+    expect(k2.closest('.tr')?.className).toBe('tr');
+    swipe(rowOf(page, 'Task k1'), 140);
+    // the fling first: the change is sent once the row is out of sight, so its patch drops it only then
+    expect(run).not.toHaveBeenCalled();
+    await waitFor(() => expect(run).toHaveBeenCalledExactlyOnceWith('task.done', { task: 'k1' }, { via: 'click' }));
+  });
+
+  it('sends a swipe the list closed on mid-fling: the row is gone, the change is not', async () => {
+    const { page, button } = await opened();
+    fireEvent.click(button);
+    swipe(rowOf(page, 'Task k5'), 140);
+    fireEvent.pointerDown(document.body);
+    await waitFor(() => expect(page.querySelector('.as-drop')).toBeNull());
+    await waitFor(() => expect(run).toHaveBeenCalledExactlyOnceWith('task.done', { task: 'k5' }, { via: 'click' }));
+  });
+
+  it('a button press refused says so, so the list may move again', async () => {
+    const onStill = vi.fn();
+    render(
+      <TrackSwipe right={{ label: 'Done', name: 'Done', icon: 'check', run: async () => false }} onStill={onStill}>
+        <a href="#t">Ship it</a>
+      </TrackSwipe>,
+    );
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Done' })));
+    expect(onStill.mock.calls).toEqual([[true], [false]]);
   });
 
   it('left is Tomorrow only on an ask on a task the person holds: never pauses someone else’s work', async () => {
@@ -152,6 +180,16 @@ describe("Tico's tracker swipe", () => {
     expect(own.left?.label).toBe('Tomorrow');
     await own.left!.run();
     expect(run).toHaveBeenCalledExactlyOnceWith('task.snooze', { task: 't9', until: expect.any(String) }, { via: 'click' });
+  });
+
+  it('shownOf: a leaving dot shows only where it was in sight, the last ones too as the strip empties', () => {
+    const d = (key: string, leaving = false) => ({ key, ...(leaving && { leaving }) });
+    const eight = Array.from({ length: 8 }, (_, i) => d(`k${i}`));
+    // one that was in "+N" never mounts to shrink out
+    expect(shownOf([...eight, d('gone', true)], 8).map((x) => x.key)).toEqual(eight.map((x) => x.key));
+    // one in sight shrinks out where it was
+    expect(shownOf([d('gone', true), ...eight], 8)).toHaveLength(9);
+    expect(shownOf([d('a', true), d('b', true)], 0)).toHaveLength(2);
   });
 
   it('swipeEnd: about 90px each way, and only to a side the row has', () => {

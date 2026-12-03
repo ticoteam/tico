@@ -6,11 +6,11 @@ import { swipeEnd, SWIPE_PX } from './tracker';
 
 /* A row of Tico's tracker list that swipes (tico-tracker-moments i2, pick 4): right is Done, left Tomorrow where the
    row has it. The row follows the pointer (a finger, or a mouse dragging it), over the word letting go does, which
-   shows as it nears the threshold; let go past it and the row flies out and its slot closes, short of it and it
-   springs back. A trackpad's sideways scroll never commits (its momentum could). The same two are buttons on the row
-   while it is hovered or holds focus, which do it with no motion. A refusal puts the row back (the caller says why).
-   `onGo` says how a change started (flying, or still from a button) and `onSettle` when its row is done with: the
-   list keeps a flying row drawn until then, and moves nothing for a still one. */
+   shows as it nears the threshold; let go past it and the row flies out, and only then is the change sent: its
+   optimistic patch drops the row, and the list closes the gap once (its FLIP). Short of it, the row springs back. A
+   trackpad's sideways scroll never commits (its momentum could). The same two are buttons on the row while it is
+   hovered or holds focus, which do it with no motion: `onStill(true)` as one starts, so the list moves nothing for
+   it, and `onStill(false)` if it is refused. A refusal puts the row back (the caller says why). */
 
 export interface TrackSide {
   /** The word under the row: "Done", "Tomorrow". */
@@ -28,12 +28,10 @@ const SLOP = 8;
 const RESIST = 0.25;
 /** Touches this close to the screen's left edge are the phone's own Back. */
 const EDGE = 20;
-/** The fling out, before the slot closes. */
+/** The fling out, before the change is sent. */
 export const FLING_MS = 160;
-/** The slot closing (grid rows 1fr to 0fr). */
-export const CLOSE_MS = 220;
 
-type Phase = 'rest' | 'drag' | 'fling' | 'gone';
+type Phase = 'rest' | 'drag' | 'fling';
 
 interface Drag {
   pointer: number;
@@ -45,14 +43,12 @@ interface Drag {
 export function TrackSwipe({
   right,
   left,
-  onGo,
-  onSettle,
+  onStill,
   children,
 }: {
   right?: TrackSide;
   left?: TrackSide;
-  onGo?: (how: 'fly' | 'still') => void;
-  onSettle?: () => void;
+  onStill?: (on: boolean) => void;
   children: ReactNode;
 }) {
   const [dx, setDx] = useState(0);
@@ -63,7 +59,6 @@ export function TrackSwipe({
   // the click a drag ends in lands on the row's link: it is the swipe's, not an open
   const swiped = useRef(false);
   const live = useRef(true);
-  const timers = useRef<ReturnType<typeof setTimeout>[]>([]);
   // what a change reads as it runs: the sides as drawn, and whether one already runs
   const now = useRef({ right, left, busy, phase });
   useLayoutEffect(() => {
@@ -72,13 +67,10 @@ export function TrackSwipe({
 
   useEffect(() => {
     live.current = true;
-    const pending = timers.current;
     return () => {
       live.current = false;
-      pending.forEach(clearTimeout);
     };
   }, []);
-  const later = (ms: number, fn: () => void) => void timers.current.push(setTimeout(fn, ms));
 
   const back = () => {
     setDx(0);
@@ -89,31 +81,24 @@ export function TrackSwipe({
     if (!s || now.current.busy) return back();
     setBusy(true);
     now.current.busy = true;
-    onGo?.(fly ? 'fly' : 'still');
-    if (fly && motionLevel() !== 'off') {
+    if (fly) {
+      // out of sight first (at motion Off it only fades), then sent; the list closing mid-fling still sends it
       const w = (box.current?.offsetWidth || 320) + 40;
-      setDx(side === 'right' ? w : -w);
+      setDx(motionLevel() === 'off' ? 0 : side === 'right' ? w : -w);
       setPhase('fling');
-      later(FLING_MS, () => setPhase((p) => (p === 'fling' ? 'gone' : p)));
-    } else if (fly) {
-      // nothing travels: the row fades where it is, then its slot closes
-      setDx(0);
-      setPhase('gone');
-    }
+      await new Promise((done) => setTimeout(done, FLING_MS));
+    } else onStill?.(true);
     let ok = false;
     try {
       ok = await s.run();
     } catch {
       ok = false;
     }
+    if (!ok && !fly) onStill?.(false);
     if (!live.current) return;
     setBusy(false);
-    // saved: the row stays gone, held through its exit; refused: back in its place
-    if (!ok) {
-      back();
-      onSettle?.();
-    } else if (fly) later(FLING_MS + CLOSE_MS, () => onSettle?.());
-    else onSettle?.();
+    // saved: the row stays out until the list drops it; refused: back in its place
+    if (!ok) back();
   };
 
   const down = (e: PointerEvent<HTMLDivElement>) => {
@@ -178,7 +163,7 @@ export function TrackSwipe({
 
   const showing = dx > 0 ? right : dx < 0 ? left : undefined;
   return (
-    <div ref={box} className={['tr', phase === 'gone' && 'is-gone', busy && 'is-busy'].filter(Boolean).join(' ')} aria-busy={busy || undefined}>
+    <div ref={box} className={['tr', phase !== 'rest' && 'is-moving', busy && 'is-busy'].filter(Boolean).join(' ')} aria-busy={busy || undefined}>
       <div className="tr-in">
         <div className="tr-clip">
           {dx !== 0 && (

@@ -80,6 +80,11 @@ export function laser(from: Element, to: Element, opts: LaserOpts = {}): void {
   const startAt = now();
   play(path, [{ strokeDashoffset: length }, { strokeDashoffset: 0 }], { duration: LASER.drawMs, easing: LASER.ease, fill: 'forwards' }, startAt);
   after(LASER.drawMs, () => {
+    // what it aimed at went while it drew: nothing lands
+    if (!to.isConnected) {
+      svg.remove();
+      return;
+    }
     opts.onHit?.();
     splash(p.x2, p.y2, color, true);
     play(path, [{ opacity: 1 }, { opacity: 0 }], { duration: 200, easing: LASER.ease, fill: 'forwards' });

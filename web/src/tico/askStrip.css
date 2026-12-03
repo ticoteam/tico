@@ -26,22 +26,22 @@
 .as-age{font-size:var(--t-xs);color:var(--muted);white-space:nowrap;min-width:24px;text-align:right}
 
 /* a task's row swipes (TrackSwipe.tsx): right Done, left Tomorrow. The row follows the pointer over the word letting go
-   does; past the line it flies out and its slot closes, short of it it springs back. */
-.tr{display:grid;grid-template-rows:1fr;transition:grid-template-rows 220ms var(--ease),opacity 200ms var(--ease)}
-.tr.is-gone{grid-template-rows:0fr;opacity:0}
-.tr-in{position:relative;min-height:0;overflow:hidden}
+   does; past the line it flies out (fading), then the change is sent and the list closes the gap; short of it, it
+   springs back. A busy row takes no presses. */
+.tr{position:relative}
+.tr-in{position:relative}
 .tr-clip{position:relative;overflow:hidden;border-radius:var(--r-row)}
 .tr-top{position:relative;background:var(--raised);touch-action:pan-y;transition:transform 240ms var(--ease)}
 .tr-top.is-drag{transition:none;user-select:none}
-.tr-top.is-fling{transition:transform 160ms var(--ease)}
-.tr.is-busy .tr-top{opacity:.6}
+.tr-top.is-fling{opacity:0;transition:transform 160ms var(--ease),opacity 160ms var(--ease)}
+.tr.is-busy .tr-top{pointer-events:none}
 .tr-under{position:absolute;inset:0;display:flex;align-items:center;padding:0 var(--s-4);border-radius:var(--r-row);background:var(--well-2);font-size:var(--t-sm);font-weight:var(--w-strong)}
 .tr-under.is-right{justify-content:flex-start;color:var(--st-on)}
 .tr-under.is-left{justify-content:flex-end;color:var(--st-ask)}
-[data-motion="off"] .tr-top{transition:none}
-[data-motion="off"] .tr{transition:opacity var(--dur-fast) linear,grid-template-rows 0s linear var(--dur-fast)}
+[data-motion="off"] .tr-top{transition:opacity var(--dur-fast) linear}
 
-/* the same two as buttons, at the row's end while it is hovered or holds keyboard focus: no motion */
+/* the same two as buttons, at the row's end while it is hovered or holds keyboard focus (no motion); never over a row
+   that is moving, where they would hide the word under it */
 .tr-acts{position:absolute;top:50%;right:var(--s-1);display:flex;gap:var(--s-1);transform:translateY(-50%);pointer-events:none}
 .tr-act{opacity:0;pointer-events:none}
 .tr-act:not(:hover){background:var(--raised)}
@@ -49,3 +49,4 @@
 @media (hover:hover){
   .tr:hover .tr-act{opacity:1;pointer-events:auto}
 }
+.tr.is-moving .tr-acts{display:none}
