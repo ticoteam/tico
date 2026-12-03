@@ -481,12 +481,13 @@ def lane_history(c, bot, config, history, conversation, lane):
     """The part of a room's page a turn in `lane` reads: the messages whose own lane (job_lane) is that
     lane, so the main session never reads task traffic and a task's session never reads the main chat or
     another task. The main chat's quiet task lines (`refs.task_started`, `refs.task_report`) are the main
-    session's: how it hears that a task started and where it got to."""
+    session's: how it hears that a task started and where it got to. So is the Assistant's report back on a task it
+    handed off (`refs.report_back`, task_effects.report_back): the person reads it in their chat and asks about it."""
     memo = {}
 
     def lane_of(message):
         refs = message.get("refs") or {}
-        if refs.get("task_report") or refs.get("task_started"):
+        if refs.get("task_report") or refs.get("task_started") or (refs.get("report_back") and refs.get("assistant")):
             return sessions.MAIN_LANE
         task_id = work_task_id(message, conversation)
         if task_id not in memo:
@@ -499,6 +500,44 @@ def lane_history(c, bot, config, history, conversation, lane):
         return memo[task_id]
 
     return [message for message in history if lane_of(message) == lane]
+
+
+def _writer_run(refs):
+    """The run a message names as its writer: the run's own post (`by_run`), its reply (`run.attempt_id`), or the
+    `turn_id` its caller wrote."""
+    run = refs.get("run")
+    for value in (refs.get("by_run"), run.get("attempt_id") if isinstance(run, dict) else None, refs.get("turn_id")):
+        if isinstance(value, str) and value:
+            return value
+    return None
+
+
+def mark_same_session(c, bot, conversation, lane, history):
+    """Marks each of `bot`'s own messages in a turn's `history` `same_session`: True when a run of this session wrote
+    it (the bot's run in this conversation's root and `lane`), which the session already holds; False when another
+    run wrote it (a routine's morning message, posted from its own conversation) or none did (an automation's notice,
+    a relay), which the session never saw and is handed (runner-rs prompt.rs in_session)."""
+    own = "bot:" + bot
+    mine = [m for m in history if m.get("sender_id") == own]
+    runs = {m["id"]: _writer_run(m.get("refs") or {}) for m in mine}
+    named = sorted({run for run in runs.values() if run})
+    root = (conversation or {}).get("root_id") or (conversation or {}).get("id")
+    held = set()
+    for part in H.chunks(named):
+        held.update(
+            row[0]
+            for row in c.execute(
+                "SELECT a.id FROM attempts a LEFT JOIN jobs j ON j.id=a.job_id "
+                "JOIN messages m ON m.id=COALESCE(a.message_id, j.message_id) "
+                "JOIN conversations cv ON cv.id=m.conversation_id "
+                f"WHERE a.id IN ({','.join('?' * len(part))}) AND a.bot_id=? AND a.lane=? "
+                "AND COALESCE(cv.root_id, cv.id)=?",
+                (*part, bot, lane, root),
+            )
+        )
+    for m in mine:
+        m["same_session"] = runs[m["id"]] in held
+    return history
 
 
 def task_goal(c, bot, config, task):
@@ -1869,6 +1908,7 @@ class Execution:
             chat_goal = None
         # Runner wire names (backend/runner_wire.py): the stored text beside the decoded values, as runners read them.
         runner_wire.message(c, msg, who=bot_who, auth=self.auth)
+        mark_same_session(c, row["bot_id"], conv, lane, history)
         runner_wire.messages(c, history, who=bot_who, auth=self.auth)
         runner_wire.conversation(c, conv)
         runner_wire.conversation(c, conversation)  # the claim's copy (thread_payload) was made before

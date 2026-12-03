@@ -612,6 +612,47 @@ def test_the_morning_message_lands_in_the_persons_assistant_chat(api, monkeypatc
     assert audit is not None and audit[0] == "human:ana"
 
 
+def test_a_resumed_chat_is_told_the_morning_message_and_not_its_own_posts_again(api):
+    """The morning message is posted by the Assistant's background run, from another conversation: the person's chat
+    session never saw it, so it is not marked as that session's (runner-rs prompt.rs in_session). A reply and a deferred
+    comment its own run in the chat wrote are."""
+    from backend import execution
+    from clients import sessions
+
+    run = setup_attempt(api, "assistant")[2]
+    made = morning(api, run["token"], body="Close the invoice first.")
+    with api.app.state.store.transaction() as c:
+        room = H.conversation(c, made["conversation_id"])
+        asked = H._write_message(
+            c, "human:ana", "bot:assistant", "Plan my day", room, "say", {"assistant": True}, None, None
+        )
+        turn = H.turn_start(c, H.TICO_ACTOR, "assistant", message_id=asked["id"])
+        reply = H._write_message(
+            c, "bot:assistant", "human:ana", "Done.", room, "say", {"run": {"attempt_id": turn["id"]}}, None, None
+        )
+        # A comment the run defers, written with its own token: the server names the run (`by_run`).
+        held = H.RUN.set(turn["id"])
+        try:
+            deferred = H._write_message(
+                c, "bot:assistant", "human:ana", "Waiting on the vendor.", room, "say", {"quiet": True}, None, None
+            )
+        finally:
+            H.RUN.reset(held)
+        assert json.loads(c.execute("SELECT refs FROM messages WHERE id=?", (deferred["id"],)).fetchone()[0]) == {
+            "quiet": True,
+            "by_run": turn["id"],
+        }
+        history = [dict(m) for m in H.messages(c, room["id"])]
+        execution.mark_same_session(c, "assistant", room, sessions.MAIN_LANE, history)
+        marked = {m["id"]: m.get("same_session") for m in history}
+        # In another lane of the same chat (a task's session) the same posts are not that session's own.
+        elsewhere = execution.mark_same_session(c, "assistant", room, "task:t1", [dict(m) for m in history])
+    assert marked[made["message_id"]] is False, marked
+    assert marked[reply["id"]] is True and marked[deferred["id"]] is True, marked
+    assert marked[asked["id"]] is None, "only the bot's own messages are marked"
+    assert not any(m.get("same_session") for m in elsewhere), elsewhere
+
+
 def test_a_second_morning_message_the_same_company_day_is_refused_with_the_next_time(api, monkeypatch):
     # The run is claimed at 23:59:30 UTC (15:59 in Los Angeles), so its lease covers both calls. The second call is past
     # UTC midnight and still the same company day: it is refused, and says when the next one can go.

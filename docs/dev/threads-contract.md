@@ -711,7 +711,10 @@ narrower than its thread (`threads.message_narrower`: a legacy audience, a priva
 - So chat turns start fresh once at rollout: the first turn under `public` or a `root:` key, with nothing to adopt and
   no Clear, is given its conversation's latest messages (`fallback::first_turn_pack`, the fallback's replay and size
   limit). On a public turn the server flags what some reader of the thread may not read (`audience_limited`:
-  `threads.mark_narrower`), and the runner never gives a public session those. Task turns on `bot` keep their session.
+  `threads.mark_narrower`), and the runner never gives a public session those. It also marks each of the bot's own
+  messages `same_session` when a run of the bot in this conversation's root and lane wrote it
+  (`execution.mark_same_session`): a resumed session is not given those again, and is given the rest (a routine's
+  morning message from another conversation, an automation's notice). Task turns on `bot` keep their session.
 - Lanes: `task:` keys run in their own lane; `root:` and `public` share the main lane. A private task on
   `session: bot` keeps the main lane (the bot's one checkout); only its session is its own.
 

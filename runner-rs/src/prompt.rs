@@ -880,16 +880,20 @@ fn parts(
     (lines, run)
 }
 
-/// Whether the bot's own message in the room was written by one of its turns, which the session already holds: a turn's
-/// reply (`refs.run`, backend/execution_complete.py stamp_reply) or its own tool call's post (`refs.by_run`, or the
-/// `refs.turn_id` its caller wrote). What the server posts in the bot's name with no turn (an automation's notice, a
-/// quiet relay or report in the Assistant's chat) the session never saw, so it is shown like anyone else's message.
+/// Whether the bot's own message in the room was written by this session's own turns, which it already holds. The
+/// server says so (`same_session`, backend/execution.py mark_same_session): its run was this session's, not a routine's
+/// morning message from another conversation nor a notice the server posts with no run (an automation's, a relay).
+/// Without that word (an older server), a message one of the bot's runs wrote (`refs.run`, `refs.by_run`,
+/// `refs.turn_id`) is taken for this session's, except an automation's notice or a morning message.
 fn in_session(msg: &Value) -> bool {
+    if let Some(same) = msg.get("same_session").and_then(Value::as_bool) {
+        return same;
+    }
     let refs = &msg["refs"];
     let truthy = |key: &str| crate::util::truthy(refs.get(key));
     !truthy("automation")
         && !truthy("automation_run")
-        && !truthy("quiet")
+        && !truthy("morning")
         && (truthy("run") || truthy("by_run") || truthy("turn_id"))
 }
 
@@ -1137,6 +1141,45 @@ mod tests {
             built.contains("bot:assistant [m2]: Done, it runs at 8.") && built.contains("[m4]"),
             "{built}"
         );
+    }
+
+    #[test]
+    fn the_servers_word_on_which_own_messages_this_session_wrote_decides() {
+        let names = Names::from_config(None);
+        let history = json!([
+            {"id": "m1", "from_actor": "human:ana", "body": "Start", "refs": {"assistant": true}},
+            {"id": "m2", "from_actor": "bot:assistant", "body": "Morning: close the invoice first.", "refs": {"assistant": true, "morning": "2026-11-06", "by_run": "a-routine"}, "same_session": false},
+            {"id": "m3", "from_actor": "bot:assistant", "body": "Deferred: waiting on the vendor.", "refs": {"quiet": true, "task": "t1", "by_run": "a1"}, "same_session": true},
+            {"id": "m4", "from_actor": "bot:assistant", "body": "Plain reply.", "refs": {}, "same_session": true},
+            {"id": "m5", "from_actor": "human:ana", "body": "What did the morning say?", "refs": {"assistant": true}}
+        ]);
+        let attempt = |history: Value| {
+            json!({"id": "a2", "bot": "assistant",
+                "conversation": {"id": "c1", "kind": "chat", "scope": "personal", "owner_actor": "human:ana", "room_key": "assistant"},
+                "message": history[4].clone(), "history": history})
+        };
+        let built = prompt(&attempt(history.clone()), &names, Some("m1"), true);
+        assert!(
+            built.contains("bot:assistant [m2]: Morning: close the invoice first."),
+            "{built}"
+        );
+        for held in ["Deferred: waiting", "Plain reply."] {
+            assert!(!built.contains(held), "{held}: {built}");
+        }
+        // An older server sends no word: the bot's runs' own posts are held, a morning message and a quiet line no run
+        // wrote are shown.
+        let mut older = history.clone();
+        for m in older.as_array_mut().unwrap() {
+            m.as_object_mut().unwrap().remove("same_session");
+        }
+        older[3]["refs"] = json!({"assistant": true, "quiet": true, "report_back": true});
+        let built = prompt(&attempt(older), &names, Some("m1"), true);
+        assert!(
+            built.contains("[m2]: Morning: close the invoice first.")
+                && built.contains("[m4]: Plain reply."),
+            "{built}"
+        );
+        assert!(!built.contains("Deferred: waiting"), "{built}");
     }
 
     #[test]
