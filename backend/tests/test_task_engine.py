@@ -524,13 +524,16 @@ def test_stage_reentry_reuses_retained_person_handoff_without_duplicating(c, gen
     assert [r[0] for r in after] == [filed[0][0]], "re-entry must not file a duplicate open handoff"
 
 
-def test_a_bot_that_asked_for_a_task_cannot_close_it_while_a_person_holds_it(c, general):
+def test_another_bot_cannot_close_a_task_held_by_a_person_while_the_filer_can_withdraw_it(c, general):
     theirs = X.new_task(c, "bot:manager", "Call the landlord", assignee=ANA)
     assert theirs["stage"]["owner"] == "assignee" and theirs["owner_id"] == ANA
     with _refused("task_needs_person"):
-        E.move(c, theirs["id"], E.CLOSED, "bot:manager", "Not needed", seen_version=theirs["version"])
+        E.move(c, theirs["id"], E.CLOSED, "bot:builder", "Not needed", seen_version=theirs["version"])
     assert E.task(c, theirs["id"])["status"] == "open"
-    assert E.move(c, theirs["id"], E.CLOSED, ANA, "Not needed")["status"] == "closed", "the person closes it"
+    assert (
+        E.move(c, theirs["id"], E.CLOSED, "bot:manager", "Withdrawn", seen_version=theirs["version"])["status"]
+        == "closed"
+    )
 
 
 def test_reopen_needs_a_note_and_goes_back_to_the_stage_the_task_left(c, build):

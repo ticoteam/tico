@@ -1385,11 +1385,13 @@ def _may_go_back_to(conn: "sqlite3.Connection", by: str, row: Row, target: Row) 
         )
 
 
-def _human_protected(row: Row) -> bool:
-    """A task that waits on a person: in a person-owned stage (including Human QA), or held by a person (an assignee
-    stage's person). A bot-owned by-hand resting stage stays the bot's to close."""
+def _human_protected(row: Row, by: str | None = None) -> bool:
+    """A task that waits on a person: in a person-owned stage (including Human QA), or held by a person when a bot
+    that did not file it tries to close it. A bot still withdraws a General task it filed itself."""
     stage = row.get("stage") or {}
-    return bool(is_human(stage.get("owner")) or is_human(row.get("owner_id")))
+    if is_human(stage.get("owner")):
+        return True
+    return bool(is_human(row.get("owner_id")) and (by is None or by != row.get("requester_id")))
 
 
 def kept_for_person(conn: "sqlite3.Connection", by: str, task_id: str) -> bool:
@@ -1407,13 +1409,13 @@ def _may_close(conn: "sqlite3.Connection", by: str, row: Row) -> None:
     """A bot can't close a person's request it does not own (C8): a task a person asked for that no task filed. It asks
     the person why it can't be done, and they close it or reassign it. A person closes anything; a bot closes its own
     tasks (the person can reopen them), what a bot asked for and what a task filed. No bot closes a task while it waits
-    on a person: in a person-owned stage or assigned to a person, its owner bot included. Tico's own feature closing a
-    moot system ask (`question_marks.settled`) closes as Tico itself."""
+    on a person: in a person-owned stage or assigned to a person (unless the bot itself filed it in General). Tico's
+    own feature closing a moot system ask (`question_marks.settled`) closes as Tico itself."""
     from . import question_marks
 
     if not is_bot(by) or question_marks.is_settled():
         return
-    if _human_protected(row):
+    if _human_protected(row, by):
         _refuse(
             conn,
             by,
