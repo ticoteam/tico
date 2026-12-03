@@ -3,6 +3,8 @@ posted to and quotes its target as far as the reader may read it, a person's rep
 timeline pages the whole open subtree in time order, nothing is routed any more, and a thread says which bots it waits
 on and why, live and only to its readers. Fictional people only: ana (owner), ben and cara (humans)."""
 
+import pytest
+
 from backend.tests.slug_ids import bot_ids_are_their_slugs  # noqa: F401  (each bot's id is its slug)
 from backend import events as E
 from backend import queue_refusals, thread_bot_status, threads
@@ -217,24 +219,61 @@ def test_a_refused_claim_says_why_and_where_to_fix_it(api):
     assert row["fix"] == {"label": "Open sign-ins", "href": "/team/ops?tab=computer"}
 
 
-def test_budget_and_pause_fixes_open_their_current_pages(api):
+def record_refusal(c, machine, reason):
+    [job] = c.execute("SELECT id FROM jobs WHERE bot_id='ops' AND state='queued'").fetchall()
+    refusal = {"reason": reason, "runner_id": machine["runner_id"], "job": job["id"], "since": H.now()}
+    assert queue_refusals.apply(c, ("ops", {}, refusal))
+
+
+@pytest.mark.parametrize(
+    ("reason", "label", "href"),
+    [
+        ("budget", "Open Finance", "/company/finance?tab=budgets"),
+        ("draining", "Fix", "/team/ops?tab=settings"),
+        ("scoped", "Open bot settings", "/team/ops?tab=settings"),
+        ("uncertain", "Open Runs", "/settings/history"),
+    ],
+)
+def test_a_refused_claim_links_to_its_fix_page(api, reason, label, href):
     machine = machine_for(api)
     thread = new_thread(api)
     say(api, thread["id"], "@ops can you check this?")
-    store = api.app.state.store
-    with store.transaction() as c:
-        job = c.execute("SELECT id FROM jobs WHERE bot_id='ops' AND state='queued'").fetchone()[0]
-        refusal = {"reason": "budget", "runner_id": machine["runner_id"], "job": job, "since": H.now()}
-        assert queue_refusals.apply(c, ("ops", {}, refusal))
+    with api.app.state.store.transaction() as c:
+        record_refusal(c, machine, reason)
     [row] = bot_status(api, thread["id"])
-    assert row["state"] == "cant_reply" and row["code"] == "budget"
-    assert row["fix"] == {"label": "Open Finance", "href": "/company/finance?tab=budgets"}
+    assert row["state"] == "cant_reply" and row["code"] == reason
+    assert row["fix"] == {"label": label, "href": href}
 
-    with store.transaction() as c:
+
+def test_a_paused_bot_links_to_its_settings(api):
+    machine_for(api)
+    thread = new_thread(api)
+    say(api, thread["id"], "@ops can you check this?")
+    with api.app.state.store.transaction() as c:
         c.execute("UPDATE bots SET state='paused' WHERE id='ops'")
     [row] = bot_status(api, thread["id"])
     assert row["state"] == "cant_reply" and row["code"] == "paused"
     assert row["fix"] == {"label": "Fix", "href": "/team/ops?tab=settings"}
+
+
+def test_a_checkout_on_another_computer_links_to_that_computer(api):
+    machine = machine_for(api)
+    home = runner(api, label="Shared computer")
+    task = post(api, "tasks", {"title": "Fix the page", "body": "It looks bad.", "owner": "human:ana"})
+    comment = post(api, f"tasks/{task['id']}/comments", {"text": "@ops can you check this?"})["comment"]
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT INTO task_links(id,task_id,kind,url,state,added_by,created_at,computer_id) "
+            "VALUES('fixture-tree',?,'worktree','worktree:fixture','present','bot:ops',?,?)",
+            (task["id"], H.now(), home["runner_id"]),
+        )
+        record_refusal(c, machine, "worktree_home")
+    [row] = bot_status(api, comment["conversation_id"])
+    assert row["state"] == "cant_reply" and row["code"] == "worktree_home"
+    assert row["fix"] == {
+        "label": "Open Shared computer",
+        "href": f"/settings/computers?open=computer%3A{home['runner_id']}",
+    }
 
 
 def test_a_working_bot_names_its_run_and_up_next_never_names_a_place_the_viewer_cannot_read(api):
