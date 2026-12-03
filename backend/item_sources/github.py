@@ -255,7 +255,7 @@ def save_pr(conn: "sqlite3.Connection", repo: str, number: int, metadata: Row, v
         if state == "pending"
         else None,
         "merged_sha": merged.get("merged_sha"),
-        "merged_at": merged.get("merged_at"),
+        "merged_at": merged.get("merged_at") or (old or {}).get("merged_at"),
         "queue_state": queue,
         "queued_at": (old or {}).get("queued_at") if was_queued else (now if queue in QUEUED else None),
         "removed_at": ((old or {}).get("removed_at") if was_removed else now) if queue == "removed" else None,
@@ -644,12 +644,12 @@ def save_and_settle(conn: "sqlite3.Connection", repo: str, number: int, metadata
         removed(conn, after)
     tasks = linked_tasks(conn, repo, number)
     newly_merged = after["state"] == "merged" and (not before or before.get("state") != "merged")
-    if newly_merged:
+    merged_at = after.get("merged_at")
+    if after["state"] == "merged" and merged_at and (newly_merged or (before or {}).get("merged_at") != merged_at):
         from .. import question_marks
 
-        merged_at = str(after.get("merged_at") or _h().now())
         for task_id in tasks:
-            question_marks.pr_merged(conn, task_id, merged_at)
+            question_marks.pr_merged(conn, task_id, str(merged_at))
     metadata_changed(conn, tasks, after, before)
     checks_news(conn, tasks, after, before)
     if newly_merged:

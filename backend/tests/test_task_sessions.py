@@ -148,7 +148,7 @@ def test_the_sessions_list_names_an_agent_by_its_mentions_not_deleted_and_by_a_r
 
 def test_the_sessions_list_names_an_agent_with_a_waiting_job_and_dates_it_by_what_its_view_shows(api):
     row = ticket(api)
-    [mark] = asks(api, row["id"], "bot:finance")
+    mark = ask(api, row["id"], "bot:finance")
     answer = comment(api, row["id"], "Use the Chase feed.", ask=mark)["comment"]
     assert jobs(api, "finance") == [answer["id"]]
     assert "bot:finance" in sessions(api, row["id"]), "the asker the pinned answer woke, before its run is claimed"
@@ -295,13 +295,13 @@ def test_two_agents_answering_each_other_wake_each_other_at_most_once(api):
     assert len(jobs(api, "ops")) == 1, "an answer to what it asked wakes it"
 
 
-def asks(api, tid, *bots, person="human:ana"):
+def ask(api, tid, bot, person="human:ana"):
     from backend import question_marks
 
     with api.app.state.store.transaction() as c:
-        marks = [question_marks.ask(c, bot, tid, person, f"{bot}: which bank feed should I use?")["id"] for bot in bots]
+        mark = question_marks.ask(c, bot, tid, person, f"{bot}: which bank feed should I use?")["id"]
     settle(api)
-    return marks
+    return mark
 
 
 def open_asks(api, tid):
@@ -312,7 +312,8 @@ def open_asks(api, tid):
 
 def test_the_pinned_answer_settles_its_ask_and_wakes_its_asker(api):
     row = ticket(api)
-    mark, _ = asks(api, row["id"], "bot:ops", "bot:finance")
+    mark = ask(api, row["id"], "bot:ops")
+    ask(api, row["id"], "bot:finance", "human:ben")
     sent = comment(api, row["id"], "Use the Chase feed.", ask=mark)["comment"]
     assert open_asks(api, row["id"]) == {"bot:finance"}, "exactly that ask is settled"
     assert jobs(api, "ops") == [sent["id"]] and jobs(api, "finance") == []
@@ -331,7 +332,8 @@ def test_the_mcp_tool_replies_writes_to_a_session_and_answers_an_ask_as_the_api_
     is_error, sent = call(api, "tico_task_comment", {"id": row["id"], "text": "Use August.", "to": "ops"})
     assert not is_error and sent["comment"]["session_agent_id"] == "bot:ops" and jobs(api, "ops"), sent
     settle(api)
-    mark, _ = asks(api, row["id"], "bot:ops", "bot:finance")
+    mark = ask(api, row["id"], "bot:ops")
+    ask(api, row["id"], "bot:finance", "human:ben")
     answer = {"id": row["id"], "text": "Use the main bank feed.", "ask": "qmark:" + mark}
     is_error, sent = call(api, "tico_task_comment", answer)
     assert not is_error and open_asks(api, row["id"]) == {"bot:finance"}, "the other ❓ stays open"
@@ -343,9 +345,10 @@ def test_the_mcp_tool_replies_writes_to_a_session_and_answers_an_ask_as_the_api_
 
 
 def test_a_plain_comment_settles_neither_agents_ask_and_reaches_neither(api):
-    """Two ❓s wait on Ana: a comment that names neither (no `ask`, no Reply to one) answers neither."""
+    """Two ❓s wait on different people. A comment without an explicit answer leaves both open."""
     row = ticket(api)
-    asks(api, row["id"], "bot:ops", "bot:finance")
+    ask(api, row["id"], "bot:ops")
+    ask(api, row["id"], "bot:finance", "human:ben")
     sent = comment(api, row["id"], "Use the Chase feed for both.")["comment"]
     assert open_asks(api, row["id"]) == {"bot:ops", "bot:finance"}
     assert jobs(api, "ops") == [] and jobs(api, "finance") == []
@@ -358,7 +361,8 @@ def test_a_plain_comment_settles_neither_agents_ask_and_reaches_neither(api):
 @pytest.mark.parametrize("way", ["defer", "queue"])
 def test_an_answer_by_name_reaches_its_asker_by_its_way(api, way):
     row = ticket(api)
-    mark, _ = asks(api, row["id"], "bot:ops", "bot:finance")
+    mark = ask(api, row["id"], "bot:ops")
+    ask(api, row["id"], "bot:finance", "human:ben")
     more = {"delivery": way, **({"defer_for": "2h"} if way == "defer" else {})}
     sent = comment(api, row["id"], "Use the Chase feed.", ask="qmark:" + mark, **more)["comment"]
     reached = rows(
@@ -372,7 +376,8 @@ def test_an_answer_by_name_reaches_its_asker_by_its_way(api, way):
 def test_a_message_in_one_agents_session_reaches_that_agent_and_answers_no_ask(api):
     """A session message is how it reaches the agent, not an answer: its ❓ waits for one by name (its card)."""
     row = ticket(api)
-    asks(api, row["id"], "bot:ops", "bot:finance")
+    ask(api, row["id"], "bot:ops")
+    ask(api, row["id"], "bot:finance", "human:ben")
     sent = comment(api, row["id"], "Use the Chase feed.", to="finance")["comment"]
     assert open_asks(api, row["id"]) == {"bot:ops", "bot:finance"}
     assert jobs(api, "finance") == [sent["id"]] and jobs(api, "ops") == []

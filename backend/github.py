@@ -864,7 +864,7 @@ def pull_request(c, payload, review_role="", release_repo="", *, read_refresh=Fa
                 else "open"
             )
         )
-        merged_at = (pr.get("merged_at") or link.get("pr_merged_at") or H.now()) if state == "merged" else None
+        merged_at = pr.get("merged_at") if state == "merged" else None
         if merged_at:
             from . import question_marks
 
@@ -896,7 +896,7 @@ def pull_request(c, payload, review_role="", release_repo="", *, read_refresh=Fa
                 H.now(),
                 activity,
                 pr.get("merge_commit_sha") if state == "merged" else None,
-                merged_at if state == "merged" else None,
+                merged_at,
                 link["id"],
             ),
         )

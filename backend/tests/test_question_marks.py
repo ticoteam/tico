@@ -983,24 +983,27 @@ def test_pr_merge_unblocks_bot_qa_and_redelivery_leaves_new_questions(c, general
     time_machine.shift(timedelta(seconds=1))
     merged_at = H.now()
 
-    def record_merge():
+    def record_merge(at):
         if via_metadata:
             github_items.save_and_settle(
-                c, "acme/app", 42, {"state": "merged", "merged_at": merged_at}, github_items.version_now()
+                c, "acme/app", 42, {"state": "merged", "merged_at": at}, github_items.version_now()
             )
         else:
             github.pull_request(
-                c, {"action": "closed", "pull_request": {"html_url": pr, "merged": True, "merged_at": merged_at}}
+                c, {"action": "closed", "pull_request": {"html_url": pr, "merged": True, "merged_at": at}}
             )
 
-    record_merge()
+    record_merge(None)
+    assert Q.get(c, first["id"])["cleared_at"] is None
+    record_merge(merged_at)
     assert Q.get(c, first["id"])["cleared_reason"] == "pr_merged"
     moved = H.task_done(c, BUILDER, task_id, "QA passed", _version(c, task_id))
     assert moved["stage"]["name"] == "Release"
 
     time_machine.shift(timedelta(seconds=1))
     new = _ask(c, task_id, text="Should the release note mention the next milestone?")
-    record_merge()
+    record_merge(None)
+    record_merge(merged_at)
     assert Q.open_of(c, BUILDER, task_id)["id"] == new["id"]
 
 
