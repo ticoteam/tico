@@ -1669,10 +1669,10 @@ def grant(request: Request, cid: str, body: CredentialGrant, deps: Injected):
         with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
             validate_identity(c, who)
             found = TA.require(c, who, TA.key(cid), body.subject, TA.GRANT, admins=vault.admins, auth=vault.auth)
-            if not body.subject.startswith('bot:') or found.parent:
+            if (not body.subject.startswith('bot:') and body.subject != who.actor) or found.parent:
                 name = vault.row(c, cid)['name']
                 if who.via != 'botops':
-                    # The Tools Owner gives bots keys for the person who asked; anyone else's access is their tap.
+                    # The Tools Owner gives bots, and the person who asked, keys; anyone else's access is their tap.
                     raise Problem(
                         'forbidden',
                         f"Giving {body.subject} the stored credential {name} is the person's own tap in Tools: "

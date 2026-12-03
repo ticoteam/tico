@@ -356,7 +356,8 @@ def test_real_assistant_lease_keeps_actual_bot_private_boundaries_and_revocation
         json={'sql': 'SELECT id,body FROM tasks WHERE id=?', 'params': [private['id']]},
         headers=headers(token),
     )
-    assert sql.status_code == 403 and sql.json()['error']['code'] == 'confirm_required', sql.text
+    # A query runs as the person on their turn, through their own privacy filter: the private task is not there.
+    assert sql.status_code == 200 and sql.json()['rows'] == [], sql.text
     assert 'Confidential' not in sql.text
     from backend.sql import connect, run
 

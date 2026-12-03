@@ -1062,9 +1062,8 @@ def _install_request_guard(
     def assistant_confirm_hint():
         """What a write the person's Assistant may not make on its own is refused with (`confirm_required`)."""
         return (
-            "The " + settings.assistant_name + " does not make this on its own: it is a credential, sign-in, owner, "
-            "support or deletion change, one of its own switches, or the owner turned off \u201cAssistant acts without "
-            "asking\u201d. Propose it with `tico assistant propose` (or POST /api/v2/assistant/actions) and the person "
+            "The " + settings.assistant_name + " does not make this on its own: it sends outside the company or "
+            "spends money, or the owner turned off \u201cAssistant acts without asking\u201d. Propose it with `tico assistant propose` (or POST /api/v2/assistant/actions) and the person "
             "confirms a card in " + settings.app_name + "."
         )
 
@@ -1447,25 +1446,16 @@ def _install_request_guard(
                             "A goal change is saved only on the owner's yes to its "
                             "read-back, citing it (`--on-behalf-of turn`)"
                         )
-                    # Every write the turn makes is admitted on its cited words, except what the Assistant may not do as the
-                    # person (`admits_on_turn`).
-                    # A settings route's write that is not exactly one catalogue setting, and a change to an automation that
-                    # sends outside, are cards whatever the rest of the turn may do (backend/assistant.py).
-                    on_turn = request.state.identity.via == "assistant"
-                    unmatched = on_turn and assistant_mod.settings_route_unmatched(
-                        request.method, request.url.path, raw
+                    # Every write the turn makes runs on its cited words as the person, except a send or a spend (a
+                    # Confirm card) and what only the person signed in does (backend/assistant.py `allowed`).
+                    verdict = (
+                        await asyncio.to_thread(assistant_mod.allowed, request.method, request.url.path, raw, store)
+                        if request.state.identity.via == "assistant"
+                        else assistant_mod.CARD_VERDICT
                     )
-                    outside = on_turn and await asyncio.to_thread(
-                        assistant_mod.automation_needs_confirm, store, request.method, request.url.path, raw
-                    )
-                    admitted = (
-                        request.state.identity.via == "assistant"
-                        and assistant_direct()
-                        and not unmatched
-                        and not outside
-                        and assistant_mod.admits_on_turn(request.method, request.url.path, raw)
-                    )
-                    if not goal_yes and not goal_no and not admitted:
+                    if not goal_yes and not goal_no and verdict == assistant_mod.PERSON_VERDICT:
+                        raise Problem("person_only", assistant_mod.PERSON_ONLY_HINT, 403)
+                    if not goal_yes and not goal_no and (verdict != assistant_mod.RUN or not assistant_direct()):
                         raise Problem("confirm_required", assistant_confirm_hint(), 403)
 
                     def cited():

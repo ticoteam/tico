@@ -9,7 +9,6 @@ import pytest
 
 from backend import openapi_v2
 from backend.modules.channels.mail import mailboxes
-from backend.assistant import admits_on_turn
 from backend.auth import Identity
 from backend.tests.helpers.api import get, headers, post  # noqa: F401  (the api fixture)
 from backend.store import Problem
@@ -143,16 +142,6 @@ def test_nobody_acting_for_a_person_changes_who_can_use_a_mailbox(mb):
         assert refused.value.status == 403
     assert call(mb, "POST", f"mailboxes/{support}/share", "ana-assistant").status_code == 403
     assert call(mb, "DELETE", f"mailboxes/{cara}", "cara-assistant").status_code == 403
-    # And the Assistant's own turn never admits them.
-    for method, path in (
-        ("POST", "/api/v2/mailboxes"),
-        ("POST", f"/api/v2/mailboxes/{cara}/accesses"),
-        ("PATCH", f"/api/v2/mailboxes/{cara}/accesses/a1"),
-        ("DELETE", f"/api/v2/mailboxes/{cara}/accesses/a1"),
-        ("POST", f"/api/v2/mailboxes/{cara}/share"),
-        ("DELETE", f"/api/v2/mailboxes/{cara}"),
-    ):
-        assert not admits_on_turn(method, path, {}), (method, path)
     # Their read: what the person may see, and no controls.
     seen = get(mb, f"mailboxes/{cara}", "cara-assistant")
     assert seen["mailbox"]["level"] == "read_write"

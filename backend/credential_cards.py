@@ -514,9 +514,12 @@ def _task_of(c, owner, msg, strict=True):
     return None
 
 
-def _person_only(request: Request):
+def _person_only(request: Request, turn=False):
+    """The person signed in; with `turn`, also their own Assistant's turn on their cited words (app.py checked the
+    citation): a key they gave in chat is saved, never shown back."""
     who = request.state.identity
-    if who.role not in ("owner", "human") or who.via or who.via_token:
+    own_turn = turn and who.via == "assistant"
+    if who.role not in ("owner", "human") or ((who.via or who.via_token) and not own_turn):
         raise Problem("forbidden", "Enter it in Tico yourself, signed in", 403)
     return who
 
@@ -662,7 +665,7 @@ def show_card(request: Request, rid: str, deps: Injected):
 def cancel_card(request: Request, rid: str, deps: Injected):
     store = deps.store
     vault = _services(request).vault
-    who = _person_only(request)
+    who = _person_only(request, turn=True)
     with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
         row = _load(request, c, rid, who)
         if row["requester"] != who.actor and not administrator(c, who, vault.admins):
@@ -678,7 +681,7 @@ def cancel_card(request: Request, rid: str, deps: Injected):
 
 @router.post("/api/v2/credential-requests/{rid}/save")
 def save_card(request: Request, rid: str, body: CredentialSave):
-    _person_only(request)  # its own words: they name nobody
+    _person_only(request, turn=True)  # its own words: they name nobody
     try:
         return _save_key(request, rid, body)
     except Problem as refused:
@@ -689,7 +692,7 @@ def save_card(request: Request, rid: str, body: CredentialSave):
 
 def _save_key(request: Request, rid, body):
     store, auth, vault = of(request).store, of(request).auth, _services(request).vault
-    who = _person_only(request)
+    who = _person_only(request, turn=True)
     with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
         validate_identity(c, who)
         row = _load(request, c, rid, who)
@@ -734,8 +737,10 @@ def _acting(request: Request, c, who, ref, metadata_only=False):
     delegate = _services(request).delegate
     if ref:
         return delegate(c, who, ref)
-    if who.role not in ("owner", "human") or who.via not in ("", "botops"):
-        raise Problem("forbidden", "A person stores a credential, or Agent Ops for the person who asked it", 403)
+    if who.role not in ("owner", "human") or who.via not in ("", "botops", "assistant"):
+        raise Problem(
+            "forbidden", "A person stores a credential, or Agent Ops or their Assistant for the person who asked", 403
+        )
     return who
 
 
@@ -758,7 +763,12 @@ def set_credential(request: Request, body: CredentialSet, deps: Injected):
         stored = store_for_bot(
             c, vault, person, body.env, bot, value, body.name, body.kind, body.username, body.tool, body.level
         )
-        if own or (body.on_behalf_of and caller.role == "bot") or (caller.via == "botops" and caller.attempt_id):
+        # The value is taken back out of the chat it was pasted in, and out of the run that stored it.
+        if (
+            own
+            or (body.on_behalf_of and caller.role == "bot")
+            or (caller.via in ("botops", "assistant") and caller.attempt_id)
+        ):
             turn = _turn_of(c, caller)
             stored["redacted"] = (
                 redact_value(

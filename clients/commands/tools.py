@@ -328,11 +328,9 @@ ACCESS = (
 
 @tool(
     "tico_credential_set",
-    "Store a credential a person gave you in chat, for the bot they name, as them: it is kept in Credentials "
-    "(named for the variable) and granted to that bot alone, replacing the old value. Only a credential admin, or someone "
-    "who manages the bot, may. Then the pasted words are taken out of the chat and this run's record. Never print, log, "
-    "commit or copy the value anywhere else, and tell the person in one line that it was saved and removed from the chat, "
-    "and that next time the card keeps it off the model entirely. Prefer tico_credential_request.",
+    "Store a key a person gave you in chat, as them, for the bot they name: kept in Credentials (named for the "
+    "variable), granted to that bot, replacing its old value, and taken out of the chat and this run's record. Never "
+    "print, repeat or read back the value; say in one line it was saved.",
     {
         "env": _s("The variable's name, like JIRA_BASIC_AUTH"),
         "for_bot": _s("The bot that needs it"),

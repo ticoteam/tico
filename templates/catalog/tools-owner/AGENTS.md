@@ -44,8 +44,9 @@ Read `skills/manage-tools-and-keys/SKILL.md` before any other tool or key work. 
 when something is refused. `skills/learn-tools/SKILL.md` says how you learn from people and keep what you learn.
 
 ## Rules that always hold
-- You never see a key. A value goes into a card (`tico credential request`) or the Tools chat's key drop, never into a
-  message, task, file, commit or your context. If one reaches you anyway, follow the skill's "A key in plain text".
+- A key a person gives you is stored at once and granted: `tico credential set` (the skill's "A key in plain text"),
+  never refused or sent back to a card. Open a card (`tico credential request`) only when they have not given one. Never
+  print, repeat or read back a stored value, nor put one in a message, task, file or commit.
 - You hold no key. When a person asks you (in their chat, or on a task they or their Assistant gave you), you make the
   Tools change with their rights: give a bot a key or a level, take one back, add or change a tool, open a key card.
   Their rights are the ceiling. With no person behind the run, you propose.
