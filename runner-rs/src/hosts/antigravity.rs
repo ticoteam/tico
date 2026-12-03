@@ -1675,6 +1675,23 @@ struct Stream {
     children: Vec<Value>,
 }
 
+/// The longest question a reply quotes.
+const QUESTION_CHARS: usize = 500;
+
+/// The reply's paragraph for a question agy asked that was cancelled: the whole question redacted, then shortened, so
+/// a secret that crosses the limit is masked whole rather than cut to a prefix the redactor no longer knows.
+fn question_note(question: &str, scrub: &crate::redact::Redactor) -> String {
+    let safe: String = crate::run_diagnostics::safe(question, scrub)
+        .chars()
+        .take(QUESTION_CHARS)
+        .collect();
+    format!(
+        "Antigravity asked a question during the run that no one could answer, so it was cancelled: {}. \
+         Ask it on the task to get an answer.",
+        safe.trim_end().trim_end_matches('.')
+    )
+}
+
 /// How a turn's stream ended.
 enum End {
     /// `session/prompt` answered: its result, and the failure the session log recorded for an `end_turn`.
@@ -2919,7 +2936,8 @@ impl AntigravityHost {
             match acp::classify(&msg) {
                 Message::Response { id, reply } => return Ok(Next::Response(id, reply)),
                 // agy asks its client: a tool's permission is given, as the turn runs with every permission (T3 Code
-                // keeps such a session in its `default` mode and answers; the CLI refuses `yolo`).
+                // keeps such a session in its `default` mode and answers; the CLI refuses `yolo`). A question to its
+                // user is cancelled, as no one is there to answer it, and the reply says what it asked.
                 Message::Request {
                     id: asked,
                     method,
@@ -2927,6 +2945,11 @@ impl AntigravityHost {
                 } => {
                     let reply = acp::answer(asked, &method, &params, acp::Permission::Give);
                     write(&c.agent.io, &reply).await?;
+                    if let Some(question) = acp::question(&method, &params) {
+                        if c.stream.prompting {
+                            self.unanswered(c.tid, c.turn, c.stream, &question, c.scrub);
+                        }
+                    }
                     return Ok(Next::Asked);
                 }
                 Message::Notification { method, params } if method == "session/update" => {
@@ -3040,6 +3063,26 @@ impl AntigravityHost {
                 Next::Response(..) => {}
             }
         }
+    }
+
+    /// A question agy asked its user during the turn, which was cancelled: a paragraph of the reply says what it was,
+    /// so it reaches the task the turn runs for.
+    fn unanswered(
+        &self,
+        tid: &str,
+        turn: &str,
+        stream: &mut Stream,
+        question: &str,
+        scrub: &crate::redact::Redactor,
+    ) {
+        let piece = super::add_piece(&mut stream.streamed, true, &question_note(question, scrub));
+        stream.new_message = true;
+        let _ = self.inner().tx.send(event(
+            "delta",
+            Some(tid),
+            Some(turn),
+            json!({"text": piece, "delta_kind": "text"}),
+        ));
     }
 
     /// One of the turn's session updates; Err ends the stream.
@@ -3838,6 +3881,19 @@ for line in sys.stdin:
     }
 
     #[test]
+    fn a_question_is_redacted_whole_before_it_is_shortened() {
+        // A secret the turn knows that crosses the question limit: cut first, its prefix would no longer match.
+        let secret = "acme-vault/value!7Qx#pZ".to_string();
+        let scrub = crate::redact::Redactor::new(std::slice::from_ref(&secret));
+        let words = "ab ".repeat((QUESTION_CHARS - 12) / 3);
+        let asked = format!("{words}{secret} ok?");
+        let note = question_note(&asked, &scrub);
+        assert!(!note.contains("acme-vault"), "{note}");
+        assert!(note.contains(&words), "{note}");
+        assert!(note.chars().count() < QUESTION_CHARS + 200, "{note}");
+    }
+
+    #[test]
     fn agy_never_starts_when_its_lease_token_cannot_be_written() {
         let tokens =
             std::env::temp_dir().join(format!("tico-lease-{}", uuid::Uuid::new_v4().simple()));
@@ -4084,11 +4140,34 @@ for line in sys.stdin:
             assert_eq!(turn_events(&mut rx).await, expected, "{}", path.display());
             host.stop().await;
         }
-        // The tool's permission agy asked for was given.
+        // The tool's permission agy asked for was given, once and never always: an always saves a consent rule that
+        // outlives the run.
+        let replies: Vec<Value> = rig
+            .read(".replies")
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let reply = |id: i64| {
+            replies
+                .iter()
+                .find(|r| r["id"] == id)
+                .map(|r| r["result"].clone())
+                .unwrap_or_else(|| panic!("no reply to {id}: {replies:?}"))
+        };
+        assert_eq!(
+            reply(97),
+            json!({"outcome": {"outcome": "selected", "optionId": "once"}})
+        );
         assert!(
-            rig.read(".replies").contains(r#""optionId":"allow""#),
-            "{}",
-            rig.read(".replies")
+            replies
+                .iter()
+                .any(|r| r["result"]["outcome"]["optionId"] == "allow"),
+            "{replies:?}"
+        );
+        // Its question to the user was not answered by guess (question.jsonl).
+        assert_eq!(
+            reply(96).get("outcome"),
+            Some(&json!({"outcome": "cancelled"}))
         );
     }
 
