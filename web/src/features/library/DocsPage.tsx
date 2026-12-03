@@ -13,7 +13,7 @@ import { useCards } from '@/kit/Popover';
 import { Row } from '@/kit/Row';
 import { toast } from '@/kit/Toast';
 import { VirtualList } from '@/kit/VirtualList';
-import { List, PageMore, type PageState, type PageTab, ReadFault, Section, SidePanel } from '@/pagekinds';
+import { faultHides, List, PageMore, type PageState, type PageTab, ReadFault, Section, SidePanel } from '@/pagekinds';
 import { Face, Find, Foot, KindGlyph, More, press, trimmed, useGo, Who } from './parts';
 import { archivedDocsQuery, docRows, docsListQuery, docsSearchQuery, IMPORT_MAX, IMPORT_TYPES, sourceDocsQuery, sourcesQuery, type DocHit, type DocRow } from './queries';
 import type { DocSource } from '@/api/schema';
@@ -84,15 +84,17 @@ function OwnDocs({ search }: { search: DocsSearch }) {
   const list = useSuspenseInfiniteQuery(archived ? archivedDocsQuery : docsListQuery);
   const live = useInfiniteQuery({ ...docsListQuery, enabled: archived });
   const sources = useQuery(sourcesQuery);
-  const docs = docRows(list.data);
+  const hideList = faultHides(list);
+  const docs = docRows(hideList ? undefined : list.data);
   const query = search.q?.trim() ?? '';
   const words = query.toLowerCase();
   // Words to search for go to the server's search of the docs' text (docs-search.ts); until it answers, and in
   // the archive, the loaded list is matched by title and path.
   const full = !archived && /[\p{L}\p{N}_]/u.test(query);
   const found = useQuery({ ...docsSearchQuery(query), enabled: full });
-  const hits = full ? found.data : undefined;
   const rows = docs.filter((d) => !words || d.title.toLowerCase().includes(words) || d.path.toLowerCase().includes(words));
+  const hideSearch = full && faultHides({ isError: found.isError, error: found.error, data: found.data ?? (rows.length ? rows : undefined) });
+  const hits = full && !hideSearch ? found.data : undefined;
 
   const groups = new Map<string, DocRow[]>();
   for (const d of rows) {
@@ -102,14 +104,14 @@ function OwnDocs({ search }: { search: DocsSearch }) {
     else groups.set(name, [d]);
   }
 
-  const state: PageState = !docs.length && !hits?.length && !list.hasNextPage ? 'empty' : 'ready';
+  const state: PageState = hideList || hideSearch ? 'fault' : !docs.length && !hits?.length && !list.hasNextPage ? 'empty' : 'ready';
 
   return (
     <List
       title="Docs"
       path="/library/docs"
       className="lib"
-      tabs={tabs(archived ? live.data && docRows(live.data).length : docs.length, sources.data?.sources.length)}
+      tabs={tabs(archived ? !faultHides(live) && live.data ? docRows(live.data).length : undefined : hideList ? undefined : docs.length, faultHides(sources) ? undefined : sources.data?.sources.length)}
       search={<Find label="Search docs" value={search.q} onFind={(q) => void press('docs.list', { q, archived: archived || undefined })} />}
       actions={
         <>
@@ -120,6 +122,7 @@ function OwnDocs({ search }: { search: DocsSearch }) {
       }
       more={<DocsMore archived={archived} />}
       state={state}
+      reads={[...(hideList ? [list] : []), ...(hideSearch ? [found] : [])]}
       empty={{ title: archived ? 'Nothing archived' : 'No docs yet' }}
       sections={
         hits ? (
@@ -218,8 +221,9 @@ const BAD: Partial<Record<DocSource['status'], string>> = { failed: 'Failed', ac
 
 function SourcesPage({ panel }: { panel?: string }) {
   const docs = useInfiniteQuery(docsListQuery);
-  const { data: sources } = useSuspenseQuery(sourcesQuery);
-  const list = sources.sources;
+  const sources = useSuspenseQuery(sourcesQuery);
+  const hideSources = faultHides(sources);
+  const list = hideSources ? [] : sources.data.sources;
   const [adding, setAdding] = useState(false);
 
   return (
@@ -227,7 +231,7 @@ function SourcesPage({ panel }: { panel?: string }) {
       title="Docs"
       path="/library/docs?tab=sources"
       className="lib"
-      tabs={tabs(docs.data && docRows(docs.data).length, list.length)}
+      tabs={tabs(!faultHides(docs) && docs.data ? docRows(docs.data).length : undefined, hideSources ? undefined : list.length)}
       actions={
         <>
           <Button variant="primary" onClick={() => setAdding(true)} data-target="sources:new">
@@ -236,7 +240,8 @@ function SourcesPage({ panel }: { panel?: string }) {
           {adding && <SourceDialog source={null} onClose={() => setAdding(false)} />}
         </>
       }
-      state={list.length ? 'ready' : 'empty'}
+      state={hideSources ? 'fault' : list.length ? 'ready' : 'empty'}
+      reads={[sources]}
       empty={{ title: 'No outside sources yet' }}
       sections={
         <section className="sec">
@@ -268,7 +273,7 @@ function SourcesPage({ panel }: { panel?: string }) {
           ))}
         </section>
       }
-      panel={panel ? <SourcePanel id={panel} /> : undefined}
+      panel={panel && !hideSources ? <SourcePanel id={panel} /> : undefined}
     />
   );
 }
@@ -279,9 +284,11 @@ function SourcePanel({ id }: { id: string }) {
   const sources = useQuery(sourcesQuery);
   const [editing, setEditing] = useState(false);
   const close = () => void press('docs.list', { tab: 'sources' });
-  const s = src.data?.pages[0]?.source;
-  const docs = src.data?.pages.flatMap((page) => page.documents);
-  const row = sources.data?.sources.find((x) => x.id === id);
+  const hide = faultHides(src);
+  const data = hide ? undefined : src.data;
+  const s = data?.pages[0]?.source;
+  const docs = data?.pages.flatMap((page) => page.documents);
+  const row = hide || faultHides(sources) ? undefined : sources.data?.sources.find((x) => x.id === id);
   return (
     <SidePanel
       title={s?.title ?? 'Source'}
@@ -295,14 +302,14 @@ function SourcePanel({ id }: { id: string }) {
             </a>
           )}
           {row && <IconButton icon="edit" label="Edit" onClick={() => setEditing(true)} />}
-          <Button variant="quiet" icon="refresh" onClick={() => press('docs.refreshSource', { source: id })}>
+          {!hide && <Button variant="quiet" icon="refresh" onClick={() => press('docs.refreshSource', { source: id })}>
             Read again
-          </Button>
+          </Button>}
           {row && editing && <SourceDialog source={row} onClose={() => setEditing(false)} />}
         </>
       }
     >
-      {src.isLoadingError && <ReadFault what="This source" reads={[src]} />}
+      {hide && <ReadFault what="This source" reads={[src]} />}
       {docs?.length === 0 && !src.hasNextPage && <Empty title="No documents yet" />}
       {docs?.map((d) => (
         <Link key={d.id} className="row lrow frow" to="/library/$doc" params={{ doc: `ext:${d.id}` }} search={d.commit ? { revision: d.commit } : {}} title={d.title}>
@@ -315,7 +322,7 @@ function SourcePanel({ id }: { id: string }) {
           <span />
         </Link>
       ))}
-      {src.hasNextPage && !src.isFetchingNextPage && (
+      {!hide && src.hasNextPage && !src.isFetchingNextPage && (
         <More onClick={() => src.fetchNextPage()}>{src.isFetchNextPageError ? 'Try again' : 'Load more'}</More>
       )}
     </SidePanel>
