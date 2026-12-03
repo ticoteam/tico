@@ -241,7 +241,8 @@ def _clear_turn_usage(c: Connection, owner: str | None = None) -> None:
         "FROM model_subscriptions WHERE kind IN ('claude_token','claude_login','codex_login') AND owner_id GLOB 'human:*' "
         "AND (? IS NULL OR owner_id=?) "
         "ON CONFLICT(key) DO UPDATE SET value=json_set(json_remove(CASE WHEN json_valid(value) THEN value ELSE '{}' END, "
-        "'$.turn_weekly', '$.turn_five_hour', '$.turn_weekly_exit', '$.turn_five_hour_exit'), "
+        "'$.turn_weekly', '$.turn_five_hour', '$.turn_model_weekly', '$.turn_weekly_exit', '$.turn_five_hour_exit', "
+        "'$.turn_model_weekly_exit'), "
         "'$.turn_cutover_at', json_extract(excluded.value, '$.turn_cutover_at'))",
         (PLAN_PREFIX, datetime.now(timezone.utc).isoformat(), owner, owner),
     )

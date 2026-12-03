@@ -1072,3 +1072,40 @@ def test_a_disconnected_plan_or_a_model_with_no_shared_effort_offers_nothing(api
     assert rows["gpt-6.2-astra"]["deprecated"] is True, "a plan that needs reconnecting offers nothing"
     assert rows["gpt-6.2-sol"]["deprecated"] is True, "no effort both sides take"
     assert list(rows["gpt-6-luna"]["efforts"]) == ["low", "max"] and rows["gpt-6-luna"]["default_effort"] == "max"
+
+
+def test_a_turns_model_week_shows_on_the_model_row_the_plans_read_named(api):
+    """A turn's model-scoped weekly window (Claude Code's `seven_day_overage_included`, runner-rs claude.rs
+    `rate_limit_windows`) is the week of one model: the first one the plan's last usage read listed. Settings > Models
+    shows that row at the turn's percentage while the turn is newer than the read, and never as the plan's week."""
+    setup(api)
+    company(api)
+    machine = computer(api, "Plan computer")
+    sid = add(api, "claude_login", full())["id"]
+    agent_on(api, machine, "ops", sid)
+    turn(api, machine, "ops")
+    read_at = H.now()
+    with api.app.state.store.transaction() as c:
+        meta = claude_login._usage_meta(c, sid)
+        mark = {"reported_at": read_at, "status": None, "origin": "subscription", "subscription_id": sid}
+        meta["reading"] = {**window(40), **mark}
+        meta["models"] = [{"model": "Opus", **window(70)}, {"model": "Sonnet", **window(10)}]
+        claude_login._save_usage_meta(c, sid, meta)
+    origin = {"origin": "subscription", "subscription_id": sid}
+    answer = heartbeat(
+        api, machine, "ops", model_weekly={**window(85), "reported_at": H.shift(read_at, seconds=2), **origin}
+    )
+    assert answer["subscription_usage_models"] is True
+    with api.app.state.store.read() as c:
+        assert metadata(c, SR.plan_key(sid))["turn_model_weekly"]["used_percent"] == 85
+    [plan] = get(api, "model-subscriptions")["subscriptions"]
+    usage = plan["usage"]
+    assert [(m["model"], m["used_percent"]) for m in usage["models"]] == [("Opus", 85), ("Sonnet", 10)]
+    assert (usage["window"], usage["used_pct"], usage["weekly_used_pct"]) == ("week", 40, 40)
+    # A read taken after the turn is the model's newer figure again.
+    with api.app.state.store.transaction() as c:
+        meta = claude_login._usage_meta(c, sid)
+        meta["reading"]["reported_at"] = H.shift(read_at, seconds=5)
+        claude_login._save_usage_meta(c, sid, meta)
+    [plan] = get(api, "model-subscriptions")["subscriptions"]
+    assert plan["usage"]["models"][0]["used_percent"] == 70

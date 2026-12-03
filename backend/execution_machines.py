@@ -185,7 +185,10 @@ def heartbeat(self: Any, c: Any, who: Any, body: Any, *, live_tasks: Any = None)
             row.pop('tools', None)
         if not row.get('mail_request'):
             row.pop('mail_request', None)
-    from .subscriptions import weekly_snapshot  # pyright: ignore[reportUnknownVariableType] - untyped module
+    from .subscriptions import (  # pyright: ignore[reportUnknownVariableType] - untyped module
+        WINDOWS,
+        weekly_snapshot,
+    )
 
     for row in readiness.get('runtimes', {}).values():
         if not row.get('profiles'):
@@ -196,7 +199,7 @@ def heartbeat(self: Any, c: Any, who: Any, body: Any, *, live_tasks: Any = None)
         if not row.get('credential_source'):
             row.pop('credential_source', None)
         # The own login's usage windows, checked as a named profile's are: a reset beyond the window is not its.
-        for window in ('weekly', 'five_hour'):
+        for window in WINDOWS:
             reading = weekly_snapshot(row.get(window), window, keep_attempt=True)
             if reading:
                 row[window] = reading
@@ -331,6 +334,8 @@ def heartbeat(self: Any, c: Any, who: Any, body: Any, *, live_tasks: Any = None)
         "runtime_credential_source": True,
         "subscription_accounts": True,
         "subscription_usage_sources": True,
+        # A model's own week (`model_weekly`) on a runtime row: an older server refuses the field and the heartbeat.
+        "subscription_usage_models": True,
         **({"subscription_usage_attempts": True} if E.plan_exits.enabled(c) else {}),
         **(
             {"model_exit": True}

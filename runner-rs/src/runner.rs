@@ -1036,6 +1036,7 @@ impl Runner {
             crate::profiles::set_server_takes_usage_sources(
                 beat.subscription_usage_sources == Some(true),
                 beat.subscription_usage_attempts == Some(true),
+                beat.subscription_usage_models == Some(true),
             );
             // Performance diagnostics run only while the computer's owner has them on (crate::perf).
             crate::perf::set_enabled(beat.performance == Some(true));

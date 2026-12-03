@@ -45,7 +45,9 @@ def login_upgrade(runner, ready=None, bot=None, runtime=None):
 
 # The longest a window can run from its reading to its reset: the window itself, plus an allowance for clock
 # skew between the provider, the runner and this server. A reset further out is not that window's.
-WINDOWS = {'weekly': timedelta(days=8), 'five_hour': timedelta(hours=5, minutes=10)}
+# `model_weekly`: one model's own week, as a turn reports it (runner-rs claude.rs `rate_limit_windows`, Claude Code's
+# `seven_day_overage_included`); it is shown on that model's row only (model_subscriptions._plan_usage `models`).
+WINDOWS = {'weekly': timedelta(days=8), 'five_hour': timedelta(hours=5, minutes=10), 'model_weekly': timedelta(days=8)}
 
 
 def weekly_snapshot(value, window='weekly', *, keep_attempt=False):
@@ -124,13 +126,14 @@ def reported_runtimes(c, runner, profile, raw, meta=None):
                 choices, key=lambda row: datetime.fromisoformat(row[0]['reported_at'].replace('Z', '+00:00'))
             )
             state['weekly'] = {**value, 'source': source}
-        five_hour = weekly_snapshot(state.get('five_hour'), 'five_hour')
-        state['five_hour'] = (
-            {**five_hour, 'source': 'provider'}
-            if five_hour
-            and (not cutoff.get(runtime) or H.parse_ts(five_hour['reported_at']) >= H.parse_ts(cutoff[runtime]))
-            else None
-        )
+        for window in ('five_hour', 'model_weekly'):
+            reading = weekly_snapshot(state.get(window), window)
+            state[window] = (
+                {**reading, 'source': 'provider'}
+                if reading
+                and (not cutoff.get(runtime) or H.parse_ts(reading['reported_at']) >= H.parse_ts(cutoff[runtime]))
+                else None
+            )
         # An account names a login, so it goes with a sign-in that is not known to be gone.
         if state.get('signed_in') is False or not state.get('account'):
             state.pop('account', None)
@@ -149,7 +152,8 @@ def without_accounts(runtimes, windows=False):
         if isinstance(state, dict):
             state.pop('account', None)
             if windows:
-                state.pop('weekly', None), state.pop('five_hour', None)
+                for window in WINDOWS:
+                    state.pop(window, None)
     return runtimes
 
 
@@ -157,7 +161,7 @@ def without_usage_attempts(runtimes):
     for state in runtimes.values():
         if not isinstance(state, dict):
             continue
-        for window in ('weekly', 'five_hour'):
+        for window in WINDOWS:
             if isinstance(reading := state.get(window), dict):
                 reading.pop('attempt_id', None)
 
@@ -269,7 +273,7 @@ def record(c, runner_id, profiles, readiness=None):
         runtimes = {}
         for runtime, state in profile.runtimes.items():
             value = state.model_dump()
-            for window in ('weekly', 'five_hour'):
+            for window in WINDOWS:
                 latest = weekly_snapshot(value.get(window), window, keep_attempt=True)
                 older = weekly_snapshot(previous.get(runtime, {}).get(window), window, keep_attempt=True)
                 values = [v for v in (latest, older) if v]

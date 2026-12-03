@@ -2427,6 +2427,17 @@
      ],
      "default": null
     },
+    "model_weekly": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/SubscriptionWeekly"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
     "models": {
      "items": {
       "maxLength": 200,
