@@ -54,7 +54,7 @@ def test_a_bot_asking_again_on_the_same_task_replaces_its_open_ask(c):
     assert [m["line"] for m in Q.on_task(c, row["id"])] == ["Run the vendor trial this week or next month?"]
 
 
-def test_another_bot_or_another_task_or_a_person_asks_on_its_own(c):
+def test_task_question_replaces_across_bots_but_other_tasks_and_approvals_keep_their_asks(c):
     row = _new(c, by=CPO)  # CPO asked for it, so it may ask on it too
     other = _new(c, title="Book the venue")
     mine = _ask(c, OPS, row["id"], "Which month should the offsite be?")
@@ -63,8 +63,8 @@ def test_another_bot_or_another_task_or_a_person_asks_on_its_own(c):
     hers = _new(c, by=BEN, owner=BEN, title="Plan the dinner")
     first = _ok(c, BEN, hers["id"], "OK hosting the dinner")
     second = _ok(c, BEN, hers["id"], "OK giving the opening talk")  # people have no limit
+    assert Q.get(c, mine["id"])["cleared_reason"] == "replaced"
     assert set(_questions(c)) == {
-        (row["id"], Q.wait_id(mine)),
         (row["id"], Q.wait_id(theirs)),
         (other["id"], Q.wait_id(elsewhere)),
     }

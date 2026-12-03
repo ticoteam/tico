@@ -1035,3 +1035,27 @@ def test_needs_you_and_migration_fold_legacy_duplicate_marks(ruled):
         assert Q.get(c, first["id"])["cleared_reason"] == "replaced"
         with pytest.raises(sqlite3.IntegrityError):
             c.execute("UPDATE question_marks SET cleared_at=NULL WHERE id=?", (first["id"],))
+
+
+def test_migration_uses_the_recorded_merge_time_over_the_link_observation_time(c, general, time_machine):
+    from backend import migrations
+    from backend.item_sources import github as github_items
+
+    task_id = X.new_task(c, ANA, "Ship the launch note", assignee=BUILDER)["id"]
+    X.github_installed(c, "acme/app")
+    url = "https://github.com/acme/app/pull/42"
+    link = H.task_link(c, ANA, task_id, url)
+    old = _ask(c, task_id)
+    time_machine.shift(timedelta(seconds=1))
+    github_items.save_pr(c, "acme/app", 42, {"state": "merged", "merged_at": H.now()}, github_items.version_now())
+    time_machine.shift(timedelta(seconds=1))
+    new = _ask(c, task_id, bot=MANAGER, person="human:ben")
+    time_machine.shift(timedelta(seconds=1))
+    c.execute("UPDATE task_links SET state='merged', pr_merged_at=? WHERE id=?", (H.now(), link["id"]))
+    c.execute("DROP INDEX question_marks_one_open_per_person_task")
+
+    migration = migrations.DIRECTORY / "20261203135345_one_question_per_person_task.sql"
+    for stmt in migrations.statements(migration.read_text(encoding="utf-8")):
+        c.execute(stmt)
+    assert Q.get(c, old["id"])["cleared_reason"] == "pr_merged"
+    assert Q.get(c, new["id"])["cleared_at"] is None

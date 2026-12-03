@@ -16,11 +16,11 @@ WHERE task_id <> '' AND cleared_at IS NULL AND EXISTS (
   SELECT 1 FROM task_links pr
   LEFT JOIN item_metadata m ON pr.source = 'github' AND pr.item_type = 'pr'
     AND m.source = pr.source AND m.item_type = pr.item_type AND m.item_key = pr.item_key
-  WHERE pr.task_id = mark.task_id AND pr.kind = 'pr' AND (
-    (pr.state IN ('merged','shipped') AND julianday(pr.pr_merged_at) >= julianday(coalesce(mark.given_at,mark.created_at)))
-    OR (json_extract(m.fields,'$.state') = 'merged'
-      AND julianday(json_extract(m.fields,'$.merged_at')) >= julianday(coalesce(mark.given_at,mark.created_at)))
-  )
+  WHERE pr.task_id = mark.task_id AND pr.kind = 'pr' AND julianday(coalesce(
+    CASE WHEN json_extract(m.fields,'$.state') = 'merged' THEN json_extract(m.fields,'$.merged_at') END,
+    -- GitHub reports UTC seconds. Older Tico versions sometimes stored observation time with fractional seconds.
+    CASE WHEN pr.state IN ('merged','shipped') AND pr.pr_merged_at GLOB '????-??-??T??:??:??Z' THEN pr.pr_merged_at END
+  )) >= julianday(coalesce(mark.given_at,mark.created_at))
 );
 
 -- Keep the latest question for each person. The clear trigger removes the older cards from the chat.
