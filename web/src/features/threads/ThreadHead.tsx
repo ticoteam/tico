@@ -9,6 +9,7 @@ import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
 import { MenuItem, MenuRule } from '@/kit/Menu';
 import { ItemHead, PageMore } from '@/pagekinds';
+import { AgentWorkLine } from './AgentWorkLine';
 import { Browse } from './Browse';
 import { AddPeople, Members } from './Members';
 import { isDm, othersOf, tasksAgentOf } from './model';
@@ -79,6 +80,7 @@ export function ThreadHead({ id }: { id: string }) {
           </div>
         </div>
       )}
+      {tasksOf && <AgentWorkLine who={tasksOf} />}
       {t && open === 'people' && <Members thread={t} onClose={close} onAdd={() => setOpen('add')} />}
       {t && open === 'add' && <AddPeople thread={t} have={new Set([...(me ? [me] : []), ...people])} onClose={close} />}
       {t && open === 'settings' && <Settings thread={t} onClose={close} />}

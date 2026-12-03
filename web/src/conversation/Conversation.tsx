@@ -102,7 +102,7 @@ export interface ConversationProps {
   view?: TimelineView;
   /** false: the box shows, but nothing can be sent from it (who may not message the agent). */
   canSend?: boolean;
-  /** Over the messages of a chat drawn as the page: which chat this is, and the way out of it (an agent's session). */
+  /** Over the messages of a page or side chat: its session or current work. */
   head?: ReactNode;
   /** A second chat's head, right after the name: the agent's status dots. */
   status?: ReactNode;
@@ -914,6 +914,7 @@ export function Conversation({ id, variant, title, actor, session, from, starter
     return (
       <>
         <SideHead actor={actor} name={name} session={session} status={status} />
+        {head}
         {body}
         {footer}
       </>
