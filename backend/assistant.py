@@ -71,9 +71,9 @@ MORNING_LOOKBACK_DAYS = 30  # a morning naming the same items as one older than 
 # ------------------------------------------------------------------ what the assistant may write directly
 # What an assistant turn may write on its own is what stays inside the team: creating a task (for its person, a bot or
 # another person), updating its person's own tasks but not settling them, comments on tasks no other person is on,
-# messages to bots, marking updates read, quiet notes. A message for another person, run-now, spend, access, archive
-# and the rest are proposals. The owner's rule "Assistant acts without asking" off (backend/team_rules.py) narrows it
-# to what only touches the person.
+# messages to bots, marking the person's inbox items read, quiet notes. Messages for another person, run-now, spend,
+# access, archive and the rest are proposals. The owner's rule "Assistant acts without asking" off
+# (backend/team_rules.py) narrows it to what only touches the person.
 _SETTLES = ("done", "closed")
 
 
@@ -103,10 +103,13 @@ def write_allowed(method, path, settings=None, body=b"", actor="", owns=None, di
     if path == "/api/v2/pages":
         # The page writer authenticates the request and records the person as author.
         return True
+    # Each read mark uses the signed-in actor, and the route checks what that actor can read.
+    if path in ("/api/v2/updates/read", "/api/v2/changelog/read") or re.fullmatch(
+        r"/api/v2/(?:threads/[^/]+/read(?:-all)?|messages/[^/]+/ack)", path
+    ):
+        return True
     # Saving what the person taught it (backend/learned.py checks the layer: theirs, or the company's for the owner).
     if path in (
-        "/api/v2/updates/read",
-        "/api/v2/changelog/read",
         "/api/notes",
         "/api/v2/assistant/actions",
         "/api/v2/assistant/learned",
