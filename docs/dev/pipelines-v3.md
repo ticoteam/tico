@@ -736,7 +736,8 @@ snoozed by itself: snoozing it snoozes the task. Talk about it is the task's con
 A bot's question is none of these. It is a ❓ on the bot's chat message: the person's reply in that chat answers it, and nothing is added to the task.
 
 Needs you shows one question per person per task. A newer ❓ for the same person replaces the earlier one.
-An approval card takes precedence. While a stage's page waits on your approval, a bot's ❓ to you on that task is
+An active approval card takes precedence. Snoozing it reveals any open ❓ on that task, which you can snooze separately.
+While a stage's page waits on your approval, a bot's ❓ to you on that task is
 refused. Giving an OK or sending back the stage's page clears your open ❓ there. A linked PR merge clears questions
 that were already waiting when the PR merged.
 

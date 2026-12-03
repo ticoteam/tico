@@ -265,7 +265,7 @@ def save_pr(conn: "sqlite3.Connection", repo: str, number: int, metadata: Row, v
     }
     key = str(old["repo"]) if old else repo
     # Only a merge is for good: a closed PR can be reopened, so it stays read again while a task waits on it.
-    # A merge without its time needs one more read before it can settle questions.
+    # A merge without its time needs a follow-up read before it can settle questions.
     final = values["state"] == "merged" and bool(values["merged_at"])
     return IM.save(conn, SOURCE, PR, pr_key(key, number), values, version, final=final)
 
@@ -647,7 +647,7 @@ def save_and_settle(conn: "sqlite3.Connection", repo: str, number: int, metadata
     tasks = linked_tasks(conn, repo, number)
     newly_merged = after["state"] == "merged" and (not before or before.get("state") != "merged")
     merged_at = after.get("merged_at")
-    if newly_merged and not merged_at:
+    if after["state"] == "merged" and not merged_at:
         IM.mark_due(conn, SOURCE, PR, pr_key(repo, number))
     if after["state"] == "merged" and merged_at and (newly_merged or (before or {}).get("merged_at") != merged_at):
         from .. import question_marks
@@ -946,7 +946,7 @@ def due_reads(conn: "sqlite3.Connection", now: str, limit: int = REREAD_BATCH) -
     """The PRs an open task waits on whose metadata is missing or older than REREAD_S, oldest read first, at most
     `limit`.
     A PR with a recorded merge time is final. A closed PR can be reopened, so it is read like an open one.
-    An explicit refresh request reads the PR once more regardless of which task links it.
+    An explicit refresh request reads the PR regardless of which task links it. A merge without its timestamp stays due.
     """
     return [split_key(key) for key in IM.due_reads(conn, SOURCE, PR, now, limit)]
 

@@ -314,15 +314,15 @@ def needs_items(
     # Only the ❓ each decision was filed with: another ask or a later question on its task stays.
     filed = {str(g["goal"]["mark_id"]) for g in goals if g["goal"].get("mark_id")}
     items = [it for it in items if not (it["kind"] == "question" and str(it.get("mark_id")) in filed)]
-    # Approvals take precedence over questions on the same task. Among older duplicate marks, show the latest.
-    asked_tasks = {it["task_id"] for it in items if it["kind"] in ("ask", "task")}
+    # Active approvals take precedence in the inbox. Each snoozed item remains available to manage its own snooze.
+    asked_tasks = {it["task_id"] for it in items if it["kind"] in ("ask", "task") and not it.get("snoozed_until")}
     latest: dict[str, dict[str, Any]] = {}
     kept: list[dict[str, Any]] = []
     for it in items:  # oldest first
         task_id = it.get("task_id")
         if it["kind"] != "question" or not task_id:
             kept.append(it)
-        elif task_id not in asked_tasks:
+        elif it.get("snoozed_until") or task_id not in asked_tasks:
             latest[task_id] = it
     items = kept + list(latest.values())
     # The asks listed: a card that only settles asks waiting on them is not listed beside them (_settles_asks).
