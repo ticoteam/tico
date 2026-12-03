@@ -48,6 +48,22 @@
   .pal.is-drop .pal-field{height:60px;padding-left:var(--s-5)}
   .shell-frame.is-search>.shell-place:is([data-sheet="menu"],[data-sheet="page"],[data-sheet="stage"])::after{content:"";position:absolute;inset:0;z-index:var(--z-scrim);border-radius:var(--r-pane);background:var(--scrim)}
 }
+/* On a computer with the title bar (J1c): centred under the title bar's search (SearchDialog sets --pal-cx, its centre,
+   and top), kept a gutter inside the window. With nothing typed it is wider, for Recent, Go to and Team side by side. */
+.pal.is-drop.is-under{--pal-w:min(600px,100vw - 2 * var(--gap-pane));--pal-left:clamp(var(--gap-pane),calc(var(--pal-cx) - var(--pal-w) / 2),calc(100vw - var(--gap-pane) - var(--pal-w)));
+  left:var(--pal-left);right:auto;width:var(--pal-w);max-width:none;transform-origin:calc(var(--pal-cx) - var(--pal-left)) 0}
+.pal.is-drop.is-under.is-cols{--pal-w:min(900px,100vw - 2 * var(--gap-pane));max-height:min(560px,100dvh - 120px)}
+/* pressed open, it grows from the search box; from the keyboard it is simply there (no is-grow). Motion Off: a fade. */
+.pal.is-grow{transition:opacity 180ms cubic-bezier(.23,1,.32,1),scale 180ms cubic-bezier(.23,1,.32,1)}
+.pal.is-grow[data-starting-style]{opacity:0;scale:var(--pop)}
+@media (prefers-reduced-motion:reduce){.pal.is-grow[data-starting-style]{scale:1}}
+/* the columns: each scrolls on its own; a page under a section is set in by its empty lead */
+.pal-body:has(>.pal-list.is-cols){display:flex;flex-direction:column;overflow:hidden}
+.pal-list.is-cols{flex:1 1 auto;min-height:0;display:grid;grid-template-columns:repeat(var(--cols),minmax(0,1fr));grid-template-rows:minmax(0,1fr);gap:var(--s-2)}
+.pal-col{min-width:0;min-height:0;overflow:auto;scrollbar-width:thin;padding-bottom:var(--s-1h)}
+.pal-col>.pal-group{position:sticky;top:0;background:var(--raised)}
+.pal-col .sr em{display:none}
+.pal-col .sr{grid-template-columns:var(--av-sm) minmax(0,1fr)}
 /* the phone: it stays inside what the keyboard leaves (SearchDialog sets --vv-h and --vv-top from the visual viewport) */
 :where(html[data-layout="cards"]){
   /* a phone's keyboard has its own Enter key: no hint for one */

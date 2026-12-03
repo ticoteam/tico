@@ -27,8 +27,11 @@ describe('the title bar (J1c)', () => {
     const search = screen.getByRole('button', { name: 'Search Fernhill' });
     expect(search.querySelector('kbd')?.textContent).toMatch(/^(⌘K|Ctrl K)$/);
     expect(search.getAttribute('aria-keyshortcuts')).toMatch(/^(Meta|Control)\+K$/);
+    // Enter or Space on it (a click with no presses): the palette is simply there; a pointer's press: it grows from it
     fireEvent.click(search);
-    expect(p.onSearch).toHaveBeenCalledOnce();
+    expect(p.onSearch).toHaveBeenLastCalledWith(false);
+    fireEvent.click(search, { detail: 1 });
+    expect(p.onSearch).toHaveBeenLastCalledWith(true);
   });
 
   it('shows every company in order: this one by mark and name with its wheel, the others by mark; a mark switches to it', () => {

@@ -1,0 +1,73 @@
+import { describe, expect, it } from 'vitest';
+import type { Actor } from '@/data';
+import { columnsOf, GO_TO, isSubPage, moveIn, RECENT_COL, TEAM } from './columns';
+import type { SearchHit } from './define';
+
+const hit = (key: string, title: string): SearchHit => ({ key, title, run: { id: 'shell.openView', input: { to: '/' } } });
+const actor = (id: string, name: string, kind: Actor['kind'], more: Partial<Actor> = {}): Actor => ({ id, name, kind, ...more });
+
+describe('Search columns with nothing typed (desktop)', () => {
+  const base = {
+    recent: [],
+    pages: [
+      ['/tasks', 'Tasks'],
+      ['/company', 'Company'],
+      ['/company/finance', 'Company, Finance'],
+      ['/company/risk', 'Company, Risk'],
+    ] as const,
+    pipelines: [{ id: 'eng', name: 'Engineering' }],
+    shown: (page: string) => page !== 'company/finance',
+    actors: [],
+  };
+
+  it('lists the menu under Go to: a board under Tasks, a section page under its section, none the company runs off', () => {
+    const [go] = columnsOf(base);
+    expect(go!.name).toBe(GO_TO);
+    expect(go!.hits.map((h) => [h.title, isSubPage(h)])).toEqual([
+      ['Tasks', false],
+      ['Tasks, Engineering', true],
+      ['Company', false],
+      ['Company, Risk', true],
+    ]);
+    expect(go!.hits[1]!.run).toEqual({ id: 'shell.goTo', input: { to: '/tasks/eng' } });
+  });
+
+  it('keeps Recent to one row a title and Team to people then agents by name, without the Assistant; empty columns go', () => {
+    const cols = columnsOf({
+      ...base,
+      recent: [
+        { name: 'Recent views', hits: [hit('view:a', 'Company › Strategy'), hit('view:b', 'Tasks › Engineering')] },
+        { name: 'Recent', hits: [hit('task:4', 'Company › Strategy'), hit('task:5', 'Fix login')] },
+      ],
+      actors: [
+        actor('bot:z', 'Zed', 'agent'),
+        actor('bot:tico', 'Tico', 'agent', { assistant: true }),
+        actor('human:b', 'Bea', 'person'),
+        actor('bot:a', 'Ada', 'agent', { slug: 'ada' }),
+      ],
+    });
+    expect(cols.map((c) => c.name)).toEqual([RECENT_COL, GO_TO, TEAM]);
+    expect(cols[0]!.hits.map((h) => h.key)).toEqual(['view:a', 'view:b', 'task:5']);
+    expect(cols[2]!.hits.map((h) => h.title)).toEqual(['Bea', 'Ada', 'Zed']);
+    expect(cols[2]!.hits[1]!.run.input).toEqual({ to: '/team/ada' });
+    expect(columnsOf({ ...base, pages: [], pipelines: [] })).toEqual([]);
+  });
+});
+
+describe('arrow keys over the columns', () => {
+  const L = [1, 4, 2];
+  it('goes up and down within a column, round', () => {
+    expect(moveIn(L, null, 'ArrowDown')).toEqual({ col: 0, row: 0 });
+    expect(moveIn(L, null, 'ArrowUp')).toEqual({ col: 0, row: 0 });
+    expect(moveIn(L, { col: 1, row: 3 }, 'ArrowDown')).toEqual({ col: 1, row: 0 });
+    expect(moveIn(L, { col: 1, row: 0 }, 'ArrowUp')).toEqual({ col: 1, row: 3 });
+  });
+
+  it('goes left and right across columns, round, at the same row or the shorter one’s last', () => {
+    expect(moveIn(L, { col: 0, row: 0 }, 'ArrowRight')).toEqual({ col: 1, row: 0 });
+    expect(moveIn(L, { col: 1, row: 3 }, 'ArrowRight')).toEqual({ col: 2, row: 1 });
+    expect(moveIn(L, { col: 2, row: 1 }, 'ArrowRight')).toEqual({ col: 0, row: 0 });
+    expect(moveIn(L, { col: 0, row: 0 }, 'ArrowLeft')).toEqual({ col: 2, row: 0 });
+    expect(moveIn([], null, 'ArrowDown')).toBeNull();
+  });
+});

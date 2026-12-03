@@ -7,6 +7,7 @@ import { IconButton } from '@/kit/IconButton';
 import { Skeleton } from '@/kit/Skeleton';
 import { useTopLayer } from '@/kit/Toast';
 import { Dot } from '@/tico/dot';
+import { columnsNow, GO_TO, isSubPage, moveIn } from './columns';
 import * as copy from './copy';
 import { loaded, loadProviders, providers, type Lead, type SearchHit, type SearchProvider } from './providers';
 import { gather, highlight, isExact, isViewHit, pillsOf, remember, sharedTitles, shownTitle, showsAside, TASKS, type Group } from './results';
@@ -17,7 +18,7 @@ import { caught, clearSearchOpener, closeSearch, released, searchOpener, useSear
    page, which dim; Tico stays lit, since the Ask Tico button in the foot hands the words to it. Base UI's dialog
    directly, not kit's: that one is a titled modal with a foot of buttons over a scrim that would dim Tico too. */
 export function SearchDialog() {
-  const { open, q, n } = useSearchState();
+  const { open, q, n, grow } = useSearchState();
   // over a task open over the page, in its layer: the task's dialog hides all outside it from a screen reader
   const over = useTopLayer();
   return (
@@ -31,17 +32,26 @@ export function SearchDialog() {
             that lands on its backdrop, and its own unstyled one sits under the shell, which takes every click. */}
         <Dialog.Backdrop className="pal-off" />
         {/* keyed by each open, so the field starts again from what it was opened with */}
-        <Palette key={n} n={n} opened={q} />
+        <Palette key={n} n={n} opened={q} grow={!!grow} />
       </Dialog.Portal>
     </Dialog.Root>
   );
 }
 
-/** Drop from the visible menu sheet's top edge. */
-function dropAt(): CSSProperties {
+/** Where it drops: on a computer with the title bar (J1c), centred just under the title bar's search; else from the
+    visible menu sheet's top edge. */
+function dropAt(): { style: CSSProperties; under: boolean } {
+  const bar = document.documentElement.dataset.layout === 'cards' ? null : document.querySelector('.shell-title .shell-search');
+  const s = bar?.getBoundingClientRect();
+  if (s?.width) {
+    const style = { top: Math.round(s.bottom + GAP_UNDER), '--pal-cx': `${Math.round(s.left + s.width / 2)}px` } as CSSProperties;
+    return { style, under: true };
+  }
   const r = document.querySelector('.shell-frame .nav')?.getBoundingClientRect();
-  return r?.width ? { left: Math.round(r.left), top: Math.round(r.top) } : {};
+  return { style: r?.width ? { left: Math.round(r.left), top: Math.round(r.top) } : {}, under: false };
 }
+/** The room between the title bar's search and the palette under it. */
+const GAP_UNDER = 6;
 
 /** On a phone the keyboard covers the page's bottom (iOS shrinks only the visual viewport, and may pan it): the
     palette keeps inside what can be seen. */
@@ -68,7 +78,7 @@ function useVisible(el: RefObject<HTMLElement | null>) {
     again in another. */
 const draft = { n: -1, q: '' };
 
-function Palette({ n, opened }: { n: number; opened: string }) {
+function Palette({ n, opened, grow }: { n: number; opened: string; grow: boolean }) {
   // anything typed between the tap (or Cmd+K) and this field drawing went to the catcher (state.ts)
   const [q, setQ] = useState(() => (draft.n === n ? draft.q : opened + caught()));
   useEffect(() => {
@@ -97,6 +107,8 @@ function Palette({ n, opened }: { n: number; opened: string }) {
   // Enter pressed while the results for these words were still on their way: it acts once they are in
   const waiting = useRef<string>(undefined);
   const [drop] = useState(dropAt);
+  // under the title bar with nothing typed: Recent, Go to and Team side by side (columns.ts), read once as it opens
+  const [cols] = useState(() => (drop.under ? columnsNow() : null));
   const [restore] = useState(searchOpener);
   const field = useRef<HTMLInputElement>(null);
   const popup = useRef<HTMLDivElement>(null);
@@ -158,7 +170,8 @@ function Palette({ n, opened }: { n: number; opened: string }) {
   const tasksHits = pills.find((p) => p.group === TASKS)?.hits.length ?? 0;
   const auto = loading || tasksHits ? TASKS : (pills.find((p) => p.hits.length)?.group ?? TASKS);
   const pill = pills.find((p) => p.group === picked) ?? pills.find((p) => p.group === auto);
-  const lists: { name: string; hits: SearchHit[] }[] = words ? (pill ? [{ name: pill.label, hits: pill.hits }] : []) : groups;
+  const columned = !words && !!cols?.length;
+  const lists: { name: string; hits: SearchHit[] }[] = words ? (pill ? [{ name: pill.label, hits: pill.hits }] : []) : columned ? cols! : groups;
   // Enter and the arrows move over these alone: the foot's buttons are buttons of their own, so words typed into the
   // field never reach Tico, and never add a task from there, unless one is pressed
   const hits = lists.flatMap((g) => g.hits);
@@ -219,7 +232,20 @@ function Palette({ n, opened }: { n: number; opened: string }) {
   const keys = (e: KeyboardEvent) => {
     // an input method's Enter commits the word being composed; Safari sends it after compositionend, as key code 229
     if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-    if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && count) {
+    if (columned && /^Arrow(Up|Down|Left|Right)$/.test(e.key) && count) {
+      // the columns: up and down within one, left and right across them
+      e.preventDefault();
+      const col = on >= 0 ? starts.findLastIndex((st) => st <= on) : -1;
+      const to = moveIn(
+        lists.map((g) => g.hits.length),
+        col >= 0 ? { col, row: on - starts[col]! } : null,
+        e.key,
+      );
+      if (!to) return;
+      const next = starts[to.col]! + to.row;
+      select(next, true);
+      document.getElementById(`pal-${next}`)?.scrollIntoView?.({ block: 'nearest' });
+    } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && count) {
       e.preventDefault();
       const next = on >= 0 ? (on + (e.key === 'ArrowDown' ? 1 : count - 1)) % count : e.key === 'ArrowDown' ? 0 : count - 1;
       select(next, true);
@@ -254,6 +280,17 @@ function Palette({ n, opened }: { n: number; opened: string }) {
       </div>
     );
   };
+  // a Go to column's row: a section's page by its own name, set in under the section
+  const goRow = (hit: SearchHit, i: number) => {
+    const sub = isSubPage(hit);
+    return (
+      <div key={hit.key} className={['sr', sub && 'is-sub', i === on && 'is-on'].filter(Boolean).join(' ')} {...option(i)}>
+        <LeadOf lead={sub ? undefined : hit.lead} />
+        <span>{sub ? hit.name : hit.title}</span>
+        <em />
+      </div>
+    );
+  };
   // the open rows, a thin divider, then the done and closed ones
   const rows = (list: SearchHit[], from: number) =>
     list.map((h, k) => [
@@ -264,9 +301,9 @@ function Palette({ n, opened }: { n: number; opened: string }) {
   return (
     <Dialog.Popup
       ref={popup}
-      className="pal is-drop"
+      className={['pal is-drop', drop.under && 'is-under', drop.under && grow && 'is-grow', columned && 'is-cols'].filter(Boolean).join(' ')}
       aria-label={copy.label}
-      style={drop}
+      style={drop.style}
       initialFocus={field}
       finalFocus={() => (!acted.current && restore?.isConnected && !restore.closest('[inert]') ? restore : false)}
     >
@@ -313,8 +350,21 @@ function Palette({ n, opened }: { n: number; opened: string }) {
         </div>
       )}
       <div className="pal-body">
-        <div className="pal-list" id="pal-list" role="listbox" aria-label={pill?.label ?? copy.label}>
-          {words
+        <div
+          className={columned ? 'pal-list is-cols' : 'pal-list'}
+          id="pal-list"
+          role="listbox"
+          aria-label={pill?.label ?? copy.label}
+          style={columned ? ({ '--cols': lists.length } as CSSProperties) : undefined}
+        >
+          {columned
+            ? lists.map((g, gi) => (
+                <div key={g.name} role="group" aria-label={g.name} className="pal-col">
+                  <div className="pal-group t-label">{g.name}</div>
+                  {g.hits.map((h, k) => (g.name === GO_TO ? goRow(h, (starts[gi] ?? 0) + k) : row(h, (starts[gi] ?? 0) + k)))}
+                </div>
+              ))
+            : words
             ? rows(hits, 0)
             : lists.map((g, gi) => (
                 <div key={g.name} role="group" aria-label={g.name} className="pal-set">
