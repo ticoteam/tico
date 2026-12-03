@@ -1,3 +1,4 @@
+import { useQueryErrorResetBoundary } from '@tanstack/react-query';
 import { useLocation, useMatches, useRouter, type ErrorComponentProps } from '@tanstack/react-router';
 import { useEffect } from 'react';
 import { ApiError } from '@/api/client';
@@ -10,8 +11,9 @@ import { List } from '@/pagekinds';
     that could help, else Try again) draws it afresh and reads its data again. A refusal (403) is the no-access state
     instead: reading again would only be refused again. Each fault but a refusal is reported
     (features/support/errors.ts), under the page's route template. */
-export function PageFault({ error, reset }: ErrorComponentProps) {
+export function PageFault({ error }: ErrorComponentProps) {
   const router = useRouter();
+  const { reset: allowQueryRetry } = useQueryErrorResetBoundary();
   const path = useLocation({ select: (l) => l.pathname });
   const route = useMatches({ select: (m) => m.at(-1)?.routeId ?? '' });
   const refused = error instanceof ApiError && error.status === 403;
@@ -29,8 +31,9 @@ export function PageFault({ error, reset }: ErrorComponentProps) {
   }, [error, refused, route]);
   if (refused) return <List title="This page" path={path} state="no-access" sections={null} />;
   const retry = () => {
-    reset();
-    void router.invalidate();
+    // Suspense queries otherwise throw the cached error again when the route remounts.
+    allowQueryRetry();
+    return router.invalidate({ sync: true });
   };
   return <List title="This page" path={path} state="fault" reads={[{ error, refetch: retry }]} sections={null} />;
 }

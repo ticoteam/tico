@@ -1,4 +1,4 @@
-import { QueryClientProvider } from '@tanstack/react-query';
+import { QueryClientProvider, QueryErrorResetBoundary } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider } from '@tanstack/react-router';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
@@ -9,6 +9,9 @@ import type { DocSource } from '@/api/schema';
 import { bind } from '@/actions/bind';
 import { queryClient } from '@/data';
 import { Toasts } from '@/kit/Toast';
+import { PagePending } from '@/pagekinds';
+// eslint-disable-next-line no-restricted-imports -- the router's error component, as the app wires it
+import { PageFault } from '@/shell/PageFault';
 import './actions';
 import { DocPage, wholeLinks } from './DocPage';
 import { DocsPage } from './DocsPage';
@@ -25,6 +28,7 @@ import {
   sourceDocsQuery,
   sourcesQuery,
 } from './queries';
+import { loadDocs } from './routing';
 
 /* Docs: the list, its search and archive, one doc read, typed in and versioned, importing a file, and outside sources
    and their docs. What a person sees and presses, what is sent, and what Tico may not run. Made-up docs and sources only. */
@@ -70,15 +74,22 @@ function holdResponse() {
   return { response, send };
 }
 
-function at(path: string, node: ReactNode = null) {
+function at(path: string, node: ReactNode = null, loader?: () => unknown) {
   const root = createRootRoute({ component: Outlet });
-  const page = createRoute({ getParentRoute: () => root, path: path.split('?')[0] ?? '/', component: () => node });
+  const page = createRoute({ getParentRoute: () => root, path: path.split('?')[0] ?? '/', component: () => node, loader });
   const any = createRoute({ getParentRoute: () => root, path: '$', component: () => null });
-  const router = createRouter({ routeTree: root.addChildren([page, any]), history: createMemoryHistory({ initialEntries: [path] }) });
+  const router = createRouter({
+    routeTree: root.addChildren([page, any]),
+    history: createMemoryHistory({ initialEntries: [path] }),
+    defaultErrorComponent: PageFault,
+    defaultPendingComponent: PagePending,
+  });
   bind({ router });
   render(
     <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
+      <QueryErrorResetBoundary>
+        <RouterProvider router={router} />
+      </QueryErrorResetBoundary>
       <Toasts />
     </QueryClientProvider>,
   );
@@ -98,6 +109,32 @@ const full = (o: Record<string, unknown> = {}) => ({
 });
 
 describe('docs list', () => {
+  it.each([
+    { source: 'the route loader', loader: () => loadDocs(queryClient, {}) },
+    { source: 'the rendered page', loader: undefined },
+  ])('reads the Docs list again when a read from $source fails', async ({ loader }) => {
+    let reads = 0;
+    serve((url) => {
+      if (!url.startsWith('/api/v2/docs?')) return {};
+      reads += 1;
+      if (reads === 1) return Response.json({ error: { code: 'not_found' } }, { status: 404 });
+      if (reads === 2) return Response.json({ error: { code: 'bad_request' } }, { status: 400 });
+      return { docs: [row('d1', 'Recovered doc')], next_cursor: null };
+    });
+    at('/library/docs', <DocsPage search={{}} />, loader);
+    const retry = await screen.findByRole('button', { name: 'Try again' });
+    expect(reads).toBe(1);
+
+    fireEvent.click(retry);
+
+    await screen.findByRole('heading', { name: /request refused/ });
+    expect(reads).toBe(2);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByRole('link', { name: /Recovered doc/ })).toBeTruthy();
+    expect(reads).toBe(3);
+  });
+
   it('windows a long folder in the page scroller', async () => {
     serve();
     queryClient.setQueryData(docsListQuery.queryKey, list(Array.from({ length: 80 }, (_, i) => row(`d${i}`, `Doc ${i}`))));
