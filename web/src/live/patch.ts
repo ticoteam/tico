@@ -1034,6 +1034,10 @@ export function installPatchers(): void {
     return queryClient.getQueryState(key) ? [key] : [];
   }, true);
   onTopic<ThreadEvent>('threads', applyThreadEvents);
+  // A thread's audience can change which queued turns someone can see without moving the jobs.
+  onRefetch<ThreadEvent>('threads', (e) =>
+    e.kind === 'members' || e.kind === 'audience' ? [keys.directory()] : [], true,
+  );
   // An agent added, archived or brought back.
   onRefetch<{ area?: string }>('setup', (e) =>
     // the page owners too: an archived owner gives its pages to the next in line (backend/page_owners.py)

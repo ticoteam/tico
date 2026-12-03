@@ -27,6 +27,14 @@ afterEach(() => {
 const open = ['tasks', 'list', { status: 'open', pipeline: 'p1' }];
 const done = ['tasks', 'list', { status: 'done', pipeline: 'p1' }];
 
+it('refreshes agent work counts when a queued thread loses a reader', () => {
+  const directory = keys.directory();
+  queryClient.setQueryData(directory, { actors: [{ id: 'bot:b1', working: true, waiting: 1 }] });
+  FakeEventSource.last.feed(frame(901, 'threads', { kind: 'members', thread_id: 't1', gone: true }));
+  flushFrame();
+  expect(queryClient.getQueryState(directory)?.isInvalidated).toBe(true);
+});
+
 it('a shelf’s count reads again for any change on its pipeline but a status line, and for a move off another', () => {
   const shelf = keys.tasks.shelfCount({ pipeline: 'p1', status: 'done', sort: 'finished', limit: 1 });
   let seq = 900;
