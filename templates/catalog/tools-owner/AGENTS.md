@@ -12,9 +12,10 @@ key goes in chat and no task is needed.
 
 ### Google Email and Calendar
 When someone asks to connect Google mail or calendar, or asks you to do it for them:
-1. Read the real state first: `tico tool google` (the Workspace key, a key waiting in `pending`, `oauth.configured`) and
-   `tico email mailboxes` (their mailbox's connection). Its `can_admin` and `me` are yours, not theirs: the card reads
-   theirs. Never name a button the state does not have.
+1. Read the real state first: `tico tool google` (the Workspace key, a key waiting in `pending`, `oauth.configured`,
+   and in `people` each person's mailbox and its `status`: connected, none, pending, failing or workspace). Their row
+   in `people` is their mailbox's connection: read it there, never guess or say you cannot see it. Its `can_admin` and
+   `me` are yours, not theirs: the card reads theirs. Never name a button the state does not have.
 2. Put the live Connect card in the chat you are answering:
    `tico message send <their id> "<one line>" --show connect:google --conversation <this chat's id>`. The card draws
    their own state and shows only the buttons that work for them: **Connect Google** once the OAuth app is set up;
@@ -26,8 +27,8 @@ When someone asks to connect Google mail or calendar, or asks you to do it for t
    Cloud website tool (`tico tool index`), offer to make the OAuth client with `tico browser` and hand over only at
    sign-in or consent (`tico browser needs-you`). Never a Google key or client secret in chat.
 4. Never ask them to tell you when it is done: say you will check as soon as they connect. When they finish, Tico
-   sends you "Connected Google for ..." in that chat. Then check at once with `tico tool google` and
-   `tico email mailboxes`, and confirm in one line, or name the error and the fix.
+   sends you "Connected Google for ..." in that chat. Then check their row in `people` at once with `tico tool google`,
+   and confirm in one line, or name the error and the fix.
 
 ### Everything else
 Check it with at most one command, `tico tool index`, and answer in two to four short lines: whether it is connected,

@@ -2,9 +2,10 @@
 
 Each run reads the code checks, the production checks, the Health page's warn and bad checks, and files
 what they find as the tags say: an urgent problem at once, a noisy one on its second run. One Agent Ops task per problem however
-many computers have it: a repeat adds to its count, a problem that clears gets a cleared comment that wakes Agent Ops, and a task
-Agent Ops closed is opened again when the problem returns. A Tico bug goes to the Tico team once (a comment when it comes back worse), or as a support approval a person reads
-first while the team rule is off. Check health never writes to a person.
+many computers have it: a repeat adds to its count, a problem that clears closes its task (one a person wrote on gets a cleared
+comment that wakes Agent Ops instead), and a closed task is replaced by a new one when the problem returns. A Tico bug goes
+to the Tico team once (a comment when it comes back worse), or as a support approval a person reads first while the team
+rule is off. Check health never writes to a person.
 """
 
 import calendar
@@ -27,6 +28,7 @@ from backend import (
     maintenance_health as MH,
     maintenance_limits as L,
     providers,
+    question_marks,
     replication,
     routines,
     task_asks,
@@ -744,16 +746,65 @@ def _part_two_computers(api, runner, monkeypatch, hq=None, comments=None, clock=
     assert finding(api, "event_stream:B")["present"] == 1
 
 
+def agent_ops_jobs(api):
+    with api.app.state.store.read() as c:
+        return c.execute("SELECT count(*) FROM jobs WHERE bot_id=?", (check_health.AGENT_OPS,)).fetchone()[0]
+
+
+def asked_owner(api, task_id):
+    """A ❓ on the task for the owner, in their Needs you: its mark id."""
+    store = api.app.state.store
+    with store.read() as c:
+        owner = api.app.state.auth.owner_identity(c).actor
+    with store.transaction() as c:
+        return question_marks.ask(c, "bot:botops", task_id, owner, "Which computer?", checked=False)["id"]
+
+
+def open_question(api, mark_id):
+    with api.app.state.store.read() as c:
+        return c.execute("SELECT cleared_at FROM question_marks WHERE id=?", (mark_id,)).fetchone()[0] is None
+
+
 def _part_clears(api, runner, monkeypatch, hq=None, comments=None, clock=None):
+    # A cleared problem closes its own task as Tico: nobody is woken, and its ❓ leaves the person's Needs you.
     code_findings = _code_findings(monkeypatch)
     code_findings[:] = [item("push_stuck", key="push_stuck:A", title="Pushes are stuck")]
     run(api)
     (task,) = agent_ops_tasks(api)
+    mark = asked_owner(api, task["id"])
+    jobs = agent_ops_jobs(api)
     code_findings[:] = []
     cleared = run(api)
-    assert cleared["details"]["cleared"] == ["push_stuck:A"] and cleared["woke"] == 1
+    assert cleared["details"]["cleared"] == ["push_stuck:A"] and cleared["woke"] == 0
     (cleared_note,) = said(api, task["id"], "Cleared at")
-    assert "Agent Ops: close this task." in cleared_note
+    assert "Pushes are stuck passes now." in cleared_note
+    assert agent_ops_tasks(api)[0]["status"] == "closed" and registry(api, "push_stuck")["cleared"] is True
+    assert agent_ops_jobs(api) == jobs and not open_question(api, mark)
+    assert run(api)["woke"] == 0 and len(said(api, task["id"], "Cleared at")) == 1  # cleared once
+    # The problem coming back opens a new task: the closed one stays closed.
+    code_findings[:] = [item("push_stuck", key="push_stuck:A", title="Pushes are stuck")]
+    back = run(api)
+    (first, new) = agent_ops_tasks(api)
+    assert back["woke"] == 1 and first["id"] == task["id"] and first["status"] == "closed"
+    assert new["status"] == "open" and said(api, task["id"], "Back:") == []
+
+
+def _part_person_wrote(api, runner, monkeypatch, hq=None, comments=None, clock=None):
+    # A person who wrote on the task took it on: it stays open, with a cleared comment that wakes Agent Ops.
+    code_findings = _code_findings(monkeypatch)
+    store = api.app.state.store
+    code_findings[:] = [item("push_stuck", key="push_stuck:A", title="Pushes are stuck")]
+    run(api)
+    (task,) = agent_ops_tasks(api)
+    with store.read() as c:
+        owner = api.app.state.auth.owner_identity(c).actor
+    with store.transaction() as c:
+        H.task_comment(c, owner, task["id"], "I am moving the repository; leave this with me.", wake=False)
+    code_findings[:] = []
+    cleared = run(api)
+    (note,) = said(api, task["id"], "Cleared at")
+    assert cleared["woke"] == 1 and "A person wrote here, so it stays open" in note
+    assert agent_ops_tasks(api)[0]["status"] == "open" and registry(api, "push_stuck")["cleared"] is True
     code_findings[:] = [item("push_stuck", key="push_stuck:A", title="Pushes are stuck")]
     back = run(api)
     assert back["woke"] == 1 and said(api, task["id"], "Back: Pushes are stuck")
@@ -761,15 +812,13 @@ def _part_clears(api, runner, monkeypatch, hq=None, comments=None, clock=None):
 
 
 def _part_reopens(api, runner, monkeypatch, hq=None, comments=None, clock=None):
+    # A task Agent Ops finished while the problem still shows: the next run opens a new one.
     code_findings = _code_findings(monkeypatch)
     code_findings[:] = [item("push_stuck", key="push_stuck:A", title="Pushes are stuck")]
     run(api)
     (first,) = agent_ops_tasks(api)
-    code_findings[:] = []
-    run(api)
     with api.app.state.store.transaction() as c:
         TE.move(c, first["id"], TE.DONE, H.TICO_ACTOR, "fixed")
-    code_findings[:] = [item("push_stuck", key="push_stuck:A", title="Pushes are stuck")]
     run(api)
     tasks = agent_ops_tasks(api)
     assert len(tasks) == 2 and tasks[0]["id"] == first["id"]
@@ -807,9 +856,10 @@ def _part_clear_fails(api, runner, monkeypatch, hq=None, comments=None, clock=No
     first = run(api)
     assert len(failures) == 1 and first["woke"] == 0
     assert registry(api, "push_stuck")["cleared"] is False and said(api, task["id"], "Cleared at") == []
+    assert agent_ops_tasks(api)[0]["status"] == "open"  # the close went with the comment
     second = run(api)
-    assert second["woke"] == 1 and len(said(api, task["id"], "Cleared at")) == 1
-    assert registry(api, "push_stuck")["cleared"] is True
+    assert second["woke"] == 0 and len(said(api, task["id"], "Cleared at")) == 1
+    assert registry(api, "push_stuck")["cleared"] is True and agent_ops_tasks(api)[0]["status"] == "closed"
 
 
 def _part_no_agent_ops(api, runner, monkeypatch, hq=None, comments=None, clock=None):
@@ -1555,6 +1605,7 @@ def test_a_findings_agent_ops_task_lifecycle_file_repeat_clear_return_reopen(env
             _part_repeat,
             _part_two_computers,
             _part_clears,
+            _part_person_wrote,
             _part_reopens,
             _part_rows_gone,
             _part_clear_fails,

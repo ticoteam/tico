@@ -1104,6 +1104,12 @@ def _lost_payers(c, who, auth):
     return None
 
 
+def agent_ops(who):
+    """Agent Ops on its own run: it fixes what Health finds, so it reads the page as an admin does (versions, models,
+    every computer). Never a secret: those reads stay refused to every bot (backend/app_view.py API_READS_REFUSED)."""
+    return who.role == "bot" and who.actor == H.bot_actor(H.FLEET_MAINTAINER)
+
+
 def view(c, who, settings, auth, github, config, filing=False, updates_stuck=frozenset()):
     # `filing` is Check health's read (maintenance_steps/check_health.py `_page_findings`). Its two offline checks, computers and
     # waiting, then describe only the computers no silent-computer finding reports: computer_silent files the silent ones.
@@ -1112,7 +1118,7 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
     # others (a full disk, say) still see them.
     if who.role != "bot":
         _person(who)
-    kind = "owner" if who.role == "owner" else "admin" if auth.bot_admin(who) else who.role
+    kind = "owner" if who.role == "owner" else "admin" if auth.bot_admin(who) or agent_ops(who) else who.role
     full = kind in ("owner", "admin")
     online = runner_online.online_rows(c)
     online_ids = {r["id"] for r in online}
@@ -2446,7 +2452,7 @@ def dismiss_bot_access(request: Request, body: M.Empty, deps: Injected):
     **api_v2(
         "Health",
         "getHealth",
-        "Checks, computers and failures (bots see counts, computers and failed runs)",
+        "Checks, computers and failures (Agent Ops sees all of it; other bots see counts, computers and failed runs)",
         "Health",
         parameters={
             "since": "An ISO time (2026-11-17T00:00:00Z; no zone means UTC): update.history keeps only the "

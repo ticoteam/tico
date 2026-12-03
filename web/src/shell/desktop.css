@@ -5,15 +5,15 @@
 /* moving the window: the ground and every sheet's head; everything pressable in them stays pressable */
 :root[data-desktop="mac"] :is(.shell-frame,.shell-col>.cb),
 :root[data-desktop="mac"] :is(.tico-head,.nav-head,.page-head,.side-head,.stage-head,.cw-head,.call-head){-webkit-app-region:drag}
-:root[data-desktop="mac"] :is(.shell-place,.shell-handle,.shell-edge,.shell-edge-act,.sd-drop),
+:root[data-desktop="mac"] :is(.shell-place,.shell-handle,.shell-edge,.shell-bar,.sd-drop),
 :root[data-desktop="mac"] :is(button,a,input,textarea,select,label,summary,[role="button"],[role="tab"],[role="menuitem"],[role="combobox"],[tabindex],[contenteditable]),
 :root[data-desktop="mac"] :is(.menu,[role="menu"],[role="dialog"],[role="listbox"]){-webkit-app-region:no-drag}
 
-/* The trail holds the top beside the buttons: the room above the sheets is as tall as they need, the trail's row at
-   its foot, in line with them, and the sheets start below them. A call's bar on top already holds the frame below
-   them. */
+/* The title bar holds the top beside the buttons: the room above the sheets is as tall as they need, the title bar's
+   row at its foot, in line with them, the trail right of them, and the sheets start below them. Its ground moves the
+   window; its search, companies and you stay pressable. A call's bar on top already holds the frame below them. */
 :root[data-desktop="mac"] .shell-col:not(:has(>.cb))>.shell-frame.has-trail{--frame-top:max(var(--ctl),var(--desktop-inset-top))}
-:root[data-desktop="mac"] .shell-col:not(:has(>.cb))>.shell-frame>.shell-trail{padding-left:calc(max(var(--s-4),var(--desktop-inset-left)))}
+:root[data-desktop="mac"] .shell-col:not(:has(>.cb))>.shell-frame>.shell-title{padding-left:calc(max(var(--s-4),var(--desktop-inset-left)))}
 :root[data-desktop="mac"] .shell-col>.cb{margin-left:calc(var(--desktop-inset-left))}
 
 /* the small call window: the head at the top moves right past them */

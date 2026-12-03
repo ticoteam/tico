@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
+import { Fragment, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode } from 'react';
 import { motionLevel } from '@/motion';
 import { PhoneCards, foldPhoneCard, type PhoneCard } from '@/shell/phone';
 import { Dot } from '@/tico/dot';
@@ -15,8 +15,11 @@ import './desktop.css';
 
 /* The ground and the sheets: Tico | the menu | a second chat | the page, plus a panel, an agent's
    widgets or a call's side. Sizes come from layout() (layout.md, then plan/layers.html); under 760 the phone's cards
-   take over. The stacking order never changes: the leftmost sheet is on top. A tucked sheet keeps its card under its
-   left neighbour and shows its edge, one button that opens it. Over them all, on the ground, the trail back up. */
+   take over. The stacking order never changes: the leftmost sheet is on top. Every sheet shares one top and bottom edge
+   (J1c: flat, nothing steps back or casts a shadow). A tucked sheet keeps its card under its left neighbour and shows
+   its edge, one button that opens it; Tico and the menu show a thin bar instead (Tico's Dot and what waits on you; the
+   menu's icons), one bar when both are tucked. Over them all, on the ground, the title bar: the trail back up, then
+   what the root puts beside it (search, the companies, you). */
 
 export interface FrameProps {
   /* Tico's open sheet; folded, the frame draws its strip */
@@ -38,15 +41,17 @@ export interface FrameProps {
   pageKey?: string;
   /* a call's chat, transcript and people */
   side?: ReactNode;
-  /* the menu's mark (the company's, with its Needs you mark) on its tucked edge and the phone's Company icon; the open
-     chat's face on the phone's Agent icon */
+  /* the menu's mark (the company's, with its Needs you mark) on the phone's Company icon; the open chat's face on the
+     phone's Agent icon */
   marks?: { menu?: ReactNode; chat?: ReactNode };
   /* on the phone: search, from the bar */
   onSearch?: () => void;
-  /* on a desktop: a control on a tucked sheet's edge that is not its tap target (search under Tico's Dot) */
-  edgeActs?: Partial<Record<SheetId, ReactNode>>;
+  /* on a desktop: under Tico's Dot on its bar, what waits on you (tico/YourTurn) */
+  turns?: ReactNode;
   /* the trail (Trail.tsx): on the ground over the sheets; a page's head reads it too (on a phone, only that) */
   trail?: readonly TrailPart[];
+  /* on a desktop: the title bar's middle and end, right of the trail (shell/TitleBar: search, the companies, you) */
+  titleBar?: ReactNode;
   /* by default the address decides */
   arrangement?: Arrangement;
   onCloseChat?: () => void;
@@ -69,24 +74,30 @@ export interface AgentBar {
   onFold: (folded: boolean) => void;
 }
 
-/* How long sheets take to move (motion.md E1-E3). A change of arrangement moves at E1's 620ms (--dur-sheet). A sheet
-   the person folds or opens moves about three times as fast, so the fold feels snappy; its content fades in to match.
-   Transform and opacity only; Off (and the system's reduced motion) jumps. */
-const SHEET_MOVE = { ms: 620, easing: 'cubic-bezier(.3,1,.3,1)', arriveMs: 340, fadeMs: 300, fadeDelayMs: 200 };
-const SHEET_FOLD = { ms: 200, easing: 'cubic-bezier(.3,1,.3,1)', arriveMs: 120, fadeMs: 100, fadeDelayMs: 70 };
-const SHEET_RESET = { ms: 240, easing: 'cubic-bezier(.2,0,0,1)', arriveMs: 340, fadeMs: 300, fadeDelayMs: 200 };
+/* How long sheets take to move (motion.md E1-E3, then J1c's rules, Dec 2): everything under 300ms, eased out (never in),
+   transform and opacity only. A change of arrangement moves in 280ms; a fold the person clicks in 200ms, its content
+   fading in to match. A fold from the keyboard ([, ], Cmd+J, Escape, Enter on a handle, Enter or Space on a fold
+   button) is done a hundred times a day: it snaps. Off (and the system's reduced motion) jumps. */
+const EASE_OUT = 'cubic-bezier(.23,1,.32,1)';
+const SHEET_MOVE = { ms: 280, easing: EASE_OUT, arriveMs: 200, fadeMs: 200, fadeDelayMs: 80 };
+const SHEET_FOLD = { ms: 200, easing: EASE_OUT, arriveMs: 120, fadeMs: 100, fadeDelayMs: 70 };
+const SHEET_RESET = { ms: 240, easing: EASE_OUT, arriveMs: 200, fadeMs: 200, fadeDelayMs: 80 };
+/* a button pressed with Enter or Space clicks with no count (detail 0): the keyboard's, so it snaps */
+type Via = 'click' | 'key';
+const viaOf = (e?: { detail?: number }): Via => (e && e.detail === 0 ? 'key' : 'click');
 
 /* what a tucked sheet's edge says, under its mark */
 const EDGE_NAME: Record<SheetId, string> = { tico: 'Tico', menu: 'Menu', chat: 'Chat', page: 'Page', panel: 'Panel', widgets: 'Page', stage: 'Call', side: 'Chat' };
-const EDGE_ICON = { menu: 'company', chat: 'message', page: 'file', panel: 'panel', widgets: 'file', stage: 'call', side: 'message' } as const;
+const EDGE_ICON = { chat: 'message', page: 'file', panel: 'panel', widgets: 'file', stage: 'call', side: 'message' } as const;
 
 const NAME: Record<SheetId, string> = { tico: 'Tico', menu: 'the menu', chat: 'the chat', page: 'the page', panel: 'the panel', widgets: 'widgets', stage: 'the call', side: "the call's chat" };
 
 /* The mounted frame's hand fold, for the `shell.fold` action: fold (true) or open (false) a sheet; undefined flips it. */
-let foldHand: ((id: SheetId, folded?: boolean) => void) | null = null;
-export function foldSheet(id: string, folded?: boolean): void {
+let foldHand: ((id: SheetId, folded?: boolean, via?: Via) => void) | null = null;
+/* `e`: the press that asked for it, if any: one from the keyboard (Enter or Space) snaps */
+export function foldSheet(id: string, folded?: boolean, e?: { detail?: number }): void {
   if (!foldHand) throw new Error('the sheets are not drawn yet');
-  foldHand(id as SheetId, folded);
+  foldHand(id as SheetId, folded, e ? viaOf(e) : undefined);
 }
 
 export function Frame(p: FrameProps) {
@@ -190,21 +201,22 @@ function Drawn(p: FrameProps & { arr: Arrangement; win: ReturnType<typeof useWin
     [],
   );
 
-  /* a fold control, a shortcut, or a tucked sheet's edge (layout.md 5; plan/layers.html) */
-  const onPress = (id: SheetId) => {
+  /* a fold control, a shortcut, or a tucked sheet's edge (layout.md 5; plan/layers.html). From the keyboard it snaps. */
+  const onPress = (id: SheetId, via: Via = 'click') => {
     const cur = find(id);
     if (!cur) return;
+    const moved: Cause = via === 'key' ? null : 'fold';
     if (id === 'chat' && bar) {
       // the Agent bar: open or folded is the page's own fold, kept by the root, never a state of the moment; open, it
       // keeps its place in the row (layout.ts) and the sheets above it tuck
-      cause.current = 'fold';
+      cause.current = moved;
       bar.onFold(cur.state === 'open');
       // its edge always opens it: a sheet opened over the row for now (a panel) gives way
       setOpened(null);
       return;
     }
     const r = press(width, spec, saved, id, forward);
-    cause.current = 'fold';
+    cause.current = moved;
     if (r.saved !== saved) update(now => withFold(now, arr, id, foldOf(r.saved, arr, id) === true));
     setOpened(r.forward ? { arr: p.arr, id: r.forward } : null);
   };
@@ -255,7 +267,7 @@ function Drawn(p: FrameProps & { arr: Arrangement; win: ReturnType<typeof useWin
     const min = s.min ?? 0;
     const max = s.dragMax ?? min;
     const to = { ArrowLeft: s.width - step, ArrowRight: s.width + step, Home: min, End: max }[e.key];
-    if (e.key === 'Enter') onPress(s.id);
+    if (e.key === 'Enter') onPress(s.id, 'key');
     else if (e.key === 'Delete' || e.key === 'Backspace') resetOne(s.id);
     else if (e.key === 'Escape' && drag.current) endDrag(false);
     else if (to != null && s.state === 'open') setW(s.id, Math.round(Math.min(Math.max(to, min), max)));
@@ -282,10 +294,10 @@ function Drawn(p: FrameProps & { arr: Arrangement; win: ReturnType<typeof useWin
       const t = find('tico');
       const inside = !!ticoEl && ticoEl.contains(document.activeElement);
       if (t && t.state !== 'open') {
-        onPress('tico');
+        onPress('tico', 'key');
         typeToTico();
       } else if (!inside) ticoEl?.querySelector<HTMLElement>('textarea, input, [contenteditable="true"]')?.focus();
-      else onPress('tico');
+      else onPress('tico', 'key');
       return;
     }
     if (e.key === 'Escape') {
@@ -296,7 +308,7 @@ function Drawn(p: FrameProps & { arr: Arrangement; win: ReturnType<typeof useWin
       const inPanel = places.current.get('panel')?.contains(t as Node);
       if (drag.current) endDrag(false);
       else if (forward) {
-        cause.current = 'fold';
+        cause.current = null;
         setOpened(null);
       } else if (inChat && p.arr === 'chat' && !bar && p.onCloseChat && (!typing(t) || !(t as HTMLInputElement).value)) p.onCloseChat();
       else if (inPanel && p.onClosePanel) p.onClosePanel();
@@ -308,24 +320,24 @@ function Drawn(p: FrameProps & { arr: Arrangement; win: ReturnType<typeof useWin
     // handled here, so the action layer's key listener (on window, after this one) does not flip it back
     if (e.key === '[') {
       const two = find('menu');
-      if (two) onPress(two.id);
+      if (two) onPress(two.id, 'key');
       e.preventDefault();
     } else if (e.key === ']') {
       const side = find('widgets') ?? find('side');
-      if (side) onPress(side.id);
+      if (side) onPress(side.id, 'key');
       e.preventDefault();
     }
   });
-  const onFold = useEffectEvent((id: SheetId, folded?: boolean) => {
+  const onFold = useEffectEvent((id: SheetId, folded?: boolean, via?: Via) => {
     // the phone's cards, as drawn (the sheets may be laid out behind them): Tico's card comes up or goes down instead
     if (cards) return foldPhoneCard(id, folded);
     const cur = find(id);
     if (!cur) return;
     const shut = cur.state !== 'open';
-    if (folded === undefined || folded !== shut) onPress(id);
+    if (folded === undefined || folded !== shut) onPress(id, via);
   });
   useEffect(() => {
-    foldHand = (id, folded) => onFold(id, folded);
+    foldHand = (id, folded, via) => onFold(id, folded, via);
     return () => {
       foldHand = null;
     };
@@ -360,7 +372,7 @@ function Drawn(p: FrameProps & { arr: Arrangement; win: ReturnType<typeof useWin
       if (!a) {
         // a sheet arriving: from 60 to the right for a second chat (E5), and a fade
         el.animate([{ transform: id === 'chat' ? 'translateX(60px)' : 'none' }, { transform: 'none' }], { duration: dur, easing });
-        el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: m.arriveMs, easing: 'cubic-bezier(.2,0,0,1)' });
+        el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: m.arriveMs, easing });
         continue;
       }
       if (a.x !== b.x) {
@@ -372,8 +384,8 @@ function Drawn(p: FrameProps & { arr: Arrangement; win: ReturnType<typeof useWin
       }
       if (a.shut !== b.shut) {
         // tucking shows the edge; opening fades the sheet's content in at its new form (E2, E3, E4)
-        const shown = b.shut ? [el.nextElementSibling].filter(e => e?.classList.contains('shell-edge')) : [...(el.firstElementChild?.children ?? [])];
-        for (const c of shown) c?.animate([{ opacity: 0 }, { opacity: 1 }], { duration: m.fadeMs, delay: b.shut ? 0 : m.fadeDelayMs, easing: 'cubic-bezier(.2,0,0,1)', fill: 'backwards' });
+        const shown = b.shut ? [el.nextElementSibling].filter(e => e?.classList.contains('shell-edge') || e?.classList.contains('shell-bar')) : [...(el.firstElementChild?.children ?? [])];
+        for (const c of shown) c?.animate([{ opacity: 0 }, { opacity: 1 }], { duration: m.fadeMs, delay: b.shut ? 0 : m.fadeDelayMs, easing, fill: 'backwards' });
       }
     }
   });
@@ -427,7 +439,8 @@ function Drawn(p: FrameProps & { arr: Arrangement; win: ReturnType<typeof useWin
       case 'tico':
         return p.tico;
       case 'menu':
-        return p.menu;
+        // tucked, the menu draws once, as the rail in its bar: its place keeps only the card under the bar
+        return s.state === 'open' ? p.menu : <div className="pane nav" />;
       case 'chat':
         return s.id === stretch.id ? p.page : p.chat;
       case 'panel':
@@ -440,35 +453,71 @@ function Drawn(p: FrameProps & { arr: Arrangement; win: ReturnType<typeof useWin
         return p.page;
     }
   };
-  const mark = (id: SheetId) =>
-    id === 'tico' ? <Dot size={TICO_MARK} /> : id === 'chat' && bar ? bar.face : id === 'menu' && p.marks?.menu ? <span className="shell-edge-lip">{p.marks.menu}</span> : <Icon name={EDGE_ICON[id]} />;
+  const mark = (id: Exclude<SheetId, 'tico' | 'menu'>) => (id === 'chat' && bar ? bar.face : <Icon name={EDGE_ICON[id]} />);
   const top = sheets.length + 1; // the handles sit over every sheet
   const openIds = sheets.filter(s => s.state === 'open').map(s => s.id).join(' ');
+  const merged = !!find('menu')?.merged;
+  const controlsOf = (s: SheetLayout, folded = false): SheetControls => ({
+    id: s.id,
+    state: s.state,
+    peek: forward === s.id,
+    folded,
+    canFold: !!s.canFold,
+    toggleFold: e => onPress(s.id, viaOf(e)),
+    close: s.id === 'chat' && p.arr === 'chat' && !bar ? p.onCloseChat : s.id === 'panel' ? p.onClosePanel : undefined,
+    tucked: [],
+  });
+  const openTico = (e?: MouseEvent) => {
+    onPress('tico', viaOf(e));
+    typeToTico();
+  };
+  // a press on Tico's part of the bar that lands on nothing of its own opens Tico, as its edge did
+  const onTicoPart = (e: MouseEvent<HTMLDivElement>) => {
+    if (e.target === e.currentTarget) openTico(e);
+  };
+  /* Tico's and the menu's thin bar (J1c): Tico's Dot and what waits on you on top, the menu's folded rail below it,
+     after a hairline. Each alone is its own bar in its place; both tucked, one bar on Tico's edge. */
+  const barOf = (s: SheetLayout) => {
+    const menu = s.id === 'menu' ? s : merged ? find('menu') : undefined;
+    return (
+      <div className="shell-bar" style={{ left: s.x ?? 0, zIndex: s.z }} data-bar={menu && s.id === 'tico' ? 'tico menu' : s.id}>
+        {s.id === 'tico' ? (
+          <div className="shell-bar-tico" onClick={onTicoPart}>
+            <button className="shell-bar-dot" type="button" data-edge="tico" aria-label="Open Tico" title="Open Tico" onClick={openTico}>
+              <Dot size={TICO_MARK} />
+            </button>
+            {p.turns ? <div className="shell-bar-turns">{p.turns}</div> : null}
+          </div>
+        ) : null}
+        {menu && s.id === 'tico' ? <hr className="shell-bar-rule" /> : null}
+        {menu ? (
+          <div className="shell-bar-menu" data-edge="menu">
+            <SheetContext value={controlsOf(menu, true)}>{p.menu}</SheetContext>
+          </div>
+        ) : null}
+      </div>
+    );
+  };
+  const title = p.trail || p.titleBar;
 
   return (
     <CardsContext value={cards}>
     <OpenSheetsContext value={openIds}>
-    <div className={p.trail ? 'app-tico shell-frame has-trail' : 'app-tico shell-frame'} data-arrangement={p.arr}>
-      {p.trail ? <Trail parts={p.trail} /> : null}
+    <div className={title ? 'app-tico shell-frame has-trail' : 'app-tico shell-frame'} data-arrangement={p.arr}>
+      {title ? (
+        <header className="shell-title">
+          {p.trail ? <Trail parts={p.trail} /> : <span />}
+          {p.titleBar}
+        </header>
+      ) : null}
       {sheets.map((s, i) => {
         const shut = s.state !== 'open';
         const card = s.card ?? { x: s.x ?? 0, width: s.width };
         const x = s.x ?? card.x;
         const under = x - card.x;
-        const style = { left: card.x, width: card.width, zIndex: s.z, '--depth': s.depth } as CSSProperties & Record<'--depth' | '--under', number | string>;
+        const style = { left: card.x, width: card.width, zIndex: s.z } as CSSProperties & Record<'--under', string>;
         if (under > 0) style['--under'] = `${under}px`;
-        const controls: SheetControls = {
-          id: s.id,
-          state: s.state,
-          peek: forward === s.id,
-          folded: false,
-          canFold: !!s.canFold,
-          toggleFold: () => onPress(s.id),
-          close: s.id === 'chat' && p.arr === 'chat' && !bar ? p.onCloseChat : s.id === 'panel' ? p.onClosePanel : undefined,
-          tucked: [],
-        };
-        const depth = { '--depth': s.depth } as CSSProperties;
-        const act = shut ? p.edgeActs?.[s.id] : undefined;
+        const id = s.id;
         return (
           <Fragment key={s.id}>
             <div
@@ -482,36 +531,28 @@ function Drawn(p: FrameProps & { arr: Arrangement; win: ReturnType<typeof useWin
               aria-hidden={shut || undefined}
               data-shut={shut || undefined}
               data-under={under > 0 || undefined}
-              data-cast={s.cast || undefined}
               data-sheet={s.id}
               data-target={`sheet:${s.id}`}
             >
-              <SheetContext value={controls}>{content(s)}</SheetContext>
+              <SheetContext value={controlsOf(s)}>{content(s)}</SheetContext>
             </div>
-            {shut ? (
+            {!shut || s.merged ? null : id === 'tico' || id === 'menu' ? (
+              barOf(s)
+            ) : (
               <button
                 className="shell-edge"
                 type="button"
-                style={{ ...depth, left: x, zIndex: s.z }}
+                style={{ left: x, zIndex: s.z }}
                 data-first={i === 0 || undefined}
-                data-edge={s.id}
-                data-act={act ? true : undefined}
-                aria-label={`Open ${s.id === 'chat' && bar ? bar.name : NAME[s.id]}`}
-                title={`Open ${s.id === 'chat' && bar ? bar.name : NAME[s.id]}`}
-                onClick={() => {
-                  onPress(s.id);
-                  if (s.id === 'tico') typeToTico();
-                }}
+                data-edge={id}
+                aria-label={`Open ${id === 'chat' && bar ? bar.name : NAME[id]}`}
+                title={`Open ${id === 'chat' && bar ? bar.name : NAME[id]}`}
+                onClick={e => onPress(id, viaOf(e))}
               >
-                <span className="shell-edge-mark">{mark(s.id)}</span>
-                <span className="shell-edge-name">{s.id === 'chat' && bar ? bar.name : EDGE_NAME[s.id]}</span>
+                <span className="shell-edge-mark">{mark(id)}</span>
+                <span className="shell-edge-name">{id === 'chat' && bar ? bar.name : EDGE_NAME[id]}</span>
               </button>
-            ) : null}
-            {act ? (
-              <div className="shell-edge-act" style={{ ...depth, left: x, zIndex: s.z }}>
-                {act}
-              </div>
-            ) : null}
+            )}
           </Fragment>
         );
       })}

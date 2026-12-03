@@ -42,7 +42,6 @@ import { Avatar } from '@/kit/Avatar';
 import { Button } from '@/kit/Button';
 import { Icon } from '@/kit/Icon';
 import { Dialog } from '@/kit/Dialog';
-import { IconButton } from '@/kit/IconButton';
 import { MenuItem } from '@/kit/Menu';
 import { OfflineBar, useOfflineSlot } from '@/kit/OfflineBar';
 import { Placeholder } from '@/kit/placeholder/Placeholder';
@@ -80,12 +79,13 @@ import {
   type MenuNode,
   type MenuTeam,
   orgTree,
+  TitleBar,
   trailOf,
   type OrgNode,
   type TrailPart,
 } from '@/shell';
 import { usePhoneCards } from '@/shell/phone';
-import { PageIntro, TicoSheet, useTicoPower } from '@/tico';
+import { PageIntro, TicoSheet, YourTurn, useTicoPower } from '@/tico';
 import { dot } from '@/tico/dot';
 import { pageName, usePageName } from '@/tico/pageName';
 import { chatAddress, closeTask, notePlace, openOf, pageSearch } from '@/lib';
@@ -377,7 +377,8 @@ function App() {
           trail={trail}
           marks={{ menu: <CompanyMark />, chat: <ChatFace id={chatWho} /> }}
           onSearch={() => openSearch()}
-          edgeActs={{ tico: <SearchButton /> }}
+          turns={<YourTurn />}
+          titleBar={<AppTitleBar />}
           onCloseChat={callChat ? hideCallChat : closeChat}
           onClosePanel={closePanel}
           bar={barShown ? bar : undefined}
@@ -515,10 +516,44 @@ const some = (n: number | undefined) => (n ? n : undefined);
 /** A menu row's press: the same action Tico would run. */
 const press = (id: string, input: unknown = {}) => () => void run(id, input, { via: 'click' });
 
+/** You, as the menu and the title bar draw you: your directory row, else your email until it is read. */
+function useMeMate(): { mate: MenuMate; email: string } {
+  const { data: me } = useQuery(meQuery);
+  const self = useActor(me?.id);
+  const email = me?.email ?? '';
+  return {
+    email,
+    mate: self
+      ? mate(self)
+      : { id: me?.id ?? 'me', name: email, short: short(email), hue: 0, kind: 'person', to: `/team/${encodeURIComponent(bare(me?.id ?? ''))}` },
+  };
+}
+
+/* The desktop's title bar (shell/TitleBar), right of the trail: search, every company the app holds with this one's
+   settings, Add company (desktop only), and you with your rows. A phone keeps them in the menu's pick. */
+function AppTitleBar() {
+  const { data: config } = useQuery(configQuery);
+  const companies = useCompanies();
+  const { mate: meMate, email } = useMeMate();
+  const name = config?.company_name || config?.app_name || '';
+  const can = pageShown(modulesOff(config));
+  return (
+    <TitleBar
+      company={name}
+      companies={companies}
+      onSearch={() => openSearch()}
+      onSettings={can('settings') ? press('shell.goTo', { to: '/settings' }) : undefined}
+      onSwitch={(id) => void run('shell.switchCompany', { id }, { via: 'click' })}
+      onAdd={companies ? press('shell.addCompany') : undefined}
+      me={meMate}
+      accountMenu={<AccountRows me={meMate} email={email} />}
+    />
+  );
+}
+
 function AppMenu({ note }: { note: ReactNode }) {
   const { data: me } = useQuery(meQuery);
   const { data: config } = useQuery(configQuery);
-  const self = useActor(me?.id);
   // Catch up and Support read whole feeds. Give the first page's loader the connection before warming those caches.
   const badgesEnabled = usePageOpened() && !!me;
   // Its Dots come from Catch up's count alone (its mentions and DMs from a person); the ranked thread list is read only
@@ -539,9 +574,7 @@ function AppMenu({ note }: { note: ReactNode }) {
   const [calling, setCalling] = useState(false);
   const [messaging, setMessaging] = useState(false);
   const name = config?.company_name || config?.app_name || '';
-  const meMate: MenuMate = self
-    ? mate(self)
-    : { id: me?.id ?? 'me', name: me?.email ?? '', short: short(me?.email ?? ''), hue: 0, kind: 'person', to: `/team/${encodeURIComponent(bare(me?.id ?? ''))}` };
+  const { mate: meMate } = useMeMate();
   return (
     <>
       <MateLive.Provider value={useWorking}>
@@ -571,6 +604,8 @@ function AppMenu({ note }: { note: ReactNode }) {
           onAutomations={press('shell.goTo', { to: '/company/routines' })}
           companyMenu={<CompanyRows name={name} all={companies} />}
           accountMenu={<AccountRows me={meMate} email={me?.email ?? ''} />}
+          // on a desktop the company and you are in the title bar; a phone's menu card keeps its pick
+          titleBar
         />
       </MateLive.Provider>
       <Later on={calling}>
@@ -637,7 +672,7 @@ function AccountRows({ me, email }: { me: MenuMate; email: string }) {
 }
 
 /* The company's mark, and the Flow mark when something waits on you (from the same read as the menu's count): on the
-   menu's tucked edge and the phone's Company icon. */
+   phone's Company icon. */
 function CompanyMark() {
   const { data: config } = useQuery(configQuery);
   const flow = useForYouCount();
@@ -662,12 +697,6 @@ function CompanyMark() {
 function ChatFace({ id }: { id: string | null | undefined }) {
   const who = useActor(id);
   return who ? <Avatar decorative kind={who.kind} name={who.name} initials={short(who.name)} hue={who.hue ?? 0} size={28} live={who.working} /> : <Icon name="message" />;
-}
-
-/* Search under Tico's Dot on its tucked edge. It opens with the cursor in its field, inside this same press (iOS's
-   keyboard; search/state.ts). */
-function SearchButton() {
-  return <IconButton icon="search" label="Search" onClick={() => openSearch()} />;
 }
 
 /* ---------------------------------------------------------------- the chats */
