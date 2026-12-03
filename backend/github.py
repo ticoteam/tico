@@ -2748,11 +2748,21 @@ def _merge_group(headers, payload, app: FastAPI, store):
 # ----------------------------------------------------------------------------- the engine's GitHub (item_sources.github.GitHub)
 FACT_READ = """query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){
 mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed
-pullRequest(number:$number){id state merged isDraft headRefOid mergedAt mergeCommit{oid} isInMergeQueue
-isMergeQueueEnabled autoMergeRequest{enabledAt} mergeable mergeStateStatus
+pullRequest(number:$number){id state merged isDraft headRefOid baseRefName baseRefOid mergedAt mergeCommit{oid}
+isInMergeQueue isMergeQueueEnabled autoMergeRequest{enabledAt} mergeable mergeStateStatus
 timelineItems(last:1,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT,REMOVED_FROM_MERGE_QUEUE_EVENT,AUTO_MERGE_ENABLED_EVENT,
 AUTO_MERGE_DISABLED_EVENT]){nodes{__typename ... on RemovedFromMergeQueueEvent{reason createdAt}
 ... on AutoMergeDisabledEvent{reason reasonCode createdAt}}}}}}"""
+# Who applied each of a PR's labels, and when its head arrived (item_sources/github_facts.py `labels_read_of`), apart from
+# FACT_READ so the queue's read stays one timeline item.
+LABELS_READ = """query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){
+pullRequest(number:$number){headRefOid author{...A} commits(last:1){nodes{commit{oid committedDate}}}
+labels(first:100){pageInfo{hasNextPage} nodes{id name}}
+pushes:timelineItems(last:1,itemTypes:[HEAD_REF_FORCE_PUSHED_EVENT]){nodes{
+... on HeadRefForcePushedEvent{createdAt afterCommit{oid}}}}
+events:timelineItems(last:100,itemTypes:[LABELED_EVENT,UNLABELED_EVENT]){pageInfo{hasPreviousPage} nodes{__typename
+... on LabeledEvent{createdAt label{id name} actor{...A}} ... on UnlabeledEvent{createdAt label{id name} actor{...A}}}}}}}
+fragment A on Actor{__typename login ... on User{id} ... on Bot{id} ... on Mannequin{id}}"""
 FACT_ENQUEUE = """mutation($id:ID!,$head:GitObjectID!){
 enqueuePullRequest(input:{pullRequestId:$id,expectedHeadOid:$head}){clientMutationId}}"""
 FACT_AUTO = """mutation($id:ID!,$head:GitObjectID!){
@@ -2827,6 +2837,8 @@ class AppGitHub:
             "state": state,
             "draft": bool(found.get("isDraft")),
             "head_sha": str(found.get("headRefOid") or "").lower() or None,
+            "base_ref": found.get("baseRefName") or None,
+            "base_sha": str(found.get("baseRefOid") or "").lower() or None,
             "merged_sha": ((found.get("mergeCommit") or {}).get("oid") or None) if merged else None,
             "merged_at": found.get("mergedAt") if merged else None,
             "queue_state": "none",
@@ -2968,6 +2980,44 @@ class AppGitHub:
             return {"diff_id": None, "commits": None, "files": None}
         path = f"/compare/{quote(base, safe='')}...{quote(sha, safe='')}"
         return GS.diff_of(self._get(repo, path, permissions).json() or {})
+
+    def read_pr_labels(self, repo, number):
+        from .item_sources import github_facts as GF
+
+        owner, name = repo.split("/", 1)
+        data, errors = self._graphql(
+            repo,
+            {"pull_requests": "read", "metadata": "read"},
+            LABELS_READ,
+            {"owner": owner, "name": name, "number": int(number)},
+        )
+        found = (data.get("repository") or {}).get("pullRequest")
+        if not found:
+            if errors and "Could not resolve" not in errors:
+                raise GitHubRefused(errors)
+            return None
+        return GF.labels_read_of(found, errors)
+
+    def pr_paths(self, repo, number, sha):
+        """The PR's own files (`/pulls/{n}/files`, a page at a time up to github_facts.DIFF_FILES_MAX), read between two
+        reads of the PR so a base or head that moved meanwhile is caught (`pr_files_read_of`)."""
+        from .item_sources import github_facts as GF
+
+        permissions = {"contents": "read", "pull_requests": "read", "metadata": "read"}
+        before = self._get(repo, f"/pulls/{int(number)}", permissions).json() or {}
+        files = []
+        if str((before.get("head") or {}).get("sha") or "").lower() == str(sha).lower():
+            for page in range(1, GF.DIFF_FILES_MAX // GF.FILES_PAGE + 1):
+                params = {"per_page": GF.FILES_PAGE, "page": page}
+                listed = self._get(repo, f"/pulls/{int(number)}/files", permissions, params).json()
+                if not isinstance(listed, list):
+                    files = None
+                    break
+                files.extend(listed)
+                if len(listed) < GF.FILES_PAGE:
+                    break
+        after = self._get(repo, f"/pulls/{int(number)}", permissions).json() or {}
+        return GF.pr_files_read_of(before, after, files, sha)
 
     # ------------------------------------------------------------------ the merge queue
     def ready(self, repo, number):
