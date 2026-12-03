@@ -1,9 +1,11 @@
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { MenuItem } from '@/kit/Menu';
 import { Menu, type MenuNode, type MenuProps } from './Menu';
 import { PhoneCards } from './phone';
+import { SheetContext, type SheetControls } from './Sheet';
 
 const mate = (id: string, name: string, kind: 'person' | 'agent' = 'agent') => ({ id, name, short: name.slice(0, 2), hue: 200, kind, to: `/team/${id}` });
 const row = (id: string, name: string, kids: MenuNode[] = [], more: Partial<Extract<MenuNode, { kind: 'mate' }>> = {}): MenuNode => ({
@@ -74,7 +76,8 @@ describe('Menu', () => {
   it('on a view of Needs you (All, Snoozed, Done) marks Tasks, where Needs you is, as the page', async () => {
     for (const folded of [false, true]) {
       const nav = await show({ folded, pipelines: [{ id: 'eng', name: 'Engineering', to: '/tasks/eng' }] }, '/needs-you?view=snoozed');
-      expect(within(nav).getByRole('link', { name: /^Tasks/ }).getAttribute('aria-current')).toBe('page');
+      // folded, Tasks (with pipelines under it) is the button that opens the menu on it
+      expect(within(nav).getByRole(folded ? 'button' : 'link', { name: /^Tasks/ }).getAttribute('aria-current')).toBe('page');
       expect(within(nav).getByRole('link', { name: /^Calendar/ }).getAttribute('aria-current')).toBeNull();
       cleanup();
     }
@@ -93,7 +96,9 @@ describe('Menu', () => {
   it('folded, keeps every row as an icon with its name, the company (its one menu) and the "?"; Settings is in the menu', async () => {
     const nav = await show({ folded: true, ...PICK }, '/team/qa');
     // the faces are the rows showing: your direct reports, each folded
-    for (const name of ['Tasks', 'Calendar', 'Company', 'Library', 'Engineering Manager', 'Ops']) expect(within(nav).getByRole('link', { name })).toBeTruthy();
+    for (const name of ['Tasks', 'Calendar', 'Engineering Manager', 'Ops']) expect(within(nav).getByRole('link', { name })).toBeTruthy();
+    // a section with pages under it opens the menu on them
+    for (const name of ['Company', 'Library']) expect(within(nav).getByRole('button', { name }).getAttribute('title')).toBe(name);
     expect(within(nav).queryByRole('link', { name: 'Needs you' })).toBeNull();
     expect(within(nav).queryByRole('link', { name: 'QA Owner' })).toBeNull();
     expect(within(nav).queryByRole('link', { name: 'Settings' })).toBeNull();
@@ -402,7 +407,9 @@ describe('Menu', () => {
     nav = await show({ titleBar: true, folded: true, ...PICK }, '/team/qa');
     expect(nav.querySelector('.nav-head')).toBeNull();
     expect(within(nav).queryByRole('button', { name: 'Fernhill' })).toBeNull();
-    for (const name of ['Tasks', 'Calendar', 'Company', 'Library', 'Engineering Manager', 'Ops']) expect(within(nav).getByRole('link', { name })).toBeTruthy();
+    for (const name of ['Tasks', 'Calendar', 'Engineering Manager', 'Ops']) expect(within(nav).getByRole('link', { name })).toBeTruthy();
+    // a section with pages under it opens the menu on them
+    for (const name of ['Company', 'Library']) expect(within(nav).getByRole('button', { name }).getAttribute('title')).toBe(name);
     expect(within(nav).getByRole('button', { name: 'Tico support' }).closest('.nav-foot')).toBeTruthy();
     expect(within(nav).getByRole('button', { name: 'Open the menu' }).closest('.nav-foot')).toBeTruthy();
   });
@@ -413,5 +420,85 @@ describe('Menu', () => {
     fireEvent.click(within(await screen.findByRole('navigation', { name: 'Bar' })).getByRole('button', { name: 'Company' }));
     const head = screen.getByRole('dialog', { name: 'Menu' }).querySelector<HTMLElement>('.m-head')!;
     expect(within(head).getByRole('button', { name: /^Fernhill/ })).toBeTruthy();
+  });
+
+  /* Dec 3: folded, a section's icon opens the menu on that section (what is under it is what the person is after); the
+     page stays. A section with nothing under it (Calendar) is its page, and the menu stays folded. */
+  describe('the folded rail', () => {
+    async function rail(props: Partial<MenuProps> = {}, at = '/tasks', canFold = true) {
+      const toggle = vi.fn();
+      function Folding() {
+        const [folded, setFolded] = useState(true);
+        const sheet: SheetControls = {
+          id: 'menu',
+          state: folded ? 'fold' : 'open',
+          peek: false,
+          folded,
+          canFold,
+          toggleFold: (e) => {
+            toggle(e);
+            setFolded(!folded);
+          },
+          tucked: [],
+        };
+        return (
+          <SheetContext value={sheet}>
+            <Menu {...PROPS} titleBar {...props} />
+          </SheetContext>
+        );
+      }
+      const root = createRootRoute({ component: Folding });
+      const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: [at] }) });
+      render(<RouterProvider router={router} />);
+      const nav = await screen.findByRole('navigation', { name: 'Main' });
+      return { nav, toggle, router };
+    }
+
+    it('a section with pages under it opens the menu on that section, its row focused, without leaving the page', async () => {
+      const { nav, toggle, router } = await rail();
+      expect(nav.classList.contains('is-rail')).toBe(true);
+      const company = within(nav).getByRole('button', { name: 'Company' });
+      expect(company.getAttribute('title')).toBe('Company');
+      fireEvent.click(company, { detail: 1 });
+      // the fold's own path, with the press (a click moves, Enter or Space snaps)
+      expect(toggle).toHaveBeenCalledOnce();
+      expect(toggle.mock.calls[0]![0]).toMatchObject({ detail: 1 });
+      const open = await screen.findByRole('navigation', { name: 'Main' });
+      await waitFor(() => expect(open.classList.contains('is-rail')).toBe(false));
+      // Company is open, the others shut; its row has the focus
+      expect(within(open).getByRole('link', { name: 'Finance' })).toBeTruthy();
+      expect(within(open).queryByRole('link', { name: 'Files' })).toBeNull();
+      await waitFor(() => expect(document.activeElement?.getAttribute('data-section')).toBe('company'));
+      expect(router.state.location.pathname).toBe('/tasks');
+    });
+
+    it('only opens: a rail the frame cannot unfold leaves the menu and its open sections as they are', async () => {
+      const { nav, toggle } = await rail({}, '/tasks', false);
+      const company = within(nav).getByRole('button', { name: 'Company' });
+      expect(company.hasAttribute('aria-expanded')).toBe(false); // it opens the menu, not a disclosure
+      fireEvent.click(company, { detail: 1 });
+      expect(toggle).not.toHaveBeenCalled();
+      const sections = Object.keys(localStorage).filter((k) => k.endsWith('menu.sections.v1')).map((k) => localStorage.getItem(k));
+      expect(sections.join()).not.toContain('company');
+      expect(nav.classList.contains('is-rail')).toBe(true);
+    });
+
+    it('Tasks counts as one while it has pipelines; Calendar, with nothing under it, is its page and the menu stays folded', async () => {
+      let { nav, toggle, router } = await rail();
+      // no pipelines: Tasks is its page, as Calendar is
+      expect(within(nav).getByRole('link', { name: 'Tasks' })).toBeTruthy();
+      fireEvent.click(within(nav).getByRole('link', { name: 'Calendar' }));
+      await waitFor(() => expect(router.state.location.pathname).toBe('/calendar'));
+      expect(toggle).not.toHaveBeenCalled();
+      expect(screen.getByRole('navigation', { name: 'Main' }).classList.contains('is-rail')).toBe(true);
+      cleanup();
+      localStorage.clear();
+      ({ nav, toggle, router } = await rail({ pipelines: [{ id: 'eng', name: 'Engineering', to: '/tasks/eng' }] }, '/library/docs'));
+      fireEvent.click(within(nav).getByRole('button', { name: 'Tasks' }));
+      expect(toggle).toHaveBeenCalledOnce();
+      const open = await screen.findByRole('navigation', { name: 'Main' });
+      await waitFor(() => expect(within(open).getByRole('link', { name: 'Engineering' })).toBeTruthy());
+      expect(router.state.location.pathname).toBe('/library/docs');
+    });
   });
 });

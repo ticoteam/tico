@@ -256,21 +256,53 @@ export function Menu(p: MenuProps) {
         )}
         <div className="nav-scroll">
           <div className="nav-items">
-            {rows.map(r => (
-              <Link
-                key={r.id}
-                className={at !== path && path === `/${r.id}` ? 'nav-item is-active' : 'nav-item'}
-                aria-current={at !== path && path === `/${r.id}` ? 'page' : undefined}
-                to={to(`/${r.id}`)}
-                activeProps={ACTIVE}
-                aria-label={r.label}
-                title={r.label}
-              >
+            {rows.map(r => {
+              const icon = (
                 <span className="slot-ico">
                   <Icon name={r.icon} />
                 </span>
-              </Link>
-            ))}
+              );
+              // A section with pages under it opens the menu on that section, which shows them; the page stays. One
+              // without (Calendar) is its page.
+              if (kidsOf(r.id).length)
+                return (
+                  <button
+                    key={r.id}
+                    type="button"
+                    className={top === r.id ? 'nav-item is-active' : 'nav-item'}
+                    aria-current={top === r.id ? 'page' : undefined}
+                    aria-label={r.label}
+                    title={r.label}
+                    onClick={e => {
+                      // open only: a second press while it opens, or a rail the frame cannot unfold, changes nothing
+                      if (!sheet.folded || !sheet.canFold) return;
+                      setSections({ [r.id]: true });
+                      sheet.toggleFold(e);
+                      // the open menu, drawn by then, brings the section's row into view and to the focus (the icon is gone)
+                      requestAnimationFrame(() => {
+                        const row = document.querySelector<HTMLElement>(`nav.nav:not(.is-rail) [data-section="${r.id}"]`);
+                        row?.focus({ preventScroll: true });
+                        row?.scrollIntoView?.({ block: 'nearest' });
+                      });
+                    }}
+                  >
+                    {icon}
+                  </button>
+                );
+              return (
+                <Link
+                  key={r.id}
+                  className={at !== path && path === `/${r.id}` ? 'nav-item is-active' : 'nav-item'}
+                  aria-current={at !== path && path === `/${r.id}` ? 'page' : undefined}
+                  to={to(`/${r.id}`)}
+                  activeProps={ACTIVE}
+                  aria-label={r.label}
+                  title={r.label}
+                >
+                  {icon}
+                </Link>
+              );
+            })}
           </div>
           {faces.length ? (
             <div className="tree">
@@ -359,6 +391,7 @@ export function Menu(p: MenuProps) {
             <button
               key={r.id}
               type="button"
+              data-section={r.id}
               className={here ? 'nav-item is-active' : 'nav-item'}
               aria-current={here ? 'page' : undefined}
               aria-expanded={expanded}
@@ -370,6 +403,7 @@ export function Menu(p: MenuProps) {
             // choosing a section here opens it, and shuts the others
             <Link
               key={r.id}
+              data-section={r.id}
               className={here && at !== path ? 'nav-item is-active' : 'nav-item'}
               aria-current={here && at !== path ? 'page' : undefined}
               to={to(`/${r.id}`)}

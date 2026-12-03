@@ -1,13 +1,15 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { Frame } from './Frame';
+import { Menu } from './Menu';
 import { Sheet, useSheet } from './Sheet';
 
 // the frame alone: no motion, a plain Dot, no phone cards
 vi.mock('@/motion', () => ({ motionLevel: () => 'off' }));
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" /> }));
 vi.mock('@/tico/power', () => ({ useTicoPower: () => undefined }));
-vi.mock('@/shell/phone', () => ({ PhoneCards: () => <div>cards</div> }));
+vi.mock('@/shell/phone', () => ({ PhoneCards: () => <div>cards</div>, usePhoneCards: () => null }));
 
 const KEY = 'tico-next:sheets.v1';
 const resize = (w: number) =>
@@ -80,6 +82,56 @@ describe('Frame', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Open the menu' }));
     expect(bars()).toEqual([]);
     expect(handle('the menu').getAttribute('aria-valuenow')).toBe('248');
+  });
+
+  /* Dec 3 (#5975): the rail's section icons open the menu through this same fold. At 1000 with the page's Agent bar
+     open, the menu opened by its edge used to tip the frame into the phone's cards, the menu still inert behind the bar's
+     card. Opened by its edge, it is the sheet that shows: the page below it tucks to its edge, as on any page. */
+  it('opens the menu from its rail beside an open Agent bar at 1000: sheets, the menu open, the page at its edge', () => {
+    resize(1000);
+    const bar = { page: 'tasks', address: '/tasks', name: 'QA Owner', face: <span />, fold: false, ask: false, onFold: vi.fn() };
+    render(<Frame {...slots} chat={<Sheet kind="chat" label="Chat with QA Owner" />} bar={bar} arrangement="chat" />);
+    const place = (id: string) => document.querySelector<HTMLElement>(`[data-sheet="${id}"]`)!;
+    expect(document.documentElement.dataset.layout).toBe('sheets');
+    expect(bars()).toEqual(['tico menu']);
+    expect(place('chat').dataset.shut).toBeUndefined();
+    fireEvent.click(screen.getByRole('button', { name: 'Open the menu' }), { detail: 1 });
+    expect(document.documentElement.dataset.layout).toBe('sheets');
+    expect(screen.queryByText('cards')).toBeNull();
+    expect(place('menu').dataset.shut).toBeUndefined();
+    expect(place('menu').hasAttribute('inert')).toBe(false);
+    expect(place('menu').querySelector('nav[aria-label="Main"]')!.classList.contains('is-rail')).toBe(false);
+    expect(place('page').dataset.shut).toBe('true');
+    expect(screen.getByRole('button', { name: 'Open the page' })).toBeTruthy();
+    expect(bar.onFold).not.toHaveBeenCalled(); // the bar's fold is the person's, untouched
+    // narrower, the menu opened by its edge still shows, the page at its edge
+    resize(820);
+    expect(document.documentElement.dataset.layout).toBe('sheets');
+    expect(place('menu').dataset.shut).toBeUndefined();
+    expect(place('page').dataset.shut).toBe('true');
+    // let go (Escape), the page is open again under its floor beside the bar: the phone's cards, as before
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(document.documentElement.dataset.layout).toBe('cards');
+    expect(screen.getByText('cards')).toBeTruthy();
+  });
+
+  it("opens the real menu from a section's icon in its rail: that section open, its row focused, the page kept", async () => {
+    resize(1440);
+    const me = { id: 'me', name: 'Maya', short: 'Ma', hue: 200, kind: 'person' as const, to: '/team/me' };
+    const menu = <Menu company={{ mark: 'F', name: 'Fernhill' }} me={me} org={[]} titleBar />;
+    const root = createRootRoute({ component: () => <Frame {...slots} menu={menu} arrangement="page" /> });
+    const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ['/tasks'] }) });
+    render(<RouterProvider router={router} />);
+    await screen.findByRole('navigation', { name: 'Main' });
+    fireEvent.keyDown(document.body, { key: '[' });
+    expect(bars()).toEqual(['menu']);
+    fireEvent.click(screen.getByRole('button', { name: 'Company' }), { detail: 1 });
+    expect(bars()).toEqual([]);
+    const nav = document.querySelector<HTMLElement>('[data-sheet="menu"] nav[aria-label="Main"]')!;
+    expect(nav.classList.contains('is-rail')).toBe(false);
+    expect(screen.getByRole('link', { name: 'Finance' })).toBeTruthy();
+    await waitFor(() => expect(document.activeElement?.getAttribute('data-section')).toBe('company'));
+    expect(router.state.location.pathname).toBe('/tasks');
   });
 
   it("opens Tico from the merged bar's Dot, leaving the menu its own bar", () => {
