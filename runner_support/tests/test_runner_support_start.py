@@ -1,9 +1,10 @@
 """How a runner starts: `python -m runner_support <command>`. The legacy `runner` package is deleted, its cloud boot
-forwarder (`python -m runner.cloud_machine boot`, for cloud machine images saved before v0.6.315) included: such an
-image no longer boots (docs/updates.md says how to move one by hand)."""
+forwarder (`python -m runner.cloud_machine boot`, for cloud machine images saved before v0.6.315) included: once such
+an image has moved to a release without it, its boot unit fails until moved (docs/updates.md)."""
 
 import importlib.util
 import os
+import re
 import runpy
 import subprocess
 import sys
@@ -17,10 +18,15 @@ def run(*args):
 
 
 def test_the_legacy_runner_package_is_gone():
-    assert not (ROOT / "runner").exists()
-    assert importlib.util.find_spec("runner") is None
+    # A reused checkout can keep an ignored runner/__pycache__ after the deletion, which Python then reads as an empty
+    # namespace package: what matters is that no source is left and the old boot command cannot run.
+    assert not list((ROOT / "runner").rglob("*.py"))
+    spec = importlib.util.find_spec("runner")
+    assert spec is None or spec.origin in (None, "namespace")
     said = run("-m", "runner.cloud_machine", "--help")
-    assert said.returncode != 0 and "No module named 'runner'" in said.stderr
+    assert said.returncode != 0
+    # "No module named 'runner'" (no folder) or "No module named runner.cloud_machine" (an empty namespace folder).
+    assert re.search(r"No module named '?runner(\.cloud_machine)?'?(\)|$)", said.stderr.strip()), said.stderr
 
 
 def test_the_retired_connectors_job_waits_idle_until_stopped(monkeypatch, tmp_path, capsys):

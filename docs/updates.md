@@ -461,10 +461,14 @@ after `<string>-m</string>`; in a unit, `-m runner`), then reload and restart it
 A cloud machine's boot unit, `/etc/systemd/system/tico-cloud-machine.service`, is not one of those jobs and
 `scripts/tico-computer install` does not touch it. It starts `python -m runner_support.cloud_machine boot`. Images
 saved before v0.6.315 said `python -m runner.cloud_machine boot`, and that module is deleted with the rest of the
-legacy `runner/` package, so an image saved before v0.6.315 no longer boots: its boot service fails with "No module
-named 'runner'". A machine already running with such a unit keeps working, and its runner's start moves the unit; until
-then Computers shows it as "Starts through the old runner package", because its next boot would fail. To recover one,
-as root: change `-m runner.cloud_machine` to `-m runner_support.cloud_machine` in that file, run
+legacy `runner/` package. Such an image's first boot still runs, on the image's own checkout, which has the package;
+once that boot moves the checkout to a release without it, any later start of the boot unit fails with "No module
+named 'runner'" until the unit is moved: a retry after enrolling fails, or a reboot before the runner's first start.
+The runner's start moves the unit, so a machine whose runner has started since keeps booting. Computers shows
+"Starts through the old runner package" while the boot unit still names the old module, and also while the last
+boot's record says it came through the old package and no runner start has recorded the move since: in that second
+case the unit may already be moved, and the next boot or runner start clears it. To recover a machine that does not
+boot, as root: change `-m runner.cloud_machine` to `-m runner_support.cloud_machine` in that file, run
 `systemctl daemon-reload`, then `systemctl restart tico-cloud-machine.service` or reboot.
 
 Each runner start points any old unit it finds at `python -m runner_support`. On Linux one
