@@ -283,7 +283,10 @@ opens over the spec's bar (more than one request over 200 or any over 650), the 
 route's p50 and p95. It gives the same for each person, up to 50. These events have their own allowance of 600 a
 minute; one past it is counted in the minute it arrived. When the recorder dropped any of them, dropped any sample at
 all, or could not write a minute (`recorder_gap`) in the window, `complete` is false and `unverified_minutes` lists
-those minutes. Who made a request is never stored: each person is a pseudonym, a keyed hash under a key the server
+those minutes. Losses are kept a whole minute at a time, so a window that starts mid-minute still counts its first
+minute's. A server start in the window, a `recorder_gap` that lost more minutes than it names (`unlisted_losses`), and
+the newest two minutes, which the recorder has not written yet, also make it incomplete: ask for a window that ended
+two minutes ago. Who made a request is never stored: each person is a pseudonym, a keyed hash under a key the server
 draws when it starts. It stays the same while the server runs, and an app open never spans a restart. A bot reads the
 people as `person 1`, `person 2`, and so on, and reads recent events without who they were about. `section=all`
 leaves `needs` out: ask for it by name.

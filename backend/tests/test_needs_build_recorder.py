@@ -120,9 +120,12 @@ def _seed(app, requests, kind="needs_request", at=None):
             flight._event(c, kind, r, now=at or r["arrived"])
 
 
-def _needs(app, now, minutes=7 * 1440):
+def _needs(app, now, minutes=7 * 1440, written=True):
+    """The window's needs section, read at `now`. Written: the window ends two minutes back, at the newest minute the
+    recorder has written by then."""
+    until = now // 60 * 60 - 60 if written else now
     with app.state.store.read() as c:
-        return flight.view(c, minutes=minutes, sections=("needs",), now=now)["needs"]
+        return flight.view(c, since=until - minutes * 60, until=until, sections=("needs",), now=now)["needs"]
 
 
 def test_an_app_open_is_one_persons_requests_by_arrival_and_each_is_counted_whole(recorded):
@@ -175,7 +178,7 @@ def test_requests_past_the_minutes_allowance_are_counted_in_their_arrival_minute
     assert dropped[0][0] in {int(before) // 60 * 60, int(after) // 60 * 60}
     with flight.tables(app.state.store, write=True) as c:
         flight.write(c, taken)
-    needs = _needs(app, int(time.time()) + 60, minutes=10)
+    needs = _needs(app, int(time.time()) + 180, minutes=10)
     assert needs["complete"] is False and needs["dropped"] == 1 and needs["unverified_minutes"] == [dropped[0][0]]
 
 
@@ -233,3 +236,32 @@ def test_a_bot_reads_no_ones_name_in_any_section(recorded):
     # The request rows are read by `needs`; they never crowd the recent events out.
     recent = get("system/metrics?section=events&minutes=60")["events"]["recent"]
     assert recent and all(e["kind"] != "needs_request" for e in recent)
+
+
+def test_a_window_is_unverified_where_the_recorder_may_have_lost_or_not_yet_written_minutes(recorded):
+    """Losses are kept at the start of their minute, so a window starting mid-minute still sees them. A restart may
+    have lost the minute before it, a gap may name fewer minutes than it lost, and the newest two minutes are not
+    written yet: each leaves the window incomplete."""
+    app, _ = recorded
+    now = int(time.time())
+    minute = now // 60 * 60 - 1200
+    with flight.tables(app.state.store, write=True) as c:
+        c.execute("INSERT INTO flight_process(created_at, dropped) VALUES(?, ?)", (minute, 3))
+    with app.state.store.read() as c:
+        mid = flight.view(c, since=minute + 30, until=minute + 90, sections=("needs",), now=now)["needs"]
+    assert mid["complete"] is False and mid["dropped"] == 3 and mid["unverified_minutes"] == [minute]
+
+    with flight.tables(app.state.store, write=True) as c:
+        flight._event(c, "start", {}, now=minute + 600)
+    with app.state.store.read() as c:
+        started = flight.view(c, since=minute + 300, until=minute + 900, sections=("needs",), now=now)["needs"]
+    assert started["complete"] is False and started["dropped"] == 0 and started["unverified_minutes"] == [minute + 540]
+
+    with flight.tables(app.state.store, write=True) as c:
+        flight._event(c, "recorder_gap", {"minutes": [minute - 86400], "count": 40}, now=minute + 960)
+    with app.state.store.read() as c:
+        gap = flight.view(c, since=minute + 900, until=minute + 1020, sections=("needs",), now=now)["needs"]
+    assert gap["complete"] is False and gap["unlisted_losses"] == 39
+
+    fresh = _needs(app, now, minutes=5, written=False)
+    assert fresh["complete"] is False and fresh["unverified_minutes"][-2:] == [now // 60 * 60 - 60, now // 60 * 60]

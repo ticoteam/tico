@@ -2420,7 +2420,7 @@ def _view(c, minutes, sections, now, since, until, routes, caller):
     if "db" in sections:
         out["db"] = _db(c, now)
     if "needs" in sections:
-        out["needs"] = _needs(c, since, until)
+        out["needs"] = _needs(c, since, until, now)
     if "events" in sections:
         out["events"] = {
             "start": _last_start(c),
@@ -2444,11 +2444,14 @@ OPEN_SECONDS = 10
 HEAVY, HEAVIEST = 200, 650
 
 
-def _needs(c, since, until=None):
+def _needs(c, since, until=None, now=None):
     """The window's requests that read Needs you: in all and for each person (most requests first, at most 50), their
     app opens, the requests over HEAVY and HEAVIEST statements, the opens over the bar, and the needs-you route's own
     p50 and p95. `complete` is False when the recorder dropped anything in the window (its per-minute allowance, or
-    samples the server dropped), with those minutes in `unverified_minutes`: a clean count there proves nothing."""
+    samples the server dropped, a minute it could not write, a restart that may have lost the minute before it, or
+    minutes not written yet), with those minutes in `unverified_minutes`: a clean count there proves nothing. Losses
+    are kept a minute at a time, so a minute that overlaps the window counts whole."""
+    now = int(now or time.time())
     window = "created_at>=?" + (" AND created_at<?" if until is not None else "")
     args = (since, until) if until is not None else (since,)
     rows = [
@@ -2462,20 +2465,40 @@ def _needs(c, since, until=None):
     rows = rows[:NEEDS_READ_MAX]
     rows.sort(key=lambda d: float(d.get("arrived") or 0))
     gaps: dict = {}
+    first = int(since) // 60 * 60  # the minute `since` falls in: its losses are kept at its start
+    minutes = (first, until) if until is not None else (first,)
+
+    def gap(at, n=1):
+        gaps[int(at) // 60 * 60] = gaps.get(int(at) // 60 * 60, 0) + int(n)
+
     for at, detail in c.execute(
-        f"SELECT created_at, detail FROM flight_events WHERE kind='needs_dropped' AND {window}", args
+        f"SELECT created_at, detail FROM flight_events WHERE kind='needs_dropped' AND {window}", minutes
     ):
-        gaps[at // 60 * 60] = gaps.get(at // 60 * 60, 0) + int(_loads(detail).get("n") or 0)
-    for at, n in c.execute(f"SELECT created_at, dropped FROM flight_process WHERE dropped>0 AND {window}", args):
-        gaps[at // 60 * 60] = gaps.get(at // 60 * 60, 0) + int(n)
+        gap(at, _loads(detail).get("n") or 0)
+    for at, n in c.execute(f"SELECT created_at, dropped FROM flight_process WHERE dropped>0 AND {window}", minutes):
+        gap(at, n)
+    # Losses of unknown size: no count goes in `dropped`, but the minute is unverified.
+    unknown: set = set()
+    # A start in the window: the process before it may have ended with a minute it never wrote.
+    for (at,) in c.execute(f"SELECT created_at FROM flight_events WHERE kind='start' AND {window}", args):
+        unknown.add(max(first, (int(at) - 60) // 60 * 60))
+    # The minute in progress and the one before it: the recorder writes a minute after it ends. Read later to count them.
+    stop = min(int(until), now + 1) if until is not None else now + 1
+    unknown.update(range(max(first, now // 60 * 60 - 60), stop, 60))
     # Minutes whose rows the recorder could not write (`recorder_gap`, Flusher): nothing of them reached the file.
     end = until if until is not None else float("inf")
+    unlisted = 0
     for (detail,) in c.execute(
         "SELECT detail FROM flight_events WHERE kind='recorder_gap' AND created_at>=?", (since,)
     ):
-        for at in _loads(detail).get("minutes") or []:
-            if isinstance(at, (int, float)) and since <= at < end:
-                gaps[int(at) // 60 * 60] = gaps.get(int(at) // 60 * 60, 0) + 1
+        lost = _loads(detail)
+        listed = [at for at in lost.get("minutes") or [] if isinstance(at, (int, float))]
+        for at in listed:
+            if first <= at < end:
+                gap(at)
+        # Only the newest PENDING_MAX lost minutes are named: the rest could be any minute before the event.
+        if int(lost.get("count") or 0) > len(listed):
+            unlisted += int(lost.get("count") or 0) - len(listed)
     people: dict = {}
     for d in rows:
         p = people.setdefault(
@@ -2518,10 +2541,11 @@ def _needs(c, since, until=None):
         "max_statements": max((p["max_statements"] for p in listed), default=0),
         "needs_you_p50_ms": _pct(own, 0.5),
         "needs_you_p95_ms": _pct(own, 0.95),
-        "complete": dropped == 0 and not cut,
+        "complete": dropped == 0 and not unknown and not cut and not unlisted,
+        "unlisted_losses": unlisted,
         "cut": cut,
         "dropped": dropped,
-        "unverified_minutes": sorted(gaps)[:100],
+        "unverified_minutes": sorted(set(gaps) | unknown)[:100],
         "people": listed[:50],
     }
 
