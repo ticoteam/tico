@@ -194,7 +194,8 @@ back a stored secret (a credential's value, a login's 2FA code) or making a toke
 token, service key, password, invite link, signing secret); a sign-in to an outside account or a computer's (OAuth,
 Google, single sign-on, a live browser, a model login); a computer's enrollment, pairing or adoption; the Assistant's
 own switches and the `assistant_direct` rule; and what changes the whole company for good: owner transfer, making or
-removing an Admin, deleting a person or a team, the company's server connection or its storage. An OK that lets a
+removing an Admin, deleting a person or a team, the company's server connection or its storage; raw SQL, which reads
+past each person's privacy views; and lending your postal mail to a bot or a person. An OK that lets a
 send, spend or publish go stays your own click on its preview (unless you let it give OKs for you, below). A secret in
 any other write (a task, a message) is a card. A person-only setting stays person-only, with the reason and the link.
 

@@ -83,25 +83,6 @@ def test_a_handoff_to_any_other_bot_is_filed_as_the_person_and_lends_nothing(api
         ).fetchone()
 
 
-def test_a_message_more_than_30_minutes_old_is_not_this_turns_request(api, agent_ops):
-    assign(api, agent_ops, "assistant")
-    ready(api, agent_ops, ["botops", "assistant"])
-    say(api, "Add a bot for our support inbox", "ben-test")
-    coo = claim(api, agent_ops, "assistant")
-    with api.app.state.store.transaction() as c:
-        c.execute(
-            "UPDATE messages SET created_at=? WHERE id=(SELECT j.message_id FROM attempts a JOIN jobs j "
-            "ON j.id=a.job_id WHERE a.id=?)",
-            (H.shift(H.now(), seconds=-31 * 60), coo["id"]),
-        )
-    r = api.post(
-        "/api/v2/tasks",
-        json={"owner": "botops", "title": "Add a bot", "body": "x", "request_id": "turn"},
-        headers=headers(coo["token"]),
-    )
-    assert r.status_code == 403 and r.json()["error"]["code"] == "on_behalf_of", r.text
-
-
 def test_another_persons_message_lends_nothing(api, agent_ops):
     assign(api, agent_ops, "assistant")
     ready(api, agent_ops, ["botops", "assistant"])

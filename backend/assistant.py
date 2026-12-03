@@ -313,6 +313,9 @@ PERSON = [
         ("DELETE", r"/api/v2/system/storage"),
         ("POST", r"/api/v2/system/storage/move"),
         ("POST", r"/api/v2/strategy-bot/(checks|level)"),
+        # Raw SQL reads past the per-person privacy views, and the person's postal mail takes their own tap to lend.
+        (None, r"/api/v2/sql"),
+        (None, r"/api/v2/postal/addresses/[^/]+/grants/(bot|person)/[^/]+"),
     )
 ]
 # Kept name: the person-only list.
