@@ -313,7 +313,8 @@ def _comment_write(app, auth, s, c, who, tid, body, rc=None, reader=None, prepar
     # The @mentions it reached nobody by (threads.mentions: outside the thread, or an agent without Write on it).
     unmet = [w for w in msg.get("warnings") or [] if w.get("rule") in ("mention_outside", "mention_no_write")]
     comments = s.visual_view(c, who, H.task_comments(c, task_id, actor=privacy.actor(reader)))
-    msg = next(m for m in comments if m["id"] == msg["id"])
+    # A comment that names an unreadable page may be replaced by a placeholder with no id.
+    msg = next(m for m in comments if m.get("id") == msg["id"])
     held = H.held_note(c, msg.get("recipient_id"))
     waits = bot_to_bot.held_reason(msg)
     if bot_to_bot.held_reason(msg):
