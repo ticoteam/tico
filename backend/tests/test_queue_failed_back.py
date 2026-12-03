@@ -20,6 +20,7 @@ from backend import waiting_on as W
 from backend.item_sources import github as F
 from backend.store import H
 from backend.tests.helpers import engine as X
+from backend.tests.helpers.page_requirement import judged_key as _key
 from backend.tests.helpers import stage_inputs as T
 
 PR, PR2 = f"{T.REPO}#12", f"{T.REPO}#13"
@@ -42,13 +43,13 @@ def _page(c, eng, file_id, item_versions, by, verdict="met"):
     X.stub_document(c, eng, rid, file_id, by, 1)
     c.execute(
         "INSERT INTO requirement_pages (id, visit_id, requirement_id, file_id, version, item_versions, attached_by_id, "
-        "rubric_hash, created_at) VALUES (?,?,?,?,1,?,?,'',?)",
-        (H.new_id(), row["visit"]["id"], rid, file_id, json.dumps(item_versions), by, H.now()),
+        "rubric_hash, created_at) VALUES (?,?,?,?,1,?,?,?,?)",
+        (H.new_id(), row["visit"]["id"], rid, file_id, json.dumps(item_versions), by, _key(c, rid), H.now()),
     )
     c.execute(
         "INSERT INTO page_verdicts (id, file_id, version, rubric_hash, verdict, reasons, created_at, updated_at) "
-        "VALUES (?,?,1,'',?,'',?,?)",
-        (H.new_id(), file_id, verdict, H.now(), H.now()),
+        "VALUES (?,?,1,?,?,'',?,?)",
+        (H.new_id(), file_id, _key(c, rid), verdict, H.now(), H.now()),
     )
     return rid
 

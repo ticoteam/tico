@@ -191,7 +191,7 @@ def rounds(conn: "sqlite3.Connection", task_id: str, requirement_id: str) -> lis
         # the words of this run's newest attach: a version attached again later is another run with its own
         said = [d for at, d in saying.get((str(page["file_id"]), version), []) if end is None or at < end]
         data = said[-1] if said else {}
-        verdict = V.get(conn, page["file_id"], version, page.get("rubric_hash") or "")
+        verdict = V.get(conn, page["file_id"], version, V.judged_key(page))
         out.append(
             {
                 "file_id": page["file_id"],

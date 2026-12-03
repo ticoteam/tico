@@ -188,12 +188,15 @@ def _pages(conn: "sqlite3.Connection", row: Row, requirement: Row) -> list[Row]:
 
 
 def _passed(conn: "sqlite3.Connection", page: Row) -> bool:
-    """Whether the decision model passed this exact version against the rubric it was attached with."""
+    """Whether the decision model passed this exact version against the rubric it was attached with, under the check it
+    is judged by now (page_verdicts.key_now)."""
+    from . import page_verdicts as V
+
     if not page.get("rubric_hash"):
         return False
     found = conn.execute(
         "SELECT 1 FROM page_verdicts WHERE file_id=? AND version=? AND rubric_hash=? AND verdict='met' LIMIT 1",
-        (page["file_id"], page["version"], page["rubric_hash"]),
+        (page["file_id"], page["version"], V.key_now(conn, page)),
     ).fetchone()
     return found is not None
 
