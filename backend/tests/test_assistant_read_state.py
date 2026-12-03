@@ -7,7 +7,7 @@ import pytest
 from backend import updates
 from backend.store import H
 from backend.tests.helpers.api import as_member, get, put, restrict
-from backend.tests.helpers.assistant import asked, assistant_turn
+from backend.tests.helpers.assistant import asked, assistant_turn, turn_message
 from backend.tests.helpers.mcp import call, rpc
 from backend.tests.helpers.thread_api import new_thread, say
 
@@ -125,3 +125,33 @@ def test_read_tools_are_discoverable_from_the_persons_turn(api):
         message = H.notice(c, "bot:ops", "human:ben", "Read this inbox item.")["id"]
     err, result = call(api, "tico_message_mark_read", {"message_id": message}, token=token)
     assert not err and result == {"read": True}
+
+
+def test_message_and_thread_read_marks_require_an_unedited_turn(api):
+    put(api, "access/rules", {"assistant_direct": False})
+    _, attempt = assistant_turn(api, "ben-test", "Mark my inbox items read.")
+    token = attempt["token"]
+    cited = turn_message(api, attempt)
+    thread = new_thread(api)["id"]
+    seq = say(api, thread, "An unread thread post.")["seq"]
+    with api.app.state.store.transaction() as c:
+        acked = H.notice(c, "bot:ops", "human:ben", "Already reviewed.")["id"]
+        unread = H.notice(c, "bot:ops", "human:ben", "Leave this unread.")["id"]
+
+    asked(api, f"messages/{acked}/ack", {}, token, "turn")
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE messages SET edited_at=? WHERE id=?", (H.now(), cited))
+
+    for path, body in (
+        (f"messages/{unread}/ack", {}),
+        (f"threads/{thread}/read", {"seq": seq}),
+        (f"threads/{thread}/read-all", {}),
+    ):
+        error = asked(api, path, body, token, "turn", expected=403)["error"]
+        assert error["code"] == "on_behalf_of" and "edited" in error["detail"]
+
+    assert get(api, f"threads/{thread}", "ben-test")["me"]["unread"] == 1
+    with api.app.state.store.read() as c:
+        assert H.message(c, unread)["read_at"] is None
+        detail = c.execute("SELECT detail FROM events WHERE target=? AND action='message.read'", (acked,)).fetchone()[0]
+        assert json.loads(detail)["delegation"]["cited"] == cited

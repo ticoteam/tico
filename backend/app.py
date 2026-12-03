@@ -1462,7 +1462,11 @@ def _install_request_guard(
                         and not goal_no
                         and (
                             verdict != assistant_mod.RUN
-                            or not (assistant_direct() or assistant_mod.relays_calls(request.method, request.url.path))
+                            or not (
+                                assistant_direct()
+                                or assistant_mod.relays_calls(request.method, request.url.path)
+                                or assistant_mod.cited_inbox_read(request.method, request.url.path)
+                            )
                         )
                     ):
                         raise Problem("confirm_required", assistant_confirm_hint(), 403)
