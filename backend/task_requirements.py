@@ -43,6 +43,7 @@ KIND_NAMES = {
     "item": "An item",
     "linked_done": "Linked work done",
     "related_input": "Related input",
+    "check": "Decision model check",
 }
 # Kinds whose "Who OKs" switch means something. Elsewhere it reads as `none`.
 OK_KINDS = ("ok", "page")
@@ -1531,6 +1532,14 @@ def _item(conn: "sqlite3.Connection", task: Row, requirement: Row, answer: Row |
     return standing
 
 
+def _check(conn: "sqlite3.Connection", task: Row, requirement: Row, answer: Row | None) -> Standing:
+    """A plain-English rubric the decision model checks against the whole task, met only on its pass for the task as
+    it is now (backend/task_verdicts.py: owed and asked on the Heartbeat, never here)."""
+    from . import task_verdicts
+
+    return task_verdicts.standing(conn, task, requirement)
+
+
 def _related_input(conn: "sqlite3.Connection", task: Row, requirement: Row, answer: Row | None) -> Standing:
     """Jev picks the bots the work touches and each comments once; met on their comments, on no pick, or on time
     (backend/related_input.py)."""
@@ -1546,6 +1555,7 @@ KINDS: dict[str, Callable[["sqlite3.Connection", Row, Row, "Row | None"], Standi
     "page": _page,
     "item": _item,
     "related_input": _related_input,
+    "check": _check,
 }
 # The keys a requirement's `settings` may hold, by kind. Anything else is refused at save (pipeline_settings).
 # - page: `document` (the task document a person approves, APPROVED: writing it in the stage submits it), `rubric` (Jev's "what to check"; empty means the requirement's line), `at_head` (the page is for the newest
@@ -1555,6 +1565,7 @@ KINDS: dict[str, Callable[["sqlite3.Connection", Row, Row, "Row | None"], Standi
 # - item: its condition's (item_sources.Condition.settings, `settings_of`).
 # - related_input: `bar` (Jev's score a bot needs to be asked, 0 to 1), `most` (bots asked at most), `wait_hours` (how
 #   long the stage waits for their comments before it is met anyway). Defaults in backend/related_input.py.
+# - check: `rubric`, the plain-English question the decision model checks the task against (never empty).
 # The documents a stage may name for a person to approve (task_documents: the fixed names a stage approves).
 APPROVED = ("Spec", "QA report", "Release report", "Invoice", "Proposal", "Results", "Checked in production")
 SETTINGS: dict[str, tuple[str, ...]] = {
@@ -1564,6 +1575,7 @@ SETTINGS: dict[str, tuple[str, ...]] = {
     "page": ("document", "rubric", "at_head", "with_release"),
     "item": (),
     "related_input": ("bar", "most", "wait_hours"),
+    "check": ("rubric",),
 }
 
 

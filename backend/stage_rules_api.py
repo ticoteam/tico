@@ -67,13 +67,25 @@ class StageRuleFields(Contract):
     timer: dict[str, Any] | None = None
     cond: dict[str, Any] | None = None
     jev: str | None = Field(default=None, max_length=TEXT_MAX)
-    then: Literal["block", "tell_manager", "tell_owner", "move_back"] | None = None
+    then: Literal["block", "tell_manager", "tell_owner", "move_back", "skip"] | None = None
     then_params: dict[str, Any] | None = None
     reason: str | None = Field(default=None, max_length=TEXT_MAX)
 
 
 class StageRuleEdit(StageRuleFields):
     revision: int = Field(ge=1, description="The rule's revision as you read it; another answers 409")
+
+
+class StagePreviewSkip(Contract):
+    question: str = Field(min_length=1, max_length=TEXT_MAX)
+
+
+class StagePreview(Contract):
+    """A draft to try on a stage's recent tasks: a Skip this stage when question, a decision model check, or both."""
+
+    skip_rule: StagePreviewSkip | None = None
+    check_rubric: str | None = Field(default=None, max_length=TEXT_MAX)
+    limit: int = Field(default=5, ge=1, le=5, description="Recent tasks to try it on, at most 5")
 
 
 class StageRuleDecide(Contract):
@@ -516,3 +528,43 @@ def stage_rules_accept(request: Request, rule_id: str, body: StageRuleDecide, de
 def stage_rules_skip(request: Request, rule_id: str, body: StageRuleDecide, deps: Injected) -> Row:
     """A person skips a bot's suggestion: it is set aside and nothing changes."""
     return _decide(deps.store, deps.auth, deps.mutate, request, rule_id, body, "skip")
+
+
+@router.post(
+    "/api/v2/pipelines/{pipeline_id}/stages/{stage_id}/preview",
+    **api_v2(
+        "Rules",
+        "previewStageRules",
+        "Try a draft Skip this stage when question or decision model check on the stage's recent tasks the caller may read, and count the open tasks a save would move at once. Changes nothing; asks the decision model (429 at the Decide spend cap)",
+        "StagePreviewAnswer",
+        idempotency="Not needed: a preview changes nothing.",
+    ),
+)
+def stage_preview(request: Request, pipeline_id: str, stage_id: str, body: StagePreview, deps: Injected) -> Row:
+    """What a draft rule would do: each recent task's result under the draft and under the stage's saved rule, and
+    `open_impact`. A person who may change the pipeline, or a bot, may ask. Nothing is written but the Decide spend;
+    the decision model is asked with no transaction held."""
+    from . import judge
+    from . import pipeline_judges
+    from . import stage_preview as preview
+
+    store = deps.store
+    auth = deps.auth
+    who: Any = request.state.identity
+    auth.domain(who)  # pyright: ignore[reportUnknownMemberType]
+    if body.skip_rule is None and body.check_rubric is None:
+        raise Problem("validation", "Send a skip_rule, a check_rubric or both", 422)
+    with _read(store) as c:
+        _pipeline_row(c, pipeline_id)
+        if not H.is_bot(who.actor):
+            _refuse_unless(c, who.actor, pipeline_id)
+        if judge.over_spend_cap(c, store.settings) is not None:  # pyright: ignore[reportUnknownMemberType]
+            raise Problem("spend_cap", judge.FAILED["spend_cap"], 429)
+        question = body.skip_rule.question if body.skip_rule else None
+        answer, jobs = preview.preview(c, who, auth, pipeline_id, stage_id, question, body.check_rubric, body.limit)
+    judged: list[Row] = (
+        pipeline_judges.judge_many(store, [(asked, attachment) for _f, _n, _w, asked, attachment in jobs])
+        if jobs
+        else []
+    )
+    return preview.results(answer, jobs, judged)

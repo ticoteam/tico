@@ -304,6 +304,7 @@ def pr_facts(ctx: Context) -> tuple[str, bool]:
     github = _engine_github(ctx)
     if github is None:
         return "No GitHub app", True
+    from . import task_snapshots  # noqa: F401 - registers the stage skips' demand for the PRs they read
     from .item_sources import github_facts as GF
 
     saved = GF.refresh_facts(ctx.store, github)
@@ -380,6 +381,18 @@ def related_input(ctx: Context) -> tuple[str | None, bool]:
     if not done:
         return None, True
     return f"Related input moved {done} tasks on", False
+
+
+def task_verdicts(ctx: Context) -> tuple[str | None, bool]:
+    # The decision model's checks on tasks and stage skips (backend/task_verdicts.py): owed in one short write, a few
+    # asked a beat with no transaction held, each recorded in its own short write.
+    from . import task_verdicts as TV
+
+    at = ctx.at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z"
+    given = TV.run(ctx.store, at)
+    if not given:
+        return None, True
+    return f"Decision model gave {given} task verdicts", False
 
 
 # ----------------------------------------------------------------------------- the steps, in the order they run
@@ -551,6 +564,16 @@ STEPS = [
         None,
         related_input,
         failure="related_input",
+        capture="scheduler",
+        lane=MODELS,
+    ),
+    Step(
+        "task_verdicts",
+        "Decision model's task checks",
+        "due",
+        None,
+        task_verdicts,
+        failure="task_verdicts",
         capture="scheduler",
         lane=MODELS,
     ),

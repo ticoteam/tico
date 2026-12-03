@@ -48,6 +48,7 @@ ORDER = [
     "jev_verdicts",
     "idea_checks",
     "related_input",
+    "task_verdicts",
 ]
 
 
@@ -548,6 +549,7 @@ LANES = {
     "jev_verdicts": HB.MODELS,
     "idea_checks": HB.MODELS,
     "related_input": HB.MODELS,
+    "task_verdicts": HB.MODELS,
 }
 
 
@@ -639,6 +641,7 @@ def test_a_dead_lane_hands_its_steps_back_to_the_beat(api, fake):
             "jev_verdicts",
             "idea_checks",
             "related_input",
+            "task_verdicts",
         ]
     finally:
         worker.halt(5)

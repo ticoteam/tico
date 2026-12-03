@@ -462,3 +462,66 @@ def test_facts_are_read_in_their_own_step_after_the_merge_queue_not_in_the_metad
     from backend.tests.helpers.fake_github import FakeGitHub
 
     F.refresh(company, FakeGitHub())
+
+
+class PathsGitHub(FactsGitHub):
+    """Labels as FactsGitHub reads them; paths as `files` gives them, with the base moving during the read when
+    `moving`."""
+
+    def __init__(self, files, moving=False):
+        super().__init__()
+        self.files, self.moving = files, moving
+
+    def pr_paths(self, repo, number, sha):
+        self.asked.append(("paths", number))
+        pr = {"base": {"ref": "main", "sha": BASE}, "head": {"sha": sha}}
+        after = {**pr, "base": {"ref": "main", "sha": "e" * 40}} if self.moving else pr
+        return GF.pr_files_read_of(pr, after, self.files, sha)
+
+
+@pytest.mark.parametrize(
+    "gh",
+    [
+        PathsGitHub([{"filename": "src/a.py", "status": "modified"}], moving=True),  # the base moved during the read
+        PathsGitHub({"message": "odd"}),  # a malformed answer
+        PathsGitHub([{"status": "modified"}]),  # a partial entry with no path
+    ],
+    ids=["moved", "malformed", "partial"],
+)
+def test_a_paths_read_that_fell_short_fails_closed_and_is_read_again_after_a_backoff(company, monkeypatch, gh):
+    """CodeRabbit on #5986: a transient shortfall is saved failing closed (truncated, vetoes) but stale, and the PR
+    backs off and is read again; it is never kept as clean with no base."""
+    open_prs(company, 1)
+    monkeypatch.setattr(GF, "_DEMANDS", {})
+    GF.register_demand("skips", lambda conn: [(REPO, 1)])
+    GF.refresh_facts(company, gh)
+    with company.read() as c:
+        saved = F.pr(c, REPO, 1)
+        assert saved[GF.PATHS]["paths_truncated"] is True and saved[GF.PATHS]["dirty"] is True
+        assert GF.protected_veto(saved[GF.PATHS]) is True and GF.changed_paths(c, REPO, 1) is None
+        assert saved[GF.RETRY]["failures"] == 1
+    assert wanted(company) == []  # backed off: no thrash on every pass
+    later = F._h().shift(F._h().now(), seconds=GF.RETRY_FIRST_S + 1)
+    assert wanted(company, later) == [(1, False, True)]
+    GF.refresh_facts(company, FactsGitHub(), later)  # a whole read clears it
+    with company.read() as c:
+        saved = F.pr(c, REPO, 1)
+        assert (saved[GF.PATHS]["paths_truncated"], saved[GF.PATHS]["dirty"]) == (False, False)
+        assert GF.RETRY not in saved
+
+
+def test_a_pr_at_the_file_cap_saves_truncated_and_clean_and_burns_no_retries(company, monkeypatch):
+    """A list cut at DIFF_FILES_MAX reads the same every time: it vetoes a skip, and is not read again until the PR
+    changes."""
+    open_prs(company, 1)
+    monkeypatch.setattr(GF, "_DEMANDS", {})
+    GF.register_demand("skips", lambda conn: [(REPO, 1)])
+    many = [{"filename": f"src/{i}.py", "status": "modified"} for i in range(GF.DIFF_FILES_MAX)]
+    gh = PathsGitHub(many)
+    GF.refresh_facts(company, gh)
+    with company.read() as c:
+        saved = F.pr(c, REPO, 1)
+        assert (saved[GF.PATHS]["paths_truncated"], saved[GF.PATHS]["dirty"]) == (True, False)
+        assert GF.protected_veto(saved[GF.PATHS]) is True and GF.RETRY not in saved
+    later = F._h().shift(F._h().now(), seconds=GF.RETRY_MAX_S + 1)
+    assert [paths for _, _, paths in wanted(company, later)] == [False]  # labels go stale; the paths do not

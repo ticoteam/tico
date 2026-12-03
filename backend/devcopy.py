@@ -651,6 +651,11 @@ KEEP = frozenset(
         "idea_checks",
         # Jev's related bots for a task at a Related input stage (backend/related_input.py): kept with its tasks.
         "related_inputs",
+        # The decision model's checks on tasks and the stages tasks skipped (backend/task_verdicts.py,
+        # backend/stage_skips.py): kept with their tasks.
+        "task_verdicts",
+        "task_verdict_wakes",
+        "stage_skips",
         # Flow's opinion on each ask (backend/flow_opinions.py): kept with its tasks.
         "ask_opinions",
         # A person's snooze of one ask in their own Needs you (backend/ask_snoozes.py): kept with its tasks.

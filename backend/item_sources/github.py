@@ -359,8 +359,8 @@ def status_check(status: Row) -> Row:
 
 
 def prs_of(conn: "sqlite3.Connection", task_id: str) -> list[Row]:
-    """The PRs linked to a task, oldest link first: [{repo, number, url, created_at, metadata}] where `metadata` is
-    `pr()` or None."""
+    """The PRs linked to a task, oldest link first: [{repo, number, url, title, created_at, metadata}] where `metadata`
+    is `pr()` or None and `title` is the link's (what its author wrote, untrusted)."""
     out: list[Row] = []
     for link in IM.of_task(conn, task_id, SOURCE, PR):
         repo, number = split_key(str(link["item_key"]))
@@ -369,6 +369,7 @@ def prs_of(conn: "sqlite3.Connection", task_id: str) -> list[Row]:
                 "repo": repo,
                 "number": number,
                 "url": link["url"],
+                "title": link.get("title"),
                 "created_at": link["created_at"],
                 "metadata": _flat(link["metadata"]),
             }

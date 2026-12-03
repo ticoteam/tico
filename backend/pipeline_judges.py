@@ -1326,7 +1326,27 @@ def _finish(
         "cost_usd": float(result.get("cost_usd") or 0.0),
         "latency_ms": int(result.get("latency_ms") or 0),
         "reason": reason,
+        "failed_parts": failed_parts(requirement.get("rubric"), parts, verdict),
     }
+
+
+WHOLE = "whole"  # the part a rubric asked as one question fails as (`failed_parts`)
+
+
+def failed_parts(rubric: object, parts: dict[str, float], verdict: str) -> list[str]:
+    """The keys of the parts a verdict did not find (no or can't tell), sorted: a check's own parts, or the sentences a
+    rubric asked whole is explained by (`explain_parts`); WHOLE when no part was answered. Empty on met. A caller keys
+    what it says about a failure by them (task_verdicts: one wake per visit and set of failed parts)."""
+    if verdict == "met":
+        return []
+    check, added = _split(rubric)
+    asked = parts_of(check, added) if check is not None else explain_parts(rubric)
+    bar = BARS.get(check or "", (MET_AT, NOT_MET_AT))
+    missing = sorted(
+        part.key for part in asked if part.key not in parts or _band(parts[part.key], part_bar(part, bar)) != "yes"
+    )
+    answered = [part for part in asked if part.key in parts]
+    return missing if answered and missing else [WHOLE]
 
 
 NAME = "requirement{}"
