@@ -2351,7 +2351,7 @@ async fn session_turns_playing(
     }
     let history = json!([
         {"id": "m1", "created": "2026-10-22T07:59:00Z", "from_actor": "human:ana@acme.example", "body": "Watch the Acme release.", "refs": {}},
-        {"id": "m2", "created": "2026-10-22T08:01:00Z", "from_actor": "bot:ops", "body": "Here's the draft. Send it Friday?", "refs": {}},
+        {"id": "m2", "created": "2026-10-22T08:01:00Z", "from_actor": "bot:ops", "body": "Here's the draft. Send it Friday?", "refs": {"run": {"job_id": "j0", "attempt_id": "a0"}}},
         {"id": "m3", "created": "2026-10-22T08:02:00Z", "from_actor": "bot:qa", "body": "Release build 41 failed its smoke test.", "refs": {}},
         {"id": "m4", "from_actor": "human:ana@acme.example", "body": "Yes, send it Friday", "refs": {}},
         {"id": "m5", "from_actor": "human:ana@acme.example", "body": "/compact", "refs": {"command": "compact"}},
@@ -4225,7 +4225,7 @@ fn a_replacement_prompt_is_a_new_sessions_whole_prompt_whatever_the_thread_was_t
     let attempt = json!({"id": "a1", "bot": "ops", "_replaced": true, "_repo_rules": "Repo rules for acme/app: ...\nRun make check.",
         "_repo_rules_changed": false, "conversation": {"id": "c1", "kind": "task"}, "message": {"id": "m3", "body": "Go"},
         "task": {"id": "t1", "title": "Ship", "checkpoint": "Half done", "checkpoint_at": "2026-10-29T08:00:00Z"},
-        "history": [{"id": "m1", "from_actor": "bot:ops", "body": "Started", "refs": {}}, {"id": "m2", "from_actor": "human:ana", "body": "Thanks", "refs": {}}]});
+        "history": [{"id": "m1", "from_actor": "bot:ops", "body": "Started", "refs": {"by_run": "a0"}}, {"id": "m2", "from_actor": "human:ana", "body": "Thanks", "refs": {}}]});
     let text = replacement_prompt(&attempt, &names, Some("m0"), "ops", "bot", "");
     assert!(
         text.starts_with(&crate::prompt::prompt(&attempt, &names, Some("m0"), false)),

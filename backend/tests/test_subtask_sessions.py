@@ -541,8 +541,11 @@ def test_a_turn_reads_only_its_own_lane_of_the_room_and_the_main_chat_keeps_the_
         {"id": "hi", "refs": {}},
         {"id": "work", "refs": {"task": tid}},
         {"id": "report", "refs": {"task": tid, "task_report": "done"}},
+        # The Assistant's report back on a task it handed off is what the person asks about in their chat next.
+        {"id": "back", "refs": {"task": tid, "assistant": True, "report_back": True, "quiet": True}},
     ]
     with api.app.state.store.read() as c:
         main = execution.lane_history(c, "finance", {}, page, chat, "main")
         own = execution.lane_history(c, "finance", {}, page, chat, "task:" + tid)
-    assert [m["id"] for m in main] == ["hi", "report"] and [m["id"] for m in own] == ["work"]
+    assert [m["id"] for m in main] == ["hi", "report", "back"] and [m["id"] for m in own] == ["work"]
+    assert main[2]["refs"]["task"] == tid
