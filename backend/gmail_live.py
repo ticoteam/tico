@@ -36,6 +36,9 @@ SCAN_MAX = 20000  # message ids `all_ids` lists
 HTTP_MAX_BYTES = 8 * 1024 * 1024
 PAGE_MAX_BYTES = 256 * 1024
 OPEN_MAX_BYTES = 2 * 1024 * 1024
+# A list page's fields. resultSizeEstimate is always there, so a search that finds nothing still has a field to send
+# (Gmail answers a mask that leaves nothing with an empty body).
+LIST_PAGE_FIELDS = "messages(id),nextPageToken,resultSizeEstimate"
 METADATA_HEADERS = ("From", "To", "Cc", "Subject", "Date", "List-Id", "List-Unsubscribe")
 MUTABLE_SYSTEM_LABELS = frozenset(("INBOX", "UNREAD", "STARRED", "IMPORTANT"))
 PROTECTED_LABELS = frozenset(("TRASH", "SPAM", "SENT", "DRAFT", "DRAFTS"))
@@ -77,7 +80,9 @@ def gmail_call(url, *, token, data=None, max_bytes=HTTP_MAX_BYTES, method=None):
         return reply.status, {}
     if len(reply.content) > max_bytes:
         raise Problem("gmail_size", "This Gmail response is too large; open it in Gmail", 502)
-    if not reply.content and data is not None and reply.status in (200, 204):
+    if not reply.content.strip() and reply.status in (200, 204):
+        # An empty success is an empty object: a search that finds nothing, read with a `fields` mask, comes back as a
+        # 200 with no body at all. Each read checks the fields it needs, so a message or thread missing is refused there.
         return reply.status, {}
     try:
         found = reply.json()
@@ -150,7 +155,7 @@ def list(c, mailbox, q="", page_token="", limit=50):
     """One bounded page of metadata, with Gmail's opaque continuation token."""
     cap = min(LIMIT_MAX, max(1, limit))
     token = _token(c, mailbox)
-    query = {"maxResults": cap, "fields": "messages(id),nextPageToken"}
+    query = {"maxResults": cap, "fields": LIST_PAGE_FIELDS}
     if q:
         query["q"] = q
     if page_token:
@@ -213,7 +218,9 @@ def metadata(c, mailbox, ids):
 
 def first(c, mailbox, q):
     """The newest message the query finds, as {id, threadId}, or None: one list call, no message read."""
-    page = _get(mailbox, "messages", _token(c, mailbox), q=q, maxResults=1, fields="messages(id,threadId)")
+    page = _get(
+        mailbox, "messages", _token(c, mailbox), q=q, maxResults=1, fields="messages(id,threadId),resultSizeEstimate"
+    )
     rows = page.get("messages") or []
     if not isinstance(rows, builtins.list) or any(not isinstance(row, dict) or not row.get("id") for row in rows):
         raise Problem("gmail_unavailable", "Gmail returned an incomplete page; try again", 502, retryable=True)
@@ -299,7 +306,7 @@ def message_ids(c, mailbox, query, limit=100):
     cap = min(500, max(1, limit))
     token, ids, seen_pages, cursor = _token(c, mailbox), [], set(), ""
     while len(ids) < cap:
-        params = {"q": query, "maxResults": cap - len(ids), "fields": "messages(id),nextPageToken"}
+        params = {"q": query, "maxResults": cap - len(ids), "fields": LIST_PAGE_FIELDS}
         if cursor:
             params["pageToken"] = cursor
         page = _get(mailbox, "messages", token, **params)
@@ -377,7 +384,7 @@ def all_ids(c, mailbox, query, cap=SCAN_MAX):
     """Every message id the query finds, newest first (Gmail's order), paging through: at most `cap`."""
     token, ids, cursor, seen = _token(c, mailbox), [], "", set()
     while len(ids) < cap:
-        params = {"q": query, "maxResults": 500, "fields": "messages(id),nextPageToken"}
+        params = {"q": query, "maxResults": 500, "fields": LIST_PAGE_FIELDS}
         if cursor:
             params["pageToken"] = cursor
         page = _get(mailbox, "messages", token, **params)

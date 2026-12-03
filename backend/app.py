@@ -1756,7 +1756,10 @@ def _routine_permissions(auth, delegated_identity):
 
 
 def _mutation(auth, store):
-    def mutate(request, body, fn, check=None, durable=False, retry_body=None, receipt=None):
+    def mutate(request, body, fn, check=None, durable=False, retry_body=None, receipt=None, checked=False):
+        """`checked`: `fn` checked its own answer inside the write (Execution.claim_checked); a replay is checked by
+        Store.mutate. Every other write's answer is checked here, after it commits."""
+
         def current_access(c):
             # Privacy can narrow after middleware preflight, including before a cached retry.
             source = getattr(request.state, "privacy_source", request.state.identity)
@@ -1813,8 +1816,9 @@ def _mutation(auth, store):
                 refusal["status"],
                 extra={**(refusal.get("extra") or {}), "idempotency_refused": True},
             )
-        with store.read() as c:
-            privacy.require_payload(c, (receipt and receipt(result)) or request.state.identity, result)
+        if not checked:
+            with store.read() as c:
+                privacy.require_payload(c, (receipt and receipt(result)) or request.state.identity, result)
         return result
 
     return mutate

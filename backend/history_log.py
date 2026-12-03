@@ -125,12 +125,14 @@ def _sources(kinds):
             None,
         )
     if "task" in kinds:
+        # LEFT JOIN + k.id IS NOT NULL keeps history_events as the outer loop so SQLite streams
+        # history_events_kind_created_id in order instead of driving from tasks and temp-sorting all moves.
         add(
             "task",
             "SELECT 'task:'||e.id AS rid, e.created_at AS at, e.actor_id AS actor, k.owner_id AS about, k.id AS task_id, "
             "substr(k.title,1,:text_n) AS title, json_extract(e.data,'$.move') AS move "
-            "FROM history_events e JOIN tasks k ON k.id=e.subject_id "
-            "WHERE e.subject_type='task' AND e.kind='move' AND e.created_at IS NOT NULL",
+            "FROM history_events e LEFT JOIN tasks k ON k.id=e.subject_id "
+            "WHERE e.subject_type='task' AND e.kind='move' AND e.created_at IS NOT NULL AND k.id IS NOT NULL",
             "e.created_at",
             "e.actor_id",
             "k.owner_id",
@@ -138,12 +140,13 @@ def _sources(kinds):
     # A key of a tool the reader may not see (backend/api_tools.py `visible`) has no rows here at all: `:hidden`.
     unseen = "coalesce(e.target,'') NOT IN (SELECT value FROM json_each(:hidden))"
     events = {
-        "outbound.blocked": f"e.action='{SEND_OFF}'",
-        "credential.revealed": "e.action IN (" + ",".join(f"'{a}'" for a in REVEALS) + f") AND {unseen}",
-        "permission.changed": "e.action IN (" + ",".join(f"'{a}'" for a in PERMISSIONS) + ") AND "
-        f"(e.action NOT IN ('credential.granted','credential.revoked') OR {unseen})",
+        "outbound.blocked": [(SEND_OFF, False)],
+        "credential.revealed": [(action, True) for action in REVEALS],
+        "permission.changed": [
+            (action, action in ("credential.granted", "credential.revoked")) for action in PERMISSIONS
+        ],
     }
-    for kind, which in events.items():
+    for kind, actions in events.items():
         if kind in kinds:
             about = (
                 "CASE WHEN e.action IN ('credential.granted','credential.revoked') "
@@ -153,18 +156,19 @@ def _sources(kinds):
                 "WHEN e.action='group.access_changed' THEN 'group:'||e.target "
                 "WHEN json_extract(e.detail,'$.bot') IS NOT NULL THEN 'bot:'||json_extract(e.detail,'$.bot') END"
             )
-            # Read by action (the store's events_action_target index), never by scanning events since a time.
-            add(
-                kind,
-                f"SELECT '{kind}:'||e.id AS rid, e.created_at AS at, e.actor AS actor, {about} AS about, "
-                "e.action AS action, e.target AS target, substr(json_extract(e.detail,'$.subject'),1,:text_n) AS subject_actor, "
-                "CASE WHEN e.action='person.access_edited' THEN (SELECT substr(group_concat(key, ', '),1,:text_n) "
-                "FROM json_each(e.detail) WHERE key NOT IN ('via','delegation')) END AS changed FROM events e "
-                f"WHERE {which}",
-                "e.created_at",
-                "e.actor",
-                about,
-            )
+            # One branch per action (UNION ALL in _query when >1) so SQLite streams events_action_created_id in
+            # (created_at DESC, id DESC) order with LIMIT :n instead of scanning and sorting all matching events.
+            branches = [
+                (
+                    f"SELECT '{kind}:'||e.id AS rid, e.created_at AS at, e.actor AS actor, {about} AS about, "
+                    "e.action AS action, e.target AS target, substr(json_extract(e.detail,'$.subject'),1,:text_n) AS subject_actor, "
+                    "CASE WHEN e.action='person.access_edited' THEN (SELECT substr(group_concat(key, ', '),1,:text_n) "
+                    "FROM json_each(e.detail) WHERE key NOT IN ('via','delegation')) END AS changed FROM events e "
+                    f"WHERE e.action='{action}'" + (f" AND {unseen}" if check_hidden else "")
+                )
+                for action, check_hidden in actions
+            ]
+            add(kind, branches if len(branches) > 1 else branches[0], "e.created_at", "e.actor", about)
     if "decision" in kinds:
         # A person's answer to a question: the answers of people only, never a bot's reply to a person's ask.
         add(
@@ -202,7 +206,14 @@ def _query(source, actors, first, last, before, limit, people, hidden=()):
             match = f"({match} OR {about} IN (SELECT value FROM json_each(:actors)))"
         where.append(match)
     ident = column.rsplit(".", 1)[0] + ".id"
-    statement = select + "".join(" AND " + w for w in where) + f" ORDER BY {column} DESC, {ident} DESC LIMIT :n"
+    tail = "".join(" AND " + w for w in where) + f" ORDER BY {column} DESC, {ident} DESC LIMIT :n"
+    if isinstance(select, list):
+        statement = (
+            " UNION ALL ".join(f"SELECT * FROM ({branch}{tail})" for branch in select)
+            + " ORDER BY at DESC, rid DESC LIMIT :n"
+        )
+    else:
+        statement = select + tail
     return statement, {
         "first": first,
         "last": last,
@@ -264,14 +275,29 @@ def _read(app, store, auth, c, who, kinds, actors, first, last, before, limit):
 
     vault = getattr(app.state, "vault", None)
     hidden = hidden_keys(c, who, vault.admins if vault is not None else (), auth)
-    conn = sql.connect(store.settings.db_path, c, auth, who, seconds=seconds)
+    sources_list = _sources(kinds)
+    needed = ";\n".join(
+        branch for _, select, _, _, _ in sources_list for branch in (select if isinstance(select, list) else [select])
+    )
+    conn = sql.connect(
+        store.settings.db_path,
+        c,
+        auth,
+        who,
+        seconds=seconds,
+        statement=needed,
+        pool=getattr(app.state, "sql_pool", None),
+        pool_age=store.pool_age,
+        assistant_bot=store.settings.assistant_bot,
+    )
     rows = []
     try:
         conn.set_progress_handler(lambda: int(time.monotonic() > deadline), 2000)
-        for source in _sources(kinds):
+        for source in sources_list:
             statement, args = _query(source, actors, first, last, before, limit, people, hidden)
             rows += [{**dict(row), "kind": source[0]} for row in conn.execute(statement, args)]
     except sqlite3.Error as exc:
+        conn._tainted = True
         if time.monotonic() > deadline or "interrupted" in str(exc):
             raise Problem(
                 "timeout", f"History stopped after {seconds:g} s; filter it or page with before", 422

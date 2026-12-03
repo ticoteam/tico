@@ -1,4 +1,4 @@
-import { useQueries, useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQueries, useQuery } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { Button } from '@/kit/Button';
 import { Dialog } from '@/kit/Dialog';
@@ -129,7 +129,7 @@ function Pay({ b }: { b: BillingMonth }) {
 
 export function Billing() {
   const [month, setMonth] = useState('');
-  const billing = useQuery(billingFor(month));
+  const billing = useQuery({ ...billingFor(month), placeholderData: keepPreviousData });
   const b = billing.data as BillingMonth | undefined;
   if (!b) {
     if (!billing.isError) return null;

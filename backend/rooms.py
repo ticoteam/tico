@@ -18,6 +18,9 @@ ASSISTANT_ROOM = "assistant"
 # backend/assistant.py). No new message goes to it; a transfer of ownership still moves it to the new owner. Its stored
 # value stays "ceo": the rows stored so far carry it.
 STRATEGY_ROOM = "ceo"
+# A message a person sent by hand (no `via`) or with their personal token ("token"): their own words. Anything else
+# was written in their name by the Assistant, Agent Ops, a relay or a tool (hubdb._write_message refs.via).
+OWN_VIA = (None, "", "token")
 # The one private room each person has with the Librarian (backend/librarian.py): their Ask the Librarian questions.
 DOCS_ROOM = "docs"
 
@@ -140,6 +143,45 @@ def pin_call_lease(c, attempt_id, job_id):
     return person
 
 
+def assistant_root(c, conversation_id):
+    """The person's own Assistant room a conversation is, or hangs off as a sub-thread (its root decides), or None. A
+    closed sub-thread or root is no one's chat."""
+    room = H.conversation(c, conversation_id) or {}
+    root = room
+    if room.get("scope") != PERSONAL and room.get("root_id") and room["root_id"] != room.get("id"):
+        root = H.conversation(c, room["root_id"]) or {}
+    if root.get("scope") != PERSONAL or root.get("room_key") != ASSISTANT_ROOM:
+        return None
+    return None if room.get("closed_at") or root.get("closed_at") else root
+
+
+def signs_in(c, person):
+    """Whether `person` is a human on the roster who may sign in now (auth.standing)."""
+    from .auth import standing
+
+    human = H.human(c, H.actor_id(person)) if H.is_human(person) else None
+    return bool(human) and not standing(c, human["id"])
+
+
+def assistant_turn_person(c, message, bot):
+    """The person whose own message to `bot` this is in their Assistant room or a sub-thread of it, while they may sign
+    in, else "": the one rule for whose rights the Assistant's turn works with (auth.assistant_principal), whom its
+    claim and replies are read as (task_privacy.assistant_room_actor) and what its run reads (run_scope). Their own
+    message is one they sent by hand or with their personal token (OWN_VIA); one written for them is not."""
+    message = dict(message or {})
+    refs = H._json(message.get("refs"), {}) or {}
+    if (
+        not isinstance(refs, dict)
+        or refs.get("assistant") is not True
+        or refs.get("via") not in OWN_VIA
+        or message.get("deleted_at")
+        or message.get("recipient_id") != bot
+    ):
+        return ""
+    owner = str((assistant_root(c, message.get("conversation_id")) or {}).get("owner_id") or "")
+    return owner if owner == message.get("sender_id") and signs_in(c, owner) else ""
+
+
 def pinned_person(c, attempt_id):
     """The person a lease was claimed personal for (`pin_call_lease`), or ""."""
     row = c.execute(
@@ -159,12 +201,9 @@ def run_scope(c, attempt_id):
 
 
 def _run_scope(c, attempt_id):
-    from .auth import standing
-
     def kept(person, scope):
         # Only while that person may sign in (auth.standing): a run for someone gone reads nothing.
-        human = H.human(c, H.actor_id(person)) if H.is_human(person) else None
-        return scope if human and not standing(c, human["id"]) else ("gone", "")
+        return scope if signs_in(c, person) else ("gone", "")
 
     row = c.execute(
         "SELECT a.task_id,a.job_id,m.conversation_id FROM attempts a JOIN jobs j ON j.id=a.job_id "
@@ -185,11 +224,11 @@ def _run_scope(c, attempt_id):
         # routine run that filed it works for, by the version that run ran (`_routine_person`). None found: nothing.
         filed_for = task["requester_id"] if H.is_human(task["requester_id"]) else _routine_person(c, task)
         return kept(filed_for, ("task", task["id"]))
-    room = H.conversation(c, row["conversation_id"]) or {}
-    if room.get("scope") != PERSONAL and room.get("root_id") and room["root_id"] != room.get("id"):
-        room = H.conversation(c, room["root_id"]) or {}
-    if room.get("scope") != PERSONAL or room.get("room_key") != ASSISTANT_ROOM:
-        return ("", "")  # the person's own chat with the Assistant only, not their chat with another bot
+    # Any turn in the person's own open Assistant room or a sub-thread of it, whoever woke it (assistant_root): not their
+    # chat with another bot.
+    room = assistant_root(c, row["conversation_id"])
+    if not room:
+        return ("", "")
     person = str(room.get("owner_id") or "")
     return kept(person, ("person", person)) if H.is_human(person) else ("", "")
 

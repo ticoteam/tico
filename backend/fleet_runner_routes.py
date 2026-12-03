@@ -1075,27 +1075,13 @@ def claim(request: Request, body: M.Claim, deps: Injected):
             nonlocal fresh_claim
             fresh_claim = True
             finance_for.clear()
-            if not selected:
-                return request.app.state.execution.claim(
-                    write,
-                    request.state.identity,
-                    body,
-                    maintained=True,
-                    failed=failed,
-                    finance_for=finance_for,
-                )
-            return request.app.state.execution.claim(
-                write,
-                request.state.identity,
-                body,
-                selected=selected[0],
-                prepared=True,
-                maintained=True,
-                failed=failed,
-                finance_for=finance_for,
+            chosen = {"selected": selected[0], "prepared": True} if selected else {}
+            return request.app.state.execution.claim_checked(
+                write, request.state.identity, body, **chosen, maintained=True, failed=failed, finance_for=finance_for
             )
 
-        answer = deps.mutate(request, body, work)
+        # Checked inside its write (Execution.claim_checked), so a refusal never follows a committed lease.
+        answer = deps.mutate(request, body, work, checked=True)
     # Read after the claim's write, outside it: the card and the person's snapshot as the turn starts.
     if isinstance(answer, dict) and isinstance(attempt := answer.get("attempt"), dict):
         runner_id = request.state.identity.runner_id
