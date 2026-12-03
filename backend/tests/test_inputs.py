@@ -695,7 +695,12 @@ def test_background_commands_a_finished_turn_kept_wake_the_bot_once(api):
     assert "exit 1" in rows[0]["body"] and "2 failed, 3788 passed" in rows[0]["body"] and "ran over" in rows[0]["body"]
 
 
-def test_background_commands_keep_what_a_private_task_their_turn_read_out_of_a_room_that_cannot_read_it(api):
+@pytest.mark.parametrize("room_reads", [False, True])
+def test_background_commands_keep_what_a_private_task_their_turn_read_out_of_a_room_that_cannot_read_it(
+    api, room_reads
+):
+    import json
+
     from backend import hubdb as H
     from backend.tests.helpers.api import unrelated_task_managers
 
@@ -709,6 +714,10 @@ def test_background_commands_keep_what_a_private_task_their_turn_read_out_of_a_r
         )
         # The turn carried the private packet's text (privacy.RUN_TASK_EVENTS_SQL), so its commands may print it.
         H.event(c, H.TICO_ACTOR, "task.next-run.carried", a["id"], {"task": packet["id"]})
+        if room_reads:  # everyone in the room is a reader of the packet: the notice keeps its full output
+            room = H.conversation(c, origin["conversation_id"])
+            readers = json.dumps(list(room["participants"]))
+            c.execute("UPDATE tasks SET readers=? WHERE id=?", (readers, packet["id"]))
     done = {
         "commands": [
             {"description": "Sum the packet's figures", "exit": 0, "tail": "Total: 4.2M"},
@@ -723,8 +732,11 @@ def test_background_commands_keep_what_a_private_task_their_turn_read_out_of_a_r
         ).fetchall()
     assert len(rows) == 1
     body = rows[0]["body"]
-    assert "4.2M" not in body and "packet" not in body and "958" not in body
-    # The bot still learns how each command ended, which carries nothing the turn read.
+    if room_reads:
+        assert "4.2M" in body and "packet" in body and "958" in body
+    else:
+        assert "4.2M" not in body and "packet" not in body and "958" not in body
+    # The bot always learns how each command ended, which carries nothing the turn read.
     assert "exit 0" in body and "ran over" in body
 
 

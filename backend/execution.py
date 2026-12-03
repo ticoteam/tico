@@ -7793,11 +7793,11 @@ class Execution:
         return {"woke": woke["woke"]}
 
     @staticmethod
-    def _wake_after_turn(c, row, aid, text, wake, trigger, bare=None):
+    def _wake_after_turn(c, row, aid, text, wake, trigger, *, bare):
         """One notice to the bot of attempt `row` in its turn's task conversation (else the conversation its message
-        came in), which wakes it under `wake`: unless the task has ended or the message is gone. With `bare`, the
-        notice says only that when its room could not read what the attempt read (a private task). Returns
-        `{woke, task}`."""
+        came in), which wakes it under `wake`: unless the task has ended or the message is gone. The notice says only
+        `bare` when its room could not read what the attempt read (a private task): every caller passes it, so none
+        skips the room check. Returns `{woke, task}`."""
         from . import run_triggers
         from .watchers import defang, live
 
@@ -7811,14 +7811,13 @@ class Execution:
             refs = {"task": task["id"]} if task else {}
             bot = "bot:" + row["bot_id"]
             conversation_id = task["conversation_id"] if task else (origin or {})["conversation_id"]
-            if bare is not None:
-                try:
-                    who = Identity(bot, "bot", attempt_id=aid)
-                    privacy.require_destination(c, who, bot, conversation_id, {**refs, "turn_id": aid})
-                except Problem as refusal:
-                    if refusal.code != "privacy":
-                        raise
-                    text = bare
+            try:
+                who = Identity(bot, "bot", attempt_id=aid)
+                privacy.require_destination(c, who, bot, conversation_id, {**refs, "turn_id": aid})
+            except Problem as refusal:
+                if refusal.code != "privacy":
+                    raise
+                text = bare
             with H.session_of(bot, H.TICO_ACTOR):  # its session's run notice on a task's thread
                 H.say(
                     c,
