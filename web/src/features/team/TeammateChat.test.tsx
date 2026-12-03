@@ -163,7 +163,7 @@ describe('TeammateChat', () => {
         task_id: 't1',
         line: 'Send this email?',
         since: '2026-11-19T09:00:00Z',
-        task: { id: 't1', number: 12, title: 'Send: Welcome note → Garett Moreau <garett@example.test>', pipeline_id: 'legal', stage_id: 'review', owner_id: 'bot:0190-ana' },
+        task: { id: 't1', number: 12, title: 'Send: Welcome note → Dana Price <dana.price@acme.example>', pipeline_id: 'legal', stage_id: 'review', owner_id: 'bot:0190-ana' },
         ask: { requirement_id: 'r1', kind: 'ok', line: 'Send this email?', met: false, asked_by: 'bot:0190-ana', shows: ['email:s1'], may: ['ok', 'no'] },
       },
     ];
@@ -171,7 +171,7 @@ describe('TeammateChat', () => {
       t1: {
         id: 't1',
         number: 12,
-        title: 'Send: Welcome note → Garett Moreau <garett@example.test>',
+        title: 'Send: Welcome note → Dana Price <dana.price@acme.example>',
         status: 'open',
         version: 1,
         pipeline_id: 'legal',
@@ -183,11 +183,11 @@ describe('TeammateChat', () => {
       },
     };
     mailPreview = {
-      send: { id: 's1', subject: 'Welcome note', mailbox: 'legal@tidy.com', task_id: 't1', state: 'waiting_approval', recipients: ['Garett Moreau <garett@example.test>'], attachments: [] },
-      to: ['Garett Moreau <garett@example.test>'],
+      send: { id: 's1', subject: 'Welcome note', mailbox: 'legal@acme.example', task_id: 't1', state: 'waiting_approval', recipients: ['Dana Price <dana.price@acme.example>'], attachments: [] },
+      to: ['Dana Price <dana.price@acme.example>'],
       cc: [],
       bcc: [],
-      body: 'Hello Garett, welcome aboard.',
+      body: 'Hello Dana, welcome aboard.',
       bodies: [],
       preview_complete: true,
       shown_hash: 'h-welcome',
@@ -197,12 +197,12 @@ describe('TeammateChat', () => {
       answerMe();
     });
     const dock = await screen.findByRole('region', { name: 'Waiting approval' });
-    expect(within(dock).getByText('Send email to Garett Moreau')).toBeTruthy();
+    expect(within(dock).getByText('Send email to Dana Price')).toBeTruthy();
     expect(asked.filter((u) => u.includes('/email/sends/'))).toEqual([]);
 
     fireEvent.click(within(dock).getByRole('button', { name: 'Review & send' }));
     const preview = await screen.findByRole('region', { name: 'Email approval preview' });
-    expect(await within(preview).findByText('Hello Garett, welcome aboard.')).toBeTruthy();
+    expect(await within(preview).findByText('Hello Dana, welcome aboard.')).toBeTruthy();
     expect(asked.some((u) => u.includes('/email/sends/s1'))).toBe(true);
   });
 });

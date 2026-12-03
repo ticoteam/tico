@@ -17,7 +17,7 @@ type Sent = { url: string; method: string; body: unknown; idempotencyKey: string
 const read: string[] = [];
 const sent: Sent[] = [];
 
-const emailAsk = (task: string, by: string, send: string, title = 'Send: Re: Notice of claim → Garett Moreau <garett@example.test>', rid = 'r1', about?: string) => ({
+const emailAsk = (task: string, by: string, send: string, title = 'Send: Re: Notice of claim → Dana Price <dana.price@acme.example>', rid = 'r1', about?: string) => ({
   kind: 'ask',
   id: `${task}:${rid}`,
   task_id: task,
@@ -38,7 +38,7 @@ const pageAsk = (task: string, by: string, title = 'Release report', rid = 'r2')
   ask: { requirement_id: rid, kind: 'page', line: 'Approve before launch', met: false, asked_by: by, shows: ['page:doc-1@2'], may: ['ok', 'no'] },
 });
 
-const emailTask = (id: string, title = 'Send: Re: Notice of claim → Garett Moreau <garett@example.test>', send = 's1', rid = 'r1') =>
+const emailTask = (id: string, title = 'Send: Re: Notice of claim → Dana Price <dana.price@acme.example>', send = 's1', rid = 'r1') =>
   ({
     id,
     number: 40,
@@ -69,27 +69,30 @@ const pageTask = (id: string, title = 'Release report', rid = 'r2') =>
   }) as unknown as TaskData;
 
 let needs: unknown[] = [];
+let overrideReply: ((url: string, method: string) => Reply | null) | null = null;
 
 const mailPreview = {
   send: {
     id: 's1',
     subject: 'Re: Notice of claim',
-    mailbox: 'legal@tidy.com',
+    mailbox: 'legal@acme.example',
     task_id: 't1',
     state: 'waiting_approval',
-    recipients: ['Garett Moreau <garett@example.test>', 'ops@tidy.com'],
+    recipients: ['Dana Price <dana.price@acme.example>', 'ops@acme.example'],
     attachments: [{ part: 1, name: 'response-letter.pdf', size: 4096, type: 'application/pdf' }],
   },
-  to: ['Garett Moreau <garett@example.test>'],
-  cc: ['ops@tidy.com'],
+  to: ['Dana Price <dana.price@acme.example>'],
+  cc: ['ops@acme.example'],
   bcc: [],
-  body: 'Hi Garett,\n\nAttached is our formal response.',
+  body: 'Hi Dana,\n\nAttached is our formal response.',
   bodies: [],
   preview_complete: true,
   shown_hash: 'h-mail-s1',
 };
 
 function answer(url: string, method: string): Reply {
+  const custom = overrideReply?.(url, method);
+  if (custom) return custom;
   if (url.includes('/needs-you')) return { body: { actor: 'human:me', items: needs } };
   if (url.endsWith('/api/v2/tasks/t1') && method === 'GET') return { body: { task: emailTask('t1') } };
   if (url.endsWith('/api/v2/tasks/t2') && method === 'GET') return { body: { task: pageTask('t2') } };
@@ -116,6 +119,7 @@ beforeEach(() => {
   sessionStorage.clear();
   read.length = 0;
   sent.length = 0;
+  overrideReply = null;
   needs = [emailAsk('t1', 'bot:lo', 's1')];
   queryClient.clear();
   queryClient.setQueryData(['me'], { id: 'human:me', email: '', role: 'owner', slug: null });
@@ -154,7 +158,7 @@ describe('ChatApprovals', () => {
   it('pins waiting email approval collapsed without ever fetching /email/sends/ until Review & send is clicked', async () => {
     show();
     const dock = await screen.findByRole('region', { name: 'Waiting approval' });
-    expect(within(dock).getByText('Send email to Garett Moreau')).toBeTruthy();
+    expect(within(dock).getByText('Send email to Dana Price')).toBeTruthy();
     expect(within(dock).getByText('Notice of claim')).toBeTruthy();
     expect(within(dock).getByRole('button', { name: 'Review & send' })).toBeTruthy();
     expect(within(dock).getByRole('button', { name: 'Hide waiting approvals' })).toBeTruthy();
@@ -168,9 +172,9 @@ describe('ChatApprovals', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Review & send' }));
 
     const preview = await screen.findByRole('region', { name: 'Email approval preview' });
-    expect(await within(preview).findByText('legal@tidy.com')).toBeTruthy();
-    expect(within(preview).getByText('Garett Moreau <garett@example.test>')).toBeTruthy();
-    expect(within(preview).getByText('ops@tidy.com')).toBeTruthy();
+    expect(await within(preview).findByText('legal@acme.example')).toBeTruthy();
+    expect(within(preview).getByText('Dana Price <dana.price@acme.example>')).toBeTruthy();
+    expect(within(preview).getByText('ops@acme.example')).toBeTruthy();
     expect(within(preview).getByText('Re: Notice of claim')).toBeTruthy();
     expect(within(preview).getByText('response-letter.pdf')).toBeTruthy();
     expect(within(preview).getByRole('region', { name: 'Email body' }).textContent).toContain('Attached is our formal response.');
@@ -189,13 +193,66 @@ describe('ChatApprovals', () => {
     show();
     fireEvent.click(await screen.findByRole('button', { name: 'Review & send' }));
     const preview = await screen.findByRole('region', { name: 'Email approval preview' });
-    await within(preview).findByText('legal@tidy.com');
+    await within(preview).findByText('legal@acme.example');
 
     fireEvent.click(within(preview).getByRole('button', { name: 'Cancel send' }));
 
     await waitFor(() => expect(sent.some((s) => s.url === '/api/v2/email/sends/s1/cancel')).toBe(true));
     expect(sent.find((s) => s.url === '/api/v2/email/sends/s1/cancel')?.idempotencyKey).toBeTruthy();
     expect(await screen.findByText('Send canceled')).toBeTruthy();
+  });
+
+  it('surfaces inline error after optimistic rollback when OK fails', async () => {
+    overrideReply = (url, method) =>
+      url.endsWith('/api/v2/tasks/t1/asks/r1/ok') && method === 'POST'
+        ? { status: 409, body: { error: { code: 'send_blocked', detail: 'Sending is paused for this mailbox.' } } }
+        : null;
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: 'Review & send' }));
+    const preview = await screen.findByRole('region', { name: 'Email approval preview' });
+    const okBtn = within(preview).getByRole('button', { name: /OK.*Send email/ });
+    await waitFor(() => expect((okBtn as HTMLButtonElement).disabled).toBe(false));
+
+    fireEvent.click(okBtn);
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('Sending is paused for this mailbox.');
+    expect(screen.getByRole('region', { name: 'Email approval preview' })).toBeTruthy();
+  });
+
+  it('surfaces inline error after optimistic rollback when Cancel send fails', async () => {
+    overrideReply = (url, method) =>
+      url.endsWith('/api/v2/email/sends/s1/cancel') && method === 'POST'
+        ? { status: 403, body: { error: { code: 'forbidden', detail: 'Only an inbox admin can cancel this send.' } } }
+        : null;
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: 'Review & send' }));
+    const preview = await screen.findByRole('region', { name: 'Email approval preview' });
+    await within(preview).findByText('legal@acme.example');
+
+    fireEvent.click(within(preview).getByRole('button', { name: 'Cancel send' }));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('Only an inbox admin can cancel this send.');
+    expect(screen.getByRole('region', { name: 'Email approval preview' })).toBeTruthy();
+  });
+
+  it('disables OK · Send email when the email preview refetch enters an error state', async () => {
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: 'Review & send' }));
+    const preview = await screen.findByRole('region', { name: 'Email approval preview' });
+    const okBtn = within(preview).getByRole('button', { name: /OK.*Send email/ });
+    await waitFor(() => expect((okBtn as HTMLButtonElement).disabled).toBe(false));
+
+    // Now fail a subsequent refetch of /api/v2/email/sends/s1: stale mail.data stays in cache, but UI shows error.
+    overrideReply = (url, method) =>
+      url.endsWith('/api/v2/email/sends/s1') && method === 'GET' ? { status: 500, body: { code: 'server_error', message: 'Temporary failure' } } : null;
+    await act(async () => {
+      await queryClient.refetchQueries({ queryKey: ['tasks', 'detail', 't1', 'email', 's1'] });
+    });
+
+    await waitFor(() => expect((within(preview).getByRole('button', { name: /OK.*Send email/ }) as HTMLButtonElement).disabled).toBe(true));
+    expect(within(preview).queryByRole('region', { name: 'Email body' })).toBeNull();
   });
 
   it('collapses back to the compact single-row card when Collapse is clicked', async () => {
@@ -244,7 +301,7 @@ describe('ChatApprovals', () => {
 
     // Cycle to the other waiting approval.
     fireEvent.click(within(reopened).getByRole('button', { name: /Next waiting approval/ }));
-    expect(within(reopened).getByText('Send email to Garett Moreau')).toBeTruthy();
+    expect(within(reopened).getByText('Send email to Dana Price')).toBeTruthy();
     expect(read.filter((u) => u.includes('/email/sends/'))).toEqual([]);
   });
 });

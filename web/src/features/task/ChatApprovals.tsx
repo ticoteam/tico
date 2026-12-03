@@ -1,5 +1,5 @@
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { ApiError } from '@/api/client';
 import type { TaskRequirement } from '@/api/schema';
 import { useActorIdentity, useIdentities } from '@/data/directory';
@@ -175,6 +175,15 @@ export function ChatApprovals({ agent, chat, canPost = true }: ChatApprovalsProp
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ text: string; at: number } | null>(null);
+  // Lifted above InlineEmailPreview so optimistic removal + rollback on a failed OK/cancel never drops the refusal.
+  const [actionError, setActionError] = useState<{ key: string; text: string } | null>(null);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!feedback) return;
@@ -225,6 +234,7 @@ export function ChatApprovals({ agent, chat, canPost = true }: ChatApprovalsProp
     const next = entries[(idx + 1) % entries.length];
     if (!next) return;
     setExpandedKey(null);
+    setActionError(null);
     setSelectedKey(next.key);
     // Cycling explicitly brings every item in the stack into view if any older one was previously dismissed.
     if (dismissed.size > 0) writeDismissed(actorId, []);
@@ -232,7 +242,19 @@ export function ChatApprovals({ agent, chat, canPost = true }: ChatApprovalsProp
 
   const dismiss = () => {
     setExpandedKey(null);
+    setActionError(null);
     writeDismissed(actorId, [...new Set([...dismissed, ...entries.map((e) => e.key)])]);
+  };
+
+  const activeError = actionError?.key === active.key ? actionError.text : '';
+
+  const reportError = (key: string, text: string) => {
+    if (mounted.current) setActionError({ key, text });
+    else toast({ text, kind: 'failed' });
+  };
+
+  const clearError = (key: string) => {
+    if (mounted.current) setActionError((cur) => (cur?.key === key ? null : cur));
   };
 
   if (expanded && active.send) {
@@ -243,15 +265,23 @@ export function ChatApprovals({ agent, chat, canPost = true }: ChatApprovalsProp
         send={active.send}
         title={copy.title}
         more={more}
+        error={activeError}
+        onError={(text) => reportError(active.key, text)}
+        onClearError={() => clearError(active.key)}
         onCycle={more > 0 ? cycle : undefined}
-        onCollapse={() => setExpandedKey(null)}
+        onCollapse={() => {
+          setExpandedKey(null);
+          clearError(active.key);
+        }}
         onDismiss={dismiss}
         onApproved={() => {
           setExpandedKey(null);
+          clearError(active.key);
           setFeedback({ text: 'Queued to send', at: Date.now() });
         }}
         onCanceled={() => {
           setExpandedKey(null);
+          clearError(active.key);
           setFeedback({ text: 'Send canceled', at: Date.now() });
         }}
       />
@@ -293,6 +323,11 @@ export function ChatApprovals({ agent, chat, canPost = true }: ChatApprovalsProp
           <IconButton icon="close" size="sm" quiet label="Hide waiting approvals" onClick={dismiss} />
         </div>
       </div>
+      {activeError && (
+        <p className="an-err" role="alert">
+          {activeError}
+        </p>
+      )}
     </section>
   );
 }
@@ -304,6 +339,9 @@ function InlineEmailPreview({
   send,
   title,
   more,
+  error,
+  onError,
+  onClearError,
   onCycle,
   onCollapse,
   onDismiss,
@@ -314,6 +352,9 @@ function InlineEmailPreview({
   send: string;
   title: string;
   more: number;
+  error: string;
+  onError: (text: string) => void;
+  onClearError: () => void;
   onCycle?: () => void;
   onCollapse: () => void;
   onDismiss: () => void;
@@ -325,12 +366,20 @@ function InlineEmailPreview({
   const shown = useQuery(decisionShownQuery(sub.id, req.requirement_id, sub.version, send, false));
   const [sending, setSending] = useState(false);
   const [canceling, setCanceling] = useState(false);
-  const [error, setError] = useState('');
 
   const busy = sending || canceling;
   const preview = shown.data;
   const incomplete = mail.data?.preview_complete === false || (preview?.complete === false && !shown.isPlaceholderData);
-  const ready = !busy && !!mail.data && mail.data.preview_complete !== false && preview?.complete === true && !shown.isPlaceholderData;
+  const ready =
+    !busy &&
+    !mail.isPending &&
+    !mail.isError &&
+    !shown.isPending &&
+    !shown.isError &&
+    !!mail.data &&
+    mail.data.preview_complete !== false &&
+    preview?.complete === true &&
+    !shown.isPlaceholderData;
   const who = mail.data ? addressesOf(mail.data) : null;
   const parsed = sendTitle(sub.title);
   const recipients = who?.to.length ? who.to : parsed?.to ? [parsed.to] : [];
@@ -339,7 +388,7 @@ function InlineEmailPreview({
 
   const onApprove = async () => {
     if (!ready || !canOk) return;
-    setError('');
+    onClearError();
     setSending(true);
     try {
       const drawn = answerKey(req, sub.visit_id);
@@ -352,7 +401,7 @@ function InlineEmailPreview({
         void shown.refetch();
         void mail.refetch();
       }
-      setError(e instanceof ApiError ? e.message : 'Not sent. Try again.');
+      onError((e instanceof ApiError && e.message) || 'Not sent. Try again.');
     } finally {
       setSending(false);
     }
@@ -360,14 +409,14 @@ function InlineEmailPreview({
 
   const onCancel = async () => {
     if (busy) return;
-    setError('');
+    onClearError();
     setCanceling(true);
     try {
       await cancelEmailSend(sub.id, req.requirement_id, send);
       toast({ text: 'Canceled', name: mail.data?.send.subject || title });
       onCanceled();
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : 'Couldn’t cancel. Try again.');
+      onError((e instanceof ApiError && e.message) || 'Couldn’t cancel. Try again.');
     } finally {
       setCanceling(false);
     }

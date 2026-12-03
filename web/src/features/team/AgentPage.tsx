@@ -101,15 +101,15 @@ export function AgentPage({ actor, tab }: AgentPageProps) {
 const stamp = (iso: string) =>
   new Date(iso).toLocaleString('en-US', { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 
-/** Enrich a Waits on you row from Needs you: prefer its specific `about` (e.g. "Email to Garett Moreau" or "Send email: …")
-    over a generic inbox task title, keeping the task's title as a quiet subtitle when they differ. */
+/** Enrich a Waits on you row from Needs you: prefer its specific `about` (e.g. "Email to Dana Price" or "Send email: …")
+    or ask line over a generic inbox task title, keeping the task's title as a quiet subtitle when they differ. */
 function waitsRowCopy(taskTitle: string | null | undefined, item: FlowItem | undefined): { title?: string; sub?: string } {
   const raw = (taskTitle ?? '').trim();
   if (!item) return {};
   const about = item.about?.trim() || item.entries?.[0]?.about?.trim() || '';
   if (about && about !== raw) return { title: about, sub: raw || undefined };
   const line = questionLine(item.ask?.line || item.entries?.[0]?.line || item.reason || '').trim();
-  if (line && line !== raw) return raw ? { title: raw, sub: line } : { title: line };
+  if (line && line !== raw) return { title: line, sub: raw || undefined };
   return {};
 }
 
