@@ -265,7 +265,9 @@ def save_pr(conn: "sqlite3.Connection", repo: str, number: int, metadata: Row, v
         "failing_check_url": merged.get("failing_check_url") if queue == "removed" else None,
     }
     # The verified facts beside the metadata (github_facts) are written by their own reads only: kept as they are.
-    values.update({name: old[name] for name in (GF.LABELS, GF.PATHS) if old and name in old})
+    values.update({name: old[name] for name in GF.KEPT if old and name in old})
+    # The base branch and its commit, once GitHub named them: what the saved paths are keyed by (github_facts).
+    values.update({name: merged[name] for name in ("base_ref", "base_sha") if merged.get(name)})
     key = str(old["repo"]) if old else repo
     # Only a merge is for good: a closed PR can be reopened, so it stays read again while a task waits on it.
     return IM.save(conn, SOURCE, PR, pr_key(key, number), values, version, final=values["state"] == "merged")
@@ -834,6 +836,9 @@ def _pr_metadata_of(payload: Row) -> tuple[Row, bool]:
         "draft": bool(found.get("draft")),
         "head_sha": _obj(found.get("head")).get("sha"),
     }
+    base = _obj(found.get("base"))
+    if base.get("sha"):
+        metadata.update(base_ref=base.get("ref"), base_sha=str(base["sha"]).lower())
     if merged:
         metadata.update(merged_sha=found.get("merge_commit_sha"), merged_at=found.get("merged_at"), queue_state="none")
     elif action == "enqueued":
@@ -867,7 +872,8 @@ def webhook(conn: "sqlite3.Connection", event: str, payload: Row, app_slug: str 
         number = int(_obj(payload.get("pull_request")).get("number") or payload.get("number") or 0)
         if number:
             # Before anything else, and whatever its age: a late or reordered webhook still makes saved labels stale.
-            GF.invalidate(conn, repo, number, str(payload.get("action") or ""), version)
+            changes = _obj(payload.get("changes"))
+            GF.invalidate(conn, repo, number, str(payload.get("action") or ""), version, base_changed="base" in changes)
         if not number or not IM.linked(conn, SOURCE, PR, pr_key(repo, number)):
             return []
         metadata, removal = _pr_metadata_of(payload)
@@ -964,8 +970,7 @@ def refresh(store: Any, github: GitHub, now: str | None = None) -> int:
     version taken before its read. Also re-reads the releases of every release repo an open task waits on, and asks
     GitHub whether each waiting merge is in each newer release. A call GitHub fails is logged and left for the next
     pass: the metadata stays as it was, so what waits on it keeps waiting on GitHub. Then reads what new commits after a
-    person's OK change (`_refresh_diffs`) and the labels and paths a registered demand wants (github_facts). Returns
-    how many PRs' metadata changed."""
+    person's OK change (`_refresh_diffs`). Returns how many PRs' metadata changed."""
     H = _h()
     at: str = now or H.now()
     with store.transaction() as conn:
@@ -986,7 +991,6 @@ def refresh(store: Any, github: GitHub, now: str | None = None) -> int:
             changed += save_and_settle(conn, repo, number, vanished(pr(conn, repo, number), metadata), version)
     changed += _refresh_releases(store, github, at)
     _refresh_diffs(store, github)
-    GF.refresh_facts(store, github, at)
     return changed
 
 

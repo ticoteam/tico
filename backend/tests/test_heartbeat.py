@@ -42,6 +42,7 @@ ORDER = [
     "call_prep",
     "item_metadata",
     "source_actions",
+    "pr_facts",
     "jira_items",
     "close_items",
     "jev_verdicts",
@@ -465,6 +466,7 @@ OUTSIDE = [
     "repository_waits",
     "item_metadata",
     "source_actions",
+    "pr_facts",
     "jira_items",
     "close_items",
 ]

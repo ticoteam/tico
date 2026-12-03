@@ -4,23 +4,29 @@ whether it came after the PR's newest commit (`labels_meta`), and which paths th
 sides of a rename (`paths_meta`). Both live in the PR's `item_metadata.fields`; `save_pr` carries them over and never
 writes them.
 
-- Fail closed. A label is `proven` only when GitHub's whole answer came back (no GraphQL error, every label, the add
-  event found in the timeline window) and its actor is known. A path list GitHub cut short (`paths_truncated`) counts
-  as touching every protected path (`protected_veto`).
+- Fail closed. A label is `proven` only when GitHub's whole answer came back (no GraphQL error, no null node, every
+  label, the add event found in the timeline window, the PR's author known) and its actor is known. A path list GitHub
+  cut short or that moved under the read (`paths_truncated`) counts as touching every protected path (`protected_veto`).
 - Commit-fresh. `fresh_for_head` is True only when the label's `applied_at` is known and later than `head_commit_at`,
   the latest known time the head could have arrived: its commit date, its force-push, and when Tico first saw it. A
   commit made before the label and pushed after it is therefore never fresh.
-- Never stale. A `labeled`, `unlabeled` or `synchronize` webhook marks the saved labels dirty and the PR due
-  (`invalidate`); a read that began before that webhook saves with the mark kept, so only a later read clears it.
-- Bounded. Facts are read only for the PRs a registered demand names (`register_demand`), at most FACTS_BATCH a pass,
-  through a GitHub that has the calls (`FactsGitHub`); with no demand nothing is read.
+- Never stale. A `labeled`, `unlabeled` or `synchronize` webhook marks the saved labels dirty, and a `synchronize` or
+  a base change marks the saved paths dirty (`invalidate`), whether or not a read has saved them yet; a read that began
+  before that webhook saves with the mark kept, so only a later read clears it. A failed read marks the labels dirty
+  too. Labels older than LABELS_MAX_AGE_S are never current.
+- Trust is by GitHub's immutable actor ids only; a login is for display, so a renamed account inherits nothing.
+- Bounded and off the queue's path. Facts are read only for the PRs a registered demand names (`register_demand`), at
+  most FACTS_BATCH a pass and within FACTS_BUDGET_S, in the Heartbeat's own step after the merge queue's
+  (backend/heartbeat.py `pr_facts`), through a GitHub that has the calls (`FactsGitHub`). A PR whose read failed waits
+  out a backoff (`facts_retry`) so it cannot take every pass's batch.
 """
 
 import json
 import logging
 import re
-from collections.abc import Callable, Iterable
-from datetime import datetime, timezone
+import time
+from collections.abc import Callable, Iterable, Iterator
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from .. import item_metadata as IM
@@ -31,12 +37,16 @@ if TYPE_CHECKING:
 Row = dict[str, Any]
 LOG = logging.getLogger("tico.github_facts")
 SOURCE, PR = "github", "pr"
-LABELS, PATHS = "labels_meta", "paths_meta"
-INVALIDATING_ACTIONS = ("labeled", "unlabeled", "synchronize")
+LABELS, PATHS, RETRY = "labels_meta", "paths_meta", "facts_retry"
+KEPT = (LABELS, PATHS, RETRY)  # the fields `save_pr` carries over as they are
+LABEL_ACTIONS = ("labeled", "unlabeled", "synchronize")  # `pull_request` actions that make saved labels stale
 FACTS_BATCH = 10  # at most this many PRs' facts read per pass
-DEMAND_MAX = 200  # at most this many PRs taken from all demands per pass
+FACTS_BUDGET_S = 10.0  # no new read starts after this long in one pass
 LABELS_REREAD_S = 300  # saved labels older than this are read again while a demand names the PR
-DIFF_FILES_MAX = 300  # GitHub's compare lists at most this many files: a PR at the limit may have more
+LABELS_MAX_AGE_S = 900  # saved labels older than this are never current: a reread that keeps failing ends trust
+RETRY_FIRST_S, RETRY_MAX_S = 60, 3600  # a failed read's backoff, doubling per failure up to the cap
+DIFF_FILES_MAX = 300  # at most this many of a PR's files are read; a PR at the limit may have more
+FILES_PAGE = 100
 DEFAULT_PROTECTED_PATHS = (
     ".github/workflows/**",
     "CODEOWNERS",
@@ -59,8 +69,8 @@ class FactsGitHub(Protocol):
         ...
 
     def pr_paths(self, repo: str, number: int, sha: str) -> Row:
-        """What the PR changes at `sha` against where it branched off its base (GitHub's compare, `<base>...<sha>`):
-        {base_ref, base_sha, head_sha, files: [{path, previous_path, status}], paths_truncated}."""
+        """The PR's own files (`pr_files_read_of`) while its head is `sha`: {base_ref, base_sha, head_sha, files:
+        [{path, previous_path, status}], paths_truncated}."""
         ...
 
 
@@ -106,6 +116,9 @@ def _actor(actor: object) -> Row | None:
 
 
 # ----------------------------------------------------------------------------- labels
+_KINDS = {"LabeledEvent": "labeled", "UnlabeledEvent": "unlabeled"}
+
+
 def _graph_actor(actor: object) -> Row | None:
     found = _obj(actor)
     if not found:
@@ -115,7 +128,8 @@ def _graph_actor(actor: object) -> Row | None:
 
 def labels_read_of(found: Row, errors: str) -> Row:
     """`read_pr_labels`'s answer from GraphQL's pull request (backend/github.py LABELS_READ). Partial when GitHub
-    reported an error or left out a part, or the newest commit it lists is not the head."""
+    reported an error, left out a part or returned a null or untyped node in it (a gap in the timeline), did not name
+    the PR's author, or the newest commit it lists is not the head."""
     head = str(found.get("headRefOid") or "").lower() or None
     commits = cast("list[object]", _obj(found.get("commits")).get("nodes") or [None])
     commit = _obj(_obj(commits[-1]).get("commit"))
@@ -123,16 +137,21 @@ def labels_read_of(found: Row, errors: str) -> Row:
     push = _obj(pushes[-1])
     pushed_here = str(_obj(push.get("afterCommit")).get("oid") or "").lower() == head and bool(head)
     labels_found, events_found = found.get("labels"), found.get("events")
+    gap = False
     labels: list[Row] | None = None
     if isinstance(labels_found, dict):
-        nodes = cast("list[object]", _obj(labels_found).get("nodes") or [])
-        labels = [{"id": _obj(n).get("id"), "name": _obj(n).get("name")} for n in nodes]
+        labels = []
+        for raw in cast("list[object]", _obj(labels_found).get("nodes") or []):
+            node = _obj(raw)
+            gap = gap or not node.get("id")
+            labels.append({"id": node.get("id"), "name": node.get("name")})
     events: list[Row] | None = None
     if isinstance(events_found, dict):
         events = []
         for raw in cast("list[object]", _obj(events_found).get("nodes") or []):
             node = _obj(raw)
-            kind = {"LabeledEvent": "labeled", "UnlabeledEvent": "unlabeled"}.get(str(node.get("__typename") or ""))
+            kind = _KINDS.get(str(node.get("__typename") or ""))
+            gap = gap or kind is None
             label = _obj(node.get("label"))
             events.append(
                 {
@@ -143,17 +162,23 @@ def labels_read_of(found: Row, errors: str) -> Row:
                     "actor": _graph_actor(node.get("actor")),
                 }
             )
+    author = _graph_actor(found.get("author"))
     return {
         "head_sha": head,
         "head_committed_at": commit.get("committedDate"),
         "head_pushed_at": push.get("createdAt") if pushed_here else None,
-        "author": _graph_actor(found.get("author")),
+        "author": author,
         "labels": labels,
         "labels_complete": labels is not None and not _obj(_obj(labels_found).get("pageInfo")).get("hasNextPage", True),
         "events": events,
         "events_complete": events is not None
         and not _obj(_obj(events_found).get("pageInfo")).get("hasPreviousPage", True),
-        "partial": bool(errors) or str(commit.get("oid") or "").lower() != head or labels is None or events is None,
+        "partial": bool(errors)
+        or gap
+        or not (author or {}).get("id")
+        or str(commit.get("oid") or "").lower() != head
+        or labels is None
+        or events is None,
         "errors": errors,
     }
 
@@ -161,12 +186,14 @@ def labels_read_of(found: Row, errors: str) -> Row:
 def labels_meta(read: Row, *, saved_head: str | None, head_seen_at: str | None, version: int, now: str) -> Row:
     """`read_pr_labels`'s answer as the saved `labels_meta`: one entry per current label with who applied it and when,
     whether that is after the head arrived (`fresh_for_head`) and whether all of it is known (`proven`). The answer is
-    partial, and nothing in it proven, when GitHub reported an error, left out a part, listed only some labels, or
-    names another head than the saved one (the metadata has not caught up). `head_seen_at` counts only for that head."""
+    partial, and nothing in it proven, when GitHub reported an error, left out a part, listed only some labels, did not
+    name the author, or names another head than the saved one (the metadata has not caught up). `head_seen_at` counts
+    only for that head."""
     head = str(read.get("head_sha") or "").lower() or None
     labels_raw = read.get("labels")
     events_raw = read.get("events")
     same_head = bool(head) and head == str(saved_head or "").lower()
+    author = _actor(read.get("author"))
     partial = (
         bool(read.get("partial"))
         or bool(read.get("errors"))
@@ -174,6 +201,7 @@ def labels_meta(read: Row, *, saved_head: str | None, head_seen_at: str | None, 
         or not isinstance(events_raw, list)
         or not read.get("labels_complete")
         or _when(read.get("head_committed_at")) is None
+        or not (author or {}).get("id")
         or not same_head
     )
     head_commit_at = _latest(
@@ -199,7 +227,7 @@ def labels_meta(read: Row, *, saved_head: str | None, head_seen_at: str | None, 
         "head_committed_at": read.get("head_committed_at"),
         "head_pushed_at": read.get("head_pushed_at"),
         "head_seen_at": head_seen_at if same_head else None,
-        "author": _actor(read.get("author")),
+        "author": author,
         "partial": partial,
         "proven": not partial and all(entry["proven"] for entry in labels),
         "labels": labels,
@@ -233,7 +261,7 @@ def _label_entry(label_id: str | None, name: str, events: list[Row], complete: b
         entry.update(applied_by_login=actor["login"], applied_by_id=actor["id"], applied_by_type=actor["type"])
     if any(e.get("kind") == "unlabeled" for e in mine[added[-1] + 1 :]):
         entry["unproven_reason"] = "removed_after"
-    elif not actor or not actor["login"] or not actor["id"]:
+    elif not actor or not actor["id"]:
         entry["unproven_reason"] = "unknown_actor"
     elif _when(entry["applied_at"]) is None:
         entry["unproven_reason"] = "unknown_time"
@@ -242,51 +270,34 @@ def _label_entry(label_id: str | None, name: str, events: list[Row], complete: b
     return entry
 
 
-def normalized_login(login: object, kind: object = None) -> str:
-    """A login as allowlists compare it: trimmed, lower case, and a GitHub App's bot always with its `[bot]` suffix, so
-    a person can never pass as a bot of the same name or the other way round."""
-    text = str(login or "").strip().lower()
-    if str(kind or "") == "Bot" and text and not text.endswith("[bot]"):
-        text += "[bot]"
-    return text
-
-
-def _is(actor_id: object, login: str, allowed: set[str], allowed_logins: set[str]) -> bool:
-    return (bool(actor_id) and str(actor_id) in allowed) or (bool(login) and login in allowed_logins)
-
-
 def evaluate_trusted_labels(
-    metadata: Row | None, allowed_actors: Iterable[str], blocked_actors: Iterable[str] = ()
+    metadata: Row | None,
+    allowed_actor_ids: Iterable[str],
+    blocked_actor_ids: Iterable[str] = (),
+    *,
+    now: str | None = None,
+    max_age_s: float = LABELS_MAX_AGE_S,
 ) -> list[Row]:
-    """The PR's saved labels (`labels_meta`), each with `trusted_reviewer`: proven, applied by an allowed actor (by its
-    immutable id, or its `normalized_login`), and not by the PR's author or a blocked actor (the coding bot: no
-    self-approval). `current` says the saved labels are for the PR's head and no webhook has made them stale since;
-    `trusted_for_head` is all three of trusted_reviewer, current and fresh_for_head. [] when no labels are saved."""
+    """The PR's saved labels (`labels_meta`), each with `trusted_reviewer`: proven, applied by an actor whose immutable
+    GitHub id is allowed, and not by the PR's author or a blocked id (the coding bot: no self-approval). Logins never
+    count. `current` says the saved labels are for the PR's head, no webhook or failed read has made them stale since,
+    and they were read within `max_age_s` of `now`; `trusted_for_head` is all three of trusted_reviewer, current and
+    fresh_for_head. [] when no labels are saved."""
     found = _obj(_obj(metadata).get(LABELS))
-    if not found:
+    if not found.get("labels"):
         return []
-    allowed = {str(a).strip() for a in allowed_actors if str(a).strip()}
-    allowed_logins = {normalized_login(a) for a in allowed}
-    blocked = {str(a).strip() for a in blocked_actors if str(a).strip()}
-    blocked_logins = {normalized_login(a) for a in blocked}
-    author = _obj(found.get("author"))
-    if author:
-        blocked.add(str(author.get("id") or ""))
-        blocked_logins.add(normalized_login(author.get("login"), author.get("type")))
+    allowed = {str(a).strip() for a in allowed_actor_ids} - {""}
+    blocked = {str(a).strip() for a in blocked_actor_ids} | {str(_obj(found.get("author")).get("id") or "")}
     blocked.discard("")
-    blocked_logins.discard("")
     head = str(_obj(metadata).get("head_sha") or "").lower()
-    current = bool(head) and str(found.get("head_sha") or "") == head and not found.get("dirty")
+    read, at = _when(found.get("read_at")), _when(now) if now else datetime.now(timezone.utc)
+    fresh_read = read is not None and at is not None and at - read <= timedelta(seconds=max_age_s)
+    current = bool(head) and str(found.get("head_sha") or "") == head and not found.get("dirty") and fresh_read
     out: list[Row] = []
     for raw in cast("list[object]", found.get("labels") or []):
         label = dict(_obj(raw))
-        login = normalized_login(label.get("applied_by_login"), label.get("applied_by_type"))
-        actor_id = label.get("applied_by_id")
-        trusted = (
-            bool(label.get("proven"))
-            and _is(actor_id, login, allowed, allowed_logins)
-            and not _is(actor_id, login, blocked, blocked_logins)
-        )
+        actor_id = str(label.get("applied_by_id") or "")
+        trusted = bool(label.get("proven")) and actor_id in allowed and actor_id not in blocked
         label["trusted_reviewer"] = trusted
         label["current"] = current
         label["trusted_for_head"] = trusted and current and bool(label.get("fresh_for_head"))
@@ -294,56 +305,95 @@ def evaluate_trusted_labels(
     return out
 
 
+# ----------------------------------------------------------------------------- saving and invalidating
 def _fields(conn: "sqlite3.Connection", repo: str, number: int) -> Row | None:
     found = IM.get(conn, SOURCE, PR, _key(repo, number))
     return found if found else None
 
 
-def _put(conn: "sqlite3.Connection", item_id: str, name: str, value: Row) -> None:
+def _put(conn: "sqlite3.Connection", item_id: str, name: str, value: Row | None) -> None:
+    if value is None:
+        conn.execute("UPDATE item_metadata SET fields=json_remove(fields, ?) WHERE id=?", (f"$.{name}", item_id))
+        return
     conn.execute(
         "UPDATE item_metadata SET fields=json_set(COALESCE(fields, '{}'), ?, json(?)) WHERE id=?",
         (f"$.{name}", json.dumps(value), item_id),
     )
 
 
-def save_labels(conn: "sqlite3.Connection", repo: str, number: int, meta: Row) -> bool:
-    """Keep `labels_meta` on the PR's saved metadata, leaving its other fields and its version as they are. False, and
-    nothing written, when Tico has no metadata of the PR or a newer read is saved. A webhook that made the labels stale
-    after this read began keeps them stale."""
+def _save(conn: "sqlite3.Connection", repo: str, number: int, name: str, meta: Row) -> bool:
+    """Keep one fact on the PR's saved metadata, leaving its other fields and its version as they are. False, and
+    nothing written, when Tico has no metadata of the PR or a newer read is saved. A mark made after this read began
+    (`_mark`) stays."""
     found = _fields(conn, repo, number)
     if not found:
         return False
-    old = _obj(found["fields"].get(LABELS))
-    if old and int(old.get("version") or 0) > int(meta.get("version") or 0):
+    old = _obj(found["fields"].get(name))
+    version = int(meta.get("version") or 0)
+    if int(old.get("version") or 0) > version:
         return False
     meta = dict(meta)
     dirty_version = old.get("dirty_version")
-    if dirty_version is not None and int(dirty_version) > int(meta.get("version") or 0):
+    if dirty_version is not None and int(dirty_version) > version:
         meta["dirty"], meta["dirty_version"] = True, int(dirty_version)
-    _put(conn, str(found["id"]), LABELS, meta)
+    _put(conn, str(found["id"]), name, meta)
     return True
 
 
-def invalidate(conn: "sqlite3.Connection", repo: str, number: int, action: str, version: int) -> bool:
-    """A `pull_request` webhook that can change what the labels prove (`INVALIDATING_ACTIONS`): mark the saved labels
-    dirty from `version` on and the PR due, so the next read replaces them, whatever order webhooks came in. Whether
-    there were saved labels to mark."""
-    if action not in INVALIDATING_ACTIONS:
-        return False
-    found = _fields(conn, repo, number)
-    old = _obj(found["fields"].get(LABELS)) if found else {}
-    if not found or not old:
-        return False
+def save_labels(conn: "sqlite3.Connection", repo: str, number: int, meta: Row) -> bool:
+    """Keep `labels_meta` (`labels_meta()`) on the PR's saved metadata (`_save`)."""
+    return _save(conn, repo, number, LABELS, meta)
+
+
+def save_paths(conn: "sqlite3.Connection", repo: str, number: int, meta: Row) -> bool:
+    """Keep `paths_meta` (`paths_meta()`) on the PR's saved metadata (`_save`)."""
+    return _save(conn, repo, number, PATHS, meta)
+
+
+def _mark(conn: "sqlite3.Connection", found: Row, name: str, version: int) -> None:
+    """Mark one fact dirty from `version` on, saved or not yet: a read that began before it saves with the mark kept."""
+    old = _obj(found["fields"].get(name))
     marked = max(int(old.get("dirty_version") or 0), int(version))
-    _put(conn, str(found["id"]), LABELS, {**old, "dirty": True, "dirty_version": marked})
-    IM.mark_due(conn, SOURCE, PR, str(found["item_key"]))
-    return True
+    _put(conn, str(found["id"]), name, {**old, "dirty": True, "dirty_version": marked})
+
+
+def invalidate(
+    conn: "sqlite3.Connection", repo: str, number: int, action: str, version: int, *, base_changed: bool = False
+) -> list[str]:
+    """A `pull_request` webhook that can change a fact: a label change or a push makes the labels stale
+    (LABEL_ACTIONS), a push or a new base branch the paths. Marked whether or not a read has saved them yet, so a read
+    in flight cannot save a stale answer as clean. The facts marked."""
+    found = _fields(conn, repo, number)
+    if not found:
+        return []
+    marked = [LABELS] if action in LABEL_ACTIONS else []
+    if action == "synchronize" or (action == "edited" and base_changed):
+        marked.append(PATHS)
+    for name in marked:
+        _mark(conn, found, name, version)
+        found = _fields(conn, repo, number) or found
+    return marked
+
+
+def _failed(conn: "sqlite3.Connection", repo: str, number: int, version: int, now: str, labels: bool) -> None:
+    """A facts read failed or found no PR: the saved labels stop being trusted (when it was theirs) and the PR waits
+    out a backoff that doubles per failure, so it cannot take every pass's batch."""
+    found = _fields(conn, repo, number)
+    if not found:
+        return
+    if labels:
+        _mark(conn, found, LABELS, version)
+        found = _fields(conn, repo, number) or found
+    failures = int(_obj(found["fields"].get(RETRY)).get("failures") or 0) + 1
+    wait = min(RETRY_FIRST_S * 2 ** (failures - 1), RETRY_MAX_S)
+    retry = {"failures": failures, "last_attempt_at": now, "next_try_at": _h().shift(now, seconds=wait)}
+    _put(conn, str(found["id"]), RETRY, retry)
 
 
 # ----------------------------------------------------------------------------- paths
 def changed_files(files: object) -> tuple[list[Row], bool]:
-    """([{path, previous_path, status}], paths_truncated) of GitHub's compare `files`. Truncated, failing closed, when
-    the list is missing, at GitHub's limit, or has an entry with no path."""
+    """([{path, previous_path, status}], paths_truncated) of GitHub's PR `files`. Truncated, failing closed, when the
+    list is missing, at DIFF_FILES_MAX, or has an entry with no path or a rename with no old path."""
     if not isinstance(files, list):
         return [], True
     listed = cast("list[object]", files)
@@ -352,26 +402,35 @@ def changed_files(files: object) -> tuple[list[Row], bool]:
     for raw in listed:
         found = _obj(raw)
         path = str(found.get("filename") or "")
-        if not path:
-            truncated = True
-            continue
         previous = str(found.get("previous_filename") or "") or None
-        out.append({"path": path, "previous_path": previous, "status": str(found.get("status") or "") or None})
+        status = str(found.get("status") or "") or None
+        if not path or (status == "renamed" and not previous):
+            truncated = True
+            if not path:
+                continue
+        out.append({"path": path, "previous_path": previous, "status": status})
     return out, truncated
 
 
-def paths_read_of(compare: object, base_ref: str | None, sha: str) -> Row:
-    """`pr_paths`'s answer from GitHub's compare of the PR's base branch with `sha`: where it branched off
-    (`merge_base_commit`) is the base it is keyed by."""
-    body = _obj(compare)
-    files, truncated = changed_files(body.get("files"))
-    base_sha = str(_obj(body.get("merge_base_commit")).get("sha") or "").lower() or None
+def pr_files_read_of(before: object, after: object, files: object, sha: str) -> Row:
+    """`pr_paths`'s answer from the PR as GitHub gave it before and after reading its files (`/pulls/{n}/files`):
+    keyed by the PR's base and head commits. Truncated, failing closed, when the head is not `sha`, the base or head
+    moved during the read, or the file list was cut short (`changed_files`)."""
+    first, last = _obj(before), _obj(after)
+    base = str(_obj(first.get("base")).get("sha") or "").lower() or None
+    head = str(_obj(first.get("head")).get("sha") or "").lower() or None
+    moved = (
+        base != (str(_obj(last.get("base")).get("sha") or "").lower() or None)
+        or head != (str(_obj(last.get("head")).get("sha") or "").lower() or None)
+        or head != str(sha).lower()
+    )
+    found, truncated = changed_files(files)
     return {
-        "base_ref": base_ref,
-        "base_sha": base_sha,
+        "base_ref": _obj(first.get("base")).get("ref"),
+        "base_sha": base,
         "head_sha": str(sha).lower(),
-        "files": files,
-        "paths_truncated": truncated or not base_sha,
+        "files": found,
+        "paths_truncated": truncated or moved or not base,
     }
 
 
@@ -389,32 +448,27 @@ def paths_meta(read: Row, *, version: int, now: str) -> Row:
         "files": files,
         "paths": paths,
         "paths_truncated": bool(read.get("paths_truncated")) or not read.get("base_sha") or not read.get("head_sha"),
+        "dirty": False,
+        "dirty_version": None,
     }
 
 
-def save_paths(conn: "sqlite3.Connection", repo: str, number: int, meta: Row) -> bool:
-    """Keep `paths_meta` on the PR's saved metadata, leaving its other fields and version as they are. False when Tico
-    has no metadata of the PR or a newer read is saved."""
-    found = _fields(conn, repo, number)
-    if not found:
-        return False
-    old = _obj(found["fields"].get(PATHS))
-    if old and int(old.get("version") or 0) > int(meta.get("version") or 0):
-        return False
-    _put(conn, str(found["id"]), PATHS, meta)
-    return True
+def _paths_current(fields: Row, meta: Row, head_sha: str | None = None, base_sha: str | None = None) -> bool:
+    head = str(head_sha or fields.get("head_sha") or "").lower()
+    base = str(base_sha or fields.get("base_sha") or "").lower()
+    return (
+        bool(head and base) and not meta.get("dirty") and meta.get("head_sha") == head and meta.get("base_sha") == base
+    )
 
 
 def changed_paths(
-    conn: "sqlite3.Connection", repo: str, number: int, head_sha: str, base_sha: str | None = None
+    conn: "sqlite3.Connection", repo: str, number: int, head_sha: str | None = None, base_sha: str | None = None
 ) -> Row | None:
-    """The saved `paths_meta` of the PR at exactly `head_sha` (and `base_sha` when given), or None when what Tico kept
-    is for another commit or there is none."""
+    """The saved `paths_meta` of the PR at exactly its base and head commits (the saved PR's, unless given), or None
+    when either is unknown, what Tico kept is for other commits, or a webhook made it stale."""
     found = _fields(conn, repo, number)
     meta = _obj(found["fields"].get(PATHS)) if found else {}
-    if not meta or meta.get("head_sha") != str(head_sha).lower():
-        return None
-    if base_sha is not None and meta.get("base_sha") != str(base_sha).lower():
+    if not found or not meta.get("version") or not _paths_current(found["fields"], meta, head_sha, base_sha):
         return None
     return meta
 
@@ -424,7 +478,8 @@ _PATTERNS: dict[str, "re.Pattern[str]"] = {}
 
 def _pattern(glob: str) -> "re.Pattern[str]":
     """A path glob as a regular expression: `**` any number of whole directories (none too), `*` and `?` inside one
-    name. Case is ignored, failing closed on a checkout that does not tell `.GitHub` from `.github`."""
+    name, any character (a newline too) included. Case is ignored, failing closed on a checkout that does not tell
+    `.GitHub` from `.github`."""
     if glob not in _PATTERNS:
         parts: list[str] = []
         segments = glob.strip("/").split("/")
@@ -435,7 +490,7 @@ def _pattern(glob: str) -> "re.Pattern[str]":
                 continue
             body = "".join("[^/]*" if ch == "*" else "[^/]" if ch == "?" else re.escape(ch) for ch in segment)
             parts.append(body + ("" if last else "/"))
-        _PATTERNS[glob] = re.compile("".join(parts), re.IGNORECASE)
+        _PATTERNS[glob] = re.compile("".join(parts), re.IGNORECASE | re.DOTALL)
     return _PATTERNS[glob]
 
 
@@ -447,7 +502,7 @@ def _path(value: object) -> str:
 
 
 def _all_paths(paths: Iterable[object]) -> list[str]:
-    """Each path named: strings as they are; compare files and `paths_meta` files by both their new and old path."""
+    """Each path named: strings as they are; PR files and `paths_meta` files by both their new and old path."""
     out: list[str] = []
     for entry in paths:
         if isinstance(entry, dict):
@@ -472,12 +527,11 @@ def protected_paths_touched(paths: Iterable[object], patterns: Iterable[str] = D
 
 
 def protected_veto(meta: Row | None, patterns: Iterable[str] = DEFAULT_PROTECTED_PATHS) -> bool:
-    """Whether saved `paths_meta` must stop a skip: none saved, cut short by GitHub, or touching a protected path."""
-    if not meta or meta.get("paths_truncated"):
+    """Whether `paths_meta` (`changed_paths`) must stop a skip: none, cut short or stale, or touching a protected path."""
+    if not meta or meta.get("paths_truncated") or meta.get("dirty"):
         return True
-    return protected_paths_touched(
-        cast("list[object]", meta.get("files") or []) + list(meta.get("paths") or []), patterns
-    )
+    named = cast("list[object]", meta.get("files") or []) + list(meta.get("paths") or [])
+    return protected_paths_touched(named, patterns)
 
 
 # ----------------------------------------------------------------------------- demand
@@ -487,7 +541,8 @@ _DEMANDS: dict[str, Demand] = {}
 
 def register_demand(name: str, demand: Demand) -> None:
     """Name the PRs whose facts are wanted (a stage's skip candidates: first heads, newly linked PRs). `demand` reads the
-    caller's snapshot and returns (repo, number) pairs; only those PRs' facts are read, FACTS_BATCH a pass."""
+    caller's snapshot and yields (repo, number) pairs, most wanted first; they are taken lazily, only until a pass's
+    batch is full, and only those PRs' facts are read."""
     _DEMANDS[name] = demand
 
 
@@ -495,84 +550,95 @@ def unregister_demand(name: str) -> None:
     _DEMANDS.pop(name, None)
 
 
-def demanded(conn: "sqlite3.Connection") -> list[tuple[str, int]]:
-    """Every registered demand's PRs, once each whatever the repo's case, at most DEMAND_MAX. A demand that fails is
-    logged and left out."""
+def demanded(conn: "sqlite3.Connection") -> Iterator[tuple[str, int]]:
+    """Every registered demand's PRs, once each whatever the repo's case, as they are asked for. A demand that fails is
+    logged and the others go on."""
     seen: set[str] = set()
-    out: list[tuple[str, int]] = []
     for name, demand in sorted(_DEMANDS.items()):
         try:
-            pairs = list(demand(conn))
+            for repo, number in demand(conn):
+                ref = f"{str(repo).lower()}#{int(number)}"
+                if ref not in seen:
+                    seen.add(ref)
+                    yield str(repo), int(number)
         except Exception as exc:  # noqa: BLE001 - one bad demand never stops the others or the re-read
             LOG.warning("The facts demand %s failed: %s", name, exc)
-            continue
-        for repo, number in pairs:
-            ref = f"{str(repo).lower()}#{int(number)}"
-            if ref not in seen and len(out) < DEMAND_MAX:
-                seen.add(ref)
-                out.append((str(repo), int(number)))
-    return out
 
 
-def facts_wanted(conn: "sqlite3.Connection", now: str) -> list[Row]:
-    """[{repo, number, head_sha, labels: bool, paths: bool}] of each demanded open PR whose facts are missing or stale:
-    labels saved for another head, dirty or older than LABELS_REREAD_S; paths saved for another head. Oldest first."""
-    cutoff = _when(_h().shift(now, seconds=-LABELS_REREAD_S))
+def facts_wanted(conn: "sqlite3.Connection", now: str, limit: int | None = None) -> list[Row]:
+    """[{repo, number, head_sha, labels: bool, paths: bool}] of the first `limit` (FACTS_BATCH) demanded open PRs whose
+    facts are missing or stale and not waiting out a failed read's backoff: labels saved for another head, dirty or
+    older than LABELS_REREAD_S; paths not for the PR's base and head commits, or dirty."""
+    at = _when(now)
+    cutoff = at - timedelta(seconds=LABELS_REREAD_S) if at else None
+    wanted_max = FACTS_BATCH if limit is None else limit
     out: list[Row] = []
     for repo, number in demanded(conn):
+        if len(out) >= wanted_max:
+            break
         found = _fields(conn, repo, number)
         fields = found["fields"] if found else {}
         head = str(fields.get("head_sha") or "").lower()
         if not found or fields.get("state") != "open" or not head:
             continue
+        retry = _when(_obj(fields.get(RETRY)).get("next_try_at"))
+        if retry is not None and at is not None and retry > at:
+            continue
         labels, paths = _obj(fields.get(LABELS)), _obj(fields.get(PATHS))
         read = _when(labels.get("read_at"))
         want_labels = (
-            not labels
-            or labels.get("dirty")
+            not labels.get("version")
+            or bool(labels.get("dirty"))
             or labels.get("head_sha") != head
             or read is None
             or (cutoff is not None and read < cutoff)
         )
-        want_paths = not paths or paths.get("head_sha") != head
+        # An unknown base cannot be matched: read when the saved paths are for another head or stale.
+        want_paths = (
+            not paths.get("version")
+            or bool(paths.get("dirty"))
+            or paths.get("head_sha") != head
+            or (bool(fields.get("base_sha")) and paths.get("base_sha") != str(fields["base_sha"]).lower())
+        )
         if want_labels or want_paths:
-            out.append(
-                {
-                    "repo": repo,
-                    "number": number,
-                    "head_sha": head,
-                    "labels": bool(want_labels),
-                    "paths": bool(want_paths),
-                    "seen": str(labels.get("read_at") or ""),
-                }
-            )
-    return sorted(out, key=lambda w: w["seen"])
+            out.append({"repo": repo, "number": number, "head_sha": head, "labels": want_labels, "paths": want_paths})
+    return out
 
 
-def refresh_facts(store: Any, github: object, now: str | None = None) -> int:
-    """Read the wanted facts (`facts_wanted`), at most FACTS_BATCH PRs a pass, with no transaction held, and save each
-    with the version taken before its read. A call GitHub fails is logged and asked again on the next pass; a GitHub
-    without the calls reads nothing. Returns how many facts were saved."""
+def refresh_facts(store: Any, github: object, now: str | None = None, *, budget_s: float = FACTS_BUDGET_S) -> int:
+    """Read the wanted facts (`facts_wanted`), at most FACTS_BATCH PRs a pass and no new read after `budget_s`, with no
+    transaction held, and save each with the version taken before its read. A read that fails or finds no PR marks
+    the labels untrusted and backs the PR off (`_failed`); a GitHub without the calls, or no demand, reads nothing.
+    Returns how many facts were saved."""
     from . import github as GS
 
-    if not (hasattr(github, "read_pr_labels") and hasattr(github, "pr_paths")):
+    if not _DEMANDS or not (hasattr(github, "read_pr_labels") and hasattr(github, "pr_paths")):
         return 0
     client = cast(FactsGitHub, github)
     H = _h()
     with store.read() as conn:
-        wanted = facts_wanted(conn, now or H.now())[:FACTS_BATCH]
+        wanted = facts_wanted(conn, now or H.now())
+    started = time.monotonic()
     saved = 0
     for want in wanted:
         repo, number, head = str(want["repo"]), int(want["number"]), str(want["head_sha"])
-        if want["labels"]:
+        failed = False
+        for kind in ("labels", "paths"):
+            if not want[kind]:
+                continue
+            if time.monotonic() - started > budget_s:
+                return saved
             version = GS.version_now()
             try:
-                read = client.read_pr_labels(repo, number)
-            except Exception as exc:  # noqa: BLE001 - asked again on the next pass
-                LOG.warning("Reading the labels of %s failed: %s", GS.pr_ref(repo, number), exc)
+                read = client.read_pr_labels(repo, number) if kind == "labels" else client.pr_paths(repo, number, head)
+            except Exception as exc:  # noqa: BLE001 - backed off and asked again on a later pass
+                LOG.warning("Reading the %s of %s failed: %s", kind, GS.pr_ref(repo, number), exc)
                 read = None
-            if read is not None:
-                with store.transaction() as conn:
+            with store.transaction() as conn:
+                if read is None:
+                    failed = True
+                    _failed(conn, repo, number, version, H.now(), labels=kind == "labels")
+                elif kind == "labels":
                     pr = GS.pr(conn, repo, number) or {}
                     meta = labels_meta(
                         read,
@@ -582,13 +648,11 @@ def refresh_facts(store: Any, github: object, now: str | None = None) -> int:
                         now=H.now(),
                     )
                     saved += save_labels(conn, repo, number, meta)
-        if want["paths"]:
-            version = GS.version_now()
-            try:
-                found = client.pr_paths(repo, number, head)
-            except Exception as exc:  # noqa: BLE001 - asked again on the next pass
-                LOG.warning("Reading the paths of %s failed: %s", GS.pr_ref(repo, number), exc)
-                continue
+                else:
+                    saved += save_paths(conn, repo, number, paths_meta(read, version=version, now=H.now()))
+        if not failed:
             with store.transaction() as conn:
-                saved += save_paths(conn, repo, number, paths_meta(found, version=version, now=H.now()))
+                found = _fields(conn, repo, number)
+                if found and RETRY in found["fields"]:
+                    _put(conn, str(found["id"]), RETRY, None)
     return saved

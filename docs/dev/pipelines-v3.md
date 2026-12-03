@@ -1540,12 +1540,15 @@ late. Nothing depends on the exact 10 seconds.
   until there are new commits, and then the rules above decide. A page attached on that visit is judged as any other.
   *Added Nov 13: four tasks went straight back to Merge and were queued again at the commit that had just failed.*
 - **Verified facts for skips** (backend/item_sources/github_facts.py). Beside a PR's metadata Tico can keep who applied
-  each label and when (`labels_meta`, read apart from the queue's read) and which paths the PR changes against where it
-  branched off, both sides of a rename (`paths_meta`, keyed by base and head commit). They are read only for the PRs a
-  registered demand names, at most 10 a pass, and fail closed: a label counts as a trusted review only when GitHub's
-  whole answer came back, an allowed reviewer who is not the PR's author or the coding bot applied it, and it came after
-  the head arrived; a `labeled`, `unlabeled` or `synchronize` webhook makes saved labels stale until the next read. A
-  file list GitHub cut short counts as touching every protected path (workflows, CODEOWNERS, migrations, rake tasks).
+  each label and when (`labels_meta`, read apart from the queue's read) and which paths the PR changes, both sides of
+  a rename (`paths_meta`, the PR's own file list keyed by its base and head commits). They are read only for the PRs a
+  registered demand names, at most 10 a pass and 10 seconds, in the Heartbeat's own step after the merge queue's; a
+  PR whose read failed backs off. They fail closed: a label counts as a trusted review only when GitHub's whole answer
+  came back, it was applied by an allowed GitHub account id that is not the PR's author or the coding bot's (never by
+  login), after the head arrived, and was read in the last 15 minutes. A `labeled`, `unlabeled` or `synchronize`
+  webhook or a failed read makes the labels stale until the next read; a push or a new base branch does the same to
+  the paths. A file list GitHub cut short, or that moved during the read, counts as touching every protected path
+  (workflows, CODEOWNERS, migrations, rake tasks).
 - **A PR linked in Merge.** While a task is in a stage that queues PRs, only a person links another PR to it: a bot is
   told "Send the task back before linking another pull request.", and a bot's worktree branch PR is not linked there.
 - **`tico/merge-ok`.** Before queuing a PR, the server posts a check run `tico/merge-ok` = success on exactly the commit

@@ -297,6 +297,19 @@ def item_metadata(ctx: Context) -> tuple[str, bool]:
     return (f"{changed} items changed", False) if changed else ("Nothing due", True)
 
 
+def pr_facts(ctx: Context) -> tuple[str, bool]:
+    # The verified label and path facts a registered demand wants (backend/item_sources/github_facts.py
+    # `refresh_facts`): a step of its own after the merge queue's, capped per pass and in time, so a slow facts read
+    # never holds up the queue's calls.
+    github = _engine_github(ctx)
+    if github is None:
+        return "No GitHub app", True
+    from .item_sources import github_facts as GF
+
+    saved = GF.refresh_facts(ctx.store, github)
+    return (f"{saved} facts saved", False) if saved else ("Nothing due", True)
+
+
 def jira_items(ctx: Context) -> tuple[str, bool]:
     # The Jira issues open tasks link, read every 5 minutes (one marked due first) through each record integration
     # (backend/item_sources/jira.py `refresh`): a step of its own after the merge queue's, capped per connection and in
@@ -478,6 +491,16 @@ STEPS = [
         None,
         source_actions,
         failure="source_actions",
+        capture="scheduler",
+        lane=GITHUB,
+    ),
+    Step(
+        "pr_facts",
+        "PR label and path facts",
+        "poll",
+        MINUTE,
+        pr_facts,
+        failure="pr_facts",
         capture="scheduler",
         lane=GITHUB,
     ),
