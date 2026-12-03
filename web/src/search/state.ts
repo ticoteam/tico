@@ -8,6 +8,9 @@ export interface SearchState {
   q: string;
   /** Bumps on every open, so the field resets even when it was already open. */
   n: number;
+  /** Opened by a press on the title bar's search: the palette grows from it. From the keyboard (Cmd+K) or anywhere
+      else it shows at once (motion rules: no motion on keyboard actions). */
+  grow?: boolean;
 }
 
 let state: SearchState = { open: false, q: '', n: 0 };
@@ -66,8 +69,9 @@ export function clearSearchOpener(): void {
   if (!state.open) opener = null;
 }
 
-/** Opens search with the cursor in its field. From a tap, call it inside the tap's handler (iOS's keyboard). */
-export function openSearch(q = ''): void {
+/** Opens search with the cursor in its field. From a tap, call it inside the tap's handler (iOS's keyboard). `grow`:
+    a pointer pressed the title bar's search, so the palette grows from it. */
+export function openSearch(q = '', { grow = false }: { grow?: boolean } = {}): void {
   if (typeof document !== 'undefined' && !state.open) {
     const active = document.activeElement;
     opener =
@@ -76,7 +80,7 @@ export function openSearch(q = ''): void {
         : null;
   }
   catchKeys();
-  set({ open: true, q, n: state.n + 1 });
+  set({ open: true, q, n: state.n + 1, grow });
 }
 
 export function closeSearch(): void {

@@ -53,6 +53,163 @@ describe('Search @s1209', () => {
     expect(popup.style.top).toBe('12px');
   });
 
+  describe('under the title bar (J1c)', () => {
+    const ME = 'Tico Team\u0000human:chris';
+    const titleBar = () => {
+      render(
+        <>
+          <header className="shell-title">
+            <button type="button" className="shell-search">
+              Search Fernhill
+            </button>
+          </header>
+          <SearchDialog />
+        </>,
+      );
+      vi.spyOn(screen.getByRole('button', { name: 'Search Fernhill' }), 'getBoundingClientRect').mockReturnValue(new DOMRect(500, 8, 360, 32));
+    };
+    beforeEach(() => {
+      setRecentHere(ME, '');
+      noteView({ key: 'page:/company/strategy', to: '/company/strategy', trail: ['Company', 'Strategy'] });
+      noteView({ key: 'page:/company/strategy/strategy', to: '/company/strategy/strategy', trail: ['Company', 'Strategy'] });
+    });
+    afterEach(() => {
+      forgetRecentViews();
+      setRecentHere('', '');
+      delete document.documentElement.dataset.layout;
+    });
+
+    it('drops centred just under the search box; it grows from it only when pressed, never from the keyboard', async () => {
+      titleBar();
+      act(() => openSearch());
+      const popup = await screen.findByRole('dialog', { name: 'Search' });
+      expect(popup.style.top).toBe('46px');
+      expect(popup.style.getPropertyValue('--pal-cx')).toBe('680px');
+      expect(popup.style.left).toBe('');
+      expect(popup.classList.contains('is-under')).toBe(true);
+      expect(popup.classList.contains('is-grow')).toBe(false);
+      act(() => closeSearch());
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Search' })).toBeNull());
+      act(() => openSearch('', { grow: true }));
+      expect((await screen.findByRole('dialog', { name: 'Search' })).classList.contains('is-grow')).toBe(true);
+    });
+
+    it('with nothing typed shows Recent (each view once), Go to and Team side by side; typing gives the one list back', async () => {
+      titleBar();
+      act(() => openSearch());
+      const popup = await screen.findByRole('dialog', { name: 'Search' });
+      expect(popup.classList.contains('is-cols')).toBe(true);
+      const list = screen.getByRole('listbox', { name: 'Search' });
+      expect(within(list).getAllByRole('group').map((g) => g.getAttribute('aria-label'))).toEqual(['Recent', 'Go to', 'Team']);
+      expect(within(screen.getByRole('group', { name: 'Recent' })).getAllByRole('option').map((o) => o.textContent)).toEqual(['Company › Strategy']);
+      const go = within(screen.getByRole('group', { name: 'Go to' })).getAllByRole('option');
+      expect(go.slice(0, 3).map((o) => o.textContent)).toEqual(['Tasks', 'Calendar', 'Threads']);
+      // a section's page by its own name, set in under it
+      const strategy = go.find((o) => o.textContent === 'Strategy')!;
+      expect(strategy.classList.contains('is-sub')).toBe(true);
+      expect(strategy.previousElementSibling?.textContent).toBe('Company');
+      expect(within(screen.getByRole('group', { name: 'Team' })).getByRole('option', { name: /QA Owner/ })).toBeTruthy();
+
+      fireEvent.change(screen.getByRole('combobox', { name: 'Search' }), { target: { value: 'QA' } });
+      await screen.findByRole('listbox', { name: 'People' });
+      expect(popup.classList.contains('is-cols')).toBe(false);
+      expect(screen.queryByRole('group', { name: 'Go to' })).toBeNull();
+    });
+
+    it('moves up and down within a column and left and right across them', async () => {
+      titleBar();
+      act(() => openSearch());
+      const field = await screen.findByRole('combobox', { name: 'Search' });
+      const lit = () => document.getElementById(field.getAttribute('aria-activedescendant') ?? '')?.textContent;
+      fireEvent.keyDown(field, { key: 'ArrowDown' });
+      expect(lit()).toBe('Company › Strategy');
+      fireEvent.keyDown(field, { key: 'ArrowRight' });
+      expect(lit()).toBe('Tasks');
+      fireEvent.keyDown(field, { key: 'ArrowDown' });
+      expect(lit()).toBe('Calendar');
+      // a shorter column: its last row
+      fireEvent.keyDown(field, { key: 'ArrowRight' });
+      expect(lit()).toMatch(/QA Owner/);
+      fireEvent.keyDown(field, { key: 'ArrowRight' });
+      expect(lit()).toBe('Company › Strategy');
+      fireEvent.keyDown(field, { key: 'ArrowLeft' });
+      expect(lit()).toMatch(/QA Owner/);
+      fireEvent.keyDown(field, { key: 'ArrowLeft' });
+      fireEvent.keyDown(field, { key: 'ArrowUp' });
+      // up from the top of a column: its last row
+      expect(lit()).toBe('Settings');
+    });
+
+    it('lights the Team row the arrows reach, though Recent holds the same teammate', async () => {
+      // QA Owner was opened from Search before: in Search's own Recent by the same key Team lists them by
+      localStorage.setItem(
+        'tico-next:search-recent.v2',
+        JSON.stringify({ who: ME, hits: [{ key: 'bot:qa', title: 'QA Owner', run: { id: 'shell.goTo', input: { to: '/team/qa' } } }] }),
+      );
+      titleBar();
+      act(() => openSearch());
+      const field = await screen.findByRole('combobox', { name: 'Search' });
+      expect(within(screen.getByRole('group', { name: 'Recent' })).getByRole('option', { name: /QA Owner/ })).toBeTruthy();
+      fireEvent.keyDown(field, { key: 'ArrowLeft' });
+      fireEvent.keyDown(field, { key: 'ArrowLeft' });
+      const lit = document.getElementById(field.getAttribute('aria-activedescendant') ?? '')!;
+      expect(screen.getByRole('group', { name: 'Team' }).contains(lit)).toBe(true);
+      expect(lit.getAttribute('aria-selected')).toBe('true');
+    });
+
+    it('gives the one list back when the window narrows to the phone while open, keeping the field', async () => {
+      titleBar();
+      act(() => openSearch());
+      const popup = await screen.findByRole('dialog', { name: 'Search' });
+      const field = screen.getByRole('combobox', { name: 'Search' });
+      expect(popup.classList.contains('is-cols')).toBe(true);
+      act(() => {
+        document.documentElement.dataset.layout = 'cards';
+      });
+      await waitFor(() => expect(popup.classList.contains('is-cols')).toBe(false));
+      expect(popup.classList.contains('is-under')).toBe(false);
+      expect(popup.style.top).toBe('');
+      expect(await screen.findByRole('group', { name: 'Recent views' })).toBeTruthy();
+      expect(document.activeElement).toBe(field);
+    });
+
+    it('measures again on a resize, and widened from the phone while open gets the columns', async () => {
+      titleBar();
+      act(() => openSearch());
+      const popup = await screen.findByRole('dialog', { name: 'Search' });
+      vi.spyOn(screen.getByRole('button', { name: 'Search Fernhill', hidden: true }), 'getBoundingClientRect').mockReturnValue(new DOMRect(200, 8, 360, 32));
+      act(() => {
+        window.dispatchEvent(new Event('resize'));
+      });
+      await waitFor(() => expect(popup.style.getPropertyValue('--pal-cx')).toBe('380px'));
+      act(() => closeSearch());
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Search' })).toBeNull());
+
+      // opened on the phone's cards, then the window widens to the sheets
+      document.documentElement.dataset.layout = 'cards';
+      act(() => openSearch());
+      const narrow = await screen.findByRole('dialog', { name: 'Search' });
+      expect(narrow.classList.contains('is-cols')).toBe(false);
+      act(() => {
+        delete document.documentElement.dataset.layout;
+      });
+      await waitFor(() => expect(narrow.classList.contains('is-cols')).toBe(true));
+      expect(narrow.classList.contains('is-under')).toBe(true);
+      expect(narrow.style.getPropertyValue('--pal-cx')).toBe('380px');
+    });
+
+    it('on a phone keeps the one list from the top, whatever is drawn', async () => {
+      document.documentElement.dataset.layout = 'cards';
+      titleBar();
+      act(() => openSearch());
+      const popup = await screen.findByRole('dialog', { name: 'Search' });
+      expect(popup.classList.contains('is-under')).toBe(false);
+      expect(popup.classList.contains('is-cols')).toBe(false);
+      expect(await screen.findByRole('group', { name: 'Recent views' })).toBeTruthy();
+      expect(screen.queryByRole('group', { name: 'Go to' })).toBeNull();
+    });
+  });
+
   it('opened over a layer (a task open over the page), shows in that layer, not under its hiding of the rest', async () => {
     const layer = document.body.appendChild(document.createElement('div'));
     const letGo = holdToasts(layer);

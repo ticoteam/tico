@@ -3,9 +3,11 @@
 .app-tico.shell-frame{display:block;position:relative;padding:0;overflow:hidden;background:var(--ground);--frame-top:var(--gap-pane)}
 /* the title bar: one thin row on the ground over the sheets (the desktop Mac app: beside the window's buttons,
    desktop.css). The trail on the left, search in the middle, the companies and you on the right (TitleBar.tsx). */
-.shell-frame.has-trail{--frame-top:var(--ctl)}
-/* its row is a control high, at the foot of the room above the sheets */
-.shell-frame>.shell-title{position:absolute;top:calc(var(--frame-top) - var(--ctl));right:0;left:0;height:var(--ctl);padding:0 var(--s-2) 0 var(--s-4);
+/* Its row is a control high with the sheets' gutter above and below it: search, the trail, the marks and you share one
+   centre line, and the sheets start a gutter under it (48px: on the Mac app that centre is the window buttons' own). */
+.shell-frame.has-trail{--frame-top:calc(var(--ctl) + 2 * var(--gap-pane))}
+/* the row sits at the foot of the room above the sheets, a gutter over them */
+.shell-frame>.shell-title{position:absolute;top:calc(var(--frame-top) - var(--ctl) - var(--gap-pane));right:0;left:0;height:var(--ctl);padding:0 var(--s-2) 0 var(--s-4);
   display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;gap:var(--s-4)}
 .shell-title>.shell-trail{min-width:0}
 /* the window: a call's bar on top while a call is on (and not on its page), the frame takes the rest */

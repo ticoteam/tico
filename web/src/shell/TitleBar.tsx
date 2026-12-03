@@ -20,7 +20,8 @@ export interface TitleBarProps {
   company: string;
   /** Every company, from the desktop app; null in a browser. */
   companies: Company[] | null;
-  onSearch: () => void;
+  /** Opens search; `pointer` when a pointer pressed it (not Enter or Space on it), so the palette grows from it. */
+  onSearch: (pointer: boolean) => void;
   /** This company's settings; none for a person who may not open them. */
   onSettings?: () => void;
   onSwitch: (id: string) => void;
@@ -42,7 +43,7 @@ export function TitleBar(p: TitleBarProps) {
   );
   return (
     <>
-      <button type="button" className="shell-search" onClick={p.onSearch} aria-label={`Search ${p.company}`} aria-keyshortcuts={isMac() ? 'Meta+K' : 'Control+K'}>
+      <button type="button" className="shell-search" onClick={(e) => p.onSearch(e.detail > 0)} aria-label={`Search ${p.company}`} aria-keyshortcuts={isMac() ? 'Meta+K' : 'Control+K'}>
         <Icon name="search" />
         <span className="shell-search-text">Search {p.company}</span>
         <kbd>{isMac() ? '⌘K' : 'Ctrl K'}</kbd>

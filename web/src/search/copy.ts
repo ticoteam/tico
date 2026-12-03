@@ -10,3 +10,7 @@ export const finding = 'Searching';
 // what Enter does, beside ↵ in the foot
 export const open = 'Open';
 export const addKey = 'Add';
+// the columns with nothing typed, on a computer
+export const recentCol = 'Recent';
+export const goTo = 'Go to';
+export const team = 'Team';

@@ -541,7 +541,7 @@ function AppTitleBar() {
     <TitleBar
       company={name}
       companies={companies}
-      onSearch={() => openSearch()}
+      onSearch={(pointer) => openSearch('', { grow: pointer })}
       onSettings={can('settings') ? press('shell.goTo', { to: '/settings' }) : undefined}
       onSwitch={(id) => void run('shell.switchCompany', { id }, { via: 'click' })}
       onAdd={companies ? press('shell.addCompany') : undefined}
