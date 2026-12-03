@@ -4,6 +4,7 @@ import { ApiError, api } from '@/api/client';
 import type { GetMeResponse } from '@/api/schema';
 import { clearHeld, connectionChanged } from '@/data/held';
 import { keys } from '@/data/keys';
+import { invalidateOnScreen } from '@/data/onScreen';
 import { refetchQuiet } from '@/data/optimistic';
 import { queryClient } from '@/data/query-client';
 import { sawBuild } from '@/lib/build';
@@ -55,7 +56,10 @@ const MAX_FILTER = 20; // backend/events.py MAX_FILTER
 const FIRST_RETRY_MS = 250; // a stream the server ended on time reconnects at once
 const BACKOFF_MS = [1000, 2000, 5000, 10_000]; // then 10 s steady (platforms.md 2.11), with jitter
 const OFFLINE_AFTER_MS = 10_000; // under this a drop shows nothing (platforms.md 7)
-const AWAY_MS = 30_000; // a tab hidden this long reconnects when shown: iOS drops streams silently
+// A tab hidden this long reconnects when shown: iOS drops streams silently. The reconnect resumes from the newest
+// change seen, so the server replays what was missed (or says `reset`); the quiet areas are not read again for it, as
+// they would not have been had the tab stayed in view (patch.ts reads what went stale while hidden as it shows).
+const AWAY_MS = 30_000;
 const RESTART_MS = 30; // several follows changing at once reconnect once
 
 let scopeOf: () => StreamScope = () => ({
@@ -200,7 +204,8 @@ function connect(): void {
     // Further behind than the server keeps: what is queued is older than what a read in full will bring.
     after = seqOf(parse(e)) ?? after;
     dropFrame();
-    void queryClient.invalidateQueries(undefined, { cancelRefetch: false });
+    // a hidden tab reads it all once it shows (data/onScreen.ts), not while nothing of it can be seen
+    invalidateOnScreen({}, { cancelRefetch: false });
     dispatch('reset', [{ seq: after }]);
   });
   source.addEventListener('expired', () => {
@@ -346,7 +351,6 @@ function onVisibility(): void {
   }
   const away = hiddenAt ? Date.now() - hiddenAt : 0;
   hiddenAt = 0;
-  if (away > AWAY_MS) wasDown = true;
   if (status !== 'live' || away > AWAY_MS) wake();
 }
 const onPageShow = (e: PageTransitionEvent) => {

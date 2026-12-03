@@ -1,7 +1,9 @@
 """Core reaches Finance (its reads and the Finance Owner), Market and the lenses only through backend/area_hooks.py,
-which backend/modules/finance/registration.py (Finance) and backend/modules/areas/registration.py (Market and the
-lenses) fill from api_routing.register_modules. That no Core file but
-backend/app.py and backend/store.py imports any of them is scripts/tests/test_landmines.py's to check."""
+which backend/modules/finance/registration.py (Finance), backend/modules/market/registration.py (Market) and
+backend/modules/areas/registration.py (the lenses) fill from api_routing.register_modules. That no Core file but
+backend/app.py imports any of them is scripts/tests/test_landmines.py's to check."""
+
+from pathlib import Path
 
 import pytest
 
@@ -11,14 +13,28 @@ from backend import api_routing, area_hooks
 def test_each_area_hook_holds_its_registration_once_however_often_it_registers():
     from backend.modules.areas import registration as areas
     from backend.modules.finance import registration as finance_reg
+    from backend.modules.market import registration as market_reg
 
     api_routing.register_modules()
     api_routing.register_modules()
     assert (
         area_hooks.finance_of(None) is finance_reg.FINANCE
     )  # finance() reaches it per store: backend/tests/test_store_hooks.py
-    assert area_hooks.market() is areas.MARKET
+    assert area_hooks.market() is market_reg.MARKET
     assert area_hooks.lenses() is areas.LENSES
+
+
+def test_market_registers_itself_and_the_areas_registration_keeps_only_the_lenses(monkeypatch):
+    """M-2: Market's hook class lives in Market's own package (backend/modules/market/registration.py), as Finance's
+    does (A-4), and is always registered (no module_state); backend/modules/areas/registration.py keeps the lenses."""
+    from backend.modules.areas import registration as areas
+    from backend.modules.market import registration as market_reg
+
+    assert not hasattr(areas, "Market") and not hasattr(areas, "MARKET") and not hasattr(areas, "_market")
+    assert market_reg.Market.__module__ == "backend.modules.market.registration"
+    monkeypatch.setattr(area_hooks, "_market", None)  # a process before register_modules
+    api_routing.register_modules()
+    assert area_hooks.market() is market_reg.MARKET
 
 
 def test_an_area_nobody_registered_is_an_error_not_a_quiet_default(monkeypatch):
@@ -38,8 +54,8 @@ def test_the_hooks_call_each_module_as_it_is_when_they_run(monkeypatch):
     registration: stand-ins swapped in after register_modules are what Core reaches."""
     from types import SimpleNamespace
 
-    from backend.modules.areas import registration as areas
     from backend.modules.finance import registration as finance_reg
+    from backend.modules.market import registration as market_reg
 
     api_routing.register_modules()
     ticked: list[object] = []
@@ -61,9 +77,11 @@ def test_the_hooks_call_each_module_as_it_is_when_they_run(monkeypatch):
     monkeypatch.setattr(
         finance_reg, "_finance_reads", SimpleNamespace(is_set_up=lambda c: True, events_waiting=lambda c: True)
     )
-    monkeypatch.setattr(areas, "_market", SimpleNamespace(WRITERS=["bot:x"]))
-    monkeypatch.setattr(areas, "_market_briefing", briefing)
-    monkeypatch.setattr(areas, "_market_watch", SimpleNamespace(tick=lambda store, at=None: ticked.append((store, at))))
+    monkeypatch.setattr(market_reg, "_market", SimpleNamespace(WRITERS=["bot:x"]))
+    monkeypatch.setattr(market_reg, "_market_briefing", briefing)
+    monkeypatch.setattr(
+        market_reg, "_market_watch", SimpleNamespace(tick=lambda store, at=None: ticked.append((store, at)))
+    )
     finance = area_hooks.finance()
     assert finance.books_check(None, None, "t")["words"] == "check"
     assert finance.books_watch(None, None, "t")["words"] == "watch"
@@ -84,8 +102,8 @@ def test_the_market_and_bills_hooks_core_files_reach_call_each_module_as_it_is_w
     hooks: stand-ins swapped in after register_modules are what they call."""
     from types import SimpleNamespace
 
-    from backend.modules.areas import registration as areas
     from backend.modules.finance import registration as finance_reg
+    from backend.modules.market import registration as market_reg
 
     api_routing.register_modules()
     calls: list[tuple[object, ...]] = []
@@ -107,10 +125,10 @@ def test_the_market_and_bills_hooks_core_files_reach_call_each_module_as_it_is_w
         MIN_CHANGE=2,
         excerpt=lambda removed, added: f"-{removed[0]} +{added[0]}",
     )
-    monkeypatch.setattr(areas, "_market_company_file", company_file)
-    monkeypatch.setattr(areas, "_market_watch", watch)
+    monkeypatch.setattr(market_reg, "_market_company_file", company_file)
+    monkeypatch.setattr(market_reg, "_market_watch", watch)
     monkeypatch.setattr(
-        areas, "_market", SimpleNamespace(PAGES=(("market/x", "X"),), require_writer=lambda who: calls.append(who))
+        market_reg, "_market", SimpleNamespace(PAGES=(("market/x", "X"),), require_writer=lambda who: calls.append(who))
     )
     monkeypatch.setattr(
         finance_reg,
@@ -166,7 +184,9 @@ def test_the_finance_hooks_the_rest_of_core_reaches_call_each_module_as_it_is_wh
         post_run=lambda c, book, at, **kw: f"entry:{kw['github_run_id']}:{kw['cost_cents']}",
     )
     monkeypatch.setattr(finance_reg, "_finance_ci", ci)
-    monkeypatch.setattr(finance_reg, "_finance_brief", SimpleNamespace(for_turn=lambda c, reader: {"reader": reader}))
+    monkeypatch.setattr(
+        finance_reg, "_finance_brief", SimpleNamespace(turn_start=lambda store, reader, also=None: {"reader": reader})
+    )
     monkeypatch.setattr(
         finance_reg,
         "_finance_reads",
@@ -234,11 +254,12 @@ def test_the_market_and_lens_hooks_the_rest_of_core_reaches_call_each_module_as_
 
     from backend import goal_asks, routines, strategy, strategy_bot
     from backend.modules.areas import registration as areas
+    from backend.modules.market import registration as market_reg
 
     api_routing.register_modules()
     note = {"id": "doc-1", "title": "Coverage"}
     monkeypatch.setattr(
-        areas,
+        market_reg,
         "_market",
         SimpleNamespace(
             page_doc_ids=lambda c: ["doc-1"],
@@ -295,3 +316,188 @@ def test_finances_setup_at_each_start_reaches_finance_through_its_hook(monkeypat
     )
     assert area_hooks.finance().ensure_setup("conn", "owner@example.test") is True
     assert set_up == [("conn", "owner@example.test")]
+
+
+class _RecordedMarket:
+    """backend/modules/market/market.py as the registration reaches it, noting the boot's calls: the real module answers each one."""
+
+    def __init__(self, calls: list[object]):
+        from backend.modules.market import market
+
+        self._real = market
+        self._calls = calls
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._real, name)
+
+    def ensure_curator(self, c: object) -> object:
+        self._calls.append("ensure_curator")
+        return self._real.ensure_curator(c)
+
+    def seed(self, c: object, document: object = None) -> object:
+        self._calls.append("seed")
+        return self._real.seed(c, document=document)
+
+
+def _a_new_process_reaching(monkeypatch: pytest.MonkeyPatch, calls: list[object]) -> None:
+    """A process that has not registered Market yet (no create_app, no manage.py, no test session), whose Market the
+    boot's own register_modules call fills with the recorded stand-in."""
+    from backend.modules.market import registration as market_reg
+
+    monkeypatch.setattr(area_hooks, "_market", None)
+    monkeypatch.setattr(market_reg, "_market", _RecordedMarket(calls))
+
+
+def _registry(tmp_path):
+    import shutil
+
+    import yaml
+
+    registry = tmp_path / "registry"
+    registry.mkdir()
+    (registry / "hub-access.yaml").write_text(yaml.safe_dump({"owner": "ana@acme.example"}))
+    (registry / "goals.yaml").write_text("")  # an install that ships goals: the goals step runs at each start
+    shutil.copy(Path(__file__).parent / "fixtures" / "registry" / "market.yaml", registry / "market.yaml")
+    return registry
+
+
+def _librarian_routines(store) -> set[str]:
+    """The market routines the Librarian was given: the start's move to Automations (backend/redesign_migration.py)
+    retires each row it carries over, so a given routine is a row, retired or not."""
+    with store.read() as c:
+        return {r[0] for r in c.execute("SELECT routine_key FROM schedules WHERE bot='librarian'")}
+
+
+@pytest.mark.parametrize("seed_market", [True, False])
+def test_a_start_reaches_market_through_its_hook_only_after_it_registers(tmp_path, monkeypatch, seed_market):
+    """Store.initialize gives the Librarian its market routines and seeds the market snapshot through
+    area_hooks.market(), after its own register_modules: a process that starts a store before anything registered
+    Market never meets "Market is not registered". The routines come whether or not the start seeds the market."""
+    from backend import bot_settings as BS
+    from backend.config import Settings
+    from backend.store import H, Store
+
+    settings = Settings(db_path=tmp_path / "hub.db", registry_dir=_registry(tmp_path))
+    Store(settings).initialize(seed_market=False)  # the database an earlier start made
+    with Store(settings).transaction() as c:
+        c.execute(
+            "INSERT INTO bots(id,slug,display_name,effort,state,created_at) "
+            "VALUES('librarian','librarian','Librarian','','active',?)",
+            (H.now(),),
+        )
+        c.execute("INSERT INTO bot_config(bot,team,owner_id) VALUES('librarian',NULL,'ana')")
+        BS.write(c, "librarian", {"runtime": "fake", "host": "keeper"})
+    calls: list[object] = []
+    _a_new_process_reaching(monkeypatch, calls)
+
+    store = Store(settings)
+    store.initialize(seed_market=seed_market)
+
+    # After the goals step, then again (idempotent) with the snapshot, as before M-1.
+    assert calls == (["ensure_curator", "ensure_curator", "seed"] if seed_market else ["ensure_curator"])
+    assert _librarian_routines(store) == {"curate-the-market", "urgent-market-insight"}
+    with store.read() as c:
+        seeded = c.execute("SELECT 1 FROM entities WHERE id='company/northwind'").fetchone() is not None
+    assert seeded is seed_market
+
+
+def test_a_registry_import_gives_a_seeded_librarian_its_market_routines_through_the_hook(tmp_path, monkeypatch):
+    """Store.seed, the first import of the roster, gives a Librarian it brings its market routines at once, through
+    area_hooks.market(), as the start that registered Market already did before it."""
+    import yaml
+
+    from backend.config import Settings
+    from backend.store import Store
+
+    registry = _registry(tmp_path)
+    (registry / "people.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "default_user": "ana",
+                "teams": {},
+                "people": [{"id": "ana", "name": "Ana", "email": "ana@acme.example", "primary_for": ["*"]}],
+            }
+        )
+    )
+    (registry / "employees.yaml").write_text(
+        yaml.safe_dump({"employees": [{"name": "librarian", "display_name": "Librarian", "status": "active"}]})
+    )
+    calls: list[object] = []
+    _a_new_process_reaching(monkeypatch, calls)
+    store = Store(Settings(db_path=tmp_path / "hub.db", registry_dir=registry))
+    store.initialize(seed_market=False)
+    calls.clear()
+
+    store.seed()
+
+    assert calls == ["ensure_curator"]
+    assert _librarian_routines(store) == {"curate-the-market", "urgent-market-insight"}
+
+
+def test_a_restore_start_with_no_goals_file_leaves_the_market_analyst_and_its_work_alone(tmp_path, monkeypatch):
+    """A start that seeds no market and reads no goals file (backend/backup.py restores with seed_market=False) never
+    reaches Market's curator step, as before M-1: a configured Market Analyst in the restored database stays active and
+    keeps its open task, and the Librarian is given no routine."""
+    from backend import bot_settings as BS
+    from backend.config import Settings
+    from backend.store import H, Store
+
+    registry = _registry(tmp_path)
+    (registry / "goals.yaml").unlink()
+    settings = Settings(db_path=tmp_path / "hub.db", registry_dir=registry)
+    Store(settings).initialize(seed_market=False)
+    with Store(settings).transaction() as c:
+        for slug, name in (("librarian", "Librarian"), ("market-analyst", "Market Analyst")):
+            c.execute(
+                "INSERT INTO bots(id,slug,display_name,effort,state,created_at) VALUES(?,?,?,'','active',?)",
+                (slug, slug, name, H.now()),
+            )
+            c.execute("INSERT INTO bot_config(bot,team,owner_id) VALUES(?,NULL,'ana')", (slug,))
+            BS.write(c, slug, {"runtime": "fake", "host": "keeper"})
+        task = H.task_create(c, H.TICO_ACTOR, "Check Northwind pricing", "", "bot:market-analyst", lint=False)
+    calls: list[object] = []
+    _a_new_process_reaching(monkeypatch, calls)
+
+    store = Store(settings)
+    store.initialize(seed_market=False)
+
+    assert calls == []
+    assert _librarian_routines(store) == set()
+    with store.read() as c:
+        assert H.bot(c, "market-analyst")["state"] == "active"
+        assert c.execute("SELECT owner_id FROM tasks WHERE id=?", (task["id"],)).fetchone()[0] == "bot:market-analyst"
+
+
+def test_a_goals_start_retires_the_market_analyst_before_the_temporary_assignments(tmp_path, monkeypatch):
+    """At a start that reads a goals file, Market's curator step runs right after the goals step, as before M-1, so the
+    old Market Analyst is archived before temporary assignments retire (backend/shared_bots.py): an assignment that
+    came from it keeps its open task (Paused), never handed to the analyst and then on to the Librarian."""
+    from backend import bot_settings as BS
+    from backend.config import Settings
+    from backend.store import H, Store
+
+    settings = Settings(db_path=tmp_path / "hub.db", registry_dir=_registry(tmp_path))
+    Store(settings).initialize(seed_market=False)
+    with Store(settings).transaction() as c:
+        for slug, name in (("librarian", "Librarian"), ("market-analyst", "Market Analyst"), ("ma-temp", "Temp")):
+            c.execute(
+                "INSERT INTO bots(id,slug,display_name,effort,state,created_at) VALUES(?,?,?,'','active',?)",
+                (slug, slug, name, H.now()),
+            )
+            c.execute("INSERT INTO bot_config(bot,team,owner_id) VALUES(?,NULL,'ana')", (slug,))
+            BS.write(c, slug, {"runtime": "fake", "host": "keeper"})
+        BS.write(
+            c,
+            "ma-temp",
+            {"runtime": "fake", "host": "keeper", "assignment_branch": "tico/x", "shared_from": "market-analyst"},
+        )
+        task = H.task_create(c, H.TICO_ACTOR, "Check Northwind pricing", "", "bot:ma-temp", lint=False)
+    _a_new_process_reaching(monkeypatch, [])
+
+    store = Store(settings)
+    store.initialize(seed_market=False)
+
+    with store.read() as c:
+        assert H.bot(c, "market-analyst")["state"] == "archived"
+        assert H.bot(c, "ma-temp")["state"] == "archived"
+        assert c.execute("SELECT owner_id FROM tasks WHERE id=?", (task["id"],)).fetchone()[0] == "bot:ma-temp"

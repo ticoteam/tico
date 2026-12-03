@@ -530,10 +530,12 @@ REMOVED_PAGE = "A page you can no longer open was removed"
 
 
 def page_copies(c):
-    """Read copied-page provenance once, without loading document text into the authorization snapshot."""
-    from . import read_cache
+    """Read copied-page provenance once, without loading document text into the authorization snapshot. Shared
+    between requests until a rule read, its file, whether that file is a page, or its task changes (row_clock), as
+    every privacy-checked request asks for it; callers must not change it."""
+    from . import read_cache, row_clock
 
-    def build():
+    def build(conn):
         import sqlite3
 
         try:
@@ -546,7 +548,7 @@ def page_copies(c):
                     "removed": r["copy_removed"],
                     "page": dict(r),
                 }
-                for r in c.execute(
+                for r in conn.execute(
                     "SELECT r.task_id AS read_task,r.requested_by,r.version,t.body=? AS copy_removed,f.* "
                     "FROM rule_reads r JOIN bot_files f ON f.id=r.file_id LEFT JOIN pages p ON p.file_id=f.id "
                     "JOIN tasks t ON t.id=r.task_id WHERE p.file_id IS NOT NULL "
@@ -559,7 +561,7 @@ def page_copies(c):
                 raise
             return {}  # standalone hubdb and pre-the Rules Owner migration databases
 
-    return read_cache.value(c, ("counsel_page_copies",), build, shared=True)
+    return read_cache.value(c, ("counsel_page_copies",), lambda: row_clock.page_copies(c, build), shared=True)
 
 
 def page_copy_readable(c, read, viewer=None, auth=None):

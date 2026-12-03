@@ -33,7 +33,11 @@ def test_the_strategy_bot_makes_the_org_change_the_owner_asked_for(api):
     org = get(api, "org")
     assert next(p for p in org["people"] if p["id"] == "ben")["reports_to"] == "ana"
     assert next(b for b in get(api, "bots") if b["slug"] == "ops")["reports_to"] == "cpo"
-    cited(api, "DELETE", f"groups/{gid}", None, token)
+    refused = cited(api, "DELETE", f"groups/{gid}", None, token, expected=403)
+    assert refused["error"]["code"] == "person_only"
+    assert group(api, gid)["name"] == "Lab"
+    removed = api.delete(f"/api/v2/groups/{gid}", headers=headers())
+    assert removed.status_code == 200, removed.text
     assert gid not in {row["id"] for row in get(api, "groups")}
     # The owner's own turn may change Ben's profile as the owner, on their words; the route's own checks decide the rest.
     cited(api, "POST", "humans/ben", {"reports_to": "ana", "title": "CTO"}, token)

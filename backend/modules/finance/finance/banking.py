@@ -841,7 +841,8 @@ def refresh_covered(ctx: Ctx, before: Mapping[str, int]) -> None:
             SK.update(ctx.c, "fin_feed_txns", str(row["id"]), {"status": "new", "updated_at": ctx.at})
             money = SK.get(ctx.c, "fin_money_accounts", str(row["money_account_id"]))
             card = SK.get(ctx.c, "fin_cards", str(row["card_id"])) if row["card_id"] else None
-            _settle(ctx, SK.get(ctx.c, "fin_feed_txns", str(row["id"])), money, card, _txn_of(row))
+            fresh = SK.get(ctx.c, "fin_feed_txns", str(row["id"]))  # whole, `raw` with it: the provider's record
+            _settle(ctx, fresh, money, card, _txn_of(fresh))
     shift_openings(ctx, before)
 
 

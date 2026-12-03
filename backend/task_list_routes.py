@@ -415,6 +415,11 @@ def tasks(
             if changed_after is not None or offset:
                 raise Problem("after", "after is a page's start: not with changed_after or offset", 422)
             filters["after"] = _keyset_start(after, sort)
+        if brief:
+            # A brief row leaves out its criteria (`brief_rows`): they are not read. Its public text and size stay
+            # read: files.readable_page_refs hides the whole row when one of its plain fields names a page the
+            # reader may not open.
+            filters["leave_out"] = (*LIST_LEAVE_OUT, "acceptance")
 
         def candidates_of(restrict=None, more=(), first=None):
             """Every row the filters other than the search and Waiting on leave (all of the view's, or `restrict`'s),
@@ -484,18 +489,32 @@ def tasks(
                     return group(done, ("tasks.id IN (SELECT value FROM json_each(?))", [json.dumps(sorted(found))]))
 
             viewer = threads.viewer(auth, who)
+            stored = {}
+
+            def prime(message_ids):
+                # A batch of matching requests read together in this snapshot (H.message's lookups seeded too), with
+                # the rooms and provenance their checks read, so each check below takes no statement of its own.
+                found = H.prime_messages(c, message_ids)
+                stored.update(found)
+                rows = [dict(row) for row in found.values()]
+                privacy.prime_messages(c, [row for row in rows if row.get("restricted") != 0])
+                privacy.prime_rooms(c, {row["conversation_id"] for row in rows})
 
             def readable(message_id):
-                # The one message's row, read right before its check; words past what the index was asked are checked
-                # on its text.
-                row = c.execute("SELECT * FROM messages WHERE id=?", (message_id,)).fetchone()
+                # The message's row as primed with its batch (read alone only outside a snapshot); words past what
+                # the index was asked are checked on its text.
+                row = stored.get(message_id)
+                if row is None:
+                    row = c.execute(H.MESSAGE_SQL, (message_id,)).fetchone()
                 return (
                     row is not None
                     and thread_search.has_words(row["body"], search)
                     and threads.message_readable(c, viewer, dict(row))
                 )
 
-            ranked = task_match.ranked(c, match, search, Groups(), limit, requests=requests, readable=readable)
+            ranked = task_match.ranked(
+                c, match, search, Groups(), limit, requests=requests, readable=readable, prime=prime
+            )
             if not ranked:
                 return []
             filters["ids"] = ranked
@@ -558,6 +577,10 @@ def tasks(
                 who.task_actor,
                 sorted(request.query_params.multi_items()),
             )
+            # Nothing a row shows moved since the client's copy (`_fast_mark`): a 304 before any row is read.
+            fast = None if rank else _fast_mark(c, reader)
+            if fast is not None and (held := _held_fast(request, fast)):
+                return reads.not_modified(held)
             kept = None if rank else matched()
             if kept is not None:
                 filters["ids"] = [t for t in filters["ids"] if t in set(kept)] if "ids" in filters else kept
@@ -608,7 +631,9 @@ def tasks(
                 *([tallies] if tallies is not None else []),
                 *([sorting] if sorting is not None else []),
             )
-            if reads.fresh(request, tag):
+            if fast is not None:
+                tag = f'W/"{fast}.{tag.removeprefix("W/").strip(chr(34))}"'
+            if reads.fresh(request, tag) or _held_answer(request, tag):
                 return reads.not_modified(tag)
             response.headers["ETag"] = tag
             result = {
@@ -627,6 +652,60 @@ def tasks(
                 result["missing"] = [ident for ident in typed if found[ident] not in returned]
         brief_rows(rows)
         return result
+
+
+# What can move a task list's rows without moving the reader's access: a `tasks` change, which every write a row
+# shows makes (its triggers, and task_reads.run_moved and status_moved for runs, holds, computers and paid shots), a
+# pipeline's setup, a bot's or person's row and the roster clock (names, pauses), the team's access settings and each
+# teammate's access (backend/teammate_access.py: the people a reader may not see), as needs_share.MARK_SQL reads them.
+_FAST_TOPICS = ("tasks", "setup", "bots", "people")
+_FAST_SQL = (
+    "SELECT "
+    + ", ".join(f"(SELECT MAX(seq) FROM changes WHERE topic='{topic}')" for topic in _FAST_TOPICS)
+    + ", (SELECT value FROM roster_clock WHERE id=1)"
+    + ", (SELECT group_concat(key || '=' || value, char(10)) FROM registry_metadata"
+    + " WHERE key IN ('owner', 'access', 'bot_access', 'people'))"
+    + ", (SELECT COUNT(*) || ':' || TOTAL(revision) || ':' || IFNULL(MAX(updated_at), '') FROM teammate_accesses)"
+)
+# A row's words that move with the clock alone (a due date passing, a filter by date) are read again at most this
+# long after: the mark carries the minute.
+FAST_SECONDS = 60
+
+
+def _fast_mark(c, reader):
+    """The first part of a full list read's ETag: the change marks above, the minute and the reader's access and
+    query. The second part is the answer's own hash, so a list whose rows a change elsewhere left as they were is still
+    a 304 after it is read. None on a file made before these tables: the answer's hash alone."""
+    import hashlib
+    import time
+
+    try:
+        found = c.execute(_FAST_SQL).fetchone()
+    except sqlite3.OperationalError:
+        return None
+    at = int(time.time() // FAST_SECONDS)
+    return hashlib.sha256(json.dumps([tuple(found), at, reader], default=str).encode()).hexdigest()[:12]
+
+
+def _validators(request):
+    """The bare validators of the request's If-None-Match."""
+    wanted = request.headers.get("if-none-match") or ""
+    return [item.strip().removeprefix("W/").strip('"') for item in wanted.split(",") if item.strip()]
+
+
+def _held_fast(request, fast):
+    """The client's tag whose first part is `fast`, or None."""
+    for item in _validators(request):
+        first, dot, _ = item.partition(".")
+        if dot and first == fast:
+            return f'W/"{item}"'
+    return None
+
+
+def _held_answer(request, tag):
+    """Whether the client holds this answer under an older first part."""
+    answer = tag.removeprefix("W/").strip('"').partition(".")[2]
+    return bool(answer) and any(item.partition(".")[2] == answer for item in _validators(request))
 
 
 def _seen(c, auth, who, actor):
@@ -804,6 +883,45 @@ def _note_levels(c, auth, who, rows):
     return auth.bot_accesses(c, who, asked) if asked else {}
 
 
+def _prime_notes(c, auth, who, rows):
+    """What `_note_view` and `_note_visible` read of a page of notes, read for the whole page: each copied note's source
+    message, its thread and root, whether the asker and each recipient bot are members of those roots, and the runs
+    that carry notes. The checks that follow still decide each note; they read none of these rows again."""
+    from . import live_privacy, read_cache, thread_views, threads
+
+    stored = H.prime_messages(c, [r["message_id"] for r in rows if r.get("message_id")])
+    carried = sorted({str(r["carried_by"]) for r in rows if r.get("carried_by")})
+    if carried:
+        from .hubdb_quiet_notes import NOTE_CARRIER_SQL
+
+        held = {
+            str(r[0])
+            for r in c.execute(
+                "SELECT id FROM attempts WHERE id IN (SELECT value FROM json_each(?)) "
+                "AND state IN ('leased','running','completed')",
+                (json.dumps(carried),),
+            )
+        }
+        # As hubdb._one reads it: a row as a dict, or None.
+        read_cache.prime(c, NOTE_CARRIER_SQL, {(aid,): {"1": 1} if aid in held else None for aid in carried})
+    if not stored:
+        return
+    threads_of = {str(m["conversation_id"]) for m in stored.values() if m["conversation_id"]}
+    H.prime_conversations(c, threads_of)
+    roots = set()
+    for tid in threads_of:
+        row = threads.thread_row(c, tid)
+        roots.add(str((row or {}).get("root_id") or tid))
+    H.prime_conversations(c, roots)
+    # Each room's meeting provenance, otherwise read room by room by the read checks below.
+    live_privacy.sources(c).prime_conversations(threads_of | roots)
+    viewers = [threads.viewer(auth, who)]
+    viewers += [threads.actor_viewer(c, bot) for bot in sorted({r["to_actor"] for r in rows if r.get("message_id")})]
+    for v in viewers:
+        if v is not None:
+            thread_views.prime_viewer_members(c, v, roots)
+
+
 def _note_visible(c, auth, who, row, levels=None):
     # A note copied from a message is read only while its recipient still reads that message (the same check a
     # run's claim makes, threads.revalidate_notes), whoever asks, and only by who may read that message themselves.
@@ -899,7 +1017,7 @@ def notes(
             + " ORDER BY n.created_at DESC, n.id DESC LIMIT ?"
         )
         rows = [dict(r) for r in c.execute(sql, (*args, limit))]
-        H.prime_messages(c, [r["message_id"] for r in rows])
+        _prime_notes(c, auth, who, rows)
         levels = _note_levels(c, auth, who, rows)
         return {"notes": [_note_view(r, c) for r in rows if _note_visible(c, auth, who, r, levels)]}
 
@@ -946,6 +1064,11 @@ def task_labels(request: Request, response: Response, deps: Injected):
 # A tag on a list row: what a chip shows (its label, metadata) and who owns its area. The task's own read and
 # GET /api/v2/tags/{id} carry the rest (its notes, writers, template and dates), the same for every task it is on.
 LIST_TAG_FIELDS = ("id", "key", "label", "kind", "owner", "metadata")
+
+
+# The task columns a list row never shows, each up to pages of text: `body` is a server column (SERVER_COLUMNS) and
+# `checkpoint` is the full task view's alone. A list page reads its rows without them.
+LIST_LEAVE_OUT = ("body", "checkpoint")
 
 
 def readers(auth):
@@ -1259,6 +1382,7 @@ def readers(auth):
         `ids_only`, the ids of every task they select, in queue order (a priority list's, ordered in Python)."""
         auth.domain(who)
         visible_sql = visible_sql or auth.task_sql(c, who)
+        more.setdefault("leave_out", LIST_LEAVE_OUT)
         selection: dict[str, Any] = dict(
             owner=owner,
             requester=requester,

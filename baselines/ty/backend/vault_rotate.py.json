@@ -1,0 +1,19 @@
+{
+  "version": 0,
+  "files": {
+    "backend/vault_rotate.py": [
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 34,
+        "endColumn": 38,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 26,
+        "endColumn": 30,
+        "lineCount": 1
+      }
+    ]
+  }
+}

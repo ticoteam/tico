@@ -1,10 +1,16 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { loadAllActions } from '@/actions';
 import type { SearchHit } from './define';
 import * as results from './results';
 import type { Group } from './results';
 import { SearchDialog } from './SearchDialog';
 import { closeSearch, openSearch } from './state';
+
+// every area's actions, as Search loads them on its first open: these cases are about the rows, not that load
+beforeAll(async () => {
+  await loadAllActions();
+});
 
 // What typed words show: one pill a kind (Tasks first), Tasks' bars while its hits come, open tasks before a divider and
 // the done and closed ones, a task's number, tags and pipeline only where they tell rows apart or were searched for.

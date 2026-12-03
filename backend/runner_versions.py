@@ -23,8 +23,8 @@ MIN_RUNNER_RELEASE = "0.6.0"
 # The release a Mac or Linux checkout below it updates to first, never straight past it (`through`): v0.6.315 moved the
 # runner's units off the legacy runner/ package at start and v0.6.351 moved a cloud machine's boot unit. A computer's
 # update runs on its old release's code, and its supervisor then starts what its units name, so one that jumped past the
-# package's deletion would start the old command, fail and roll back. Deleting runner/ depends on this: keep it, keep
-# its tag, and ship the deletion only in a release after it. A Docker runner is image based and is not held.
+# package's deletion would start the old command, fail and roll back. runner/ is deleted, its cloud boot forwarder last:
+# keep this hold and its tag. A Docker runner is image based and is not held.
 TRANSITIONAL_RUNNER_RELEASE = "0.6.351"
 # Templates sent to runners under an older name, {template: old name}: a runner's catalog is its own copy
 # (runner_support/catalog_job.py), an older one knows Agent Ops' only as `botops`, and a newer one reads either (#4863).

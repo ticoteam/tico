@@ -480,15 +480,35 @@ def _check(c: Any, who: Any, task: Row, link: Row) -> Row:
         c, provider, tenant, connection_id, known_ids(c, provider, connection_id, [key]), (again or {}).get("id") or ""
     ):
         raise Problem("issue_already_paired", "Another task already syncs with this issue", 409)
-    return {"provider": provider.name, "connection_id": connection_id, "tenant_id": tenant, "external_id": key}
+    # The pair keys on the issue's immutable id when Tico has read it for the link (no call to the tracker here, inside
+    # the consent's transaction), else on the key until its first read promotes it (`_promote`).
+    read = _one(
+        c,
+        "SELECT json_extract(fields, '$.issue_id') AS issue_id FROM item_metadata WHERE source=? AND item_type=? "
+        "AND item_key=? AND connection_id=?",
+        (provider.name, provider.item_type, key, connection_id),
+    )
+    return {
+        "provider": provider.name,
+        "connection_id": connection_id,
+        "tenant_id": tenant,
+        "external_id": str((read or {}).get("issue_id") or "") or key,
+        "external_key": key,
+    }
 
 
 def _generation(c: Any, task: Row, ident: Row) -> int:
-    """The generation a new pair starts at: one past every earlier pair of this task or this issue, and past a paused
-    pair's once consenting again detaches it (which raises its generation)."""
+    """The generation a new pair starts at: one past every earlier pair of this task or this issue (under any id or
+    key Tico knows it by: an earlier pair was promoted to the issue's immutable id), and past a paused pair's once
+    consenting again detaches it (which raises its generation)."""
+    provider = P.get(str(ident["provider"]))
+    assert provider is not None  # _check found it
+    ids = known_ids(c, provider, str(ident["connection_id"]), [ident["external_id"], ident.get("external_key")])
+    m = _marks(ids)
     previous = c.execute(
-        "SELECT MAX(generation) FROM issue_sync_pairs WHERE task_id=? OR (provider=? AND tenant_id=? AND external_id=?)",
-        (task["id"], ident["provider"], ident["tenant_id"], ident["external_id"]),
+        "SELECT MAX(generation) FROM issue_sync_pairs WHERE task_id=? OR (provider=? AND tenant_id=? AND "
+        f"(external_id IN ({m}) OR external_key IN ({m})))",
+        (task["id"], ident["provider"], ident["tenant_id"], *ids, *ids),
     ).fetchone()[0]
     paused = c.execute("SELECT 1 FROM issue_sync_pairs WHERE task_id=? AND state='paused'", (task["id"],)).fetchone()
     return int(previous or 0) + (2 if paused else 1)
@@ -514,7 +534,7 @@ def _preview(c: Any, who: Any, task: Row, link: Row, ident: Row, title_only: boo
     scopes = _scopes(c, provider, link)
     scope = next((s for s in scopes if s), "")
     map_row = _map_for(c, task, ident["provider"], ident["connection_id"], scopes)
-    ids = known_ids(c, provider, str(ident["connection_id"]), [ident["external_id"]])
+    ids = known_ids(c, provider, str(ident["connection_id"]), [ident["external_id"], ident.get("external_key")])
     locked = (
         "release_closeout"
         if closeout_owned(c, provider, str(ident["tenant_id"]), ids)
@@ -594,7 +614,7 @@ def sync(c: Any, who: Any, task: Row, link: Row, *, dry_run: bool, consent_hash:
                 ident["connection_id"],
                 ident["tenant_id"],
                 ident["external_id"],
-                ident["external_id"],
+                ident["external_key"],
                 view["generation"],
                 owner,
                 now,
@@ -954,7 +974,10 @@ class Remote:
     """An issue as one read found it. `status_id` is the provider's own id for its status; `scope` the issue's scope
     (a project or team), compared with its status map's, and `scope_key` another name the provider gives that same
     scope (Jira: the project's key beside its id). `aliases` are every id the provider knows the issue by now (Jira:
-    its numeric id and its current key), so a link saved under an older key is still found as the same issue."""
+    its numeric id and its current key), so a link saved under an older key is still found as the same issue.
+    `external_id` is the issue's immutable id (Jira's numeric id, Linear's UUID) and `key` the one people read now
+    (`PROJ-12`, `ENG-12`, which changes when the issue moves): a read naming them promotes its pair to them
+    (`settle_pair`). '' where the provider names none."""
 
     def __init__(
         self,
@@ -965,10 +988,13 @@ class Remote:
         revision: str = "",
         scope_key: str = "",
         aliases: tuple[str, ...] = (),
+        external_id: str = "",
+        key: str = "",
     ):
         self.title, self.status_id, self.status_name = title, status_id, status_name
         self.scope, self.revision, self.scope_key = scope, revision, scope_key
         self.aliases = tuple(a for a in aliases if a)
+        self.external_id, self.key = external_id, key
 
 
 class Sync:
@@ -979,8 +1005,10 @@ class Sync:
       `url`, `title`, `status_id`, `scope` (and `scope_key`, another name for it) and `revision`; None for none.
     - `normalize_title(text)`: a title as the provider stores it (what both sides are compared as).
     - `max_title`: the longest title the provider takes. A longer one is never cut short: the field waits on its owner.
-    - `read_many(conn, ids)`: {id: Remote} for the issues it could read; one missing is not read this time. Each
-      Remote's `aliases` name every id the issue answers to now, its `scope_key` its scope's other name.
+    - `read_many(conn, ids)`: {id: Remote} for the issues it could read, each under the id or key it was asked by; one
+      missing is not read this time. Each Remote's `external_id` is the issue's immutable id and `key` its key now,
+      its `aliases` every id the issue answers to now, its `scope_key` its scope's other name. A pair is asked for by
+      its `external_id`: its key until a read promotes it, the immutable id after.
     - A write calls `conn.check(ids)` just before it sends, with the ids the issue answers to then.
     - `statuses(conn, scope)`: the statuses a status map can name, [{id, name, category}].
     - `set_title(conn, id, title)`, `set_status(conn, id, status_id)`: the one write; a receipt dict, or raise.
@@ -1271,9 +1299,13 @@ def occurrence_key(pair: Row, field: str, value: str) -> str:
 
 def _send(c: Any, settings: Any, pair: Row, field: str, value: str, payload: Row, stage: str = "") -> Row:
     """Queue the field's write to the issue in the outbound gate, under the pair's generation; the field is pending on
-    it. The same value queued before in this generation and already ended takes a new generation (the key would
+    it. A pair promoted to the issue's id writes to that id, its payload naming the key (`issue`) for an OK to show. The same value queued before in this generation and already ended takes a new generation (the key would
     answer the old row)."""
     OA = _oa()
+
+    key = str(pair.get("external_key") or "")
+    if key and key != str(pair["external_id"]):  # what a person asked to OK it reads: the key, not a raw id
+        payload = {**payload, "issue": key}
 
     def queue(p: Row) -> tuple[Row, bool]:
         return OA.enqueue(
@@ -1330,7 +1362,8 @@ def permit_stale(c: Any, row: Row) -> str:
     if int(pair["generation"]) != int(meta.get("generation") or 0):
         return STALE + "the sync was confirmed again or resolved since"
     link = _one(c, "SELECT * FROM task_links WHERE id=? AND task_id=?", (pair["link_id"], pair["task_id"]))
-    if not link or str(link.get("item_key")) != str(pair["external_id"]):
+    provider = P.get(str(pair["provider"]))
+    if not link or provider is None or not _names_issue(c, provider, pair, link):
         return STALE + "the link it syncs through is gone"
     if counsel.page_copies(c).get(pair["task_id"]):
         return STALE + "the task is a Counsel page copy"
@@ -1338,8 +1371,7 @@ def permit_stale(c: Any, row: Row) -> str:
     if _audience_moved(c, pair, task):  # before the engine's own wake sees it: paused here, nothing goes
         pause(c, str(pair["id"]), AUDIENCE_LINE)
         return STALE + "who can see the task changed since its sync was confirmed"
-    provider = P.get(str(pair["provider"]))
-    if provider is None or not provider.writable(c, str(pair["connection_id"])):
+    if not provider.writable(c, str(pair["connection_id"])):
         return STALE + "the connection is no longer a record integration"
     field = str(meta.get("field") or "")
     if field == "status" and closeout_owned(c, provider, str(pair["tenant_id"]), _pair_ids(c, provider, pair)):
@@ -1360,6 +1392,24 @@ def permit_stale(c: Any, row: Row) -> str:
         if want is None or str(want["status_id"]) != str(meta.get("value")):
             return STALE + "the task's stage changed since"
     return ""
+
+
+def _names_issue(c: Any, provider: P.Provider, pair: Row, link: Row) -> bool:
+    """Whether the link the pair syncs through still names its issue: under the pair's key now or any id Tico knows the
+    issue by, never compared with the raw id alone (a promoted pair's id is a UUID or a number no link carries). An
+    issue moved to another project or team since consent leaves the link under the key it was consented by while the
+    pair follows the new one: that key still names it while the link's own URL does and Tico read no other issue
+    under it."""
+    key = str(link.get("item_key") or "")
+    if key and key in {str(pair.get("external_key") or ""), *_pair_ids(c, provider, pair)}:
+        return True
+    from . import item_sources
+
+    parse = getattr(item_sources.source(provider.name), "match_link", None)  # a tracker that reads no URL: never
+    if parse is None or parse(str(link.get("url") or "")) != (provider.item_type, key):
+        return False
+    read = known_ids(c, provider, str(pair["connection_id"]), [key]) - {key}
+    return not read or bool(read & _pair_ids(c, provider, pair))
 
 
 def deliver(store: Any, row: Row) -> Row:
@@ -1452,7 +1502,7 @@ def _apply(c: Any, pair: Row, field: str, value: str, actor: str | None = None, 
             "pair": pair["id"],
             "field": field,
             "to": value,
-            "line": audit_line(str(pair["provider"]), str(pair["external_id"])),
+            "line": audit_line(str(pair["provider"]), str(pair.get("external_key") or pair["external_id"])),
         },
     )
     return None
@@ -1789,6 +1839,34 @@ def _later_pairs(c: Any, provider: P.Provider, pair: Row, remote: Remote) -> lis
     return [str(p["id"]) for p in group if p["id"] != first["id"]]
 
 
+def _promote(c: Any, pair: Row, remote: Remote) -> Row | None:
+    """Key the pair on the issue's immutable id and the key it has now, as this read named them (a pair consented by
+    key, an issue moved to another project or team), in the caller's transaction and under the same generation, so a
+    write queued for it before stays valid. Should another live pair hold that id already (one `_later_pairs` could
+    not see), the later consented of them ends. The pair as it is now; None when it is the one that ended."""
+    want = (remote.external_id, remote.key or str(pair.get("external_key") or ""))
+    if not remote.external_id or want == (str(pair["external_id"]), str(pair.get("external_key") or "")):
+        return pair
+    promote = "UPDATE issue_sync_pairs SET external_id=?, external_key=? WHERE id=?"
+    try:
+        c.execute(promote, (*want, pair["id"]))
+    except sqlite3.IntegrityError:  # the partial unique index: one live pair per issue
+        holders = _rows(
+            c,
+            f"SELECT * FROM issue_sync_pairs WHERE provider=? AND tenant_id=? AND external_id=? AND {LIVE} AND id<>?",
+            (pair["provider"], pair["tenant_id"], remote.external_id, pair["id"]),
+        )
+        first = min([pair, *holders], key=lambda p: (str(p["consented_at"]), str(p["id"])))
+        later = {str(p["id"]) for p in [pair, *holders] if p["id"] != first["id"]}
+        _detach(c, H.TICO_ACTOR, f"id IN ({_marks(later)})", tuple(later), "issue_already_paired")
+        if str(pair["id"]) in later:
+            return None
+        c.execute(promote, (*want, pair["id"]))  # the later pairs ended: the id is this pair's
+    if want[1] != str(pair.get("external_key") or ""):
+        _shown(c, str(pair["task_id"]))  # an open view shows the issue's key
+    return {**pair, "external_id": want[0], "external_key": want[1]}
+
+
 def settle_pair(c: Any, settings: Any, pair_id: str, generation: int, remote: Remote) -> str:
     """Settle the pair against the issue as `remote` read it, in the caller's transaction: pause it when its task's
     audience changed, then each field on its own. What happened: 'gone' (not active, or another generation now),
@@ -1814,6 +1892,10 @@ def settle_pair(c: Any, settings: Any, pair_id: str, generation: int, remote: Re
         _detach(c, H.TICO_ACTOR, f"id IN ({_marks(set(later))})", tuple(set(later)), "issue_already_paired")
         if str(pair["id"]) in later:
             return "gone"
+    promoted = _promote(c, pair, remote)
+    if promoted is None:
+        return "gone"
+    pair = promoted
     states = {str(r["field"]): r for r in _rows(c, "SELECT * FROM issue_sync_fields WHERE pair_id=?", (pair_id,))}
     if "title" in states and states["title"]["state"] != "off":
         if _title(c, settings, pair, sync, task, states["title"], remote):
@@ -1905,7 +1987,10 @@ def wake(store: Any) -> tuple[list[str], bool]:
     and whether a sweep is due (the log was pruned past the cursor, a bulk change named no task, or no cursor yet)."""
     with store.read() as c:
         cursor = _cursor(c, "changes")
-        low, high = c.execute("SELECT COALESCE(MIN(seq), 0), COALESCE(MAX(seq), 0) FROM changes").fetchone()
+        # Two seeks on the rowid: MIN and MAX in one aggregate walk the whole log, on every turn of an idle server.
+        low, high = c.execute(
+            "SELECT COALESCE((SELECT MIN(seq) FROM changes), 0), COALESCE((SELECT MAX(seq) FROM changes), 0)"
+        ).fetchone()
         live = c.execute("SELECT 1 FROM issue_sync_pairs WHERE state='active' LIMIT 1").fetchone()
         if cursor is None or not live:
             rows: list[Row] = []
@@ -1917,6 +2002,8 @@ def wake(store: Any) -> tuple[list[str], bool]:
                 (int(cursor["seq"]), WAKE_PAGE),
             )
     if cursor is None or not live:
+        if cursor is not None and int(cursor["seq"]) == int(high):
+            return [], False  # nothing new in the log: an idle turn writes nothing
         with store.transaction() as c:
             if cursor is None:  # what the log kept since each consent, before the cursor skips past it
                 for pair in _rows(c, "SELECT * FROM issue_sync_pairs WHERE state='active'", ()):
@@ -1930,6 +2017,8 @@ def wake(store: Any) -> tuple[list[str], bool]:
     bulk = any(r["kind"] == "bulk" for r in rows)
     to = int(rows[-1]["seq"]) if len(rows) == WAKE_PAGE else max(int(high), seen)
     touched = sorted({str(r["subject_id"]) for r in rows if r["subject_id"]})
+    if not touched and to == seen:
+        return [], gap or bulk
     out: list[str] = []
     with store.transaction() as c:
         pairs = _rows(
@@ -2017,8 +2106,10 @@ def sweep(store: Any) -> tuple[int, bool]:
         ]
     done = reconcile(store, ids)
     more = len(ids) == SWEEP_PAGE
-    with store.transaction() as c:
-        _set_cursor(c, "sweep", 0, ids[-1] if more else "")
+    after_next = ids[-1] if more else ""
+    if at is None or int(at["seq"]) != 0 or after != after_next:
+        with store.transaction() as c:
+            _set_cursor(c, "sweep", 0, after_next)
     return done, more
 
 

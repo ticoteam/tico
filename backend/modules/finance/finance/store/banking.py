@@ -238,16 +238,70 @@ def feed_row(c: sqlite3.Connection, money_account_id: str, provider_id: str) -> 
     ).fetchone()
 
 
+def feed_raws(c: sqlite3.Connection, money_account_id: str, provider_ids: Sequence[str]) -> dict[str, Any]:
+    """{provider id: stored raw body} for those of these provider ids a money account holds, and nothing else of the
+    rows: what a re-read page is compared by (brex_sync._unchanged)."""
+    return {
+        str(r[0]): r[1]
+        for part in _chunks(list(dict.fromkeys(provider_ids)))
+        for r in c.execute(
+            f"SELECT provider_id, raw FROM fin_feed_txns WHERE money_account_id=? AND provider_id IN ({_marks(part)})",
+            (money_account_id, *part),
+        )
+    }
+
+
+# What a feed row is judged by when a read only decides whether it shows (tab.private_feed, a line's standing feed row):
+# never `raw`, the provider's whole record, which a read of thousands of rows would hold in memory for nothing.
+FEED_KEYS = "id, money_account_id, card_id, entry_id, request_id"
+# Every fin_feed_txns column but `raw`: what a read of many rows that shows, sums or settles them by their fields holds.
+FEED_SLIM_COLUMNS = (
+    "id",
+    "money_account_id",
+    "provider_id",
+    "txn_date",
+    "amount",
+    "currency",
+    "counterparty",
+    "description",
+    "status",
+    "entry_id",
+    "commitment_id",
+    "created_at",
+    "created_by",
+    "updated_at",
+    "pending",
+    "provider_status",
+    "posted_at",
+    "kind",
+    "card_id",
+    "hold_id",
+    "reconciliation_id",
+    "version",
+    "request_id",
+    "entry_line_id",
+    "refund_of",
+    "vendor_key",
+    "upload_id",
+)
+FEED_SLIM = ", ".join(FEED_SLIM_COLUMNS)
+_IDS_PER_READ = 900  # under SQLite's bound-variable limit, however many ids a read names
+
+
+def _chunks(ids: Sequence[str]) -> list[list[str]]:
+    return [list(ids[i : i + _IDS_PER_READ]) for i in range(0, len(ids), _IDS_PER_READ)]
+
+
 def feed_by_entry(c: sqlite3.Connection, entry_ids: Sequence[str]) -> dict[str, Any]:
-    """{entry id: the feed row that stands for it}: its latest, one row even when a payout's entry has hundreds."""
-    if not entry_ids:
-        return {}
+    """{entry id: the feed row that stands for it}: its latest, one row even when a payout's entry has hundreds. Only
+    FEED_KEYS."""
     return {
         str(r["entry_id"]): r
+        for part in _chunks(entry_ids)
         for r in c.execute(
-            "SELECT * FROM fin_feed_txns WHERE rowid IN (SELECT max(rowid) FROM fin_feed_txns "
-            f"WHERE entry_id IN ({_marks(entry_ids)}) GROUP BY entry_id)",
-            list(entry_ids),
+            f"SELECT {FEED_KEYS} FROM fin_feed_txns WHERE rowid IN (SELECT max(rowid) FROM fin_feed_txns "
+            f"WHERE entry_id IN ({_marks(part)}) GROUP BY entry_id)",
+            part,
         )
     }
 
@@ -326,7 +380,7 @@ def feed_page(
         return []
     order = "ORDER BY txn_date DESC, id DESC LIMIT ?"
     arms = [
-        f"SELECT * FROM (SELECT * FROM fin_feed_txns WHERE {' AND '.join([pick, *where])} {order})"
+        f"SELECT * FROM (SELECT {FEED_SLIM} FROM fin_feed_txns WHERE {' AND '.join([pick, *where])} {order})"
         for pick, _ in scopes
     ]
     # UNION, not UNION ALL: a card row on a money account the viewer also sees is one row.
@@ -365,8 +419,12 @@ def transfer_candidates(
 
 def waiting_credits(c: sqlite3.Connection, money_account_id: str) -> list[Any]:
     """Settled, unposted money-in rows on this money account with no card or request: a card payment's side, maybe."""
+    # The predicate is the partial index's own, so the hint always applies. Without it, an SQLite older than the
+    # images' (3.45, CI's Python) read `entry_id IS NULL` as a two-row seek of fin_feed_txns_entry, since posted rows
+    # each have their own entry, and walked every unposted row of the book, then sorted them.
     return c.execute(
-        "SELECT * FROM fin_feed_txns WHERE money_account_id=? AND status='new' AND entry_id IS NULL AND "
+        "SELECT * FROM fin_feed_txns INDEXED BY fin_feed_txns_waiting_credit WHERE money_account_id=? AND status='new' "
+        "AND entry_id IS NULL AND "
         "pending=0 AND amount>0 AND card_id IS NULL AND (request_id IS NULL OR request_id='') AND "
         "reconciliation_id IS NULL ORDER BY txn_date, id",
         (money_account_id,),
@@ -374,9 +432,11 @@ def waiting_credits(c: sqlite3.Connection, money_account_id: str) -> list[Any]:
 
 
 def unposted_rows(c: sqlite3.Connection, money_account_id: str) -> list[Any]:
-    """A money account's settled rows that no entry holds, whatever their status (new, covered, ignored), in date order."""
+    """A money account's settled rows that no entry holds, whatever their status (new, covered, ignored), in date order,
+    without `raw`: a row is read again whole before it settles."""
     return c.execute(
-        "SELECT * FROM fin_feed_txns WHERE money_account_id=? AND entry_id IS NULL AND pending=0 ORDER BY txn_date, id",
+        f"SELECT {FEED_SLIM} FROM fin_feed_txns WHERE money_account_id=? AND entry_id IS NULL AND pending=0 "
+        "ORDER BY txn_date, id",
         (money_account_id,),
     ).fetchall()
 
@@ -412,9 +472,9 @@ def rows_of_entry(c: sqlite3.Connection, entry_id: str) -> list[Any]:
 def feed_window(c: sqlite3.Connection, money_account_id: str, through: str) -> list[Any]:
     """Settled rows on or before `through` that are in the books (posted or matched to an entry) and that no done
     reconciliation cleared yet. A `new` row is not in the books, so it can't be cleared: it stays outstanding. A covered
-    row (spec §4.1) is history the raw totals carry, so it counts without an entry."""
+    row (spec §4.1) is history the raw totals carry, so it counts without an entry. Without `raw`."""
     return c.execute(
-        "SELECT * FROM fin_feed_txns WHERE money_account_id=? AND txn_date<=? AND pending=0 AND "
+        f"SELECT {FEED_SLIM} FROM fin_feed_txns WHERE money_account_id=? AND txn_date<=? AND pending=0 AND "
         "status NOT IN ('ignored','new') AND (entry_id IS NOT NULL OR status='covered') AND "
         "reconciliation_id IS NULL ORDER BY txn_date, id",
         (money_account_id, through),
@@ -422,9 +482,11 @@ def feed_window(c: sqlite3.Connection, money_account_id: str, through: str) -> l
 
 
 def open_feed_rows(c: sqlite3.Connection, book_id: str) -> list[Any]:
-    """A book's settled rows that no entry holds (new or covered): what a raw-totals month can cover or uncover."""
+    """A book's settled rows that no entry holds (new or covered): what a raw-totals month can cover or uncover. Without
+    `raw`: a row that settles is read again whole."""
     return c.execute(
-        "SELECT f.* FROM fin_feed_txns f JOIN fin_money_accounts m ON m.id=f.money_account_id WHERE "
+        f"SELECT {', '.join('f.' + k for k in FEED_SLIM_COLUMNS)} FROM fin_feed_txns f "
+        "JOIN fin_money_accounts m ON m.id=f.money_account_id WHERE "
         "m.book_id=? AND f.status IN ('new','covered') AND f.pending=0 AND f.entry_id IS NULL "
         "ORDER BY f.txn_date, f.id",
         (book_id,),
@@ -433,14 +495,19 @@ def open_feed_rows(c: sqlite3.Connection, book_id: str) -> list[Any]:
 
 def row_effects(
     c: sqlite3.Connection, book_id: str, money_account_id: str, gl_account_id: str, through: str
-) -> list[Any]:
+) -> list[dict[str, Any]]:
     """This money account's rows no done reconciliation cleared, each with what its entries moved on the account's GL
     line: `through`, every entry ever posted for it (originals, their reversals, replacements, a shared transfer, and
     the entry the row took for a payment marked paid from the account, expected_match) dated through that day; `live`,
     its current posted entry, whatever its date. A Stripe row in a day's summary shares
     its entry with the day's other rows, so it counts its own amount (its net) rather than the whole entry's line. A row
     that left its summary keeps that summary's amount through the days before the summary was reversed (`summary_entry`),
-    since the closed period it was booked in still holds it."""
+    since the closed period it was booked in still holds it.
+
+    A row's entries are found by key, each counted once however many ways it belongs to the row: its entry, that entry's
+    reversals, a bank or card entry whose source is the row (or a repost of it, `<row id>:...`), and a transfer entry
+    whose source names the row. This runs in a reconciliation's write, so no row walks the book's ledger history."""
+    params = {"gl": gl_account_id, "book": book_id, "through": through, "money": money_account_id}
     summary = "json_extract(f.raw, '$.summary')=1"
     left = "json_extract(f.raw, '$.summary_entry')"
     left_share = (
@@ -448,22 +515,74 @@ def row_effects(
         f"e.entry_date<=:through) AND NOT EXISTS (SELECT 1 FROM fin_entries r WHERE r.reverses_id={left} AND "
         "r.status='posted' AND r.entry_date<=:through) THEN f.amount ELSE 0 END"
     )
-    return c.execute(
-        f"SELECT f.id, (CASE WHEN {summary} THEN CASE WHEN EXISTS (SELECT 1 FROM fin_entries e WHERE e.id=f.entry_id "
-        "AND e.status='posted' AND e.entry_date<=:through) THEN f.amount ELSE 0 END ELSE "
-        "COALESCE((SELECT SUM(l.amount) FROM fin_entries e JOIN fin_lines l ON l.entry_id=e.id AND "
-        "l.account_id=:gl WHERE e.book_id=:book AND e.entry_date<=:through AND (e.id=f.entry_id OR "
-        "e.reverses_id=f.entry_id OR (e.source IN ('bank','card') AND (e.source_id=f.id OR "
-        "substr(e.source_id, 1, length(f.id) + 1)=f.id || ':' OR (e.source_id LIKE 'transfer:%' "
-        "AND instr(e.source_id, f.id)>0))))), 0) END) + "
-        f"{left_share} AS through_amount, "
+    rows = c.execute(
+        f"SELECT f.id, CASE WHEN {summary} THEN 1 ELSE 0 END AS summary, CASE WHEN {summary} THEN CASE WHEN EXISTS "
+        "(SELECT 1 FROM fin_entries e WHERE e.id=f.entry_id AND e.status='posted' AND e.entry_date<=:through) "
+        f"THEN f.amount ELSE 0 END ELSE 0 END + {left_share} AS through_base, "
         f"CASE WHEN {summary} THEN CASE WHEN EXISTS (SELECT 1 FROM fin_entries e WHERE e.id=f.entry_id "
         "AND e.status='posted') THEN f.amount ELSE 0 END ELSE "
         "COALESCE((SELECT SUM(l.amount) FROM fin_lines l JOIN fin_entries e ON e.id=l.entry_id AND e.status='posted' "
         "WHERE l.entry_id=f.entry_id AND l.account_id=:gl), 0) END AS live_amount "
         "FROM fin_feed_txns f WHERE f.money_account_id=:money AND f.reconciliation_id IS NULL",
-        {"gl": gl_account_id, "book": book_id, "through": through, "money": money_account_id},
+        params,
     ).fetchall()
+    moved = {str(r["id"]): 0 for r in rows if not r["summary"]}
+    if moved:
+        # Each branch seeks its own key from each row (CROSS JOIN keeps the row outermost); a repost's `<row id>:`
+        # prefix is the range [`<row id>:`, `<row id>;`), which holds exactly the source ids that start with it.
+        linked = (
+            "WITH feed AS MATERIALIZED (SELECT id, entry_id FROM fin_feed_txns WHERE money_account_id=:money AND "
+            "reconciliation_id IS NULL), hit(fid, eid) AS ("
+            "SELECT f.id, e.id FROM feed f CROSS JOIN fin_entries e ON e.id=f.entry_id "
+            "UNION SELECT f.id, e.id FROM feed f CROSS JOIN fin_entries e ON e.reverses_id=f.entry_id "
+            "UNION SELECT f.id, e.id FROM feed f CROSS JOIN fin_entries e ON e.source IN ('bank','card') AND "
+            "e.source_id=f.id "
+            "UNION SELECT f.id, e.id FROM feed f CROSS JOIN fin_entries e ON e.source IN ('bank','card') AND "
+            "e.source_id>=f.id || ':' AND e.source_id<f.id || ';') "
+            "SELECT h.fid, h.eid FROM hit h CROSS JOIN fin_entries e ON e.id=h.eid WHERE e.book_id=:book AND "
+            "e.entry_date<=:through"
+        )
+        pairs = {(str(r[0]), str(r[1])) for r in c.execute(linked, params)}
+        # Only an entry with a line on the account moves it, so the transfers are read from the account's lines.
+        transfers = c.execute(
+            "SELECT DISTINCT e.id, e.source_id FROM fin_lines l CROSS JOIN fin_entries e ON e.id=l.entry_id "
+            "WHERE l.account_id=:gl AND e.book_id=:book AND e.entry_date<=:through AND e.source IN ('bank','card') "
+            "AND e.source_id LIKE 'transfer:%'",
+            params,
+        ).fetchall()
+        # A transfer names its rows inside its source id: every stretch of it as long as some row id is looked up.
+        widths = {len(fid) for fid in moved}
+        for eid, sid in transfers:
+            sid = str(sid)
+            for width in widths:
+                for at in range(len(sid) - width + 1):
+                    if sid[at : at + width] in moved:
+                        pairs.add((sid[at : at + width], str(eid)))
+        on_line = _gl_totals(c, gl_account_id, sorted({eid for _, eid in pairs}))
+        for fid, eid in pairs:
+            if fid in moved:
+                moved[fid] += on_line.get(eid, 0)
+    return [
+        {
+            "id": str(r["id"]),
+            "through_amount": int(r["through_base"]) + moved.get(str(r["id"]), 0),
+            "live_amount": int(r["live_amount"]),
+        }
+        for r in rows
+    ]
+
+
+def _gl_totals(c: sqlite3.Connection, gl_account_id: str, entry_ids: Sequence[str]) -> dict[str, int]:
+    """{entry id: what it moved on this GL line} for the entries with a line on it."""
+    out: dict[str, int] = {}
+    for part in _chunks(list(entry_ids)):
+        for r in c.execute(
+            f"SELECT entry_id, SUM(amount) FROM fin_lines WHERE account_id=? AND entry_id IN ({_marks(part)}) "
+            "GROUP BY entry_id",
+            [gl_account_id, *part],
+        ):
+            out[str(r[0])] = int(r[1])
+    return out
 
 
 def holding(kind: str) -> str:
@@ -527,9 +646,12 @@ def feed_outstanding(c: sqlite3.Connection, money_account_id: str, through: str)
 
 
 def feed_rows(c: sqlite3.Connection, ids: Sequence[str]) -> dict[str, Any]:
-    if not ids:
-        return {}
-    return {str(r["id"]): r for r in c.execute(f"SELECT * FROM fin_feed_txns WHERE id IN ({_marks(ids)})", list(ids))}
+    """{id: feed row}, only FEED_KEYS."""
+    return {
+        str(r["id"]): r
+        for part in _chunks(ids)
+        for r in c.execute(f"SELECT {FEED_KEYS} FROM fin_feed_txns WHERE id IN ({_marks(part)})", part)
+    }
 
 
 def feed_since(c: sqlite3.Connection, since: str, most: int) -> list[Any]:
@@ -889,23 +1011,39 @@ def _settle_transfer(c: sqlite3.Connection, transfer_id: str, out_feed: str, in_
 
 
 def payment_by_request(c: sqlite3.Connection, request_id: str) -> Any:
-    return c.execute("SELECT * FROM fin_payments WHERE provider_request_id=?", (request_id,)).fetchone()
+    """The payment for a Mercury request: the first one stored when two share it."""
+    return c.execute(
+        "SELECT * FROM fin_payments WHERE provider_request_id=? ORDER BY rowid LIMIT 1", (request_id,)
+    ).fetchone()
 
 
 def direct_payment(c: sqlite3.Connection, transaction_id: str) -> Any:
     """The direct send whose Mercury transaction is this bank row (a direct send has no approval request)."""
     return c.execute(
-        "SELECT * FROM fin_payments WHERE mode='direct' AND provider_request_id=?", (transaction_id,)
+        "SELECT * FROM fin_payments WHERE mode='direct' AND provider_request_id=? ORDER BY rowid LIMIT 1",
+        (transaction_id,),
     ).fetchone()
 
 
 def payments_by_txn(c: sqlite3.Connection, feed_ids: Sequence[str]) -> list[Any]:
     """Payments whose bank row is one of these (provider_txn_id: set when it settled, by request or by its note)."""
-    if not feed_ids:
-        return []
-    return c.execute(
-        f"SELECT * FROM fin_payments WHERE provider_txn_id IN ({_marks(feed_ids)})", tuple(feed_ids)
-    ).fetchall()
+    return [
+        r
+        for part in _chunks(list(dict.fromkeys(feed_ids)))
+        for r in c.execute(f"SELECT * FROM fin_payments WHERE provider_txn_id IN ({_marks(part)})", part)
+    ]
+
+
+def payments_by_requests(c: sqlite3.Connection, request_ids: Sequence[str]) -> dict[str, Any]:
+    """{provider request id: its payment} for these requests: payment_by_request for many, a read per 900 ids, the first
+    payment stored when two share a request, as payment_by_request's scan finds it."""
+    out: dict[str, Any] = {}
+    for part in _chunks([x for x in dict.fromkeys(request_ids) if x]):
+        for r in c.execute(
+            f"SELECT * FROM fin_payments WHERE provider_request_id IN ({_marks(part)}) ORDER BY rowid", part
+        ):
+            out.setdefault(str(r["provider_request_id"]), r)
+    return out
 
 
 def payment_debit(c: sqlite3.Connection, money_account_id: str, request_id: str) -> Any:
@@ -1631,10 +1769,14 @@ def withdraw_asks(c: sqlite3.Connection, name: str, subject: str) -> int:
 
 
 # A posted entry that is the bank side of a Stripe payout's clearing: its source id is `stripe:clear:<feed row id>`,
-# and `fresh_source` may add `:<when>` after it. `f` is the feed row of the payout.
+# and `fresh_source` may add `:<when>` after it. `f` is the feed row of the payout and `m` its money account. Two
+# EXISTS, one exact and one a range, so each seeks fin_entries_source: SQLite reads an OR of the two inside one
+# subquery as `source=?` alone and walks every bank entry. Under BINARY collation (source_id declares none) the ids
+# that start with `<base>:` are exactly those from `<base>:` up to, not including, `<base>;` (';' follows ':').
+_CLEARED_ENTRY = "SELECT 1 FROM fin_entries e WHERE e.source='bank' AND e.book_id=m.book_id AND e.status='posted' AND "
 _CLEARED = (
-    "e.source='bank' AND e.status='posted' AND (e.source_id = 'stripe:clear:' || f.id OR "
-    "substr(e.source_id, 1, length('stripe:clear:') + length(f.id) + 1) = 'stripe:clear:' || f.id || ':')"
+    f"(EXISTS ({_CLEARED_ENTRY}e.source_id = 'stripe:clear:' || f.id) OR EXISTS ({_CLEARED_ENTRY}"
+    "e.source_id >= 'stripe:clear:' || f.id || ':' AND e.source_id < 'stripe:clear:' || f.id || ';'))"
 )
 
 
@@ -1642,8 +1784,8 @@ def stripe_cleared(c: sqlite3.Connection, payout_id: str) -> bool:
     """Whether a Stripe payout's transfer to the bank has posted (a deposit cleared it)."""
     return (
         c.execute(
-            f"SELECT 1 FROM fin_feed_txns f JOIN fin_money_accounts m ON m.id=f.money_account_id JOIN "
-            f"fin_entries e ON e.book_id=m.book_id WHERE f.id=? AND {_CLEARED} LIMIT 1",
+            f"SELECT 1 FROM fin_feed_txns f JOIN fin_money_accounts m ON m.id=f.money_account_id "
+            f"WHERE f.id=? AND {_CLEARED} LIMIT 1",
             (payout_id,),
         ).fetchone()
         is not None
@@ -1660,8 +1802,8 @@ def stripe_transit(
         "WHERE m.book_id=? AND m.kind='stripe' AND f.kind='payout' AND f.status='posted' AND "
         "f.txn_date BETWEEN ? AND ? AND (? IS NULL OR json_extract(f.raw, '$.amount')=?) AND NOT EXISTS (SELECT 1 FROM "
         "fin_feed_txns g WHERE g.money_account_id=f.money_account_id AND g.kind IN ('payout_failure', 'payout_cancel') AND "
-        "json_extract(g.raw, '$.link')=json_extract(f.raw, '$.link')) AND NOT EXISTS (SELECT 1 FROM "
-        f"fin_entries e WHERE e.book_id=m.book_id AND {_CLEARED}) ORDER BY f.txn_date, f.id LIMIT ?",
+        "json_extract(g.raw, '$.link')=json_extract(f.raw, '$.link')) AND NOT "
+        f"{_CLEARED} ORDER BY f.txn_date, f.id LIMIT ?",
         (book_id, start, end, amount, amount, most),
     ).fetchall()
 

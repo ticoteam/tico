@@ -23,13 +23,14 @@ SKIP = re.compile(
     r"|#\[ignore\b|\b(?:test|it)\.(?:skip|only)\b"
 )
 SUPPRESSION = re.compile(
-    r"#\s*(?:noqa\b|type:\s*ignore\b|pyright:\s*ignore\b)|#!?\[allow\s*\("
+    r"#\s*(?:noqa\b|type:\s*ignore\b|pyright:\s*ignore\b|ty:\s*ignore\b)|#!?\[allow\s*\("
     r"|eslint-disable\b|@ts-(?:ignore|expect-error)\b|biome-ignore\b"
 )
 BASELINES = {
     "ruff-baseline-counts.json",
     "ruff-baseline.toml",
     ".basedpyright/baseline.json",
+    ".ty/baseline.json",
     "ui/types-baseline.json",
     "ui/lint-baseline.json",
     "ui/strict-legacy.json",
@@ -74,7 +75,7 @@ def test_definitions(path, source):
 
 
 def allowances(text, path):
-    """Compare counts per rule and entry lists, ignoring diagnostic ranges in pyright pieces."""
+    """Compare counts per rule and entry lists, ignoring diagnostic ranges in ty/pyright pieces."""
     if not text.strip():
         return Counter()
     try:
@@ -89,11 +90,12 @@ def allowances(text, path):
                 visit(child, (*key, name))
         elif isinstance(value, list):
             for entry in value:
-                identity = (
-                    entry.get("code")
-                    if isinstance(entry, dict) and "code" in entry
-                    else json.dumps(entry, sort_keys=True)
-                )
+                if isinstance(entry, dict) and "rule" in entry:
+                    identity = entry.get("rule")
+                elif isinstance(entry, dict) and "code" in entry:
+                    identity = entry.get("code")
+                else:
+                    identity = json.dumps(entry, sort_keys=True)
                 counts[(*key, identity)] += 1
         elif isinstance(value, (int, float)) and not isinstance(value, bool):
             counts[key] = value
@@ -116,6 +118,8 @@ def verifier_edit(path, before, after):
             ".pytest.ini",
             "ruff.toml",
             ".ruff.toml",
+            "ty.toml",
+            ".ty.toml",
             "pyrightconfig.json",
             "conftest.py",
             "biome.json",
@@ -127,7 +131,7 @@ def verifier_edit(path, before, after):
 
         def sections(text):
             tool = tomllib.loads(text).get("tool", {})
-            return {name: tool.get(name) for name in ("pytest", "ruff", "pyright", "basedpyright")}
+            return {name: tool.get(name) for name in ("pytest", "ruff", "ty", "pyright", "basedpyright")}
 
         return sections(before) != sections(after)
     return False

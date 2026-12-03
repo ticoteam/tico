@@ -775,7 +775,7 @@ def _status_moved(c, key):
 
 
 def _config_of(c, bot):
-    found = c.execute(BS.ONE_SQL, (bot,)).fetchone()
+    found = BS.one(c, bot)
     try:
         config = json.loads(found["config"] or "{}") if found else {}
     except ValueError:
@@ -2052,16 +2052,22 @@ def burst_failures(c):
     return int(found[0]) if found else 0
 
 
+# A manual deletion waiting on this runner's machine: one named by the runner, or by the machine its row names. Two
+# index lookups (cloud_machine_deletions_runner, then cloud_machines_runner and the deletions' key): the LEFT JOIN with
+# an OR scanned every deletion and built a temporary index on cloud_machines(machine_id) on every claim.
+CLAIM_DELETION_SQL = (
+    "SELECT 1 FROM cloud_machine_deletions WHERE runner_id=? UNION ALL "
+    "SELECT 1 FROM cloud_machines m JOIN cloud_machine_deletions d ON d.machine_id=m.machine_id "
+    "WHERE m.runner_id=? LIMIT 1"
+)
+
+
 def claim_status(c, runner_id):
     """Why the claim gives computer `runner_id` no new turn, or "": it is a cloud machine reserved for a stop
     (`reserve`, until its reservation lapses), awaiting reconciliation of an unanswered manual deletion, one HQ
     says is stopping or stopped, or one draining to restart at another size (`resizing`): its turns out finish, and the
     work queued meanwhile runs after the restart. Any other computer: ""."""
-    intent = c.execute(
-        "SELECT 1 FROM cloud_machine_deletions d LEFT JOIN cloud_machines m ON m.machine_id=d.machine_id "
-        "WHERE d.runner_id=? OR m.runner_id=? LIMIT 1",
-        (runner_id, runner_id),
-    ).fetchone()
+    intent = c.execute(CLAIM_DELETION_SQL, (runner_id, runner_id)).fetchone()
     found = c.execute(
         "SELECT m.state,m.stop_until,m.machine_id,m.size,m.machine_size,m.bot,m.heartbeat_at,m.ttl_s,m.next_try_at,"
         f"coalesce(l.managed,0) AS burst_managed,m.drain_started_at {MACHINE_FROM} WHERE m.runner_id=? LIMIT 1",

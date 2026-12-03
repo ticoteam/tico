@@ -17,26 +17,38 @@ export async function needsYouItems(signal?: AbortSignal): Promise<NeedsYouItem[
 /** needsYouItems, in Tico's order, with whether Tico is sorting the list in the background (`sorting`, until
     `sortingUntil`): a `needs` event follows with the new order. `nextWake` is when a snooze, Confirm card or notice in
     it next ends, on this page's clock (`performance.now()`), counted from the server's `snooze_refresh_in_ms` so the
-    browser's own clock never moves it; null when nothing ends. */
-export async function needsYouRead(signal?: AbortSignal): Promise<{ items: NeedsYouItem[]; sorting: boolean; sortingUntil: string | null; nextWake: number | null }> {
-  let items: NeedsYouItem[] = [];
+    browser's own clock never moves it; null when nothing ends. `version` is the server's version of the list read
+    (backend/views_needs.py needs_marks: every item and its place), which a live `needs` event names too. */
+export async function needsYouRead(
+  signal?: AbortSignal,
+): Promise<{ items: NeedsYouItem[]; sorting: boolean; sortingUntil: string | null; nextWake: number | null; version: string | null }> {
+  // owned here and appended to page by page: a restart empties it in place (never a copy of every row per page)
+  const items: NeedsYouItem[] = [];
   let sorting = false;
   let sortingUntil: string | null = null;
   let wakeAt: number | null = null;
+  let version: string | null = null;
   let cursor: string | null | undefined = null;
   for (let read = 0; read < PAGES; read++) {
     const r: NeedsYou = await api.get<NeedsYou>(`/api/v2/needs-you?limit=${PAGE}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`, { signal });
-    if (!('items' in r)) break;
-    items = r.restart ? r.items : [...items, ...r.items];
+    if (!('items' in r)) {
+      version = null;
+      break;
+    }
+    if (r.restart) items.length = 0;
+    for (const it of r.items) items.push(it);
     if (!cursor || r.restart) {
       sorting = !!r.sorting;
       sortingUntil = r.sorting_until ?? null;
       wakeAt = r.snooze_refresh_in_ms == null ? null : performance.now() + r.snooze_refresh_in_ms;
+      // every page after this one is cut from the same version, or restarts from the top with its own
+      const v = (r as { version?: unknown }).version;
+      version = typeof v === 'string' ? v : null;
     }
     cursor = r.next;
     if (!cursor) break;
   }
-  return { items, sorting, sortingUntil, nextWake: wakeAt };
+  return { items, sorting, sortingUntil, nextWake: wakeAt, version: cursor ? null : version };
 }
 
 /** Needs-you items gone (`ids`): a reply sent in a chat, or the live `needs` event's `removed` (answered in another tab,

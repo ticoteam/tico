@@ -14,6 +14,7 @@ import { reportError } from '@/features/support/routing';
 import type * as TasksRouting from '@/features/tasks/routing';
 import { TasksHome } from '@/features/tasks/exports';
 import { forgetPlaces, holdRow } from '@/lib';
+import { openSearch } from '@/search';
 import { router as appRouter } from '@/router';
 import { showPageName } from '@/tico/pageName';
 import { foldSheet } from './Frame';
@@ -106,7 +107,7 @@ vi.mock('@/features/start/routing', () => ({
   landing: async () => (gate.screen ? null : { setup: gate.setup }),
 }));
 const call = vi.hoisted(() => ({ phase: 'idle' }));
-vi.mock('@/features/calls/exports', () => ({
+vi.mock('@/features/calls/pages', () => ({
   CallBar: () => <div>call bar</div>,
   CallSide: ({ ticoBeside }: { ticoBeside?: boolean }) => <p>{ticoBeside ? 'Tico beside the call' : 'the call alone'}</p>,
   RingCard: () => null,
@@ -125,8 +126,11 @@ vi.mock('@/features/tasks/routing', async () => {
   return {
   useFlowCountRefresh: real.useFlowCountRefresh,
   flowCountQuery: real.flowCountQuery,
+  useFlowListLive: real.useFlowListLive,
   // the menu's count, one per item as For you draws them
   useForYouCount: real.useForYouCount,
+  // Tico's bar: what waits on you, For you's rows
+  forYouRows: real.forYouRows,
   // the Dot beside an open task: what Needs you names
   useNeedsYou: real.useNeedsYou,
   waitsOnMe: real.waitsOnMe,
@@ -438,28 +442,38 @@ describe('the root', () => {
     localStorage.clear();
   });
 
-  /* concept D (Nov 23): the menu's foot moved into its head. The pick is the company and you, and opens one menu. */
-  it('the company and you at the menu’s head open one menu: Companies, this one’s settings, you with the theme, Sign out @s1189 @s1206', async () => {
+  /* J1c (Dec 2): on a desktop the company and you are in the title bar, right of the trail; the menu's head keeps the
+     "?" and its fold. Your face opens your rows; the wheel beside the company's name opens its settings. */
+  it('the title bar holds the company and you: your face opens you with the theme and Sign out; the wheel, the company’s settings @s1189 @s1206', async () => {
     people(MAYA, QA);
     const router = show('/');
     const nav = await screen.findByRole('navigation', { name: 'Main' });
-    const pick = await within(nav).findByRole('button', { name: /^Fernhill/ });
-    expect(pick.textContent).toContain('Maya Okafor');
-    // no foot: no name, gear or "?" under the list; the "?" is in the head
+    // the menu's head: no pick, no foot; the "?" and the fold stay
+    expect(within(nav).queryByRole('button', { name: /^Fernhill/ })).toBeNull();
+    expect(nav.querySelector('.co-pick')).toBeNull();
     expect(document.querySelector('.nav-foot, .m-foot')).toBeNull();
     expect(within(nav).queryByRole('link', { name: 'Settings' })).toBeNull();
     expect(within(nav).getByRole('button', { name: /^Tico support/ }).closest('.nav-head')).toBeTruthy();
+    expect(within(nav).getByRole('button', { name: 'Fold the menu' }).closest('.nav-head')).toBeTruthy();
+    // the title bar: the trail, search, the company with its wheel, then you
+    const title = document.querySelector<HTMLElement>('.shell-title')!;
+    expect(within(title).getByRole('navigation', { name: 'Breadcrumb' })).toBeTruthy();
+    // the company's name comes with the config, which may land after the menu draws
+    await waitFor(() => expect(within(title).getByRole('group', { name: 'Companies' }).textContent).toContain('Fernhill'));
+    const pick = await within(title).findByRole('button', { name: 'Maya Okafor' });
     fireEvent.click(pick);
     const menu = await screen.findByRole('menu');
     const rows = [...menu.querySelectorAll('.menu-group-label, [role="menuitem"], [role="separator"], [role="group"][aria-label="Theme"]')].map((e) =>
       e.getAttribute('role') === 'separator' ? '—' : e.getAttribute('aria-label') === 'Theme' ? 'theme' : e.textContent,
     );
-    expect(rows).toEqual(['Companies', 'FFernhill', 'Fernhill settings', '—', 'MOMaya Okaformaya@example.com', 'theme', 'Sign out']);
+    expect(rows).toEqual(['MOMaya Okaformaya@example.com', 'theme', 'Sign out']);
     expect(within(menu).queryByText('My page')).toBeNull();
     // the theme: three icons, each named
     for (const [name, theme] of [['Light', 'light'], ['Auto', 'system'], ['Dark', 'dark']] as const) {
       fireEvent.click(within(menu).getByRole('button', { name }));
       expect(vi.mocked(run)).toHaveBeenCalledWith('settings.setTheme', { theme }, { via: 'click' });
+      // the settings actions load with the first press: each pick lands before the next is pressed
+      await act(() => vi.mocked(run).mock.results.at(-1)?.value as Promise<unknown>);
     }
     // your row: your own settings, in Settings' Account section
     fireEvent.click(within(menu).getByRole('menuitem', { name: /Maya Okafor/ }));
@@ -467,10 +481,18 @@ describe('the root', () => {
     fireEvent.click(pick);
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Sign out' }));
     expect(vi.mocked(run)).toHaveBeenCalledWith('settings.signOut', {}, { via: 'click' });
-    // the company's settings
-    fireEvent.click(pick);
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Fernhill settings' }));
+    // the company's settings: the wheel right of its name
+    fireEvent.click(within(title).getByRole('button', { name: 'Fernhill settings' }));
+    expect(vi.mocked(run)).toHaveBeenCalledWith('shell.goTo', { to: '/settings' }, { via: 'click' });
     await waitFor(() => expect(router.state.location.pathname).toBe('/settings'));
+  });
+
+  it('the title bar’s search opens the one search, named for the company', async () => {
+    show('/');
+    await screen.findByRole('navigation', { name: 'Main' });
+    const title = document.querySelector<HTMLElement>('.shell-title')!;
+    fireEvent.click(await within(title).findByRole('button', { name: 'Search Fernhill' }));
+    expect(vi.mocked(openSearch)).toHaveBeenCalled();
   });
 
   it('draws the call in the frame without ?window=1', async () => {
@@ -577,6 +599,19 @@ describe('the Agent bar @4857', () => {
     expect(JSON.parse(localStorage.getItem('tico-next:owner-bar.v1') ?? '{}')).toEqual({ 'human:maya': { tasks: true } });
   });
 
+  it('reads no Needs you list for its questions while nothing waits on you, and reads it once something does', async () => {
+    at(1440);
+    people(MAYA, QA);
+    owners.finance = { bot: 'qa' };
+    queryClient.setQueryData(['flow', 'count'], { count: 0, wakeAt: null });
+    show('/company/finance');
+    await screen.findByRole('complementary', { name: 'Chat with QA Owner' });
+    const listRead = () => queryClient.getQueryState(['flow'])?.dataUpdatedAt ?? 0;
+    expect(listRead()).toBe(0);
+    act(() => void queryClient.setQueryData(['flow', 'count'], { count: 1, wakeAt: null }));
+    await waitFor(() => expect(listRead()).toBeGreaterThan(0));
+  });
+
   it('is folded to its named edge under 1200 with no chat drawn in it, and opens from it @4857-S8', async () => {
     at(1100);
     people(MAYA, QA);
@@ -633,9 +668,11 @@ describe('the Agent bar @4857', () => {
     await waitFor(() => expect(bar()?.dataset.shut).toBeUndefined());
     act(() => foldSheet('chat', true));
     await waitFor(() => expect(edge()).toBeTruthy());
-    act(() => queryClient.setQueryData(['flow'], { count: 4, items: [], asks: [{ id: 'q1', by: 'bot:qa', pipeline: null, href: '/threads/home-qa' }] }));
+    act(() => {
+      queryClient.setQueryData(['flow'], { count: 4, items: [], asks: [{ id: 'q1', by: 'bot:qa', pipeline: null, href: '/threads/home-qa' }] });
+    });
     expect(edge()).toBeTruthy();
-    act(() =>
+    act(() => {
       queryClient.setQueryData(['flow'], {
         count: 4,
         items: [],
@@ -643,8 +680,8 @@ describe('the Agent bar @4857', () => {
           { id: 'q1', by: 'bot:qa', pipeline: null, href: '/threads/home-qa' },
           { id: 'q2', by: 'bot:qa', pipeline: null, href: '/threads/home-qa' },
         ],
-      }),
-    );
+      });
+    });
     await waitFor(() => expect(bar()?.dataset.shut).toBeUndefined());
   });
 
@@ -670,6 +707,8 @@ describe('the Agent bar @4857', () => {
     expect(bar()?.dataset.shut).toBe('true');
     cleanup();
     queryClient.clear();
+    // something waits (the menu's count, as each test starts with it): the bar reads what
+    queryClient.setQueryData(['flow', 'count'], { count: 4, wakeAt: null });
     people(MAYA, QA);
     // an ask on a task in Engineering opens Engineering's page, the pipeline's agent being QA
     asks.length = 0;
@@ -926,6 +965,15 @@ describe('a task over the page', () => {
 
 describe('Needs you’s read, from the menu', () => {
   const reads = () => queryClient.getQueryState(['flow'])?.dataUpdatedAt ?? 0;
+  const wide = (w: number) =>
+    act(() => {
+      Object.defineProperty(window, 'innerWidth', { value: w, configurable: true });
+      window.dispatchEvent(new Event('resize'));
+    });
+  // Tico open beside the page (its head's strip reads the list; a stand-in here): Tico folded, its bar reads it to
+  // draw your turn (below)
+  beforeEach(() => wide(1440));
+  afterEach(() => wide(1024));
   it('is not read on a page that marks no task, the menu reading its count alone', async () => {
     show('/calendar');
     await screen.findByRole('heading', { name: 'Calendar page' });
@@ -965,13 +1013,44 @@ describe('Needs you’s read, from the menu', () => {
     expect(shellDraws.n).toBe(before);
   });
 
-  it('is read once where tasks carry the Dot: Tasks with a task over it, a board', async () => {
+  it('is not read by the shell where tasks carry the Dot either (Tasks with a task over it, a board): the count names their tasks', async () => {
+    const counted = () => queryClient.getQueryCache().find({ queryKey: ['flow', 'count'], exact: true });
     for (const at of ['/tasks?task=x1', '/tasks/eng']) {
       queryClient.removeQueries({ queryKey: ['flow'], exact: true });
+      queryClient.setQueryData(['flow', 'count'], { count: 4, wakeAt: null, taskIds: ['x1'] });
       show(at);
-      await waitFor(() => expect(reads()).toBeGreaterThan(0));
+      await waitFor(() => expect(counted()?.getObserversCount()).toBeGreaterThan(0));
+      // only looked at where it is already read (the menu's count beside it), never read for itself
+      const list = queryClient.getQueryCache().find({ queryKey: ['flow'], exact: true });
+      expect([list?.isActive() ?? false, reads()]).toEqual([false, 0]);
       cleanup();
     }
+  });
+
+  it('Tico folded with nothing waiting: its bar reads the count alone and draws no faces', async () => {
+    wide(1024);
+    queryClient.setQueryData(['flow', 'count'], { count: 0, wakeAt: null });
+    show('/calendar');
+    await screen.findByRole('heading', { name: 'Calendar page' });
+    expect(screen.getByRole('button', { name: 'Open Tico' }).closest('.shell-bar')).toBeTruthy();
+    await waitFor(() => expect(queryClient.getQueryState(['flow', 'count'])?.status).toBe('success'));
+    expect(reads()).toBe(0);
+    expect(screen.queryByRole('list', { name: 'Your turn' })).toBeNull();
+  });
+
+  it('Tico folded with something waiting: its bar shows who asks under the Dot, each face opening its own thing (J1c)', async () => {
+    wide(1024);
+    people(MAYA, QA);
+    queryClient.setQueryData(['flow'], {
+      count: 1,
+      items: [],
+      requests: [{ id: 'r1', kind: 'access', line: 'Give QA Owner the CRM', about: 'CRM access', from_id: 'bot:qa', since: '' }],
+    });
+    show('/calendar');
+    const turn = await screen.findByRole('link', { name: 'CRM access' });
+    expect(turn.closest('.shell-bar[data-bar="tico"] .shell-bar-tico')).toBeTruthy();
+    expect(turn.getAttribute('href')).toBe('/tasks?ask=r1');
+    expect(within(turn).getByRole('img', { name: 'Your turn' })).toBeTruthy();
   });
 });
 
@@ -982,9 +1061,13 @@ describe('the desktop app', () => {
     await waitFor(() => expect(t.companies.reportSelf).toHaveBeenCalledWith({ name: 'Fernhill', email: 'maya@example.com', signedOut: false }));
     await waitFor(() => expect(t.setBadge).toHaveBeenLastCalledWith(4));
     expect(t.setFilesOrigin).toHaveBeenCalledWith('https://files.example.com');
-    act(() => queryClient.setQueryData(['flow', 'count'], { count: 9, wakeAt: null }));
+    act(() => {
+      queryClient.setQueryData(['flow', 'count'], { count: 9, wakeAt: null });
+    });
     await waitFor(() => expect(t.setBadge).toHaveBeenLastCalledWith(9));
-    act(() => queryClient.setQueryData(['flow', 'count'], { count: 0, wakeAt: null }));
+    act(() => {
+      queryClient.setQueryData(['flow', 'count'], { count: 0, wakeAt: null });
+    });
     await waitFor(() => expect(t.setBadge).toHaveBeenLastCalledWith(0));
     expect(t.companies.reportSelf).toHaveBeenCalledTimes(1);
   });
@@ -1046,29 +1129,32 @@ describe('the desktop app', () => {
     }
   });
 
-  it('the company at the menu’s head lists every company the app holds, and picking one switches the window @s1160', async () => {
+  it('the title bar shows every company the app holds: this one named, another’s mark switches the window, + adds one @s1160', async () => {
     const t = fakeDesktop();
     show('/');
-    const nav = await screen.findByRole('navigation', { name: 'Main' });
     await waitFor(() => expect(t.companies.list).toHaveBeenCalled());
-    fireEvent.click(await within(nav).findByRole('button', { name: /^Fernhill/ }));
-    const menu = await screen.findByRole('menu');
-    await within(menu).findByRole('menuitem', { name: /Okafor Garden Tours/ });
-    expect(within(menu).getByRole('menuitem', { name: 'Fernhill' }).className).toContain('is-on');
-    expect(within(menu).getByRole('menuitem', { name: /Okafor Garden Tours/ }).textContent).toContain('3');
-    expect(within(menu).getByRole('menuitem', { name: /Add company/ })).toBeTruthy();
-    fireEvent.click(within(menu).getByRole('menuitem', { name: /Okafor Garden Tours/ }));
+    const title = document.querySelector<HTMLElement>('.shell-title')!;
+    const row = within(title).getByRole('group', { name: 'Companies' });
+    const other = await within(row).findByRole('button', { name: 'Okafor Garden Tours' });
+    expect(other.textContent).toBe('O'); // its mark alone, with the Flow mark while something waits there
+    expect(within(other).getByRole('img', { name: 'Waits on you' })).toBeTruthy();
+    expect(row.querySelector('.shell-co-name')?.textContent).toBe('Fernhill');
+    expect(within(row).getByRole('button', { name: 'Fernhill settings' })).toBeTruthy();
+    fireEvent.click(other);
     expect(vi.mocked(run)).toHaveBeenCalledWith('shell.switchCompany', { id: 'c2' }, { via: 'click' });
     await waitFor(() => expect(t.companies.switchTo).toHaveBeenCalledWith('c2'));
+    fireEvent.click(within(row).getByRole('button', { name: 'Add company' }));
+    expect(vi.mocked(run)).toHaveBeenCalledWith('shell.addCompany', {}, { via: 'click' });
   });
 
-  it('in a browser, the company pick holds this company only, with no Add company @s1160', async () => {
+  it('in a browser, the title bar holds this company only, with no Add company @s1160', async () => {
     show('/');
-    const nav = await screen.findByRole('navigation', { name: 'Main' });
-    fireEvent.click(await within(nav).findByRole('button', { name: /^Fernhill/ }));
-    const menu = await screen.findByRole('menu');
-    expect(within(within(menu).getByRole('group', { name: 'Companies' })).getAllByRole('menuitem').map((i) => i.textContent)).toEqual(['FFernhill']);
-    expect(within(menu).queryByRole('menuitem', { name: /Add company/ })).toBeNull();
+    await screen.findByRole('navigation', { name: 'Main' });
+    const row = within(document.querySelector<HTMLElement>('.shell-title')!).getByRole('group', { name: 'Companies' });
+    // the company's name (and whether you may open its settings) come with the config, which may land after the menu
+    await waitFor(() => expect(row.querySelector('.shell-co-name')?.textContent).toBe('Fernhill'));
+    expect(within(row).queryAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual(['Fernhill settings']);
+    expect(within(row).queryByRole('button', { name: 'Add company' })).toBeNull();
   });
 
   it('in a browser, nothing is reported and nothing breaks', async () => {

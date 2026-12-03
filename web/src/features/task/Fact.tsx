@@ -7,9 +7,9 @@ import { reasonOf } from './model';
 /* One fact in Details (more.js dKv): a muted name, then its value. A value edits in place (a field opens where it
    was) or through a small pick (a menu on the value). */
 
-export function Kv({ k, children, target }: { k: string; children: ReactNode; target?: string }) {
+export function Kv({ k, children, target, wide }: { k: string; children: ReactNode; target?: string; wide?: boolean }) {
   return (
-    <div className="dt-kv" data-target={target}>
+    <div className={wide ? 'dt-kv is-wide' : 'dt-kv'} data-target={target}>
       <span className="dt-k">{k}</span>
       <span className="dt-v">{children}</span>
     </div>
@@ -64,7 +64,11 @@ export function Inline({
           onChange={(e) => setValue(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter') void save();
-            else if (e.key === 'Escape') onEnd();
+            else if (e.key === 'Escape') {
+              e.preventDefault();
+              e.stopPropagation();
+              onEnd();
+            }
           }}
         />
       </label>

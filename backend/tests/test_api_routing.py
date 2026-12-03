@@ -341,7 +341,11 @@ MOVED += (
     "modules.growth.growth_numbers",
     "modules.growth.growth",
     "modules.growth.growth_segments",
+    "modules.market.market",
+    "modules.market.market_briefing",
+    "modules.market.market_spend",
     "modules.market.market_strategy",
+    "modules.market.market_watch",
     "modules.support.support_access",
     "modules.support.support",
 )
@@ -409,10 +413,6 @@ MOVED += (
     "listening",
     "maintenance",
     "maintenance_health",
-    "market",
-    "market_briefing",
-    "market_spend",
-    "market_watch",
     "mcp",
     "mcp_connect",
     "mcp_oauth",
@@ -535,7 +535,12 @@ MOVED += (
 
 # Finance's three route modules, moved into backend/modules/finance/ (A-4): the bills address was already a router, and
 # finance_routes and finance_ads_routes left their install closures. backend/modules/finance/registration.py mounts them.
-FINANCE = ("modules.finance.finance_routes", "modules.finance.finance_ads_routes", "modules.finance.bills_address")
+FINANCE = (
+    "modules.finance.finance_routes",
+    "modules.finance.finance_ads_routes",
+    "modules.finance.bills_address",
+    "modules.finance.turn_off_routes",  # A-6: the turn-off sheet's resolve actions
+)
 MOVED += FINANCE
 
 
@@ -610,6 +615,9 @@ FINANCE_ROUTES = (
     ("/api/v2/finance/ad-imports/run", "POST", "finance_ads_routes.finance_ad_import_run"),
     ("/api/v2/finance/ad-accounts/{ad_account_id}", "PATCH", "finance_ads_routes.finance_ad_account_patch"),
     ("/api/v2/finance/bills-address", "PUT", "bills_address.bills_address_set"),
+    # A-6, after the bills address: the turn-off sheet's resolve actions
+    ("/api/v2/finance/turn-off/freeze-cards", "POST", "turn_off_routes.freeze_cards"),
+    ("/api/v2/finance/turn-off/acknowledge", "POST", "turn_off_routes.acknowledge"),
 )
 
 
@@ -626,7 +634,7 @@ def test_finance_mounts_its_three_routers_in_their_old_order_and_serves_nothing_
             endpoint = route.endpoint
             where = endpoint.__module__.removeprefix("backend.modules.finance.")
             served.append((route.path, methods, f"{where}.{endpoint.__name__}"))
-    assert len(FINANCE_ROUTES) == 54 and served == list(FINANCE_ROUTES)
+    assert len(FINANCE_ROUTES) == 56 and served == list(FINANCE_ROUTES)
     assert not hasattr(finance_routes, "install") and not hasattr(finance_ads_routes, "install")
 
 

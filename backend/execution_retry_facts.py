@@ -664,17 +664,31 @@ def run_limit_cuts(c: Any, job: Any):
     return cuts
 
 
-def outside_actions(c: Any, job: Any, started: Any, finished: Any):
+def tool_events(c: Any, attempt_id: Any, memo: Any = None) -> list[tuple[Any, Any]]:
+    """(seq, decoded payload) of each tool event an attempt reported, in order: read and decoded once for every reader of
+    a run's tool evidence (`recorded_tools`, `read_only_shells`, `outside_actions`). `memo` ({attempt_id: events}) keeps
+    them for one pass under one transaction, so the deliveries folded into one attempt decode its events once."""
+    if memo is not None and attempt_id in memo:
+        return memo[attempt_id]
+    events = [
+        (row['seq'], json.loads(row['payload'] or '{}') or cast("dict[Any, Any]", {}))
+        for row in c.execute(
+            "SELECT seq,payload FROM attempt_events WHERE attempt_id=? AND kind='tool' ORDER BY seq", (attempt_id,)
+        )
+    ]
+    if memo is not None:
+        memo[attempt_id] = events
+    return events
+
+
+def outside_actions(c: Any, job: Any, started: Any, finished: Any, events: Any = None):
     E = _E()
     actions: set[Any] = set()
     # Tool output may mention a command without executing it. Prefer the invocation's start summary and
     # keep only operation labels: arguments and output must never enter widely visible hold reasons.
     evidence: dict[Any, Any] = {}
-    for row in c.execute(
-        "SELECT seq,payload FROM attempt_events WHERE attempt_id=? AND kind='tool' ORDER BY seq", (job['attempt_id'],)
-    ):
-        call = json.loads(row['payload'] or '{}')
-        key = call.get('item_id') or f"seq:{row['seq']}"
+    for seq, call in tool_events(c, job['attempt_id']) if events is None else events:
+        key = call.get('item_id') or f"seq:{seq}"
         first = evidence.get(key)
         is_start = call.get('status', call.get('state')) in ('started', 'running', 'in_progress')
         if first is None or is_start:
@@ -700,16 +714,23 @@ def outside_actions(c: Any, job: Any, started: Any, finished: Any):
     return sorted(actions)
 
 
-def retry_facts(c: Any, job: Any, started: Any, finished: Any) -> Any:
+CREDIT_REFUSAL_SQL = (
+    "CASE WHEN json_valid(a.result) THEN COALESCE(json_extract(a.result,'$.credit_refused_before_work'),0) ELSE 0 END"
+)
+
+
+def retry_facts(c: Any, job: Any, started: Any, finished: Any, memo: Any = None) -> Any:
     """What a held run did, judged once for both the sweep that retries a safe one by itself (`auto_reconcile`) and
     the review card that recommends a person's choice (`review_jobs`), so the two can never disagree: its recorded
     calls, the ones that can change things, the OKs it used, whether its host's silence proves anything, how
-    many times it has started, and named outside actions that can hold a computer-reported restart."""
+    many times it has started, and named outside actions that can hold a computer-reported restart. `memo`: a pass's
+    decoded tool events by attempt (`tool_events`), shared by its deliveries of one attempt."""
     E = _E()
-    config = c.execute(E.BS.ONE_SQL, (job['bot_id'],)).fetchone()
+    config = E.BS.one(c, job['bot_id'])
     declared = json.loads(config[0]) if config else cast("dict[Any, Any]", {})
-    calls = E.recorded_tools(c, job['attempt_id'])
-    reads = E.READ_ONLY_TOOLS | (E.SHELL_CALLS if E.read_only_shells(c, job['attempt_id']) else frozenset())
+    events = tool_events(c, job['attempt_id'], memo)  # one read and decode for the three readers below
+    calls = E.recorded_tools(c, job['attempt_id'], events)
+    reads = E.READ_ONLY_TOOLS | (E.SHELL_CALLS if E.read_only_shells(c, job['attempt_id'], events) else frozenset())
     acted = sorted({call['tool'] for call in calls if call['tool'] not in reads})
     window = (started or job['created_at'], finished or E.H.now())
     # An OK the bot used while this run was going holds it: another lane's use in the same window holds it too, which
@@ -718,8 +739,10 @@ def retry_facts(c: Any, job: Any, started: Any, finished: Any) -> Any:
     consumed = len(used)
     reported = E.reports_tools(c, job['attempt_id'], declared)
     # A message folded into another job's run counts that run as one of its own starts.
+    # Credit refusals before work are never evidence that the same work stopped twice.
     starts = c.execute(
-        "SELECT count(*) FROM attempts WHERE started_at IS NOT NULL AND (job_id=? OR id IN "
+        f"SELECT count(*) FROM attempts a WHERE a.started_at IS NOT NULL AND NOT ({CREDIT_REFUSAL_SQL}) "
+        "AND (a.job_id=? OR a.id IN "
         "(SELECT attempt_id FROM attempt_inputs WHERE message_id=?))",
         (job['id'], job['message_id']),
     ).fetchone()[0]
@@ -748,7 +771,7 @@ def retry_facts(c: Any, job: Any, started: Any, finished: Any) -> Any:
     )
     # Ordinary lease expiry holds on a recorded outside action too (any non-read call): its resume note must name it.
     outside = (
-        E.outside_actions(c, job, started, finished)
+        E.outside_actions(c, job, started, finished, events)
         if restart or lease_lost or timeout or update or acted
         else cast("list[Any]", [])
     )
@@ -821,7 +844,7 @@ READ_ONLY_TOOLS = frozenset(
 SHELL_CALLS = frozenset({"Bash", "bash", "shell", "exec_command"})
 
 
-def read_only_shells(c: Any, attempt_id: Any):
+def read_only_shells(c: Any, attempt_id: Any, events: Any = None):
     """Whether every shell call of a run whose lease lapsed only read, so the lost turn repeats nothing when it runs
     again. A lapsed lease is what a computer that dropped mid-reply looks like: a turn that had only run `tico needs-you
     show` and `tico task list` would otherwise sit held for review for hours while its person hears nothing. Only for a
@@ -837,13 +860,10 @@ def read_only_shells(c: Any, attempt_id: Any):
     if not row or row['state'] != 'expired' or row['writes']:
         return False
     evidence: dict[Any, Any] = {}
-    for event in c.execute(
-        "SELECT seq,payload FROM attempt_events WHERE attempt_id=? AND kind='tool' ORDER BY seq", (attempt_id,)
-    ):
-        call = json.loads(event['payload'] or '{}') or cast("dict[Any, Any]", {})
+    for seq, call in tool_events(c, attempt_id) if events is None else events:
         if str(call.get('tool') or call.get('name') or '') not in E.SHELL_CALLS:
             continue
-        key = call.get('item_id') or f"seq:{event['seq']}"
+        key = call.get('item_id') or f"seq:{seq}"
         if key not in evidence or call.get('status', call.get('state')) in ('started', 'running', 'in_progress'):
             evidence[key] = call
     return bool(evidence) and all(
@@ -851,15 +871,12 @@ def read_only_shells(c: Any, attempt_id: Any):
     )
 
 
-def recorded_tools(c: Any, attempt_id: Any):
+def recorded_tools(c: Any, attempt_id: Any, events: Any = None):
     """Each tool call an attempt reported, in order, with its latest status: what a person reviewing the stopped
     run sees, and what decides whether it may run again on its own."""
     calls: dict[Any, Any] = {}
-    for row in c.execute(
-        "SELECT seq,payload FROM attempt_events WHERE attempt_id=? AND kind='tool' ORDER BY seq", (attempt_id,)
-    ):
-        p = json.loads(row["payload"] or "{}") or cast("dict[Any, Any]", {})
-        key = p.get("item_id") or f"seq:{row['seq']}"
+    for seq, p in tool_events(c, attempt_id) if events is None else events:
+        key = p.get("item_id") or f"seq:{seq}"
         call = calls.setdefault(
             key,
             {

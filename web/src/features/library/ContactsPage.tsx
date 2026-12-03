@@ -199,7 +199,7 @@ function AddContact({ type, kind, onClose }: { type: string; kind: string; onClo
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          if (name.trim()) add();
+          if (name.trim()) void add();
         }}
       >
         <Field label="Name" value={name} onValueChange={setName} autoComplete="off" autoFocus />

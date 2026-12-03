@@ -23,6 +23,7 @@ from . import skill_devices
 from . import team_rules
 from . import read_cache
 from . import report_managers
+from .harnesses import is_external, resolve_harness
 from .store import H, Problem, digest
 from . import bot_settings as BS
 
@@ -176,10 +177,14 @@ def bot_identity(c, actor, *, attempt_id=""):
 
     bot = H.actor_id(actor) if H.is_bot(actor) else None
     record = H.bot(c, bot) if bot else None
-    config = read_cache.one(c, BS.ONE_SQL, (bot,)) if record else None
-    if not record or record["state"] != "active" or not config:
+    if not record or record["state"] != "active":
         raise Problem("identity", "This bot is no longer available", 403)
-    external = agents.external_harness(c, bot)
+    # Resolve one principal by key, even when the shared roster cache is cold.
+    declaration = c.execute(BS.ONE_SQL, (bot,)).fetchone()
+    if declaration is None:
+        raise Problem("identity", "This bot is no longer available", 403)
+    config = H._json(declaration["config"], {}) or {}
+    external = resolve_harness(config) if is_external(config) else None
     credential = agents.row(c, bot)
     active_agent = credential is not None and not credential["revoked_at"]
     # Authentication still marks an active agent credential external while its configured harness changes.
@@ -714,7 +719,7 @@ class Auth:
 
         Only a turn the person started themselves in their own Assistant room counts: the message that queued the job
         came from the room's owner through /api/v2/assistant/messages (the only door that sets the `assistant`
-        reference), or the Assistant's voice session in a call in that room that is theirs alone. Any other turn of the
+        reference), by hand or with their personal token (rooms.assistant_turn_person), or the Assistant's voice session in a call in that room that is theirs alone. Any other turn of the
         assistant bot (a Slack route, a meeting delivery, a group call, a routine) stays the bot's own.
 
         Everyone's chat is the Assistant, the owner's too (backend/assistant.py): a Strategy Owner turn, even one queued
@@ -729,14 +734,13 @@ class Auth:
         ):
             return None
         row = c.execute(
-            # The room's root decides, so a sub-thread of the person's own room is theirs too (rooms.personal_root).
-            "SELECT v.owner_id,m.refs FROM jobs j JOIN messages m ON m.id=j.message_id "
-            "JOIN conversations c0 ON c0.id=m.conversation_id "
-            "JOIN conversations v ON v.id=COALESCE(NULLIF(c0.root_id,''),c0.id) WHERE j.id=? AND v.scope='personal' "
-            "AND v.room_key=? AND m.sender_id=v.owner_id AND json_extract(m.refs,'$.assistant')=1",
-            (attempt["job_id"], room_key),
+            "SELECT m.conversation_id,m.sender_id,m.recipient_id,m.refs,m.deleted_at FROM jobs j "
+            "JOIN messages m ON m.id=j.message_id WHERE j.id=?",
+            (attempt["job_id"],),
         ).fetchone()
-        if not row:
+        # The person's own message in their room or a sub-thread of it: the one rule (rooms.assistant_turn_person).
+        owner = rooms.assistant_turn_person(c, row, "bot:" + attempt["bot_id"]) if row else ""
+        if not owner:
             # The Assistant's voice session in a call in the person's own Assistant chat that is theirs alone, pinned
             # to them at its claim (rooms.pin_call_lease): their own chat by voice, while the call still qualifies
             # (rooms.call_person, checked on every request), so nobody else in it is ever heard with their rights.
@@ -744,8 +748,9 @@ class Auth:
             if not person or rooms.call_person(c, attempt["job_id"]) != person:
                 return None
             return self.chat_person(c, person, attempt["bot_id"], attempt["id"], attempt["runner_id"])
-        person = self.chat_person(c, row["owner_id"], attempt["bot_id"], attempt["id"], attempt["runner_id"])
-        if person and isinstance((H._json(row["refs"], {}) or {}).get("make_page"), dict):
+        person = self.chat_person(c, owner, attempt["bot_id"], attempt["id"], attempt["runner_id"])
+        refs = H._json(row["refs"], {}) or {}
+        if person and isinstance(refs.get("make_page"), dict) and not refs.get("via"):
             # The page request acts with the person's full rights; the attempt still identifies its Assistant.
             return replace(person, task_actor="")
         return person
@@ -1322,12 +1327,7 @@ class Auth:
 
         # Pages ask this once per bot, so it reads the snapshot's roster, entries and archived bots as they are (people
         # `manages` only reads them): copying them per call was most of a non-admin's time on the people pages.
-        archived = read_cache.value(
-            c,
-            ("archived_bots",),
-            lambda: frozenset(row["id"] for row in H.bots(c) if row.get("state") == "archived"),
-            shared=True,
-        )
+        archived = H.archived_bots(c)
         roster, entries = views.roster(c, shared=True), views.entries(c, shared=True)
         return P.manages(H.actor_id(who.actor), kind, ident, roster, entries, archived, True)
 
@@ -1458,7 +1458,7 @@ class Auth:
         slug = H.actor_id(actor)
         if Auth.bot_contact(c, who, slug, conversation_id, task_id, kind):
             return
-        row = c.execute(BS.ONE_SQL, (slug,)).fetchone()
+        row = BS.one(c, slug)
         declared = json.loads(row["config"]) if row and row["config"] else {}
         if declared.get("bot_contact") == "tasks":
             raise Problem(

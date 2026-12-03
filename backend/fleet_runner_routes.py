@@ -1,5 +1,6 @@
 """Computer, placement, runner, agent sync and attempt routes."""
 
+from . import area_hooks
 from . import built_on
 from . import cloud_machines
 from .channel_hooks import CLOSED_COMPLETION, VoicePhase, calls
@@ -20,6 +21,7 @@ from .store import H
 from . import models as M
 from .store import P
 from pathlib import Path
+import json
 import time
 from fastapi.responses import PlainTextResponse
 from .store import Problem
@@ -224,9 +226,11 @@ def placement(
         from .performance import load_statuses
         from . import usage_limits
         from .start_places import summaries, describe as describe_turns
+        from .health import agent_ops
 
         online = {r["id"] for r in runner_online.online_rows(c)}
-        everyone = who.role == "owner" or auth.bot_admin(who)
+        # Agent Ops keeps every computer running, so it reads each one as an admin does (accounts stay hidden).
+        everyone = who.role == "owner" or auth.bot_admin(who) or agent_ops(who)
         mine = H.actor_id(who.actor)
         readable = auth.bot_accesses(c, who)
         # One pass for every computer's bots (not one SELECT per runner).
@@ -1067,29 +1071,19 @@ def claim(request: Request, body: M.Claim, deps: Injected):
             c.rollback()
 
         fresh_claim = False
+        finance_for: list[str] = []
 
         def work(write):
             nonlocal fresh_claim
             fresh_claim = True
-            if not selected:
-                return request.app.state.execution.claim(
-                    write,
-                    request.state.identity,
-                    body,
-                    maintained=True,
-                    failed=failed,
-                )
-            return request.app.state.execution.claim(
-                write,
-                request.state.identity,
-                body,
-                selected=selected[0],
-                prepared=True,
-                maintained=True,
-                failed=failed,
+            finance_for.clear()
+            chosen = {"selected": selected[0], "prepared": True} if selected else {}
+            return request.app.state.execution.claim_checked(
+                write, request.state.identity, body, **chosen, maintained=True, failed=failed, finance_for=finance_for
             )
 
-        answer = deps.mutate(request, body, work)
+        # Checked inside its write (Execution.claim_checked), so a refusal never follows a committed lease.
+        answer = deps.mutate(request, body, work, checked=True)
     # Read after the claim's write, outside it: the card and the person's snapshot as the turn starts.
     if isinstance(answer, dict) and isinstance(attempt := answer.get("attempt"), dict):
         runner_id = request.state.identity.runner_id
@@ -1156,7 +1150,33 @@ def claim(request: Request, body: M.Claim, deps: Injected):
             with deps.store.read() as c:
                 if lease := cloud_machines.burst_lease(c, runner_id):
                     answer["burst_lease"] = lease
+        if finance_for:
+            answer = _with_finance(request, deps, answer, finance_for[0])
     return answer
+
+
+def _with_finance(request: Request, deps: Injected, answer: dict, reader: str) -> dict:
+    """The handed-out turn's Finance brief (Execution.claim `finance_for`), worked out after the claim's write. When
+    lines are handed, the claim's saved answer gets them in the same short write, so a retry of this claim replays them:
+    the brief records them as handed and would not hand them again."""
+    key = request.headers.get("idempotency-key")
+    aid = answer["attempt"]["id"]
+    saved_as = (deps.store._principal(request.state.identity), request.url.path, key)
+
+    def keep(write, lines):
+        row = write.execute(
+            "SELECT response FROM idempotency WHERE binding IS NULL AND actor=? AND operation=? AND key=?", saved_as
+        ).fetchone()
+        saved = json.loads(row["response"]) if row else None
+        if isinstance(saved, dict) and isinstance(saved.get("attempt"), dict) and saved["attempt"].get("id") == aid:
+            saved["attempt"]["finance"] = lines
+            write.execute(
+                "UPDATE idempotency SET response=? WHERE binding IS NULL AND actor=? AND operation=? AND key=?",
+                (encode(saved), *saved_as),
+            )
+
+    lines = area_hooks.finance().turn_brief(deps.store, reader, keep if key else None)
+    return {**answer, "attempt": {**answer["attempt"], "finance": lines}} if lines else answer
 
 
 @runner_router.post("/api/v2/attempts/{aid}/renew")

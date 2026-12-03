@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { directoryQuery, queryClient, type Actor, type Directory } from '@/data';
 import { useOfflineSlot } from '@/kit/OfflineBar';
 import { Toasts } from '@/kit/Toast';
-import { Composer } from './Composer';
+import { Composer, readDraft } from './Composer';
 
 const ME = 'human:me';
 const actors: Actor[] = [
@@ -327,5 +327,46 @@ describe('the offline bar', () => {
     const at = slot.result.current;
     expect(at?.className).toBe('offbar-slot');
     expect(at && at.compareDocumentPosition(box()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+});
+
+describe('the draft', () => {
+  const stored = () => localStorage.getItem(`tico-next:draft.v1:${ME}:c1`);
+
+  it('is stored once typing pauses, read back meanwhile, and stored at once on a send and when the box goes', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    localStorage.clear();
+    const onSend = vi.fn(() => new Promise<boolean>(() => {}));
+    render(
+      <QueryClientProvider client={queryClient}>
+        <Composer id="c1" me={ME} to="Tico" onSend={onSend} />
+      </QueryClientProvider>,
+    );
+    type('h');
+    type('hel');
+    type('hello');
+    expect(stored()).toBeNull();
+    expect(readDraft(ME, 'c1')).toBe('hello');
+    act(() => void vi.advanceTimersByTime(300));
+    expect(JSON.parse(stored()!).text).toBe('hello');
+    // a send stores the words as sent before it answers
+    type('hello there');
+    fireEvent.keyDown(box(), { key: 'Enter' });
+    expect(onSend).toHaveBeenCalledWith('hello there', []);
+    expect(JSON.parse(stored()!).text).toBe('hello there');
+    cleanup();
+    // typed and gone before the pause: still stored
+    render(
+      <QueryClientProvider client={queryClient}>
+        <Composer id="c1" me={ME} to="Tico" onSend={onSend} />
+      </QueryClientProvider>,
+    );
+    expect(box().value).toBe('hello there');
+    type('hello again');
+    cleanup();
+    expect(JSON.parse(stored()!).text).toBe('hello again');
   });
 });

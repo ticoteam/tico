@@ -1,5 +1,5 @@
 """The person's own Assistant acts as them on any write they could make, citing the message that started its turn
-(backend/assistant.py `admits_on_turn`, backend/app.py request_guard). The NEVER list, the 30-minute window, the member's
+(backend/assistant.py `admits_on_turn`, backend/app.py request_guard). The NEVER list, the member's
 ceiling, the owner's switch, and approvals that only the person decides stay as they were."""
 
 import json
@@ -88,8 +88,6 @@ def test_the_never_list_stays_the_persons_own_tap(api):
         ("POST", "/api/v2/service-keys", {"name": "Key"}),
         ("POST", "/api/v2/enrollments", {}),
         ("POST", "/api/v2/access/owner", {"person": "human:ben"}),
-        ("POST", "/api/v2/sql", {"query": "SELECT body FROM messages"}),
-        ("POST", "/api/v2/support/tickets", {"subject": "Help", "body": "Please"}),
         ("DELETE", "/api/v2/humans/ben", None),
         ("DELETE", "/api/v2/company/server-connection", None),
         ("PUT", "/api/v2/assistant/settings", {"enabled": False}),
@@ -97,7 +95,7 @@ def test_the_never_list_stays_the_persons_own_tap(api):
     for method, path, body in never:
         res = api.request(method, path, json=body, headers=headers(token))
         assert res.status_code == 403, (method, path, res.text)
-        assert res.json()["error"]["code"] == "confirm_required", (method, path)
+        assert res.json()["error"]["code"] == "person_only", (method, path)
 
 
 def test_a_write_that_carries_a_secret_is_never_admitted_from_a_chat(api):
@@ -113,19 +111,6 @@ def test_a_write_that_carries_a_secret_is_never_admitted_from_a_chat(api):
     }
     res = api.post("/api/v2/tasks/" + task, json=leaked, headers=headers(token))
     assert res.status_code == 403 and res.json()["error"]["code"] == "confirm_required", res.text
-
-
-def test_a_message_older_than_thirty_minutes_no_longer_lends_its_words(api):
-    r, attempt = assistant_turn(api, "ana-test")
-    token = attempt["token"]
-    with api.app.state.store.transaction() as c:
-        c.execute(
-            "UPDATE messages SET created_at=? WHERE id=(SELECT message_id FROM jobs ORDER BY created_at DESC LIMIT 1)",
-            (H.shift(H.now(), seconds=-(assistant.INSTRUCTION_TTL_S + 60)),),
-        )
-    # Archiving a bot is gated (not a task create, which is exempt), so the stale citation leaves only a card.
-    revision = post(api, "bots/ops/archive", {"expected_revision": 1}, token=token, expected=403)
-    assert revision["error"]["code"] == "confirm_required"
 
 
 def test_a_run_that_is_not_the_persons_own_chat_lends_nothing(api):
@@ -473,20 +458,6 @@ def test_a_batch_commit_never_oks_on_an_assistant_walk(api):
     assert (found()["met"], found()["answer"]["value"]) == (False, "no")
 
 
-def test_admits_on_turn_refuses_what_the_person_alone_decides():
-    from backend.assistant import admits_on_turn
-
-    assert admits_on_turn("POST", "/api/v2/tasks", {"title": "x"})
-    assert admits_on_turn("PATCH", "/api/v2/automations/a1", {"name": "x"})
-    assert admits_on_turn("POST", "/api/v2/bots/ops/archive", {"expected_revision": 1})
-    assert not admits_on_turn("POST", "/api/v2/me/tokens", {})
-    assert not admits_on_turn("POST", "/api/v2/sql", {"query": "select 1"})
-    assert not admits_on_turn("DELETE", "/api/v2/humans/ben", None)
-    assert not admits_on_turn("PUT", "/api/v2/access/rules", {"assistant_direct": False})
-    assert not admits_on_turn("GET", "/api/v2/tasks", None)
-    assert not admits_on_turn("POST", "/api/v2/tasks/t1", {"status": "done", "api_key": "x"})
-
-
 def test_an_outward_step_is_a_card_on_create_and_on_change_but_a_name_is_not(api):
     """A webhook, reply or forward in an automation's steps is a card whether a turn creates the automation or adds the
     step to one that exists. The name of an automation sends nothing, so a rename to "Forward ..." is not a card."""
@@ -599,13 +570,6 @@ def test_a_routine_run_of_the_assistant_bot_is_never_the_persons_turn(api):
         row = c.execute("SELECT * FROM attempts WHERE id=?", (attempt["id"],)).fetchone()
         assert auth.assistant_principal(c, row) is None
     assert get(api, "me", attempt["token"])["actor"] == "bot:assistant"
-
-
-def test_the_providers_keys_are_never_a_chat_write(api):
-    assert not assistant.admits_on_turn("PUT", "/api/v2/providers", {"enabled": []})
-    token = assistant_turn(api, "ana-test")[1]["token"]
-    res = api.put("/api/v2/providers", json={"enabled": [], "expected_revision": 0}, headers=headers(token))
-    assert res.status_code == 403 and res.json()["error"]["code"] == "confirm_required", res.text
 
 
 def morning(api, token, for_person="human:ana", body="Close the invoice first.", expected=200):
@@ -737,24 +701,16 @@ def _turn_message_id(api, attempt):
         ).fetchone()["message_id"]
 
 
-def test_a_turn_never_edits_deletes_or_redacts_a_message_the_person_wrote(api):
-    """A "No" the person wrote cannot become a "yes" on a turn: the edit, the delete and the redaction are the person's own
-    tap, so the gate holds them (NEVER), and the message keeps its words."""
+def test_a_turn_edits_the_persons_message_and_the_edit_lends_no_words(api):
+    """The person's Assistant edits their message as them, as they could; an edited message no longer lends its words, so
+    a "No" made "yes" never admits a later write (`instruction` refuses an edited citation)."""
     _, attempt = assistant_turn(api, "ana-test", "No")
     mid = _turn_message_id(api, attempt)
     cited = {**headers(attempt["token"]), "X-Tico-On-Behalf-Of": "turn"}
-    assert not assistant.admits_on_turn("PATCH", f"/api/v2/messages/{mid}", {"body": "yes"})
-    assert not assistant.admits_on_turn("DELETE", f"/api/v2/messages/{mid}")
-    assert not assistant.admits_on_turn("POST", f"/api/v2/messages/{mid}/redact", {})
-    for method, path, body in (
-        ("PATCH", f"/api/v2/messages/{mid}", {"body": "yes"}),
-        ("DELETE", f"/api/v2/messages/{mid}", None),
-        ("POST", f"/api/v2/messages/{mid}/redact", {}),
-    ):
-        raw = api.request(method, path, json=body, headers=cited)
-        assert raw.status_code == 403 and raw.json()["error"]["code"] == "confirm_required", (method, raw.text)
-    with api.app.state.store.read() as c:
-        assert c.execute("SELECT body FROM messages WHERE id=?", (mid,)).fetchone()["body"] == "No"
+    edited = api.patch(f"/api/v2/messages/{mid}", json={"text": "yes"}, headers=cited)
+    assert edited.status_code == 200, edited.text
+    raw = api.post("/api/v2/bots/ops/archive", json={"expected_revision": 1}, headers=cited)
+    assert raw.status_code == 403 and raw.json()["error"]["code"] == "on_behalf_of" and "edited" in raw.text, raw.text
 
 
 def test_a_message_edited_after_it_was_posted_lends_no_words(api):

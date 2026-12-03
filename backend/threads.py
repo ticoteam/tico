@@ -742,20 +742,27 @@ def thread_readable(c: Any, v: Any, thread: Any):
     return v._threads[key]
 
 
+# The rooms holding shared-room history, one seek each in the partial index of those messages (a loose index scan: the
+# next room after the last), never a pass over every conversation or every such message; then the Homes among them,
+# by id, and their threads.
+_NEXT_LEGACY_ROOM = (
+    "SELECT MIN(lm.conversation_id) FROM messages lm WHERE lm.legacy_audience IS NOT NULL AND lm.conversation_id>"
+)
+LEGACY_HOMES_SQL = (
+    f"WITH RECURSIVE legacy(id) AS (SELECT ({_NEXT_LEGACY_ROOM}'') UNION ALL "
+    f"SELECT ({_NEXT_LEGACY_ROOM}legacy.id) FROM legacy WHERE legacy.id IS NOT NULL) "
+    "SELECT x.id, r.id, r.owner_id FROM legacy CROSS JOIN conversations r ON r.id=legacy.id "
+    "CROSS JOIN conversations x ON x.root_id=r.id WHERE r.audience='home'"
+)
+
+
 def _legacy_homes(c):
     """{thread id: (root id, owner)} for every thread of a migrated Home that still holds shared-room history: one
     query per snapshot (read_cache), so a page of messages checks each against a dict."""
     from . import read_cache
 
     def build():
-        return {
-            r[0]: (r[1], r[2])
-            for r in c.execute(
-                "SELECT x.id, r.id, r.owner_id FROM conversations r JOIN conversations x ON x.root_id=r.id "
-                "WHERE r.audience='home' AND EXISTS (SELECT 1 FROM messages lm WHERE lm.conversation_id=r.id "
-                "AND lm.legacy_audience IS NOT NULL)"
-            )
-        }
+        return {r[0]: (r[1], r[2]) for r in c.execute(LEGACY_HOMES_SQL)}
 
     return read_cache.value(c, ("threads_legacy_homes",), build, shared=True)
 
@@ -1163,7 +1170,7 @@ def readable_sql(
     strategy = _strategy_sql(r, owner)
     # A legacy root (no stored audience) reads as _legacy_denial: by scope, with shared rooms' members read live. A task
     # room is read before its scope: in a CASE, so its participants (a JSON array per room) are never parsed for it.
-    shared = sorted(v.shared_slugs(c, [b["id"] for b in H.bots(c)])) if person and legacies else []
+    shared = sorted(v.shared_slugs(c, [b["id"] for b in H.bot_roster(c)])) if person and legacies else []
     first_human = _FIRST_HUMAN.format(r=r)
     legacy = (
         f"(CASE WHEN {r}.kind='task' AND {r}.task_id IS NOT NULL THEN 1 ELSE "
@@ -1338,6 +1345,7 @@ from .thread_reads import (
     revived_within as revived_within,
     revival_scope as revival_scope,
     _revived_roots as _revived_roots,
+    _revival_checked as _revival_checked,
     prime_checks as prime_checks,
     task_open_sql as task_open_sql,
     task_hidden as task_hidden,

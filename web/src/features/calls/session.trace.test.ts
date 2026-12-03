@@ -54,6 +54,9 @@ class FakeRoom {
 
 const fakeLiveKit = {
   Room: FakeRoom,
+  LocalAudioTrack: class {
+    isMuted = false;
+  },
   RoomEvent: Object.fromEntries(
     [
       'ParticipantConnected',
@@ -134,8 +137,8 @@ function recorder(run: string, s: Session) {
     /** prime() then join(), as a press does: the model's Prime. */
     prime(callId: string, joins = true): void {
       mocks.gen += 1;
-      s.prime(callId);
-      if (joins) void s.join(callId);
+      const attempt = s.prime(callId);
+      if (joins) void s.join(callId, attempt);
     },
     async primed(callId: string): Promise<void> {
       t.prime(callId);

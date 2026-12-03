@@ -110,8 +110,10 @@ class Google:
 
 
 @pytest.fixture
-def google(monkeypatch):
-    return Google(monkeypatch)
+def google(meet, monkeypatch):
+    yield Google(monkeypatch)
+    # Calendar writes can start a follower that still needs the app and the calendar fake.
+    meet.app.state.call_prep.settle()
 
 
 def schedule(api, cid, minutes=120, length=30, token="ana-test", expected=200, key=None, **fields):

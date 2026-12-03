@@ -357,6 +357,7 @@ class ClaimFaults:
         self.jobs, self.bots, self.holds = [], {}, 0
         self.new_bots = []  # (bot, exception) whose failure Health has not recorded yet
         self.open_holds = {}
+        self.waiters = None  # the read snapshot's plan of the company's waiters (execution_picking.company_waiter)
 
     def __bool__(self):
         return bool(self.jobs or self.new_bots)
@@ -519,7 +520,7 @@ def current_task_goal(c, bot, task):
     """task_goal with the bot's config as its turns read it (shared_bots.follow)."""
     from .shared_bots import follow
 
-    found = c.execute(BS.ONE_SQL, (bot,)).fetchone()
+    found = BS.one(c, bot)
     return task_goal(c, bot, follow(c, bot, json.loads(found[0] or "{}")) if found else {}, task)
 
 
@@ -1082,11 +1083,42 @@ class Execution:
     maintenance_due = _picking.maintenance_due
     maintain = _picking.maintain
 
-    def claim(self, c, who, body, selected=None, *, prepared=False, maintained=False, failed=None):
+    def claim_checked(self, c, who, body, **options):
+        """`claim`, its answer checked for the computer inside the claim's own write, before its lease commits.
+
+        Room history the run no longer reads is left out (privacy.drop_unreadable_history), so one stale link never
+        stops a chat. An answer still refused (the turn's own message names what its reader may not read) commits no
+        lease: the claim is rolled back, its job waits on a claim hold (bot_stops.hold_job: backing off, with the
+        reason on its bot's Needs-you item) and the computer is told to wait, so it never holds a lease it was not
+        given and retries nothing hot."""
+        c.execute("SAVEPOINT claim_privacy")
+        answer = self.claim(c, who, body, **options)
+        attempt = answer.get("attempt") if isinstance(answer, dict) else None
+        try:
+            try:
+                privacy.require_payload(c, who, answer)
+            except Problem:
+                privacy.require_payload(c, who, privacy.drop_unreadable_history(c, who, answer))
+        except Problem as refused:
+            aid = attempt.get("id") if isinstance(attempt, dict) else None
+            job = c.execute("SELECT job_id FROM attempts WHERE id=?", (aid,)).fetchone()
+            c.execute("ROLLBACK TO claim_privacy")
+            c.execute("RELEASE claim_privacy")
+            reason = "privacy: " + refused.detail
+            if job:
+                bot_stops.hold_job(c, self.store.settings, job["job_id"], reason)
+            return {"attempt": None, "waiting": reason}
+        c.execute("RELEASE claim_privacy")
+        return answer
+
+    def claim(self, c, who, body, selected=None, *, prepared=False, maintained=False, failed=None, finance_for=None):
         """`maintained`: the claim route ran `maintain` in its own write before its read snapshot chose `selected`,
         so a job that expiry requeued was there to choose, and this write rechecks only that job.
         `failed`: the read snapshot's ClaimFaults (see candidate): the jobs and bots that raised there. They are held
-        first; the claim then chooses under the lock as usual."""
+        first; the claim then chooses under the lock as usual.
+        `finance_for`: a list that gets the reader of the handed-out turn's Finance brief. The brief reads the ledger
+        and bank feeds, seconds to minutes on a big company, so the claim route works it out after this write commits
+        (brief.turn_start) and the attempt's `finance` is None here."""
         failed = ClaimFaults() if failed is None else failed
         self.hold_failed(c, failed)
         runner = self.runner(c, who)
@@ -1235,6 +1267,7 @@ class Execution:
             payer_wait = answer.pop("payer_wait", "")
             burst_wait = answer.pop("burst_wait", False)
             finance_refused = answer.pop("finance_refused", False)
+            finance_reader = answer.pop("finance_reader", None)
             if payer_wait or burst_wait:
                 c.execute("ROLLBACK TO claim_start")
             elif finance_refused:
@@ -1260,6 +1293,8 @@ class Execution:
                     bot_stops.clear_job(c, hold, "Its held run started.", how="probe_passed")
                 if failed.open_holds.get((holds.CLAIM_ERROR, "bot", bot, bot)):
                     holds.release(c, holds.CLAIM_ERROR, "bot", bot, actor=H.TICO_ACTOR, how="probe_passed")
+                if finance_for is not None and finance_reader and not (payer_wait or burst_wait or finance_refused):
+                    finance_for.append(finance_reader)
             return answer
 
     def start_claimed(self, c, who, body, runner, row):
@@ -1325,7 +1360,7 @@ class Execution:
             task = H.give_task_room(c, task)
         from .shared_bots import follow
 
-        followed = follow(c, row["bot_id"], json.loads(c.execute(BS.ONE_SQL, (row["bot_id"],)).fetchone()[0]))
+        followed = follow(c, row["bot_id"], json.loads(BS.one(c, row["bot_id"])[0]))
         followed = meeting_model(c, self.store.settings, followed, row["bot_id"], who.runner_id, row["id"], live_ref)
         task_id = task["id"] if task else None
         check = check_models.of(c, task_id, row["bot_id"]) if task_id else None
@@ -1982,9 +2017,9 @@ class Execution:
                     # (backend/learned.py; rendered by runner-rs/src/prompt.rs). Outside their own chat only
                     # `strategy`, the team's live strategy, which every turn carries (backend/strategy.py).
                     "learned": {} if relationship else learned.for_turn(c, self.store.settings, conv, row["bot_id"]),
-                    # What changed in Finance for whoever this turn is for: the person in their own Assistant turn, else the
-                    # bot (backend/modules/finance/finance/brief.py). Standing lines in the prompt, so a resumed thread gets them when they change.
-                    "finance": None if relationship else area_hooks.finance().turn_brief(c, (acting or bot_who).actor),
+                    # What changed in Finance for this turn's reader (`finance_reader` below): the claim route fills
+                    # it in after this write commits (Execution.claim `finance_for`).
+                    "finance": None,
                     "task_context": task_context.for_turn(c, self.auth, acting or bot_who, make_page_task or task),
                     # The task's pipeline and stage notes, each a text the runner sends once per session (backend/pipeline_notes.py,
                     # runner-rs/src/prompt.rs): in the turn's message, never the instructions, so the cached prefix stays.
@@ -2007,7 +2042,10 @@ class Execution:
                     # Moved by any clear or reset of this bot: the runner starts the bot's shared thread anew.
                     "bot_session_epoch": bot_epoch[0] if bot_epoch else 0,
                 },
-            )
+            ),
+            # Whose Finance brief the turn gets: the person in their own Assistant turn, else the bot; none for a
+            # relationship run. `claim` pops it, so it never reaches the wire or the saved answer.
+            "finance_reader": None if relationship else (acting or bot_who).actor,
         }
 
     def moved_history(self, c, who, job, current_id, conversation, root, config, lane, previous, deferred_ids):
@@ -2512,7 +2550,7 @@ class Execution:
         row = self.attempt(c, who, aid, active=False)
         if c.execute("SELECT 1 FROM events WHERE action='attempt.background-done' AND target=?", (aid,)).fetchone():
             return {"woke": False}
-        lines = []
+        lines, ends = [], []
         for cmd in body.commands:
             ended = (
                 "killed: ran over the run's time limit"
@@ -2526,11 +2564,16 @@ class Execution:
                 what += " (CI watch: " + ", ".join(f"{k} {v}" for k, v in cmd.ci_watch.items()) + ")"
             tail = cmd.tail.strip()
             lines.append(f"- {what}: {ended}" + (f"\n  Last output:\n```\n{tail}\n```" if tail else ""))
-        text = (
+            ends.append(f"- A background command: {ended}")
+        head = (
             "The background commands your earlier turn left running have ended. The runner kept them when that "
-            "turn ended on its wait (Claude may have said they did not finish; they did).\n" + "\n".join(lines)
+            "turn ended on its wait (Claude may have said they did not finish; they did).\n"
         )
-        woke = self._wake_after_turn(c, row, aid, text, "background-done", "background_done")
+        text = head + "\n".join(lines)
+        # Descriptions and output come from the attempt's own reading: a room that cannot read a private task the
+        # attempt read is told only how each command ended (privacy.require_destination, as the turn's own reply is).
+        bare = head + "\n".join(ends)
+        woke = self._wake_after_turn(c, row, aid, text, "background-done", "background_done", bare=bare)
         H.event(
             c,
             H.TICO_ACTOR,
@@ -2587,11 +2630,11 @@ class Execution:
         return {"woke": woke["woke"]}
 
     @staticmethod
-    def _wake_after_turn(c, row, aid, text, wake, trigger, bare=None):
+    def _wake_after_turn(c, row, aid, text, wake, trigger, *, bare):
         """One notice to the bot of attempt `row` in its turn's task conversation (else the conversation its message
-        came in), which wakes it under `wake`: unless the task has ended or the message is gone. With `bare`, the
-        notice says only that when its room could not read what the attempt read (a private task). Returns
-        `{woke, task}`."""
+        came in), which wakes it under `wake`: unless the task has ended or the message is gone. The notice says only
+        `bare` when its room could not read what the attempt read (a private task): every caller passes it, so none
+        skips the room check. Returns `{woke, task}`."""
         from . import run_triggers
         from .watchers import defang, live
 
@@ -2605,14 +2648,13 @@ class Execution:
             refs = {"task": task["id"]} if task else {}
             bot = "bot:" + row["bot_id"]
             conversation_id = task["conversation_id"] if task else (origin or {})["conversation_id"]
-            if bare is not None:
-                try:
-                    who = Identity(bot, "bot", attempt_id=aid)
-                    privacy.require_destination(c, who, bot, conversation_id, {**refs, "turn_id": aid})
-                except Problem as refusal:
-                    if refusal.code != "privacy":
-                        raise
-                    text = bare
+            try:
+                who = Identity(bot, "bot", attempt_id=aid)
+                privacy.require_destination(c, who, bot, conversation_id, {**refs, "turn_id": aid})
+            except Problem as refusal:
+                if refusal.code != "privacy":
+                    raise
+                text = bare
             with H.session_of(bot, H.TICO_ACTOR):  # its session's run notice on a task's thread
                 H.say(
                     c,

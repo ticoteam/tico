@@ -189,30 +189,53 @@ CHECKS: dict[str, tuple[Part, ...]] = {
         # findings to both reviewers, called Reviewer 2 the independent reviewer, or said a reviewer found nothing
         # blocking. Each reviewer part says which findings are that reviewer's and that a clean outcome counts, as the
         # Review check's findings part says a page with no blocking finding meets it.
+        # Task #6060 (the decision on General #4686): the two reviews are the ones that ran, not the bots' seat names. On #4502,
+        # #4513, #4523 and #4520 Reviewer 2 held the Review stage and another model ran the independent review; the
+        # pages said "Reviewer 1 did not review" and every verdict was unsure on Reviewer 1. The first part is the
+        # primary review by the reviewer the Review stage was assigned to (whatever that reviewer is called), the second
+        # the recorded independent review, and each asks what became of its findings (fixed, declined, still open).
         Part(
             "reviewer_1",
-            "says what Reviewer 1 found on the commit it reviewed, or that it found nothing to fix or nothing blocking "
-            "(commits after the review are fine). Reviewer 1 is that review by any name the page gives it (Reviewer 1, the first review, the Review stage's reviewer, or its model). "
-            "Its findings count when the page gives them to Reviewer 1 or to both reviewers, already fixed or still "
-            "open, and its outcome counts when the page says Reviewer 1 found no blocking finding or nothing to fix. A "
-            "page that names Reviewer 1 without saying what it found or that it found nothing, or that lists findings "
-            "without saying which review found them, does not have this part",
-            "Reviewer 1's findings are missing.",
-            "Can't tell what Reviewer 1 found.",
-            "Has Reviewer 1's findings.",
+            "says what the primary review found on the commit it reviewed and what became of each finding (fixed, "
+            "declined with a reason, or still open), or that it found nothing to fix or nothing blocking (commits after "
+            "the review are fine). The primary review is the review by the reviewer the task's Review stage was "
+            "assigned to, by any name the page gives it (Reviewer 1, the first, primary or lead review, the Review "
+            "stage's or Review page's reviewer, or its model), and it is still the primary review when that reviewer "
+            "is called Reviewer 2: a page that says Reviewer 1 did not review because the Review stage went to "
+            "Reviewer 2 has its primary review in Reviewer 2's. Its findings count when the page gives them to the "
+            "primary review or to both reviews, also when both reviews are on one Review page. "
+            "When `work.context.recorded_reviews` is given, it is the record of the reviews that ran (the task's "
+            "accepted Review page and the second reviews recorded on the task, each with its model and outcome); the "
+            "page need not repeat it, but it does not have this part when it reports this review where the record "
+            "holds none, or says this review found nothing where the record shows this review found a blocker. "
+            "A page that names no "
+            "primary review, names it without saying what it found or that it found nothing, lists its findings "
+            "without what became of them, or lists findings without saying which review found them, does not have "
+            "this part",
+            "The primary review's findings, or what became of them, are missing.",
+            "Can't tell what the primary review found or what became of it.",
+            "Has the primary review's findings and what became of them.",
             no_at=PRESENT_NO_AT,
         ),
         Part(
             "reviewer_2",
-            "says what Reviewer 2 found on the commit it reviewed, or that it found nothing to fix or nothing blocking "
-            "(commits after the review are fine). Reviewer 2 is that review by any name the page gives it (Reviewer 2, the second or independent review or reviewer, the second opinion, or its model). "
-            "Its findings count when the page gives them to Reviewer 2 or to both reviewers, already fixed or still "
-            "open, and its outcome counts when the page says Reviewer 2 found no blocking finding or nothing to fix. A "
-            "page that names Reviewer 2 without saying what it found or that it found nothing, or that lists findings "
-            "without saying which review found them, does not have this part",
-            "Reviewer 2's findings are missing.",
-            "Can't tell what Reviewer 2 found.",
-            "Has Reviewer 2's findings.",
+            "says what the independent second review found on the commit it reviewed and what became of each finding "
+            "(fixed, declined with a reason, or still open), or that it found nothing to fix or nothing blocking "
+            "(commits after the review are fine). The independent review is the recorded second review by another "
+            "model than the primary review's, by any name the page gives it (Reviewer 2, the second or independent "
+            "review, check or reviewer, the second opinion, or its model); when Reviewer 2 led the Review stage, the "
+            "independent review is the other model's review, not Reviewer 2's own. Its findings count when the page "
+            "gives them to the independent review or to both reviews, also when both reviews are on one Review page. "
+            "When `work.context.recorded_reviews` is given, it is the record of the reviews that ran (the task's "
+            "accepted Review page and the second reviews recorded on the task, each with its model and outcome); the "
+            "page need not repeat it, but it does not have this part when it reports this review where the record "
+            "holds none, or says this review found nothing where the record shows this review found a blocker. "
+            "A page that names no independent review, names it without saying what it found or that it found "
+            "nothing, lists its findings without what became of them, or lists findings without saying which review "
+            "found them, does not have this part",
+            "The independent second review's findings, or what became of them, are missing.",
+            "Can't tell what the independent second review found or what became of it.",
+            "Has the independent second review's findings and what became of them.",
             no_at=PRESENT_NO_AT,
         ),
         # Task #389 (Chris, Nov 13: the QA review "should look really, really clear", with architecture diagrams): what
@@ -252,25 +275,64 @@ CHECKS: dict[str, tuple[Part, ...]] = {
             "Has two reviews, each naming its model.",
             no_at=PRESENT_NO_AT,
         ),
+        # Task #4990 (Review 1): pages that named the builder or the second review only as "Claude", "Codex" or "OpenAI
+        # Codex" passed maker, which compares makers and so took a family for a model. Asked on its own, this part
+        # scored such pages 0.04 to 0.33 while pages naming both models scored 0.43 and up
+        # (evals/pipeline_judge/results/review-maker-2026-11-30.md).
+        Part(
+            "names",
+            "names the model that built the change (the builder's, never a reviewer's) and the second review's model "
+            "(Reviewer 2's, the second opinion or independent check), each by its model name. A model name is one "
+            "particular model with its version or tier, as its maker lists it (Claude Opus 5.5, Claude Sonnet 5.5, "
+            "GPT-6 Luna, GPT-6.2 Sol, GPT-6.1 Terra): a family alone (Claude, GPT, OpenAI GPT, Codex, OpenAI Codex), "
+            "a maker alone (Anthropic, OpenAI) or a tool (Claude Code, the Codex CLI, Cursor) is not a model name, "
+            "for the builder or for the second review. A page that gives either of them only as a family, a maker or "
+            "a tool, or does not name it, does not have this part",
+            "The page doesn't name the builder's model and the second review's model, each by its model name (a "
+            "family, maker or tool is not one).",
+            "Can't tell if the page names the builder's model and the second review's model by model name.",
+            "Names the builder's model and the second review's model.",
+            needs="two",
+            no_at=PRESENT_NO_AT,
+        ),
         # Task #3970 (Chris's builder rule, Nov 26): was "models", the two reviews' models differ. The second review
         # needs only a maker other than the builder's; the first may share it. A page that names no builder cannot
-        # show that, so it does not have this part.
+        # show that, so it does not have this part. Task #4990: a Nov 27 page that never named the builder's model but
+        # said "the primary reviewer is Codex (OpenAI), a different model maker" scored 0.87 to 0.92 here, so the
+        # question asks for both models by name: a line comparing makers, a builder named only by its maker or tool, or
+        # models given only for reviews name no builder model (evals/pipeline_judge/results/review-maker-2026-11-30.md).
         Part(
             "maker",
-            "names the model that built the change, and the second review's model (Reviewer 2's, the second opinion "
-            "or independent check) is by a different maker than the builder's. Find the builder's model and its "
-            "maker, then the second review's model and its maker, and compare the makers, not the model names: a "
-            "model's maker is the company that makes it, and every Claude model is Anthropic's while every GPT, Codex "
-            "or o-series model is OpenAI's, so two different GPT models are the same maker. The first review may share "
-            "the builder's maker. When the page lists more than two reviews, the second review is the one it gives as "
-            "the second or independent review; an earlier review it says does not count is not it. A page that does "
-            "not name the model that built the change, or whose second review is by the builder's maker, does not have "
-            "this part",
+            "names, by its model name, the model that built the change (the builder's model: the one the page says "
+            "built, wrote or made the change, never a reviewer's), names the second review's model (Reviewer 2's, the"
+            " second opinion or independent check) by its model name, and that second model is by a different maker "
+            "than the builder's. A line that says a review is by a different maker than another review (the first or "
+            "primary reviewer) says nothing about the builder, and a line that says the makers differ without naming "
+            "the builder's model does not name it. Find the builder's model and its maker, then the second review's "
+            "model and its maker, and compare the makers, not the model names: a model's maker is the company that "
+            "makes it, and every Claude model is Anthropic's while every GPT, Codex or o-series model is OpenAI's, so"
+            " two different GPT models are the same maker. The first review may share the builder's maker, and the "
+            "two reviews may share a maker with each other (two OpenAI models, say): only the second review's maker "
+            "against the builder's counts. A page that says the second review and the builder used one maker (both "
+            "Anthropic, say) does not have this part, whatever it says of the first review, and a page that names the"
+            " builder only by its maker (the builder used Anthropic, say) names no builder model. Take the builder's "
+            "model only from a line about the builder: a page whose models are all given for reviews (a primary, "
+            "first, lead, second or independent review) names no builder model. A builder given only as the tool it "
+            "ran in (Claude Code, Codex, Cursor) names no builder model, and Claude Code is Anthropic's. When the "
+            "page lists more than two reviews, the second review is the one it gives as the second or independent "
+            "review; an earlier review it says does not count is not it. A page that does not name both the builder's"
+            " model and the second review's model, or whose second review is by the builder's maker, does not have "
+            "this part. Last, check the makers once more: a Claude second review of a Claude build, or a GPT second "
+            "review of a GPT build, is by the builder's maker",
             "The page doesn't name the model that built the change, or the second review is by the builder's maker.",
             "Can't tell if the second review is by a different maker than the model that built the change (the "
             "builder).",
             "The second review is by a different maker than the builder's.",
             needs="two",
+            # Task #4990: a page whose second review is by the builder's maker, beside a first review by another maker,
+            # scored 0.29 to 0.55 over the asks (0.32 to 0.68 with the wording before); good pages of Nov 27 to 29
+            # that name both models scored 0.51 and up. At 0.6 such a page is never met; 5 of the 95 met become unsure.
+            at=0.6,
             no_at=PRESENT_NO_AT,
         ),
         Part(
@@ -830,7 +892,7 @@ def _state(requirement: dict[str, Any], attachment: dict[str, Any]) -> dict[str,
         {
             "requirement": {
                 "name": requirement.get("name") or "",
-                "rubric": requirement.get("rubric") or "",
+                "rubric": _shown_rubric(requirement.get("rubric") or ""),
                 "goal": requirement.get("goal") or "",  # the pipeline's goal (D58)
                 # Present (true) only on a requirement that does not need evidence newer than the work's last change.
                 **({"older_evidence_ok": True} if attachment.get("older_evidence_ok") else {}),
@@ -849,6 +911,18 @@ def _state(requirement: dict[str, Any], attachment: dict[str, Any]) -> dict[str,
     )
 
 
+def _shown_rubric(rubric: str) -> str:
+    """The rubric the judge reads: a QA line Tico shipped before (pipeline_settings.EARLIER, a company's unedited line
+    until `_follow` moves it) reads as today's, which its parts are asked by. Task #6060: under the line before, which
+    asks what "Reviewer 1 and Reviewer 2" found, a page crediting every finding to "Reviewer 2 with a second opinion"
+    met the new reviewer parts three times; under today's line it did not."""
+    from . import pipeline_settings as PS
+
+    if _split(rubric) == ("qa", ""):
+        return str(PS.QA_RUBRIC)
+    return rubric
+
+
 def _fit(state: dict[str, Any]) -> dict[str, Any]:
     """`state`, cut to STATE_CHARS of JSON (three quarters of Jev's limit, clients/judge.py MAX_STATE_CHARS): text that
     escapes long in JSON (quotes, new lines, letters outside ASCII, up to six characters each) can pass it under
@@ -857,6 +931,14 @@ def _fit(state: dict[str, Any]) -> dict[str, Any]:
     def size() -> int:
         return len(json.dumps(state, default=str))
 
+    # The recorded reviews a QA page is judged against (task #6060) are cut before the page itself.
+    recorded: Any = (state["work"].get("context") or {}).get("recorded_reviews")
+    if isinstance(recorded, dict) and size() > STATE_CHARS:
+        recorded = cast("dict[str, Any]", recorded)
+        text = str(recorded.get("review_page") or "")
+        over = size() - STATE_CHARS
+        recorded["review_page"] = text[: max(0, len(text) - over)]
+        recorded["review_page_truncated"] = True
     for part, key, flag in (("attachment", "text", "truncated"), ("work", "spec", "spec_truncated")):
         whole = state[part].get(key)
         if size() <= STATE_CHARS:
@@ -873,15 +955,32 @@ def _fit(state: dict[str, Any]) -> dict[str, Any]:
     return state
 
 
+def _shared() -> dict[str, Any]:
+    """The question set (QUESTION_SET), read now: the shipped copy or a company's registry override. Raises JudgeError
+    when it cannot be read or has no `met` question with instructions, which every question here is built from: a
+    caller fails the call (retried, then a person decides), never the attach or the read (task #5994)."""
+    found: Any = J.load_set(QUESTION_SET)
+    questions: Any = found.get("questions") if isinstance(found, dict) else None
+    met: Any = questions.get("met") if isinstance(questions, dict) else None
+    if not isinstance(met, dict) or not isinstance(cast("dict[str, Any]", met).get("instructions"), str):
+        raise JudgeError("invalid", f"the {QUESTION_SET} question set has no met question")
+    return cast("dict[str, Any]", found)
+
+
 def _questions(
-    check: str | None = None, explain: tuple[Part, ...] = (), lines: list[str] | None = None, added: str = ""
+    check: str | None = None,
+    explain: tuple[Part, ...] = (),
+    lines: list[str] | None = None,
+    added: str = "",
+    shared: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The question set's questions (questions/pipeline-requirement.json): its one `met` question, or for one of CHECKS a
     yes/no question per part (`part_<key>`), each with the set's rules for reading the work and the attachment. A rubric
     asked whole with parts that explain it (`explain_parts`) is asked `met` and those parts beside it, and a rubric asked
     whole on a page with text also which line of it the answer rests on (READ, from `page_lines`). `added` is a team's
-    paragraph after the check's text, asked as one more part (`parts_of`)."""
-    asked: dict[str, Any] = J.load_set(QUESTION_SET)["questions"]
+    paragraph after the check's text, asked as one more part (`parts_of`). `shared` is the question set as the caller
+    read it (`_shared`), read now when not given."""
+    asked: dict[str, Any] = (shared if shared is not None else _shared())["questions"]
     met: dict[str, Any] = asked["met"]
     rules = str(met["instructions"])
     # The set's rules for reading the work start at `work.title`; its first sentence (about the whole rubric) is not
@@ -922,11 +1021,60 @@ def _questions(
     }
 
 
-def _asked(rubric: object, text: object = None) -> dict[str, Any]:
+def _asked(rubric: object, text: object = None, shared: dict[str, Any] | None = None) -> dict[str, Any]:
     """The questions a requirement with this rubric is asked about a page with this text: its check's parts, or its
-    whole question with the parts that explain it and the line it rests on."""
+    whole question with the parts that explain it and the line it rests on. `shared` as `_questions`."""
     check, added = _split(rubric)
-    return _questions(check, explain_parts(rubric), page_lines(text), added)
+    return _questions(check, explain_parts(rubric), page_lines(text), added, shared)
+
+
+# What `fingerprint` holds for the line a rubric asked whole rests on: READ's wording, with one stand-in line (the page's
+# own lines are its pinned version's, already in the verdict's key).
+_ANY_LINE = ["(a line of the page)"]
+UNREADABLE = "unreadable"  # `fingerprint` of a question set that cannot be read
+# What a call is told when the question set changed after its verdict was owed: nothing is recorded (`moved`), and the
+# verdict stays owed under the key it was owed for (page_verdicts.run).
+MOVED = "The decision model's questions changed after this verdict was owed"
+
+
+def _moved(base: dict[str, Any], requirement: dict[str, Any], shared: dict[str, Any] | None) -> dict[str, Any] | None:
+    """A result that records nothing when the requirement was owed under another `fingerprint` than the questions this
+    call would ask (`requirement["fingerprint"]`, set by page_verdicts' Jev step; `shared` None: the set cannot be read
+    now, which is UNREADABLE); None when it matches or none was given. So a verdict is never stored under questions it
+    was not asked, and a set that broke after a readable row was chosen spends none of that row's tries: the row owed
+    under UNREADABLE fails instead."""
+    owed = requirement.get("fingerprint")
+    now = UNREADABLE if shared is None else fingerprint(requirement.get("rubric"), shared)
+    if owed is None or now == owed:
+        return None
+    return {**base, "verdict": None, "p": None, "moved": True, "reason": MOVED}
+
+
+def fingerprint(rubric: object, shared: dict[str, Any] | None = None) -> str:
+    """A digest of how a page is judged under a requirement with this rubric (task #5994): the questions Jev is asked
+    (`_asked`: its check's parts, or its whole question with the parts that explain it and READ), the shared question
+    set they are built from (QUESTION_SET, without its questions: what the caller states beside them), and the scoring
+    that turns the answers into a verdict (the check's bar, each part's own lines and `needs`; MET_AT and NOT_MET_AT for
+    a rubric asked whole). page_verdicts keys each verdict with it, so a verdict holds only under the check that gave
+    it: a change to any of these is another verdict, and another check's change leaves it as it was. `shared` is the
+    question set as the caller read it (`_shared`), read now when not given. A question set that cannot be read, or
+    has no `met` question, is its own digest: every call fails too, and is retried until a person decides."""
+    check, added = _split(rubric)
+    try:
+        shared = shared if shared is not None else _shared()
+        asked = _questions(check, explain_parts(rubric), _ANY_LINE if check is None else None, added, shared)
+    except (JudgeError, OSError, ValueError):
+        return UNREADABLE
+    if check is None:
+        scoring: dict[str, Any] = {"bar": [MET_AT, NOT_MET_AT]}
+    else:
+        scoring = {
+            "check": check,
+            "bar": list(BARS.get(check, (MET_AT, NOT_MET_AT))),
+            "parts": [[part.key, part.at, part.no_at, part.needs] for part in parts_of(check, added)],
+        }
+    held = {"set": {k: v for k, v in shared.items() if k != "questions"}, "questions": asked, "scoring": scoring}
+    return hashlib.sha256(json.dumps(held, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
 def _default_engine() -> "Callable[[str, dict[str, Any], dict[str, Any], str], dict[str, Any]] | None":
@@ -1083,9 +1231,17 @@ def _ask(
     ask = engine
     if ask is None:
         return _failed(base, "No judge is configured on this server")
+    try:
+        shared = _shared()
+    except (JudgeError, OSError, ValueError) as exc:
+        return _moved(base, requirement, None) or _call_failed(base, exc)
+    moved = _moved(base, requirement, shared)
+    if moved is not None:
+        return moved
     state = _state(requirement, attachment)
     try:
-        result = ask(chosen, state, _asked(requirement.get("rubric"), state["attachment"].get("text")), QUESTION_SET)
+        asked = _asked(requirement.get("rubric"), state["attachment"].get("text"), shared)
+        result = ask(chosen, state, asked, QUESTION_SET)
     except Exception as exc:  # noqa: BLE001 - any error in the call is a judge failure, retried, never a verdict
         return _call_failed(base, exc)
     return _finish(base, requirement, attachment, state, result)
@@ -1171,11 +1327,13 @@ ONE_OF = (
 )
 
 
-def _page_item(states: "list[dict[str, Any]]") -> "tuple[dict[str, Any], dict[str, Any], list[str]] | None":
+def _page_item(
+    states: "list[dict[str, Any]]", shared: dict[str, Any] | None = None
+) -> "tuple[dict[str, Any], dict[str, Any], list[str]] | None":
     """One call about one page and several requirements: (state, questions, the question id of each requirement), the
     page and the work shown once and each requirement's `met` asked about its own. None when it does not fit one call;
     then each requirement is its own item."""
-    met = _questions()["met"]
+    met = _questions(shared=shared)["met"]
     first = states[0]
     held: dict[str, Any] = {}
     questions: dict[str, Any] = {}
@@ -1204,6 +1362,15 @@ def judge_many(store: Any, pairs: "list[tuple[dict[str, Any], dict[str, Any]]]")
         capped = judge.over_spend_cap(c, store.settings) is not None
         bases = [_base(r, a, judge_model_of(c, r.get("pipeline_id"))) for r, a in pairs]
     out: list[dict[str, Any] | None] = [None] * len(pairs)
+    # The question set is read once for the batch: each pair is checked against the key it was owed under (`_moved`)
+    # and asked from this same read, so a verdict is stored only under the questions it was asked. One that cannot be
+    # read fails each call, retried until a person decides, as a failed call does.
+    shared: dict[str, Any] | None = None
+    unreadable: BaseException | None = None
+    try:
+        shared = _shared()
+    except (JudgeError, OSError, ValueError) as exc:
+        unreadable = exc
     states: dict[int, dict[str, Any]] = {}
     pages: dict[str, list[int]] = {}
     for n, (requirement, attachment) in enumerate(pairs):
@@ -1211,6 +1378,10 @@ def judge_many(store: Any, pairs: "list[tuple[dict[str, Any], dict[str, Any]]]")
             out[n] = _ask(bases[n], requirement, attachment, None)
         elif capped:
             out[n] = _failed(bases[n], "Decide has reached the team's monthly spend cap")
+        elif (moved := _moved(bases[n], requirement, shared)) is not None:
+            out[n] = moved
+        elif shared is None:
+            out[n] = _call_failed(bases[n], unreadable or JudgeError("invalid", "no question set"))
         else:
             states[n] = _state(requirement, attachment)
             seen = json.dumps([states[n]["work"], states[n]["attachment"]], sort_keys=True, default=str)
@@ -1224,13 +1395,13 @@ def judge_many(store: Any, pairs: "list[tuple[dict[str, Any], dict[str, Any]]]")
             check_of(pairs[n][0].get("rubric")) is None and not explain_parts(pairs[n][0].get("rubric"))
             for n in members
         )
-        merged = _page_item([states[n] for n in members]) if SAME_PAGE and whole and len(members) > 1 else None
+        merged = _page_item([states[n] for n in members], shared) if SAME_PAGE and whole and len(members) > 1 else None
         if merged is not None:
             items.append((merged[0], merged[1]))
             holds.append([(n, qid) for n, qid in zip(members, merged[2], strict=True)])
             continue
         for n in members:
-            asked = _asked(pairs[n][0].get("rubric"), states[n]["attachment"].get("text"))
+            asked = _asked(pairs[n][0].get("rubric"), states[n]["attachment"].get("text"), shared)
             items.append((states[n], asked))
             holds.append([(n, "met" if list(asked) == ["met"] else list(asked))])
     for k, run in enumerate(DG.packs(items, GROUP)):

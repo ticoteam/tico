@@ -219,7 +219,7 @@ describe('Tasks', () => {
     expect((await pills()).map(([name]) => name)).toEqual(['For you', 'Engineering', 'Ops']);
     cleanup();
     snoozedAsks = [SNOOZED_ASK];
-    queryClient.removeQueries({ queryKey: ['flow', 'snoozed'] });
+    queryClient.removeQueries({ queryKey: ['flow-snoozed'] });
     show('/tasks');
     await waitFor(async () => expect((await pills()).map(([name]) => name)).toEqual(['For you', 'Snoozed', 'Engineering', 'Ops']));
     expect((await pills()).some(([name]) => name === 'Done')).toBe(false);

@@ -1183,8 +1183,17 @@ def prime_members(c: Any, who: Any, conversation_ids: Any, *, roots: Any = None)
                 "SELECT id,root_id FROM conversations WHERE id IN (%s)" % ",".join("?" * len(part)), part
             ):
                 roots.add(r["root_id"] or r["id"])
+    prime_viewer_members(c, v, roots)
+
+
+def prime_viewer_members(c: Any, v: Any, roots: Any) -> None:
+    """Seed `_is_member` of the viewer `v` (a person's, or a bot's from actor_viewer) for these rooms, in one query a
+    chunk, for the checks that follow in this snapshot."""
+    T = _T()
+    if read_cache.cache(c) is None:
+        return
     names = v.member_names(c)
-    member = T._prefetch_members(c, v, sorted(roots))
+    member = T._prefetch_members(c, v, sorted(set(roots)))
     read_cache.prime(c, T._member_sql(names), {(tid, *names): (1,) if yes else None for tid, yes in member.items()})
 
 
@@ -1299,15 +1308,19 @@ def maybe_unread_roots(c: Any, v: Any):
     (its second half, exactly), or with an open thread whose `last_unread_seq` is past the viewer's mark in it (what
     the first half asks of a thread before it seeks a person's message there). A list that names these ids first reads
     a few hundred roots by id, not every root, and loses none unread_terms admits. The threads come from the index of
-    those with something unread at all (migration 20261120004800_unread_threads): the mark is never below 0."""
+    those with something unread at all (migration 20261120004800_unread_threads): the mark is never below 0, nor below
+    what the threads migration carried over (`_backfill_floor`), so the index is read from there on and every thread
+    stamped before the migration is passed over without being read."""
     T = _T()
     v = T.viewer(None, v)
-    # Two statements, not a UNION: SQLite plans the UNION's deliveries half worse than the same query alone.
+    floor = max(0, int(T._backfill_floor(c, v)))
+    # Two statements, not a UNION: SQLite plans the UNION's deliveries half worse than the same query alone. `>0` is
+    # the partial index's own term, which SQLite needs written to use it.
     unread = c.execute(
         f"SELECT s.root_id FROM conversations s INDEXED BY conversations_unread_threads LEFT JOIN thread_followers f "
         f"ON f.thread_id=s.id AND f.actor=:me WHERE {T._SUBTREE_OPEN} AND s.last_unread_seq>0 "
-        f"AND s.last_unread_seq>{T._subtree_mark(c, v)} AND s.root_id IS NOT NULL",
-        {"me": v.actor},
+        f"AND s.last_unread_seq>:floor AND s.last_unread_seq>{T._subtree_mark(c, v)} AND s.root_id IS NOT NULL",
+        {"me": v.actor, "floor": floor},
     )
     roots = {row[0] for row in unread}
     roots.update(row[0] for row in c.execute(T._to_viewer_roots(c, v), {"me": v.actor}) if row[0] is not None)

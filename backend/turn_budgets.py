@@ -151,7 +151,7 @@ def enforce(c, settings, job, message, now=None):
     state = get(c, bot)
     if state.get("held_at"):
         return True
-    row = c.execute(BS.ONE_SQL, (bot,)).fetchone()
+    row = BS.one(c, bot)
     declared = _declared(row["config"] if row else None)
     # The team's defaults are read here: one failure there is every bot's, not this one's.
     with shared_check("team"):

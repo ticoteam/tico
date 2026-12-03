@@ -4,9 +4,10 @@
 //! - Framing: `write` puts one message on the agent's input as one line; `Reader` reads the agent's output a line at a
 //!   time, a JSON message or the text of a line that is not one (a banner, a sign-in link), and `classify` says
 //!   whether a message answers a request, asks the client something, or tells it something.
-//! - The messages: `request`, `answer` (to what the agent asks: a tool's permission given or refused, anything else
-//!   unsupported), `cancel`, and the lifecycle's parameters (`new_session`, `open_session`, `prompt`) with
-//!   `resume_method` (how an agent resumes a saved conversation, by what `initialize` said it can do).
+//! - The messages: `request`, `answer` (to what the agent asks: a tool's permission given once or refused, a question
+//!   to the user, which `question` reads, cancelled, anything else unsupported), `cancel`, and the lifecycle's
+//!   parameters (`new_session`, `open_session`, `prompt`) with `resume_method` (how an agent resumes a saved
+//!   conversation, by what `initialize` said it can do).
 //! - `Client`: requests in flight by id, each answered to its own waiter (`request`) or handed back to the host
 //!   (`Slot::Hold`, as a `session/prompt` whose answer ends a turn), for a host whose one reader runs in the
 //!   background. A host that reads in the turn's own task (antigravity.rs) uses the framing alone.
@@ -156,14 +157,18 @@ pub enum Permission {
     Refuse,
 }
 
-/// The client's answer to the agent's request `id`: a tool's permission, else unsupported.
+/// The client's answer to the agent's request `id`: a tool's permission, else unsupported. A question to the user
+/// (`question`) is never approved, as its choices are answers: it is cancelled, whatever `give` says.
 pub fn answer(id: Value, method: &str, params: &Value, give: Permission) -> Value {
-    if method != "session/request_permission" {
-        return json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "unsupported client request"}});
-    }
-    let outcome = match give {
-        Permission::Give => permission(params),
-        Permission::Refuse => json!({"outcome": {"outcome": "cancelled"}}),
+    let outcome = match method {
+        ELICITATION | SESSION_ELICITATION => json!({"action": "cancel"}),
+        "session/request_permission" if give == Permission::Give && !asks_user(params) => {
+            permission(params)
+        }
+        "session/request_permission" => json!({"outcome": {"outcome": "cancelled"}}),
+        _ => {
+            return json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "unsupported client request"}})
+        }
     };
     json!({"jsonrpc": "2.0", "id": id, "result": outcome})
 }
@@ -178,6 +183,72 @@ pub fn permission(params: &Value) -> Value {
         Some(o) => json!({"outcome": {"outcome": "selected", "optionId": o["optionId"]}}),
         None => json!({"outcome": {"outcome": "cancelled"}}),
     }
+}
+
+/// The ACP methods an agent asks its user for a form's answers with (ask_question).
+const ELICITATION: &str = "elicitation/create";
+const SESSION_ELICITATION: &str = "session/elicitation";
+
+/// A permission request that is a question to the user: Antigravity's ids begin `interaction_` (T3 Code,
+/// AntigravityProtocol.ts `isAntigravityUserInputRequest`).
+fn asks_user(params: &Value) -> bool {
+    text_of(&params["toolCall"]["toolCallId"]).starts_with("interaction_")
+}
+
+/// What the agent asks its user, when its request is a question rather than a tool's permission: the question and
+/// its choices, or a form's questions (each a field's title, else its message); None for anything else. The whole
+/// question, as the agent sent it: redact it before shortening it, or a secret cut in two keeps its first part.
+pub fn question(method: &str, params: &Value) -> Option<String> {
+    let text = match method {
+        "session/request_permission" if asks_user(params) => {
+            let asked = text_of(&params["toolCall"]["title"]).trim().to_string();
+            let asked = if asked.is_empty() {
+                "Choose an option.".into()
+            } else {
+                asked
+            };
+            let choices: Vec<String> = params["options"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|o| {
+                    let name = text_of(&o["name"]).trim().to_string();
+                    if name.is_empty() {
+                        text_of(&o["optionId"])
+                    } else {
+                        name
+                    }
+                })
+                .filter(|c| !c.is_empty())
+                .collect();
+            if choices.is_empty() {
+                asked
+            } else {
+                format!("{asked} (choices: {})", choices.join(", "))
+            }
+        }
+        ELICITATION | SESSION_ELICITATION => {
+            let fields: Vec<String> = params["requestedSchema"]["properties"]
+                .as_object()
+                .into_iter()
+                .flat_map(|p| p.values())
+                .map(|f| text_of(&f["title"]).trim().to_string())
+                .filter(|t| !t.is_empty())
+                .collect();
+            if fields.is_empty() {
+                text_of(&params["message"]).trim().to_string()
+            } else {
+                fields.join(" ")
+            }
+        }
+        _ => return None,
+    };
+    let text = if text.is_empty() {
+        "Choose an option.".to_string()
+    } else {
+        text
+    };
+    Some(text)
 }
 
 /// `session/new`'s parameters.
@@ -927,6 +998,54 @@ mod tests {
                 Permission::Give
             ),
             json!({"jsonrpc": "2.0", "id": "x", "error": {"code": -32601, "message": "unsupported client request"}})
+        );
+    }
+
+    #[test]
+    fn a_question_from_the_agent_is_never_approved() {
+        // Antigravity asks its user a question through the permission method, its tool call id `interaction_...`
+        // (T3 Code's AntigravityProtocol.ts): its choices are answers, not approvals, so none is picked by guess.
+        let asked = json!({
+            "sessionId": "s",
+            "toolCall": {"toolCallId": "interaction_1", "title": "Which branch should I use?"},
+            "options": [
+                {"kind": "allow_once", "optionId": "main", "name": "main"},
+                {"kind": "allow_always", "optionId": "dev", "name": "dev"}
+            ]
+        });
+        assert_eq!(
+            question("session/request_permission", &asked).as_deref(),
+            Some("Which branch should I use? (choices: main, dev)")
+        );
+        assert_eq!(
+            answer(
+                json!(4),
+                "session/request_permission",
+                &asked,
+                Permission::Give
+            ),
+            json!({"jsonrpc": "2.0", "id": 4, "result": {"outcome": {"outcome": "cancelled"}}})
+        );
+        let tool = json!({"toolCall": {"toolCallId": "call_1", "title": "Run ls"}, "options": []});
+        assert_eq!(question("session/request_permission", &tool), None);
+        // ask_question's form: each question is a field's title.
+        let form = json!({
+            "sessionId": "s",
+            "mode": "form",
+            "message": "2 questions",
+            "requestedSchema": {"properties": {"a": {"title": "Ship today?"}, "b": {"title": "Who reviews?"}}}
+        });
+        assert_eq!(
+            question("elicitation/create", &form).as_deref(),
+            Some("Ship today? Who reviews?")
+        );
+        assert_eq!(
+            answer(json!(5), "elicitation/create", &form, Permission::Give),
+            json!({"jsonrpc": "2.0", "id": 5, "result": {"action": "cancel"}})
+        );
+        assert_eq!(
+            question("session/elicitation", &json!({"message": "Pick one"})).as_deref(),
+            Some("Pick one")
         );
     }
 

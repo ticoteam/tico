@@ -219,9 +219,9 @@ def audited(store, result):
     return result
 
 
-def read(store, fn):
+def read(store, fn, *, snapshot: bool = False):
     try:
-        with store.read() as c:
+        with store.read_transaction() if snapshot else store.read() as c:
             result = fn(c)
     except finance.FinanceError as e:
         raise problem(e) from None
@@ -291,7 +291,11 @@ def finance_budgets(
     `at` in the period holding that day: the amount of the version in effect then."""
     store = deps.store
     actor = as_viewer(request, view_as)
-    return read(store, lambda c: finance_reads.budgets(c, actor, include_inactive=include_inactive, limit=limit, on=at))
+    return read(
+        store,
+        lambda c: finance_reads.budgets(c, actor, include_inactive=include_inactive, limit=limit, on=at),
+        snapshot=True,
+    )
 
 
 @router.get(
@@ -590,8 +594,12 @@ def finance_statement_preview(request: Request, body: FinanceStatementPreviewReq
     if body.signs != "auto":
         payload["signs"] = body.signs
     try:
+        # Parsing and matching a file against the account's window read thousands of rows: a read snapshot does it,
+        # and the write only checks the reviewer again and stores the token.
+        with cast("AbstractContextManager[sqlite3.Connection]", store.read_transaction()) as c:
+            done = statement_upload.review(finance_context.load(c), who.actor, payload)
         with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
-            review = statement_upload.preview(finance_context.load(c), who.actor, payload)
+            review = statement_upload.keep(finance_context.load(c), who.actor, done)
     except finance.FinanceError as e:
         raise problem(e) from None
     return audited(store, review)

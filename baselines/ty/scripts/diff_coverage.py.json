@@ -1,0 +1,31 @@
+{
+  "version": 0,
+  "files": {
+    "scripts/diff_coverage.py": [
+      {
+        "rule": "missing-union-attribute",
+        "startColumn": 24,
+        "endColumn": 35,
+        "lineCount": 1
+      },
+      {
+        "rule": "missing-union-attribute",
+        "startColumn": 25,
+        "endColumn": 36,
+        "lineCount": 1
+      },
+      {
+        "rule": "missing-union-attribute",
+        "startColumn": 57,
+        "endColumn": 68,
+        "lineCount": 1
+      },
+      {
+        "rule": "missing-union-attribute",
+        "startColumn": 25,
+        "endColumn": 58,
+        "lineCount": 1
+      }
+    ]
+  }
+}

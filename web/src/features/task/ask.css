@@ -44,6 +44,11 @@
 .askcard-rule .fact-t{overflow:visible;white-space:normal;overflow-wrap:anywhere}
 .askcard-values{margin:var(--s-1) 0 0;padding-left:var(--s-3)}
 .askcard-text{white-space:pre-wrap}
+/* no head line (AskCard headless): what comes first starts the card */
+.askcard.is-headless>:first-child{margin-top:0}
+/* and a held reply says so before its reason, the two apart by a gap */
+.askcard-held{display:flex;flex-wrap:wrap;column-gap:var(--s-2)}
+.askcard-held>:first-child{color:var(--muted)}
 .askcard-rule .facts .fact{align-items:start;padding-top:var(--s-1);padding-bottom:var(--s-1)}
 .askcard-files{display:flex;flex-wrap:wrap;gap:var(--s-1h);margin-top:var(--s-1h)}
 .askcard-files .file{height:28px;margin-top:0;min-width:0;max-width:100%;padding:0 var(--s-2h);border-radius:var(--r-chip);font-size:var(--t-sm);color:var(--ink-2)}
@@ -89,3 +94,58 @@
 .askcard .an-row:has(.askcard-reply){flex-wrap:wrap}
 /* a suggested answer (up to 60 characters) wraps inside the card rather than run past its edge in a narrow chat */
 .askcard .an-row .btn.askcard-choice{height:auto;min-height:var(--ctl);max-width:100%;padding-block:var(--s-1);line-height:var(--lh-read);white-space:normal;overflow-wrap:anywhere;text-align:start}
+
+/* Snooze and Close are icons (Answer.tsx). Slim, under the thing it decides (a computer's preview), the row is the
+   whole card: the two icons at its start, Request changes and Approve at its end, on one line */
+.askcard .an-row>.askcard-icon{flex:none}
+.answer.askcard.is-slim{padding:0;background:none;box-shadow:none}
+.askcard.is-slim .an-row{flex-wrap:nowrap;justify-content:flex-start;margin-top:0}
+.askcard.is-slim .an-row>.grow{flex:1 1 0;min-width:var(--s-2)}
+.askcard.is-slim .an-row>.askcard-note{flex:0 1 auto;margin-right:0}
+/* the thing it asks about is open beside it (a computer's preview): flat in place, the same size, saying so quietly */
+.answer.askcard.is-current{background:var(--selected);box-shadow:inset 0 0 0 1px var(--line-strong)}
+.askcard-reviewing{display:inline-flex;align-items:center;height:var(--ctl);padding:0 var(--s-3);font-size:var(--t-sm);color:var(--muted)}
+
+/* ---------- pinned, dismissible approval dock above an agent chat's composer (ChatApprovals.tsx) ---------- */
+.chat-foot:has(>.chat-ok){flex-shrink:1;min-height:0}
+.answer.askcard.chat-ok{flex:0 1 auto;min-height:0;align-self:stretch;padding:var(--s-2) var(--s-2) var(--s-2) var(--s-3)}
+.answer.askcard.chat-ok.is-open{display:flex;flex-direction:column;gap:var(--s-2);padding:var(--s-2h) var(--s-3) var(--s-2h) var(--s-3h)}
+.chat-ok-row{display:flex;align-items:center;gap:var(--s-2);min-width:0}
+.chat-ok-row>.dot{flex:none}
+.chat-ok-info{flex:1 1 0;min-width:0;display:flex;flex-direction:column;gap:0}
+.chat-ok-title{font-weight:var(--w-strong);color:var(--ink);min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.chat-ok-meta{display:flex;align-items:baseline;gap:var(--s-1h);min-width:0;font-size:var(--t-xs);color:var(--muted)}
+.chat-ok-sub{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.chat-ok-age{flex:none;color:var(--faint);font-variant-numeric:tabular-nums;white-space:nowrap}
+.chat-ok-acts{flex:none;display:flex;align-items:center;gap:var(--s-1)}
+.chat-ok-more{padding:0 var(--s-2);border:0;background:var(--well);border-radius:var(--r-chip);height:var(--ctl-sm);color:var(--muted);font:inherit;font-size:var(--t-xs);font-weight:var(--w-strong);white-space:nowrap;cursor:pointer;transition:background var(--dur-fast) var(--ease),color var(--dur-fast) var(--ease)}
+.chat-ok-more:hover{background:var(--well-2);color:var(--ink)}
+.chat-ok-more:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap)}
+.chat-ok-go{height:var(--ctl-sm);padding:0 var(--s-2h);font-size:var(--t-sm);white-space:nowrap}
+.chat-ok-go .ico{width:14px;height:14px}
+.chat-ok-head{display:flex;align-items:center;gap:var(--s-2);min-width:0}
+.chat-ok-head>.dot{flex:none}
+.chat-ok-head>.grow{flex:1 1 0;min-width:var(--s-1)}
+.chat-ok-state{margin:0;padding:var(--s-2) 0;font-size:var(--t-sm);color:var(--muted)}
+.chat-ok-env{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:var(--s-0) var(--s-2h);margin:0;padding:var(--s-2) var(--s-3);border-radius:var(--r-ctl);background:var(--well);font-size:var(--t-sm);line-height:var(--lh)}
+.chat-ok-env dt{color:var(--muted)}
+.chat-ok-env dd{margin:0;color:var(--ink-2);min-width:0;overflow-wrap:anywhere}
+.chat-ok-env dd.chat-ok-subj{color:var(--ink);font-weight:var(--w-strong)}
+.chat-ok-body{flex:0 1 auto;min-height:0;max-height:min(32vh,220px);overflow-y:auto;overscroll-behavior:contain;padding:var(--s-2h) var(--s-3);border-radius:var(--r-ctl);background:var(--well);box-shadow:inset 0 0 0 1px var(--line);color:var(--ink);font-size:var(--t-sm);line-height:var(--lh-read);white-space:pre-wrap;overflow-wrap:anywhere}
+.chat-ok .an-row.chat-ok-foot{margin-top:0;justify-content:flex-start;gap:var(--s-1h)}
+.chat-ok-foot>.grow{flex:1 1 0;min-width:var(--s-1)}
+.chat-ok-send{gap:var(--s-1);white-space:nowrap}
+.chat-ok-sep{opacity:.65}
+.chat-ok-bar{display:flex;justify-content:flex-start;align-self:stretch}
+.chat-ok-pill{display:inline-flex;align-items:center;gap:var(--s-1h);height:var(--ctl-sm);padding:0 var(--s-2h);border:0;border-radius:var(--r-pill);background:var(--well);box-shadow:inset 0 0 0 1px var(--line);color:var(--ink-2);font:inherit;font-size:var(--t-xs);font-weight:var(--w-strong);font-variant-numeric:tabular-nums;cursor:pointer;transition:background var(--dur-fast) var(--ease),color var(--dur-fast) var(--ease)}
+.chat-ok-pill:hover{background:var(--well-2);color:var(--ink)}
+.chat-ok-pill:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap)}
+.chat-ok-done{display:inline-flex;align-items:center;gap:var(--s-1h);align-self:flex-start;height:var(--ctl-sm);padding:0 var(--s-2h);border-radius:var(--r-pill);background:var(--well);color:var(--ink-2);font-size:var(--t-xs);font-weight:var(--w-strong)}
+.chat-ok-done .ico{width:14px;height:14px;color:var(--st-done)}
+
+:where(html[data-layout="cards"]){
+  .answer.askcard.chat-ok{padding:var(--s-2) var(--s-2) var(--s-2) var(--s-3)}
+  .chat-ok-row{flex-wrap:wrap}
+  .chat-ok-acts{margin-left:auto}
+  .chat-ok .an-row.chat-ok-foot .btn{flex:none;height:var(--ctl)}
+}

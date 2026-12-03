@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "backend/flight_file.py": [
+      {
+        "rule": "missing-union-attribute",
+        "startColumn": 8,
+        "endColumn": 23,
+        "lineCount": 1
+      }
+    ]
+  }
+}

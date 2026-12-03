@@ -10,7 +10,7 @@ import time_machine
 from backend import hubdb as H
 from backend.tests.helpers.api import get, headers, post  # noqa: F401
 from backend.tests.helpers.api import setup_attempt  # noqa: F401
-from backend.tests.helpers.assistant import asked, assistant_turn, turn_message
+from backend.tests.helpers.assistant import asked, assistant_turn, room, say, turn_message
 from backend.tests.helpers.automation_api import make
 
 
@@ -85,6 +85,30 @@ def test_a_close_through_the_route_is_listed_and_restored_to_its_exact_prior_sta
     after = task_row(api, task["id"])
     assert (after["status"], after["stage_id"], after["closed_by_id"]) == (before["status"], before["stage_id"], None)
     assert task["id"] in needs_ids(api)
+
+
+@pytest.mark.parametrize("event_missing", [False, True], ids=["damaged-event", "missing-event"])
+def test_a_move_with_no_readable_matching_event_keeps_its_row_without_words(api, event_missing):
+    task = post(api, "tasks", {"title": "Release notes", "body": "x", "owner": "human:ben"}, token="ben-test")
+    task_id = task["id"]
+    _, attempt = assistant_turn(api, "ben-test", "Close the release notes")
+    close_on_turn(api, task_id, attempt, turn_message(api, attempt))
+    say(api, "Reopen the release notes", "ben-test")
+    request = room(api, "ben-test")["messages"][-1]
+    close_on_turn(api, task_id, attempt, request["id"], to="reopen", why="Requested in chat")
+
+    [reopened, closed] = changes_for(api, f"task:{task_id}")
+    assert reopened["words"] == "Reopen the release notes"
+    assert closed["words"] == "Close the release notes"
+
+    with api.app.state.store.transaction() as c:
+        action = "WHERE action='task.close' AND actor='human:ben' AND target=?"
+        if event_missing:
+            c.execute("DELETE FROM events " + action, (task_id,))
+        else:
+            c.execute("UPDATE events SET detail='{' " + action, (task_id,))
+
+    assert changes_for(api, f"task:{task_id}") == [reopened, {**closed, "words": ""}]
 
 
 def test_restoring_a_change_twice_changes_nothing_and_says_so(api):

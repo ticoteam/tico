@@ -857,7 +857,7 @@ def _task_text(verb, bot, name, entry, computer, repo=None):
 def _request_task(c, auth, who, verb, bot, name, entry, computer, taken, repo=None, title_prefix=""):
     from . import getting_started as G
 
-    external = resolve_harness(H._json(c.execute(BS.ONE_SQL, (bot,)).fetchone()[0], {})) in EXTERNAL_HARNESSES
+    external = resolve_harness(H._json(BS.one(c, bot)[0], {})) in EXTERNAL_HARNESSES
     if not external:
         G._agent_ops(c)
     slug = (H.bot(c, bot) or {}).get("slug") or bot

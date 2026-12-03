@@ -1,7 +1,7 @@
 import { createMemoryHistory, createRootRoute, createRoute, createRouter } from '@tanstack/react-router';
 import { describe, expect, it, vi } from 'vitest';
 import { hearListClicks, openTasksOver } from './openOver';
-import { closeTask, FROM_NEEDS_YOU, openedFromNeedsYou, OVER_PAGE, type Steps } from './places';
+import { closeTask, FROM_LIST, FROM_NEEDS_YOU, openedFromList, openedFromNeedsYou, OVER_PAGE, type Steps } from './places';
 import { changeWords, withOpen } from './taskAddress';
 
 /** A router with a page, a board and a task's old addresses, opening tasks over the page as the app's does. */
@@ -110,19 +110,81 @@ describe('a task opened from a page', () => {
     await went;
     list.remove();
     expect(openedFromNeedsYou(steps(r))).toBe(true);
+    expect(openedFromList(steps(r))).toBe(true);
     // its own tab, by its old address or by its words
     await r.navigate({ to: '/tasks/$pipeline/$task/$tab', params: { pipeline: 'eng', task: '7', tab: 'details' } } as never);
     expect(openedFromNeedsYou(steps(r))).toBe(true);
+    expect(openedFromList(steps(r))).toBe(true);
     await r.navigate({ to: '.', search: changeWords((w) => ({ ...w, tab: 'spec' })) as never } as never);
     expect(openedFromNeedsYou(steps(r))).toBe(true);
+    expect(openedFromList(steps(r))).toBe(true);
     // the next row, as an answer opens it
-    await r.navigate({ to: '/task/$task', params: { task: '8' }, state: { [FROM_NEEDS_YOU]: true } } as never);
+    await r.navigate({ to: '/task/$task', params: { task: '8' }, state: { [FROM_LIST]: true, [FROM_NEEDS_YOU]: true } } as never);
     expect(r.state.location.search).toEqual({ task: 8 });
     expect(openedFromNeedsYou(steps(r))).toBe(true);
+    expect(openedFromList(steps(r))).toBe(true);
     // a related task's link on it
     await r.navigate({ href: '/task/9' });
     expect(r.state.location.search).toEqual({ task: 9 });
     expect(openedFromNeedsYou(steps(r))).toBe(false);
+    expect(openedFromList(steps(r))).toBe(false);
+  });
+
+  it('marks a task opened from any list (board, teammate, search hit): kept on tabs and next-row steps, cleared on a related or standalone link', async () => {
+    hearListClicks(document);
+    // pipeline board list
+    const r = await at('/tasks/eng?owner=bot%3Alo');
+    const board = document.createElement('div');
+    board.dataset.list = 'eng';
+    const card = document.createElement('a');
+    let went: Promise<void> | undefined;
+    card.addEventListener('click', () => (went = r.navigate({ to: '/tasks/$pipeline/$task', params: { pipeline: 'eng', task: '7' } } as never)));
+    board.append(card);
+    document.body.append(board);
+    card.click();
+    await went;
+    board.remove();
+    expect(r.state.location.search).toEqual({ owner: 'bot:lo', task: 7, list: 'eng' });
+    expect(openedFromList(steps(r))).toBe(true);
+    expect(openedFromNeedsYou(steps(r))).toBe(false);
+    // its own tab or words keep FROM_LIST and the pipeline list
+    await r.navigate({ to: '/tasks/$pipeline/$task/$tab', params: { pipeline: 'eng', task: '7', tab: 'qa-report' } } as never);
+    expect(openedFromList(steps(r))).toBe(true);
+    await r.navigate({ to: '.', search: changeWords((w) => ({ ...w, ask: 'r1' })) as never } as never);
+    expect(openedFromList(steps(r))).toBe(true);
+    // stepping onward to the next row keeps list, board filters, OVER_PAGE and FROM_LIST in place
+    const opened = r.history.length;
+    await r.navigate({ to: '/task/$task', params: { task: '8' }, state: { [FROM_LIST]: true } } as never);
+    expect(r.state.location.search).toEqual({ owner: 'bot:lo', task: 8, list: 'eng' });
+    expect(openedFromList(steps(r))).toBe(true);
+    expect(openedFromNeedsYou(steps(r))).toBe(false);
+    expect((r.state.location.state as unknown as Record<string, unknown>)[OVER_PAGE]).toBe(true);
+    expect(r.history.length).toBe(opened);
+    // a related task's link on it clears FROM_LIST
+    await r.navigate({ href: '/tasks/eng/9' });
+    expect(r.state.location.search).toEqual({ owner: 'bot:lo', task: 9, list: 'eng' });
+    expect(openedFromList(steps(r))).toBe(false);
+    // a teammate's list
+    const team = document.createElement('div');
+    team.dataset.list = 'bot:qa';
+    const row = document.createElement('a');
+    row.addEventListener('click', () => (went = r.navigate({ to: '/task/$task', params: { task: '10' } } as never)));
+    team.append(row);
+    document.body.append(team);
+    row.click();
+    await went;
+    team.remove();
+    expect(r.state.location.search).toEqual({ owner: 'bot:lo', task: 10, list: 'bot:qa' });
+    expect(openedFromList(steps(r))).toBe(true);
+    // a search hit
+    const s = await at('/team/qa');
+    await s.navigate({ to: '.', search: ((p: Record<string, unknown>) => withOpen(p, { task: '7', list: 'search:frost' })) as never } as never);
+    expect(openedFromList(steps(s))).toBe(true);
+    expect(openedFromNeedsYou(steps(s))).toBe(false);
+    // a standalone link (not in any list)
+    const link = await at('/team/qa');
+    await link.navigate({ href: '/tasks/eng/7' });
+    expect(openedFromList(steps(link))).toBe(false);
   });
 
   it("hands the task's own words to a search update written for its old address, its tab in its path", async () => {

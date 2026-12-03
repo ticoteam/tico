@@ -54,6 +54,27 @@ owner. They resume when the inbox has an eligible owner and go to triage if over
 When Gmail confirms a send on an existing outside thread and the mailbox feeds the Directory, Tico stores a receipt
 in that thread with Gmail's message ID and, when available, its timestamp.
 
+## Google Workspace MCP
+
+Google's official Workspace MCP servers (`gmailmcp.googleapis.com` and `calendarmcp.googleapis.com`) give per-user
+MCP access to Gmail and Calendar through an OAuth client with the **"Use this client for an AI-powered agent"** flag.
+
+- **Whole Workspace (domain-wide delegation)**: the Cloud Shell setup script (`scripts/google-setup.sh`) enables the
+  MCP APIs alongside the core APIs. If the organization restricts them, the script prints a note and continues; the
+  admin must allow `gmailmcp.googleapis.com` and `calendarmcp.googleapis.com` before Feb 1, 2027 (Workspace AI Tools
+  Addendum).
+- **Per-user Connect Google**: the person's OAuth client needs the AI-powered-agent flag checked when creating the
+  Web application client under Google Cloud > Auth platform > Clients.
+- **`TICO_GOOGLE_MCP`**: controls whether Tico uses the Workspace MCP servers. `auto` (default) enables them when
+  the MCP APIs are reachable; `on` requires them (fails if unreachable); `off` disables them and uses only the
+  built-in connection.
+- **When an MCP call fails**: in `auto`, a disabled API, an unflagged client or a missing endpoint switches that
+  mailbox to the built-in connection for ten minutes. A timeout, a Google outage or another tool error retries only
+  that call there (never a send), so tools that work stay on MCP. A Workspace policy block
+  (`google_mcp_policy_blocked`, check Admin console > Agents and Rules/DLP), an approval Tico cannot give
+  (`google_mcp_approval_required`), a missing item and quota end the call with no retry elsewhere. Each failure logs one `tico.google_mcp` warning naming the service, tool, statuses, Google's
+  status and reason words and the classification, never message content, ids or addresses.
+
 ## Organizing live
 
 With Whole Workspace, use `tico email archive|unarchive|mark-read|mark-unread|star|unstar|important|not-important|
@@ -450,6 +471,16 @@ Details of the plan and the reasoning behind it: `docs/mail-service.md`.
 Mail and calendar run on the Tico server: it reads Gmail and Google Calendar live, watches mailboxes, sends, carries out
 mail actions and books calendars. The Google key and each person's grant stay sealed on the server, so no computer
 needs Google access or a mail job, and a bot on any computer, Mac or Linux, works the same.
+
+### Connect from a chat
+
+Ask the Tools Owner to connect your Google mail and calendar and it puts the Connect card in your chat (`tico message
+send <person> "<line>" --show connect:google`). The card reads your own state, as Library > Tools > Email does, and
+shows only what works for you: **Connect Google** once an OAuth app is set up; for an admin, **Set up** (the OAuth app)
+and **Connect Workspace**, or **Continue setup** while a Workspace key waits; for anyone else, a line to ask an admin.
+Once connected it says so. When you finish connecting (your own sign-in, or the Workspace key's first passing check),
+the bot that showed you the card in the last hour is told once, in that chat, and checks the connection with live reads
+without being asked again (`backend/connect_cards.py`).
 
 ### Set up Google in Settings
 

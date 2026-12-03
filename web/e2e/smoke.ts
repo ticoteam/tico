@@ -155,7 +155,7 @@ async function desktop(browser: Browser) {
     const head = page.locator('[data-sheet="tico"] .tico-head');
     if (await head.count()) await head.getByRole('button', { name: 'Fold Tico' }).click();
     await settle(page, 900);
-    // folded to its edge: the edge opens Tico ready to type; search waits under the Dot
+    // folded to its bar: the Dot opens Tico ready to type; search waits in the title bar
     await quick(page, 'desktop, Tico folded', {
       sync: false,
       tico: () => page.getByRole('button', { name: 'Open Tico' }).click(),
@@ -163,7 +163,7 @@ async function desktop(browser: Browser) {
         await page.locator('[data-sheet="tico"] .tico-head').getByRole('button', { name: 'Fold Tico' }).click();
         await settle(page, 900);
       },
-      search: () => page.locator('.shell-edge-act').getByRole('button', { name: 'Search' }).click(),
+      search: () => page.locator('.shell-title').getByRole('button', { name: /^Search / }).click(),
     });
     await page.goto(`${APP}/tasks`);
     await settle(page, 1500);

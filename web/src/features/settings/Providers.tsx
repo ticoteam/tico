@@ -325,21 +325,19 @@ function ProviderRow({
       {changing === 'replace' && manage && <KeyDialog kind={s.kind} label="API key" subscription={s} onClose={close} />}
       {changing === 'limit' && manage && plan && s.max_live_turns !== undefined && <MaxLiveTurnsDialog s={s} onClose={close} />}
       {changing === 'rename' && manage && <RenameDialog s={s} onClose={close} />}
-      {changing === 'remove' && mayRemove && (
-        <Dialog
-          open
-          onOpenChange={(o) => !o && close()}
-          alert
-          title={`Remove ${s.name}?`}
-          description={s.removal_agents === undefined ? undefined : `${agentsWord(s.removal_agents)} will lose Paid by.`}
-          actions={
-            <>
-              <Button variant="quiet" onClick={close}>Cancel</Button>
-              <Button variant="primary" onClick={async () => { if (await act('settings.removeSubscription', { subscription: s.id })) close(); }}>Remove</Button>
-            </>
-          }
-        />
-      )}
+      <Dialog
+        open={changing === 'remove' && mayRemove}
+        onOpenChange={(o) => !o && close()}
+        alert
+        title={`Remove ${s.name}?`}
+        description={s.removal_agents === undefined ? undefined : `${agentsWord(s.removal_agents)} will lose Paid by.`}
+        actions={
+          <>
+            <Button variant="quiet" onClick={close}>Cancel</Button>
+            <Button variant="primary" onClick={async () => { if (await act('settings.removeSubscription', { subscription: s.id })) close(); }}>Remove</Button>
+          </>
+        }
+      />
     </>
   );
 }
@@ -510,7 +508,7 @@ export function Providers({ open }: { open?: string }) {
   );
   return (
     <>
-      <div className="provider-pools" data-target="setting:subscriptions">
+      <div className="stage provider-pools" data-target="setting:subscriptions">
         <SectionHead name="Providers" actions={add} />
         <Pool name="Your pool" list={mine} admin={admin} own pooled open={open} exit={exits.get(me?.id ?? '')} />
         {[...other].sort(([, a], [, b]) => a.name.localeCompare(b.name)).map(([id, pool]) => (

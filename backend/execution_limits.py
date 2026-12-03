@@ -124,7 +124,7 @@ def ran_another_model(c: Any, settings: Any, attempt: Any):
         return False
     from .shared_bots import follow  # pyright: ignore[reportUnknownVariableType] - untyped module
 
-    row = c.execute(E.BS.ONE_SQL, (attempt["bot_id"],)).fetchone()
+    row = E.BS.one(c, attempt["bot_id"])
     now = E.providers.bot_choice(
         c, settings, cast(Any, follow)(c, attempt["bot_id"], json.loads(row[0]) if row and row[0] else {})
     )
@@ -137,7 +137,7 @@ def ran_another_model(c: Any, settings: Any, attempt: Any):
 def model_choice(c: Any, settings: Any, bot: Any):
     """The (runtime, model) the bot's own turns are handed now."""
     E = _E()
-    row = c.execute(E.BS.ONE_SQL, (bot,)).fetchone()
+    row = E.BS.one(c, bot)
     return tuple(E.providers.bot_choice(c, settings, json.loads(row[0]) if row and row[0] else {}))
 
 
@@ -234,7 +234,7 @@ def lift_limited_on_computer(c: Any, settings: Any, actor: Any, runner_id: Any, 
         "WHERE s.state='limited' AND a.runner_id=? ORDER BY s.bot",
         (runner_id,),
     ).fetchall():
-        config = c.execute(E.BS.ONE_SQL, (row[0],)).fetchone()
+        config = E.BS.one(c, row[0])
         filled = E.providers.fill(
             record, cast(Any, follow)(c, row[0], json.loads(config[0]) if config and config[0] else {})
         )
@@ -597,7 +597,7 @@ def limit_lifted(c: Any, settings: Any, bot: Any, attempt_id: Any, finished: Any
         and not any(at and at > E.H.parse_ts(now) for at in named)
     ):
         return "reset"
-    row = c.execute(E.BS.ONE_SQL, (bot,)).fetchone()
+    row = E.BS.one(c, bot)
     config = json.loads(row[0] or "{}") if row else cast("dict[Any, Any]", {})
     place = c.execute("SELECT runner_id FROM assignments WHERE bot=?", (bot,)).fetchone()
     if (
@@ -635,16 +635,23 @@ def cooling_off_loads(c: Any):
     """What cooling_off reads, for a page that asks it of many bots in one snapshot (holds._usage_limit): the claim's
     loads (backend/claim_loads.py: the company's providers, each bot's payer picks, every open hold and every assigned
     computer's row, read once, as Health passes them). Each bot's computer (PLACE_SQL) and configuration (BS.ONE_SQL)
-    are primed in the snapshot's read cache. A row a page primed already stays. None outside a snapshot. Only computers not
-    revoked are in it: a revoked one is judged without loads (holds._usage_limit), as the loads read a revoked
-    computer differently in places (model_subscriptions.held_plan's live=True)."""
+    are primed in the snapshot's read cache, the configurations from every bot's declaration as the roster shares it
+    between requests (roster_clock.configs, as BS.one reads it), and built here only when it cannot be shared. A row a
+    page primed already stays. None outside a snapshot. Only computers not revoked are in it: a revoked one is judged
+    without loads (holds._usage_limit), as the loads read a revoked computer differently in places
+    (model_subscriptions.held_plan's live=True)."""
     E = _E()
-    from . import claim_loads
+    from . import claim_loads, roster_clock
     from .read_cache import cache, prime
 
     if cast(Any, cache)(c) is None:
         return None
-    configs = {r["bot"]: r for r in c.execute(f"SELECT {E.BS.CONFIG} AS config,bc.bot FROM bot_config bc {E.BS.JOIN}")}
+    shared = roster_clock.configs(c)
+    configs = (
+        {r["bot"]: r for r in c.execute(f"SELECT {E.BS.CONFIG} AS config,bc.bot FROM bot_config bc {E.BS.JOIN}")}
+        if shared is None
+        else {bot: E.BS.OneRow((text,)) for bot, text in shared.items()}
+    )
     places = {r["bot"]: r for r in c.execute("SELECT runner_id,bot FROM assignments")}
     bots = configs.keys() | places.keys()
     cast(Any, prime)(c, E.BS.ONE_SQL, {(b,): configs.get(b) for b in bots})
@@ -768,7 +775,7 @@ def clear_limits(c: Any, settings: Any, actor: Any, bot: Any):
     from .shared_bots import follow  # pyright: ignore[reportUnknownVariableType] - untyped module
 
     def config(slug: Any):
-        row = c.execute(E.BS.ONE_SQL, (slug,)).fetchone()
+        row = E.BS.one(c, slug)
         return cast(Any, follow)(c, slug, json.loads(row[0]) if row and row[0] else {})
 
     primary = config(bot)
@@ -803,7 +810,7 @@ def own_login_hold(c: Any, settings: Any, bot: Any) -> Any:
     from .shared_bots import follow  # pyright: ignore[reportUnknownVariableType] - untyped module
 
     place = c.execute("SELECT runner_id FROM assignments WHERE bot=?", (bot,)).fetchone()
-    row = c.execute(E.BS.ONE_SQL, (bot,)).fetchone()
+    row = E.BS.one(c, bot)
     if not place or not place["runner_id"] or not row:
         return {}
     config = cast(Any, follow)(c, bot, json.loads(row[0] or "{}"))

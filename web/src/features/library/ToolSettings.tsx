@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { reasonIn, refusal, run } from '@/actions';
 import type { MailboxDetail } from '@/api/schema';
+import { copyText } from '@/lib/clipboard';
 import { useActors } from '@/data';
 import { Button } from '@/kit/Button';
 import { Checkbox } from '@/kit/Checkbox';
@@ -38,6 +39,7 @@ import {
   type SendPolicy,
   type SharedInbox,
 } from './queries';
+import { faultHides } from '@/pagekinds';
 import { AddSomeone, ReadFault, toolHref, useAdmin, WhoRow } from './ToolShell';
 
 /* The company's settings for Email, Texts and Letters (the old Tools › Settings, ui/app/inboxes-*.ts), as the facts
@@ -129,6 +131,7 @@ export function useGoogle() {
         Check
       </Button>
     ) : null;
+  // An app saved here with no sign-in yet reads as ready, so a save is never taken for one that did not work.
   const account = meOn
     ? (MY_STATE[me.status] ?? me.status)
     : covered
@@ -136,11 +139,13 @@ export function useGoogle() {
       : me?.status === 'failed'
         ? me.message || MY_STATE.failed
         : me?.configured
-          ? MY_STATE.none
+          ? g.oauth?.source === 'settings'
+            ? 'Ready to sign in'
+            : MY_STATE.none
           : key && ownDomain === key.domain
             ? 'Covered once Workspace connects'
             : oauthEditable
-              ? 'Not connected · needs a Google OAuth app'
+              ? 'Needs Google OAuth'
               : !admin
                 ? 'Ask an admin to connect Workspace or Google OAuth'
                 : 'Not set up';
@@ -186,7 +191,7 @@ export function useGoogle() {
       </Menu>
       {dialog === 'setup' && <SetupDialog domain={key?.domain ?? ownDomain} onClose={() => setDialog(null)} />}
       {dialog === 'key' && <KeyDialog domain={key?.domain ?? ownDomain} onClose={() => setDialog(null)} />}
-      {dialog === 'oauth' && g.oauth && <OAuthAppDialog app={g.oauth} onClose={() => setDialog(null)} />}
+      {dialog === 'oauth' && g.oauth && <OAuthAppDialog app={g.oauth} signedIn={meOn} onClose={() => setDialog(null)} />}
       {dialog === 'disconnect' && key && (
         <Confirm
           title={`Disconnect ${key.domain}?`}
@@ -225,7 +230,7 @@ function Copyable({ label, value, shown = false }: { label: string; value: strin
         icon="copy"
         label={`Copy ${label.toLowerCase()}`}
         size="sm"
-        onClick={() => void navigator.clipboard?.writeText(value).then(() => toast({ text: 'Copied', kind: 'done' }))}
+        onClick={() => void copyText(value).then((ok) => ok && toast({ text: 'Copied', kind: 'done' }))}
       />
     </div>
   );
@@ -393,8 +398,9 @@ function KeyDialog({ domain: was, onClose }: { domain: string; onClose: () => vo
 }
 
 /** The Google OAuth app people sign in with when no Workspace key covers their mail: its client ID and secret (the
-    secret typed here only, sealed on the server), and the redirect address to give it in Google Cloud. */
-function OAuthAppDialog({ app, onClose }: { app: GoogleOAuthApp; onClose: () => void }) {
+    secret typed here only, sealed on the server), and the redirect address to give it in Google Cloud. A save says so,
+    with the next step when the person has not signed in with Google yet. */
+export function OAuthAppDialog({ app, signedIn = false, onClose }: { app: GoogleOAuthApp; signedIn?: boolean; onClose: () => void }) {
   const [id, setId] = useState(app.client_id ?? '');
   const [secret, setSecret] = useState('');
   const [busy, go] = useGo(onClose);
@@ -417,7 +423,11 @@ function OAuthAppDialog({ app, onClose }: { app: GoogleOAuthApp; onClose: () => 
             label="Save"
             busy={busy}
             ready={!!id.trim() && !!secret.trim()}
-            onGo={() => void go('tools.setGoogleOAuthApp', { client_id: id.trim(), client_secret: secret.trim() }, 'Not saved')}
+            onGo={() =>
+              void go('tools.setGoogleOAuthApp', { client_id: id.trim(), client_secret: secret.trim() }, 'Not saved').then(
+                (ok) => ok && toast({ text: signedIn ? 'Google OAuth app saved' : 'Google OAuth app saved. Connect Google to sign in.', kind: 'done' }),
+              )
+            }
           />
         </>
       }
@@ -428,7 +438,8 @@ function OAuthAppDialog({ app, onClose }: { app: GoogleOAuthApp; onClose: () => 
           <a href="https://console.cloud.google.com/apis/library" target="_blank" rel="noreferrer">
             Google Cloud
           </a>{' '}
-          and enable <strong>Gmail API</strong> and <strong>Google Calendar API</strong>.
+          and enable <strong>Gmail API</strong>, <strong>Gmail MCP API</strong>, <strong>Google Calendar API</strong>, and{' '}
+          <strong>Calendar MCP API</strong>.
         </li>
         <li>
           Under{' '}
@@ -442,7 +453,9 @@ function OAuthAppDialog({ app, onClose }: { app: GoogleOAuthApp; onClose: () => 
           <a href="https://console.cloud.google.com/auth/clients" target="_blank" rel="noreferrer">
             Clients
           </a>{' '}
-          create a <strong>Web application</strong>, add the redirect address below, then paste the client ID and secret here.
+          create a <strong>Web application</strong>, check{' '}
+          <strong>&ldquo;Use this client for an AI-powered agent&rdquo;</strong>, add the redirect address below, then
+          paste the client ID and secret here.
         </li>
       </ol>
       <Copyable label="Redirect address" value={app.redirect_uri} shown />
@@ -662,8 +675,8 @@ function requestWord(r: NumberRequest, now: number): { text: string; quote: numb
 export function NumberRequests({ always = false }: { always?: boolean }) {
   const q = useQuery(numberRequestsQuery);
   const [now] = useState(() => Date.now());
+  if (faultHides(q)) return <ReadFault name="Requests" reads={[q]} />;
   const live = (q.data ?? []).filter((r) => LIVE.includes(r.state));
-  if (q.isError && !q.data) return <ReadFault name="Requests" reads={[q]} />;
   if (!live.length) return always && q.data ? <Empty title="No requests" /> : null;
   return live.map((r) => {
     const w = requestWord(r, now);
@@ -689,7 +702,7 @@ export const scopeOf = (a: { assignment_id?: string | null; id?: string | null; 
 /** Every address and open order, each a link to its own page (`address:<id>`). A failed read (the Gateway off) says so. */
 export function PostalAddresses() {
   const q = useQuery({ ...postalAddressesQuery, retry: false });
-  if (q.isError && !q.data) return <ReadFault name="Addresses" reads={[q]} />;
+  if (faultHides(q)) return <ReadFault name="Addresses" reads={[q]} />;
   const rows = [
     ...(q.data?.addresses ?? []).map((a) => ({
       id: String(a.assignment_id || a.id || a.address || `${a.state}-${a.kind}`),
@@ -731,14 +744,19 @@ export function useLetters() {
   const actors = useActors();
   const admin = useAdmin();
   const [editing, setEditing] = useState<'out' | 'intake' | null>(null);
-  const l = settings.data;
-  const i = intake.data;
+  const hideSettings = faultHides(settings);
+  const hideIntake = faultHides(intake);
+  const hideLegal = faultHides(legal);
+  const l = hideSettings ? undefined : settings.data;
+  const i = hideIntake ? undefined : intake.data;
   const short = (actor: string) => actor.slice(actor.indexOf(':') + 1);
   const agents = actors.filter((a) => a.kind === 'agent');
   const legalOptions = [{ value: '', label: 'Owner' }, ...agents.map((a) => ({ value: short(a.id), label: a.name }))];
   const facts = (
     <>
-      {settings.isError && !l && <ReadFault name="Sending letters" reads={[settings]} />}
+      {hideSettings && <ReadFault name="Sending letters" reads={[settings]} />}
+      {hideIntake && <ReadFault name="Emailed letters" reads={[intake]} />}
+      {hideLegal && <ReadFault name="Legal letters" reads={[legal]} />}
       <Facts>
         {l && <LabelValue label="Sending letters">{lettersState(l)}</LabelValue>}
         {l && <LabelValue label="Agents send">{wordOf(MODES, l.mode)}</LabelValue>}
@@ -746,7 +764,7 @@ export function useLetters() {
         {l && <LabelValue label="Return address">{addressLine(l.return_address as Postal | null) || 'None'}</LabelValue>}
         {i && <LabelValue label="Emailed letters">{i.hidden ? 'One you cannot read' : i.inbox_id ? (i.address ?? i.inbox_id) : 'None'}</LabelValue>}
         {i?.inbox_id && !!i.senders?.length && <LabelValue label="From">{i.senders.join(', ')}</LabelValue>}
-        {legal.data !== undefined && (
+        {!hideLegal && legal.data !== undefined && (
           <LabelValue label="Legal letters">
             {admin ? (
               <Select
@@ -784,6 +802,7 @@ export function useLetterReaders() {
   const admin = useAdmin();
   const grants = useQuery({ ...letterGrantsQuery, enabled: admin });
   const actors = useActors();
+  if (admin && faultHides(grants)) return { who: <ReadFault name="Letter readers" reads={[grants]} />, add: null };
   if (!admin || !grants.data) return { who: undefined, add: null };
   const short = (actor: string) => actor.slice(actor.indexOf(':') + 1);
   const subject = (type: string, who: string) => `${type === 'bot' ? 'bot' : 'human'}:${who}`;

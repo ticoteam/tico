@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { Conversation, useDoneLines } from '@/conversation';
 import { callCard } from '@/features/calls/exports';
-import { approvalCard, ChatQuestions, useApprovalCards } from '@/features/task/exports';
+import { approvalCard, ChatApprovals, ChatQuestions, useApprovalCards } from '@/features/task/exports';
 import { AgentBox } from './AgentBox';
 import { agentOf, dmAgentOf, outsideOf, readOnlyOf, tasksAgentOf, teamOf } from './model';
 import { useMe, useTitle } from './people';
@@ -21,7 +21,7 @@ export function ThreadsPage({ pane, thread }: ThreadsPageProps) {
   if (pane === 'none' || !thread) return <ThreadsIndex />;
   return (
     <ThreadPane>
-      <ThreadHead id={thread} />
+      <ThreadHead key={thread} id={thread} />
       <ThreadConversation id={thread} />
     </ThreadPane>
   );
@@ -56,6 +56,7 @@ function ThreadConversation({ id }: { id: string }) {
       foot={
         <>
           {/* the viewer's 1:1 chat with an agent only, once the thread is read */}
+          {data && agent && <ChatApprovals agent={agent} chat={`thread:${id}`} canPost={!outside && data.me?.can_post !== false} />}
           {data && agent && <ChatQuestions thread={id} agent={agent} canPost={!outside && data.me?.can_post !== false} />}
           {outside?.handler && <AgentBox agent={outside.handler} from={{ page: 'thread', label: 'Thread', item: { kind: 'thread', id } }} draftId={`agent:/threads/${id}`} />}
         </>

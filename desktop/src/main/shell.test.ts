@@ -106,6 +106,9 @@ const mocks = vi.hoisted(() => {
     focus = vi.fn();
     reload = vi.fn();
     setWindowOpenHandler = vi.fn();
+    private nextFindId = 1;
+    findInPage = vi.fn(() => this.nextFindId++);
+    stopFindInPage = vi.fn();
     send(channel: string, value: unknown): void {
       if (this.destroyed) throw new Error('Object has been destroyed');
       this.sent.push([channel, value]);
@@ -127,6 +130,7 @@ const mocks = vi.hoisted(() => {
       views.push(this);
     }
     setBackgroundColor = vi.fn();
+    setBorderRadius = vi.fn();
     setBounds = vi.fn();
     setVisible(v: boolean): void {
       this.visible = v;
@@ -138,12 +142,18 @@ const mocks = vi.hoisted(() => {
 
   class FakeBaseWindow extends EventEmitter {
     readonly children = new Set<FakeWebContentsView>();
+    readonly childOrder: FakeWebContentsView[] = [];
     readonly contentView = {
       addChildView: (v: FakeWebContentsView) => {
         this.children.add(v);
+        const idx = this.childOrder.indexOf(v);
+        if (idx >= 0) this.childOrder.splice(idx, 1);
+        this.childOrder.push(v);
       },
       removeChildView: (v: FakeWebContentsView) => {
         this.children.delete(v);
+        const idx = this.childOrder.indexOf(v);
+        if (idx >= 0) this.childOrder.splice(idx, 1);
       },
     };
     isDestroyed = () => false;
@@ -419,6 +429,11 @@ describe('Shell lifecycle: local pages, removal, quitting', () => {
     new Shell({ dataDir, version: '0.1.0', userAgent: 'TicoDesktop/3', file, portalSignIn: vi.fn(), changed: vi.fn() });
   const two = () => C.addCompany(C.addCompany(C.emptyFile(), 'https://acme.example', 'cacme').file, 'https://beta.example', 'cbeta').file;
   const wcOf = (shell: Shell, id: string) => shell.contentsOf(id) as unknown as FakeWc;
+  /** The company on screen finished its first load: the others kept live start loading. */
+  const started = (shell: Shell) => {
+    wcOf(shell, shell.activeId!).emit('did-stop-loading');
+    return shell;
+  };
   const localView = () => mocks.views.find((v) => v.webContents.session.partition === 'tico-local')!;
 
   it('a hidden Cannot reach page is unloaded and can no longer reload the company', () => {
@@ -504,7 +519,7 @@ describe('Shell lifecycle: local pages, removal, quitting', () => {
   it("a company's beforeunload cannot hold the app's quit or its unloading", () => {
     let file = C.emptyFile();
     for (let i = 1; i <= 7; i++) file = C.addCompany(file, `https://c${i}.example`, `c${i}`).file;
-    const shell = makeShell(file); // c7 active and six loaded
+    const shell = started(makeShell(file)); // c7 active and six loaded
     shell.switchTo('c6'); // the seventh: the one shown longest ago unloads
     const unloaded = [1, 2, 3, 4, 5, 7].map((i) => wcOf(shell, `c${i}`)).find((wc) => wc.loadedUrls.at(-1) === 'about:blank');
     expect(unloaded).toBeDefined();
@@ -578,7 +593,7 @@ describe('Shell lifecycle: local pages, removal, quitting', () => {
   });
 
   it('skips a destroyed page or window on full screen, dom-ready and a theme change', () => {
-    const shell = makeShell(two());
+    const shell = started(makeShell(two()));
     const gone = wcOf(shell, 'cacme');
     gone.close();
     expect(() => shell.win.emit('enter-full-screen')).not.toThrow();
@@ -588,5 +603,305 @@ describe('Shell lifecycle: local pages, removal, quitting', () => {
     win.setBackgroundColor.mockClear();
     nativeTheme.emit('updated');
     expect(win.setBackgroundColor).not.toHaveBeenCalled();
+  });
+
+  it('caps crash auto-reloads to 3 within 60s, ignores unloaded views, and shows unreachable once exceeded', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+      const shell = started(makeShell(two()));
+      const activeWc = wcOf(shell, 'cbeta');
+      const unloadedWc = wcOf(shell, 'cacme');
+
+      // An unloaded view must never auto-reload on render-process-gone.
+      (shell as unknown as { entries: Map<string, { loaded: boolean }> }).entries.get('cacme')!.loaded = false;
+      unloadedWc.emit('render-process-gone', {}, { reason: 'crashed' });
+      expect(unloadedWc.reload).not.toHaveBeenCalled();
+
+      // Clean exits never auto-reload.
+      activeWc.emit('render-process-gone', {}, { reason: 'clean-exit' });
+      expect(activeWc.reload).not.toHaveBeenCalled();
+
+      // Up to 3 crashes within 60s auto-reload; the 4th stops reloading and shows unreachable.
+      activeWc.emit('render-process-gone', {}, { reason: 'crashed' });
+      activeWc.emit('render-process-gone', {}, { reason: 'crashed' });
+      activeWc.emit('render-process-gone', {}, { reason: 'crashed' });
+      expect(activeWc.reload).toHaveBeenCalledTimes(3);
+      expect(shell.localState).toBeNull();
+
+      activeWc.emit('render-process-gone', {}, { reason: 'crashed' });
+      expect(activeWc.reload).toHaveBeenCalledTimes(3);
+      expect(shell.localState).toEqual({ page: 'unreachable', companyId: 'cbeta' });
+
+      // After the 60s window passes, auto-reload is permitted again.
+      vi.advanceTimersByTime(61_000);
+      activeWc.emit('render-process-gone', {}, { reason: 'crashed' });
+      expect(activeWc.reload).toHaveBeenCalledTimes(4);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('resizes only the currently visible view and sets bounds before showing a view', () => {
+    const shell = started(makeShell(two()));
+    const win = shell.win as unknown as InstanceType<typeof mocks.FakeBaseWindow>;
+    const acmeView = mocks.views.find((v) => v.webContents.id === wcOf(shell, 'cacme').id)!;
+    const betaView = mocks.views.find((v) => v.webContents.id === wcOf(shell, 'cbeta').id)!;
+
+    // Resize while beta is active and no local page is shown: only betaView gets setBounds.
+    acmeView.setBounds.mockClear();
+    betaView.setBounds.mockClear();
+    win.getContentBounds = () => ({ x: 0, y: 0, width: 900, height: 700 });
+    win.emit('resize');
+    expect(betaView.setBounds).toHaveBeenCalledWith({ x: 0, y: 0, width: 900, height: 700 });
+    expect(acmeView.setBounds).not.toHaveBeenCalled();
+
+    // Switching to acme sets bounds right before setVisible(true).
+    acmeView.setBounds.mockClear();
+    const acmeVisibleSpy = vi.spyOn(acmeView, 'setVisible');
+    shell.switchTo('cacme');
+    expect(acmeView.setBounds).toHaveBeenCalledWith({ x: 0, y: 0, width: 900, height: 700 });
+    expect(acmeView.setBounds.mock.invocationCallOrder[0]!).toBeLessThan(acmeVisibleSpy.mock.invocationCallOrder[0]!);
+
+    // Showing local page sets local bounds before setVisible(true); resizing while local is visible only resizes local.
+    shell.showLocal({ page: 'add' });
+    const lv = localView();
+    acmeView.setBounds.mockClear();
+    betaView.setBounds.mockClear();
+    lv.setBounds.mockClear();
+    win.getContentBounds = () => ({ x: 0, y: 0, width: 800, height: 600 });
+    win.emit('resize');
+    expect(lv.setBounds).toHaveBeenCalledWith({ x: 0, y: 0, width: 800, height: 600 });
+    expect(acmeView.setBounds).not.toHaveBeenCalled();
+    expect(betaView.setBounds).not.toHaveBeenCalled();
+
+    // Re-showing local sets bounds before setVisible(true).
+    shell.hideLocal();
+    lv.setBounds.mockClear();
+    const localVisibleSpy = vi.spyOn(lv, 'setVisible');
+    win.getContentBounds = () => ({ x: 0, y: 0, width: 1024, height: 768 });
+    shell.showLocal({ page: 'add' });
+    expect(lv.setBounds).toHaveBeenCalledWith({ x: 0, y: 0, width: 1024, height: 768 });
+    expect(lv.setBounds.mock.invocationCallOrder[0]!).toBeLessThan(localVisibleSpy.mock.invocationCallOrder[0]!);
+  });
+
+  it('clears stale unread count and notifies when unloading an extra company view', () => {
+    let file = C.emptyFile();
+    for (let i = 1; i <= 7; i++) file = C.addCompany(file, `https://c${i}.example`, `c${i}`).file;
+    const changed = vi.fn();
+    const shell = started(new Shell({ dataDir, version: '0.1.0', userAgent: 'TicoDesktop/3', file, portalSignIn: vi.fn(), changed }));
+
+    // c7 is active; c1..c5 and c7 are loaded (c1 has shownAt === 0 and is evicted first).
+    shell.setNeeds('c1', 5);
+    expect(shell.list(null).find((c) => c.id === 'c1')?.needs).toBe(5);
+
+    changed.mockClear();
+    shell.switchTo('c6'); // loads 7th company, evicting c1
+    expect(wcOf(shell, 'c1').loadedUrls.at(-1)).toBe('about:blank');
+    expect(shell.list(null).find((c) => c.id === 'c1')?.needs).toBe(0);
+    expect(changed).toHaveBeenCalled();
+  });
+
+  it('does not overwrite Add Company when a background retry fails for the active company', () => {
+    const shell = makeShell(C.addCompany(C.emptyFile(), 'https://acme.example', 'cacme').file);
+    const wc = wcOf(shell, 'cacme');
+
+    wc.emit('did-fail-load', {}, -106, 'ERR_INTERNET_DISCONNECTED', 'https://acme.example/', true);
+    expect(shell.localState).toEqual({ page: 'unreachable', companyId: 'cacme' });
+
+    shell.showLocal({ page: 'add', prefill: 'https://new.example' });
+    expect(shell.localState).toEqual({ page: 'add', prefill: 'https://new.example' });
+
+    // Background retry for cacme fails again while the user is on Add Company.
+    wc.emit('did-fail-load', {}, -106, 'ERR_INTERNET_DISCONNECTED', 'https://acme.example/', true);
+    expect(shell.localState).toEqual({ page: 'add', prefill: 'https://new.example' });
+  });
+
+  it('exposes the currently visible webContents, including the local page when shown', () => {
+    const shell = makeShell(two());
+    expect(shell.visibleContents()).toBe(wcOf(shell, 'cbeta'));
+    shell.showLocal({ page: 'add' });
+    expect(shell.visibleContents()).toBe(localView().webContents);
+    shell.hideLocal();
+    expect(shell.visibleContents()).toBe(wcOf(shell, 'cbeta'));
+  });
+
+  it('notifies onSignedIn once per sign-in and again after signing out', () => {
+    const onSignedIn = vi.fn();
+    const shell = new Shell({
+      dataDir,
+      version: '0.1.0',
+      userAgent: 'TicoDesktop/3',
+      file: C.addCompany(C.emptyFile(), 'https://acme.example', 'cacme').file,
+      portalSignIn: vi.fn(),
+      changed: vi.fn(),
+      onSignedIn,
+    });
+    shell.reportSelf('cacme', { name: 'Acme', email: 'a@acme.example', signedOut: false });
+    shell.reportSelf('cacme', { name: 'Acme', email: 'a@acme.example', signedOut: false });
+    expect(onSignedIn).toHaveBeenCalledTimes(1);
+    shell.signingOut('cacme');
+    shell.reportSelf('cacme', { name: 'Acme', email: 'a@acme.example', signedOut: true });
+    expect(onSignedIn).toHaveBeenCalledTimes(1);
+    shell.reportSelf('cacme', { name: 'Acme', email: 'a@acme.example', signedOut: false });
+    expect(onSignedIn).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('Shell start and memory: the company on screen first, at most MAX_LIVE pages', () => {
+  let dataDir: string;
+
+  beforeEach(() => {
+    mocks.reset();
+    dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tico-shell-test-'));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  type FakeWc = InstanceType<typeof mocks.FakeWebContents>;
+  const many = (n: number, active?: string) => {
+    let file = C.emptyFile();
+    for (let i = 1; i <= n; i++) file = C.addCompany(file, `https://c${i}.example`, `c${i}`).file;
+    return active ? C.setActive(file, active) : file;
+  };
+  const makeShell = (file: C.CompaniesFile, changed = vi.fn()) =>
+    new Shell({ dataDir, version: '0.1.0', userAgent: 'TicoDesktop/3', file, portalSignIn: vi.fn(), changed });
+  const wcOf = (shell: Shell, id: string) => shell.contentsOf(id) as unknown as FakeWc | null;
+  const pages = () => mocks.views.filter((v) => v.webContents.session.partition !== 'tico-local');
+  const live = () => pages().filter((v) => v.webContents.loadedUrls.length && v.webContents.getURL() !== 'about:blank');
+
+  it('loads the company on screen alone, then the others up to the cap, and makes no view for the rest', () => {
+    const shell = makeShell(many(9, 'c5'));
+    expect(pages()).toHaveLength(1);
+    expect(wcOf(shell, 'c5')!.loadedUrls).toEqual(['https://c5.example/']);
+    expect(wcOf(shell, 'c1')).toBeNull();
+
+    wcOf(shell, 'c5')!.emit('did-stop-loading');
+    // the active one, then the others in list order: six loaded, three never given a view
+    expect(live().map((v) => v.webContents.getURL())).toEqual(['https://c5.example/', ...[1, 2, 3, 4, 6].map((i) => `https://c${i}.example/`)]);
+    expect(pages()).toHaveLength(6);
+    for (const id of ['c7', 'c8', 'c9']) expect(wcOf(shell, id)).toBeNull();
+
+    // a company with no view yet gets one, loads where it was, and the one shown longest ago unloads
+    shell.switchTo('c9');
+    expect(wcOf(shell, 'c9')!.loadedUrls).toEqual(['https://c9.example/']);
+    expect(live()).toHaveLength(6);
+    expect(shell.visibleContents()).toBe(shell.contentsOf('c9'));
+  });
+
+  it('starts the others when the first load fails, and after a while when it never reports an end', () => {
+    const failed = makeShell(many(3, 'c1'));
+    wcOf(failed, 'c1')!.emit('did-fail-load', {}, -106, 'ERR_INTERNET_DISCONNECTED', 'https://c1.example/', true);
+    expect(wcOf(failed, 'c2')!.loadedUrls).toEqual(['https://c2.example/']);
+
+    mocks.reset();
+    vi.useFakeTimers();
+    const stuck = makeShell(many(3, 'c1'));
+    expect(wcOf(stuck, 'c2')).toBeNull();
+    vi.advanceTimersByTime(15_000);
+    expect(wcOf(stuck, 'c2')!.loadedUrls).toEqual(['https://c2.example/']);
+    expect(wcOf(stuck, 'c3')!.loadedUrls).toEqual(['https://c3.example/']);
+    // a later end of the first load starts nothing twice
+    wcOf(stuck, 'c1')!.emit('did-stop-loading');
+    expect(wcOf(stuck, 'c2')!.loadedUrls).toHaveLength(1);
+  });
+
+  it('a Cloud sign-in that picks many servers loads no more than the cap, each signed in before its first page', async () => {
+    const shell = makeShell(many(1, 'c1'));
+    const loads = vi.spyOn(mocks.FakeWebContents.prototype, 'loadURL');
+    const issuer = 'https://portal.acme.example';
+    const from = new mocks.FakeSession('portal');
+    from.cookies.get.mockResolvedValue([{ domain: 'portal.acme.example', hostOnly: true, name: 'sid', value: 'v', path: '/' }] as never);
+    const servers = Array.from({ length: 9 }, (_, i) => `https://s${i + 1}.example`);
+
+    await shell.addPicks({ issuer, servers }, from as never);
+
+    const added = shell.companies.filter((c) => c.url.startsWith('https://s'));
+    expect(added).toHaveLength(9);
+    expect(shell.activeId).toBe(added[0]!.id);
+    expect(live()).toHaveLength(6); // c1 and five picks; at no point more (each add checks the cap before loading)
+    for (const c of added) {
+      const cookie = mocks.sessions.get(c.partition)!.cookies.set;
+      expect(cookie).toHaveBeenCalledWith(expect.objectContaining({ name: 'sid', url: `${issuer}/` }));
+      const wc = wcOf(shell, c.id);
+      if (!wc) continue; // past the cap: no view and no page until it is shown
+      const first = loads.mock.contexts.findIndex((ctx) => ctx === wc);
+      expect(cookie.mock.invocationCallOrder[0]!).toBeLessThan(loads.mock.invocationCallOrder[first]!);
+    }
+    expect(wcOf(shell, added[0]!.id)!.getURL()).toBe('https://s1.example/');
+    expect(added.filter((c) => wcOf(shell, c.id) === null)).toHaveLength(4);
+
+    // one waiting past the cap loads, signed in, when it is shown
+    const waiting = added.find((c) => wcOf(shell, c.id) === null)!;
+    shell.switchTo(waiting.id);
+    expect(wcOf(shell, waiting.id)!.getURL()).toBe(`${waiting.url}/`);
+    expect(live()).toHaveLength(6);
+  });
+
+  it('a new count reaches only loaded pages on their own origin and leaves the menus alone', () => {
+    const changed = vi.fn();
+    const shell = makeShell(many(9, 'c1'), changed);
+    wcOf(shell, 'c1')!.emit('did-stop-loading');
+    wcOf(shell, 'c2')!.setURL('https://provider.example/consent'); // a provider's page it reached: never told
+    const list = vi.spyOn(shell, 'list');
+    changed.mockClear();
+
+    shell.setNeeds('c3', 4);
+
+    // c1 and c3..c6 hear of it: one list each, none built for c2 or for the three never loaded
+    expect(list.mock.calls.map((c) => c[0]).sort()).toEqual(['c1', 'c3', 'c4', 'c5', 'c6']);
+    expect(changed).not.toHaveBeenCalled();
+    const sent = wcOf(shell, 'c4')!.sent.filter(([ch]) => ch === 'companies:changed');
+    expect((sent.at(-1)![1] as Array<{ id: string; needs: number }>).find((r) => r.id === 'c3')?.needs).toBe(4);
+
+    shell.reportSelf('c1', { name: 'Acme', email: 'a@c1.example', signedOut: false });
+    expect(changed).toHaveBeenCalledTimes(1); // a name can change what the menus show
+  });
+
+  it('integrates FindBar with resize, z-order on view creation, company switch, local page, and window hide', () => {
+    const shell = makeShell(many(2, 'c1'));
+    const win = shell.win as unknown as InstanceType<typeof mocks.FakeBaseWindow>;
+    const c1Wc = wcOf(shell, 'c1')!;
+
+    // Open Find Bar on c1 before c2 has been warmed.
+    shell.find.open();
+    const findView = mocks.views.find((v) => v.webContents.session.partition === 'tico-find')!;
+    expect(findView).toBeDefined();
+    expect(shell.find.isOpen).toBe(true);
+    expect(shell.visibleContents()).toBe(c1Wc);
+    expect(win.childOrder.at(-1)).toBe(findView);
+
+    // Warming c2 creates a new company view; Find Bar stays on top of it.
+    c1Wc.emit('did-stop-loading');
+    expect(wcOf(shell, 'c2')).not.toBeNull();
+    expect(win.childOrder.at(-1)).toBe(findView);
+
+    // Resizing repositions the Find Bar.
+    findView.setBounds.mockClear();
+    win.getContentBounds = () => ({ x: 0, y: 0, width: 900, height: 700 });
+    win.emit('resize');
+    expect(findView.setBounds).toHaveBeenCalledWith({ x: 900 - 352 - 16, y: 44, width: 352, height: 44 });
+
+    // Switching companies closes the Find Bar and clears highlights on the previous company.
+    shell.find.search('needle');
+    shell.switchTo('c2');
+    expect(shell.find.isOpen).toBe(false);
+    expect(c1Wc.stopFindInPage).toHaveBeenCalledWith('clearSelection');
+
+    // Showing a local page closes the Find Bar.
+    shell.find.open();
+    expect(shell.find.isOpen).toBe(true);
+    shell.showLocal({ page: 'add' });
+    expect(shell.find.isOpen).toBe(false);
+
+    // Window hide closes the Find Bar.
+    shell.find.open();
+    expect(shell.find.isOpen).toBe(true);
+    win.emit('hide');
+    expect(shell.find.isOpen).toBe(false);
   });
 });

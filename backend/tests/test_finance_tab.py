@@ -512,3 +512,40 @@ def test_access_over_http_is_the_roster_for_admins_and_each_managers_own_teams_o
     fay = get(api, "finance/access", token="fay-test")
     assert [m["teammate"] for m in fay["teammates"]] == ["human:fay"] and fay["private_lines"] == []
     assert fay["teammates"][0]["rights"] is not None
+
+
+def test_the_feed_rows_a_read_judges_come_without_their_raw_record_however_many(books):
+    """A read that only decides which feed rows show (private_feed, a line's standing row) names thousands of them on a
+    big company: past SQLite's bound-variable limit in one statement, and each row's whole provider record (`raw`) held
+    in memory for nothing."""
+    with books.transaction() as c:
+        ids = _bank(c)
+        posted = {
+            str(r["id"]): r for r in c.execute("SELECT id, entry_id FROM fin_feed_txns WHERE entry_id IS NOT NULL")
+        }
+        feed = {
+            "currency": "USD",
+            "created_at": AT,
+            "created_by": "system:finance",
+            "status": "new",
+            "raw": '{"big": 1}',
+        }
+        many = [
+            SK.insert(
+                c,
+                "fin_feed_txns",
+                {
+                    **feed,
+                    "money_account_id": ids["bank"],
+                    "provider_id": f"bulk-{i}",
+                    "txn_date": "2026-10-01",
+                    "amount": -1,
+                },
+            )
+            for i in range(SK._IDS_PER_READ + 5)
+        ]
+        got = SK.feed_rows(c, [*many, *posted])
+        stands = SK.feed_by_entry(c, sorted({str(r["entry_id"]) for r in posted.values()}))
+    assert set(got) == {*many, *posted}
+    assert all("raw" not in row.keys() for row in [*got.values(), *stands.values()])
+    assert {str(r["id"]) for r in stands.values()} == set(posted)

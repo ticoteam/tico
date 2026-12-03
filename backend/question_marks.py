@@ -711,6 +711,10 @@ def mark(
     offered = clean_choices(conn, bot, choices)
     line = first_line(body)
     room = room_of(conv)
+    if checked:
+        from . import run_asks
+
+        run_asks.check(conn, bot, target, task_id or room)
     at = H.now()
     before = conn.execute(
         "SELECT id, line, created_at FROM question_marks WHERE room_id=? AND bot_id=? AND cleared_at IS NULL",
@@ -741,7 +745,9 @@ def mark(
         row,
     )
     _mirror_choices(conn, row)
-    H.event(conn, bot, "question.marked", row["id"], {"message": message["id"], "to": target, "task": task_id})
+    H.event(
+        conn, bot, "question.marked", row["id"], {"message": message["id"], "to": target, "task": task_id, "room": room}
+    )
     if recount:
         H._recount(conn, bot)  # its status's "waits on a person" (hubdb.status_counts)
     return {**row, "cleared_at": None, "replaced": replaced}

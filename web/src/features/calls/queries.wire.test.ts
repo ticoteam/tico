@@ -207,12 +207,12 @@ describe('calls by operation', () => {
   });
 
   it('starts a call with Tico, with one agent (its DM) and with several (a new group)', async () => {
-    answer = (url) => (url === '/api/v2/assistant' ? { room_id: 'room1', bot: 'tico' } : url.includes('/threads/dm') ? { id: 'dm1' } : call);
+    answer = (url) => (url === '/api/v2/assistant/info' ? { room_id: 'room1', bot: 'tico' } : url.includes('/threads/dm') ? { id: 'dm1' } : call);
     await startCall([]);
     await startCall(['bot:scout']);
     await startCall(['bot:scout', 'human:ana']);
     expect(noKeys()).toEqual([
-      { method: 'GET', url: '/api/v2/assistant', body: null },
+      { method: 'GET', url: '/api/v2/assistant/info', body: null },
       { method: 'POST', url: '/api/v2/threads/room1/calls', body: { provider: 'tico', bots: ['tico'] } },
       { method: 'GET', url: '/api/v2/threads/dm?with=bot%3Ascout&create=true', body: null },
       { method: 'POST', url: '/api/v2/threads/dm1/calls', body: { provider: 'tico', bots: ['scout'] } },

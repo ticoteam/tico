@@ -1,0 +1,12 @@
+/* Settings > Modules: one card a module, the turning-off banner over it, and the turn-off sheet's blockers. */
+.mod-banner{display:flex;align-items:center;justify-content:space-between;gap:var(--s-2);padding:var(--s-2h) var(--s-3);border-radius:var(--r-ctl);background:var(--well-2);box-shadow:inset 0 0 0 1px var(--line-strong);color:var(--ink);font-size:var(--t-sm)}
+.mod-card{display:flex;flex-direction:column;gap:var(--s-2);padding:var(--s-3);border-radius:var(--r-ctl);box-shadow:inset 0 0 0 1px var(--line)}
+.mod-head{display:flex;align-items:center;gap:var(--s-1h);flex-wrap:wrap}
+.mod-head>strong{color:var(--ink);font-weight:var(--w-strong)}
+.mod-note{margin:0;font-size:var(--t-sm);color:var(--muted);line-height:var(--lh)}
+.mod-lists{display:grid;grid-template-columns:repeat(auto-fit,minmax(16rem,1fr));gap:var(--s-3);font-size:var(--t-sm);color:var(--ink-2)}
+.mod-lists h4{margin:0 0 var(--s-1);font-size:var(--t-sm);font-weight:var(--w-strong);color:var(--ink)}
+.mod-lists ul,.mod-blockers,.mod-items{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:var(--s-1)}
+.mod-actions{display:flex;align-items:center;flex-wrap:wrap;gap:var(--s-1h)}
+.mod-blocker{display:flex;flex-direction:column;gap:var(--s-1);padding:var(--s-2) 0;border-top:1px solid var(--line);font-size:var(--t-sm);color:var(--ink-2)}
+.mod-items{padding-left:var(--s-2)}

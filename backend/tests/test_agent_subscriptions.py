@@ -214,6 +214,46 @@ def test_pool_uses_next_reset_with_headroom_and_waits_without_falling_back(api):
         assert paid_by.resolve(c, bot, "codex", "") is None
 
 
+def test_agents_on_one_pool_ask_each_provider_once_until_a_write(api, monkeypatch):
+    """A claim resolves every agent's payer from one read: with most of a team's agents on one person's pool, each
+    member's availability, probe and usage windows were worked out again for every agent (181 on TIDY). They are asked
+    once a provider, give each agent the same answer, and are asked again after a write."""
+    setup(api)
+    first = add(api, name="First")["id"]
+    second = add(api, name="Second")["id"]
+    store, auth = api.app.state.store, api.app.state.auth
+    calls = {"available": 0, "usage": 0}
+    real_available, real_usage = MS.available, MS._plan_usage
+
+    def available(*args, **kwargs):
+        calls["available"] += 1
+        return real_available(*args, **kwargs)
+
+    def usage(*args, **kwargs):
+        calls["usage"] += 1
+        return real_usage(*args, **kwargs)
+
+    monkeypatch.setattr(MS, "available", available)
+    monkeypatch.setattr(MS, "_plan_usage", usage)
+    with store.transaction() as c:
+        bots = [bot_id(c, slug) for slug in ("ops", "cpo", "finance")]
+        owner = Identity("human:ana", "owner")
+        soon = datetime.now(timezone.utc) + timedelta(hours=2)
+        reading(c, first, 99.5, soon)  # at its limit: the pool pays with the other
+        reading(c, second, 10, soon + timedelta(days=1))
+        for bot in bots:
+            paid_by.save(c, auth, owner, bot, {"claude": paid_by.Pick(kind="pool", person="ana")})
+        inputs = paid_by.read(c, bots)
+        calls.update(available=0, usage=0)
+        paid = [paid_by.resolve(c, bot, "claude", "sonnet", inputs=inputs).subscription["id"] for bot in bots]
+        assert paid == [second] * 3
+        assert calls == {"available": 2, "usage": 2}, calls
+        # A write (another provider's hold, say) may change the answers: they are asked again.
+        c.execute("INSERT OR REPLACE INTO registry_metadata(key,value) VALUES('test.write','1')")
+        assert paid_by.resolve(c, bots[0], "claude", "sonnet", inputs=inputs).subscription["id"] == second
+        assert calls == {"available": 4, "usage": 4}, calls
+
+
 def test_removing_last_plan_confirms_and_clears_exact_and_pool_picks(api):
     setup(api)
     plan = add(api)["id"]
@@ -1263,3 +1303,203 @@ def test_revoking_a_converted_parent_fences_a_lease_even_after_the_pick_changes(
     with store.read() as c:
         assert c.execute("SELECT state FROM jobs WHERE id=?", (turn["job_id"],)).fetchone()[0] == "queued"
         assert not paid_by.picks(c, bot)
+
+
+def test_resolve_memo_accepts_unhashable_loads_namespace(api):
+    from types import SimpleNamespace
+
+    setup(api)
+    company(api)
+    first = add(api, name="First")["id"]
+    second = add(api, name="Second")["id"]
+    choose(api, "ops", {"kind": "pool", "person": "ana"})
+    loads = SimpleNamespace(holds={})
+    with api.app.state.store.read() as c:
+        snap = paid_by.read(c, ["ops"])
+        got = paid_by.resolve(c, "ops", "claude", "", inputs=snap, loads=loads)
+        assert got.subscription["id"] in (first, second)
+        again = paid_by.resolve(c, "ops", "claude", "", exclude=got.subscription["id"], inputs=snap, loads=loads)
+        assert again.subscription["id"] in (first, second) and again.subscription["id"] != got.subscription["id"]
+
+
+def test_parked_and_expired_leases_do_not_hold_plan_live_turns_and_waking_respects_the_limit(api):
+    """Parked managed starts and expired leases do not count toward max_live_turns, so other bots claim freely.
+    When a parked turn wakes up, start_places.reserve enforces max_live_turns so waking waiters cannot burst past it."""
+    from backend import execution, start_places
+
+    setup(api)
+    company(api)
+    plan = add(api, name="Secret Owner Plan")["id"]
+    post(api, f"model-subscriptions/{plan}", {"max_live_turns": 1})
+    store = api.app.state.store
+    with store.read() as c:
+        model = providers.load(c)["model"]
+    boxes = {}
+    for bot in ("ops", "finance", "cpo"):
+        box = boxes[bot] = machine(api, bot=bot)
+        report(api, box, [bot])
+        on(api, bot, "claude", model)
+        choose(api, bot, {"kind": "plan", "subscription_id": plan})
+    ops, finance, cpo = boxes["ops"], boxes["finance"], boxes["cpo"]
+
+    # 1. Active starting turn (unexpired start_until) DOES count toward max_live_turns=1.
+    post(api, "chat/ops", {"text": "First turn"})
+    post(api, "chat/finance", {"text": "Second turn"})
+    ops_turn = claim(api, ops, "ops")
+    assert ops_turn["attempt_credential"]["id"] == plan and ops_turn["start_reserved"] is True
+    assert claim(api, finance, "finance") is None
+
+    # 2. Parking ops's turn releases its start place AND frees the plan's live_turns slot.
+    parked = post(api, f"attempts/{ops_turn['id']}/start-place", {"waiting": "pre-start requirements"}, ops["token"])
+    assert parked == {"reserved": False}
+    fin_turn = claim(api, finance, "finance")
+    assert fin_turn is not None and fin_turn["attempt_credential"]["id"] == plan
+    post(api, f"attempts/{fin_turn['id']}/started", {"thread_id": "fin-live"}, finance["token"])
+
+    # 3. While finance is running, waking ops's parked turn is held at max_live_turns (no bursting past 1).
+    assert post(api, f"attempts/{ops_turn['id']}/start-place", {}, ops["token"]) == {
+        "reserved": False,
+        "waiting": start_places.PLAN_WAIT,
+    }
+    denied = post(api, f"attempts/{ops_turn['id']}/started", {"thread_id": "ops-too-soon"}, ops["token"], expected=409)
+    assert denied["error"]["code"] == "start_wait"
+    with store.read() as c:
+        assert not execution.start_refused(c, ops_turn["id"])
+        summary = start_places.describe(start_places.summary(c, ops["runner_id"], store.settings))
+    assert start_places.PLAN_WAIT in summary and "Secret Owner Plan" not in summary
+
+    # 4. Once finance finishes, ops's parked turn reserves its place without deadlocking itself and starts.
+    post(
+        api,
+        f"attempts/{fin_turn['id']}/complete",
+        {"outcome": "completed", "last_seq": 0, "text": "Done."},
+        finance["token"],
+    )
+    assert post(api, f"attempts/{ops_turn['id']}/start-place", {}, ops["token"])["reserved"] is True
+    assert post(api, f"attempts/{ops_turn['id']}/started", {"thread_id": "ops-live"}, ops["token"])["started"] is True
+    post(
+        api,
+        f"attempts/{ops_turn['id']}/complete",
+        {"outcome": "completed", "last_seq": 0, "text": "Done."},
+        ops["token"],
+    )
+
+    # 5. Expired start_until and expired lease_until do not block another bot from claiming; unmanaged leases still do.
+    post(api, "chat/ops", {"text": "Overdue start"})
+    overdue = claim(api, ops, "ops")
+    assert overdue is not None
+    with store.transaction() as c:
+        c.execute(
+            "UPDATE start_places SET start_until=? WHERE attempt_id=?",
+            (H.shift(H.now(), seconds=-5), overdue["id"]),
+        )
+    post(api, "chat/finance", {"text": "Claims past overdue start"})
+    fin2 = claim(api, finance, "finance")
+    assert fin2 is not None
+    with store.transaction() as c:
+        c.execute(
+            "UPDATE attempts SET lease_until=? WHERE id=?",
+            (H.shift(H.now(), seconds=-5), fin2["id"]),
+        )
+    post(api, "chat/cpo", {"text": "Claims past expired lease"})
+    # Unmanaged claim (start_places=False) with unexpired lease still counts toward max_live_turns.
+    cpo_unmanaged = post(api, "jobs/claim", {"bot": "cpo"}, cpo["token"])["attempt"]
+    assert cpo_unmanaged is not None
+    post(api, "chat/finance", {"text": "Blocked by unmanaged lease"})
+    assert claim(api, finance, "finance") is None
+
+
+def test_full_plan_and_pool_waits_name_live_turns_in_chat_without_leaking_to_non_readers(api):
+    """When a plan or pool is at max_live_turns, the chat, own_wait(detailed=True), and Health stuck bots show the
+    live-turn wait message, while non-readers of the refused work and non-detailed viewers see only generic words."""
+    from backend import queue_refusals, thread_bot_status
+
+    setup(api)
+    company(api)
+    first = add(api, name="Ana's Claude One")["id"]
+    second = add(api, name="Ana's Claude Two", secret="sk-ant-oat01-second-acme-provider-secret")["id"]
+    for sid in (first, second):
+        post(api, f"model-subscriptions/{sid}", {"max_live_turns": 1})
+    store = api.app.state.store
+    with store.read() as c:
+        model = providers.load(c)["model"]
+    boxes = {}
+    for bot in ("ops", "cpo", "finance", "doc-updater"):
+        box = boxes[bot] = machine(api, bot=bot)
+        report(api, box, [bot])
+        on(api, bot, "claude", model)
+    # Fill both plans in Ana's pool (1 turn each).
+    choose(api, "ops", {"kind": "plan", "subscription_id": first})
+    choose(api, "cpo", {"kind": "plan", "subscription_id": second})
+    choose(api, "finance", {"kind": "plan", "subscription_id": first})
+    choose(api, "doc-updater", {"kind": "pool", "person": "ana"})
+    for bot in ("ops", "cpo"):
+        post(api, f"chat/{bot}", {"text": "Occupy plan"})
+        turn = claim(api, boxes[bot], bot)
+        assert turn is not None
+        post(api, f"attempts/{turn['id']}/started", {"thread_id": f"{bot}-live"}, boxes[bot]["token"])
+
+    # Exact pick (finance on "Ana's Claude One") and pool pick (doc-updater on "Ana's pool") both wait.
+    post(api, "chat/finance", {"text": "Ana's private finance question"})
+    post(api, "chat/finance", {"text": "Ben's finance question"}, "ben-test")
+    post(api, "chat/doc-updater", {"text": "Ana's private docs question"})
+    post(api, "chat/doc-updater", {"text": "Ben's docs question"}, "ben-test")
+    assert claim(api, boxes["finance"], "finance") is None
+    assert claim(api, boxes["doc-updater"], "doc-updater") is None
+
+    with store.transaction() as c:
+        queue_refusals.observe(c, store.settings)
+        roots = {}
+        for bot in ("finance", "doc-updater"):
+            for r in c.execute(
+                "SELECT m.sender_id, coalesce(t.root_id,t.id) AS root FROM jobs j JOIN messages m ON m.id=j.message_id "
+                "JOIN conversations t ON t.id=m.conversation_id WHERE j.bot_id=? AND j.state='queued'",
+                (bot,),
+            ):
+                roots[(bot, r["sender_id"])] = r["root"]
+
+    expected_exact = "Ana's Claude One is running 1 turn; waits for one to finish"
+    expected_pool = "Ana's pool is running 2 turns; waits for one to finish"
+
+    # Readers of the refused thread see the exact plan/pool live-turn message, with Switch model and until=None.
+    [fin_ana] = get(api, f"threads/{roots[('finance', 'human:ana')]}/bot-status")["bots"]
+    assert (fin_ana["state"], fin_ana["code"], fin_ana["detail"], fin_ana["until"]) == (
+        "cant_reply",
+        "payer_wait",
+        expected_exact,
+        None,
+    )
+    assert fin_ana["fix"] == {"label": "Switch model", "href": "#/bot/finance/model"}
+
+    [doc_ana] = get(api, f"threads/{roots[('doc-updater', 'human:ana')]}/bot-status")["bots"]
+    assert (doc_ana["state"], doc_ana["code"], doc_ana["detail"], doc_ana["until"]) == (
+        "cant_reply",
+        "payer_wait",
+        expected_pool,
+        None,
+    )
+
+    # Privacy: Ben cannot read Ana's older private chat, so neither plan nor pool name leaks to Ben's chat.
+    [fin_ben] = get(api, f"threads/{roots[('finance', 'human:ben')]}/bot-status", "ben-test")["bots"]
+    assert fin_ben["code"] == "payer_wait" and "Ana's Claude One" not in fin_ben["detail"]
+    [doc_ben] = get(api, f"threads/{roots[('doc-updater', 'human:ben')]}/bot-status", "ben-test")["bots"]
+    assert doc_ben["code"] == "payer_wait" and "Ana's pool" not in doc_ben["detail"]
+
+    # own_wait(detailed=True) shows the plan/pool detail; own_wait(detailed=False) hides it.
+    with store.read() as c:
+        assert thread_bot_status.own_wait(c, "finance", detailed=True)["detail"] == expected_exact
+        assert "Ana's Claude One" not in thread_bot_status.own_wait(c, "finance", detailed=False)["detail"]
+        assert thread_bot_status.own_wait(c, "doc-updater", detailed=True)["detail"] == expected_pool
+        assert "Ana's pool" not in thread_bot_status.own_wait(c, "doc-updater", detailed=False)["detail"]
+
+    # Health stuck bots show the same exact/pool live-turn wording once queued work ages.
+    with store.transaction() as c:
+        c.execute(
+            "UPDATE jobs SET created_at=? WHERE bot_id IN ('finance','doc-updater')", (H.shift(H.now(), minutes=-20),)
+        )
+    stuck = {r["bot"]: r["why"] for r in get(api, "health")["stuck"]}
+    assert stuck["finance"] == expected_exact
+    assert stuck["doc-updater"] == expected_pool
+
+    # Privacy guard: limit_words ignores plain {'text'} (such as an exit computer wait) so private labels never leak.
+    assert queue_refusals.limit_words({"text": "Waiting for Owner exit"}) == ""

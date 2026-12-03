@@ -8,7 +8,7 @@ import { flowQuery, forYouRows, type Flow } from '@/features/tasks/routing';
 import { Avatar } from '@/kit/Avatar';
 import { Link } from '@/kit/Link';
 import { useFollow } from '@/live';
-import { limitHref } from './feed';
+import { limitHref, ticoFeedQuery } from './feed';
 import './askStrip.css';
 
 /* Tico's head (paradigms P12): what waits on the person, an amber dot each up to MAX_DOTS (fewer when the head is
@@ -18,6 +18,14 @@ import './askStrip.css';
    question or Confirm card waits at, or the limit that holds a bot. Nothing waiting: no strip. */
 
 export const MAX_DOTS = 8;
+
+/** Pressing an ask's row (here, or its face on Tico's bar): beside its address, if any, a question waiting at a message
+    jumps to that message. */
+export function openAsk(l: AskLine): void {
+  if (l.jump) jumpTo(l.jump.chat, l.jump.message);
+}
+/** What the strip's follow keeps current (live/follow.ts): the person's task lists, and Tico's feed. */
+const FED = [['tasks', 'list'], ticoFeedQuery.queryKey];
 /** A dot and the gap after it, the button's side padding, and the room "+N" takes: the strip's own measures. */
 const DOT_PX = 8;
 const GAP_PX = 4;
@@ -29,6 +37,8 @@ const MORE_PX = 32;
 export interface AskLine {
   key: string;
   line: string;
+  /** The task's title, or what an ask with no task is about: what Tico's bar names it by (YourTurn.tsx). */
+  title?: string;
   who: string | null;
   since: string;
   href: string | null;
@@ -42,10 +52,10 @@ export function askLines(flow: Flow, room?: string | null): AskLine[] {
     if (row.request) {
       const it = row.request;
       // an ask with no task opens its sheet over For you (`?ask=`, features/tasks/AskSheet.tsx)
-      return { key: row.key, line: it.line || it.about || 'An ask', who: it.from_id ?? null, since: it.since ?? '', href: `/tasks?ask=${encodeURIComponent(it.id)}` };
+      return { key: row.key, line: it.line || it.about || 'An ask', ...(it.about ? { title: it.about } : {}), who: it.from_id ?? null, since: it.since ?? '', href: `/tasks?ask=${encodeURIComponent(it.id)}` };
     }
     const t = row.task;
-    return { key: row.key, line: questionLine(row.entry.line) || t.title, who: t.owner_id, since: t.since, href: `/task/${t.number ?? encodeURIComponent(t.id)}` };
+    return { key: row.key, line: questionLine(row.entry.line) || t.title, title: t.title, who: t.owner_id, since: t.since, href: `/task/${t.number ?? encodeURIComponent(t.id)}` };
   });
   for (const it of flow.taskless ?? []) {
     const base = { key: it.id, line: questionLine(it.line) || 'An ask', who: it.from_id ?? null, since: it.since ?? '' };
@@ -90,8 +100,10 @@ function Who({ id }: { id: string | null }) {
 
 /** The strip for `me`, the signed-in person, in Tico's chat `room`. */
 export function AskStrip({ me, room }: { me: string; room?: string | null }) {
-  // the tasks the person asked for: a task finishing, or one of theirs moving, reaches Tico's lines (tico/feed.ts)
-  useFollow({ party: me });
+  // the tasks the person asked for: a task finishing, or one of theirs moving, reaches Tico's lines (tico/feed.ts). The
+  // strip shows only while Tico's sheet is open: once it folds, the feed is no longer kept current, so it reads again
+  // when the sheet opens.
+  useFollow({ party: me }, FED);
   const flow = useQuery(flowQuery);
   const lines = flow.data ? askLines(flow.data, room) : [];
   const [picked, setOpen] = useState(false);
@@ -145,7 +157,7 @@ export function AskStrip({ me, room }: { me: string; room?: string | null }) {
   const more = lines.length - shown;
   const go = (l: AskLine) => {
     setOpen(false);
-    if (l.jump) jumpTo(l.jump.chat, l.jump.message);
+    openAsk(l);
   };
   return (
     <span className="as-box" ref={box} onBlur={onBlur} onKeyDown={onKeyDown}>

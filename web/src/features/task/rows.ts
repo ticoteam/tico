@@ -1,5 +1,6 @@
 import type { TaskDetailEvent } from '@/api/schema';
 import type { ChatMessage, StreamLine, StreamWindow } from '@/conversation';
+import type { IconName } from '@/kit/Icon';
 import { tabLabel } from './model';
 import type { TaskData } from './queries';
 
@@ -22,7 +23,7 @@ const VIA: Record<string, string> = {
   slack: 'Slack',
   report_manager: 'manager',
 };
-const viaWords = (via: string | null | undefined) => (via && Object.hasOwn(VIA, via) ? ` · via ${VIA[via]}` : '');
+const viaOf = (via: string | null | undefined) => (via && Object.hasOwn(VIA, via) ? { via: VIA[via]! } : {});
 
 const timeOf = (iso: string | null | undefined) => {
   const t = Date.parse(iso ?? '');
@@ -32,18 +33,18 @@ const timeOf = (iso: string | null | undefined) => {
 /** R3 for one history row, or null when Comments keeps it silent. */
 export function eventLine(e: StreamEvent, name: NameOf, me: string | undefined): Omit<StreamLine, 'key' | 'at'> | null {
   const by = (actor: string | null | undefined) => (actor && actor === me ? 'you' : name(actor));
-  const via = viaWords(e.via);
+  const via = viaOf(e.via);
   if (e.field === 'move') {
-    if (e.to_kind === 'done') return { icon: '✓', text: `Done${via}` };
-    if (e.to_kind === 'closed') return { icon: '✕', text: `Closed${via}` };
-    if ((e.from_kind === 'done' || e.from_kind === 'closed') && e.to_kind === 'work') return { icon: '↺', text: `Reopened by ${by(e.actor)}${via}` };
-    if (e.owner && e.was_owner && e.owner !== e.was_owner) return { icon: '⇄', who: `${name(e.was_owner)} → ${name(e.owner)}`, text: via.slice(3) };
+    if (e.to_kind === 'done') return { icon: 'check', text: 'Done', ...via };
+    if (e.to_kind === 'closed') return { icon: 'close', text: 'Closed', ...via };
+    if ((e.from_kind === 'done' || e.from_kind === 'closed') && e.to_kind === 'work') return { icon: 'refresh', text: `Reopened by ${by(e.actor)}`, ...via };
+    if (e.owner && e.was_owner && e.owner !== e.was_owner) return { icon: 'arrow', who: name(e.was_owner), to: name(e.owner), text: '', ...via };
     return null;
   }
-  if (e.field === 'reassign' && e.old && e.new && e.old !== e.new) return { icon: '⇄', who: `${name(e.old)} → ${name(e.new)}`, text: via.slice(3) };
+  if (e.field === 'reassign' && e.old && e.new && e.old !== e.new) return { icon: 'arrow', who: name(e.old), to: name(e.new), text: '', ...via };
   if (e.field === 'answer' && (e.new === 'ok' || e.new === 'no')) {
     const who = e.actor && e.actor === me ? 'You' : name(e.actor);
-    return { icon: '✓', who: `${who}:`, text: `${e.new === 'ok' ? 'Approved' : 'Changes asked'}${via}`, said: true };
+    return { icon: 'check', who: `${who}:`, text: e.new === 'ok' ? 'Approved' : 'Changes asked', said: true, ...via };
   }
   return null;
 }
@@ -60,6 +61,8 @@ export function inWindow(events: readonly StreamEvent[], win: StreamWindow | nul
 
 /** The kinds of stored activity an R4 bundle holds, each with what one of it is called. */
 const ACTIVITY: Record<string, string> = { file: 'files', document: 'files', link: 'links', subtask: 'sub-tasks', merge_queue_failed: 'merge failures' };
+/** A piece of activity on a line of its own: its kind's mark. */
+const MARK: Record<string, IconName> = { file: 'file', document: 'file', link: 'link', subtask: 'tasks', merge_queue_failed: 'alert' };
 
 /** One piece of activity as a bundle's line: a file or a page by its shown name, a link by its title, a sub-task by its
     title where the reader may open it, a merge-queue failure with its reason. Null for a removal (silent). */
@@ -104,9 +107,9 @@ export function streamLines(t: Pick<TaskData, 'children'>, events: readonly Stre
     const at = run.at(-1)!.e.created_at!;
     if (run.length === 1) {
       const lone = first.e.field === 'merge_queue_failed';
-      out.push({ key, at, icon: lone ? '✕' : '▸', ...(!lone && { who: name(first.e.actor) }), text: first.item.text, ...(first.item.href && { href: first.item.href }) });
+      out.push({ key, at, icon: MARK[first.e.field ?? ''] ?? 'chevron', ...(!lone && { who: name(first.e.actor) }), text: first.item.text, ...(first.item.href && { href: first.item.href }) });
     } else {
-      out.push({ key, at, icon: '▸', who: name(first.e.actor), text: bundleWords(run.map((r) => r.e.field ?? '')), items: run.map((r, n) => ({ key: r.e.id ?? String(n), ...r.item })) });
+      out.push({ key, at, icon: 'chevron', who: name(first.e.actor), text: bundleWords(run.map((r) => r.e.field ?? '')), items: run.map((r, n) => ({ key: r.e.id ?? String(n), ...r.item })) });
     }
     run = [];
   };

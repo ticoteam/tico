@@ -96,7 +96,8 @@ pub fn kind_query() -> String {
 }
 
 /// The machine's /etc: a cloud machine has `tico/cloud-machine.json` (runner_support/cloud_machine.py MARKER), its boot
-/// writes `tico/boot-entry` ("runner" or "runner_support", ENTRY_FILE) and its root boot unit is
+/// writes `tico/boot-entry` ("runner_support"; "runner" from a boot through the deleted runner/ package, ENTRY_FILE)
+/// and its root boot unit is
 /// `systemd/system/tico-cloud-machine.service` (UNIT).
 #[cfg_attr(test, allow(dead_code))]
 const ETC: &str = "/etc";
@@ -114,12 +115,12 @@ fn etc() -> PathBuf {
 }
 
 /// Which package starts this runner, sent beside the release so Computers shows which computers still start through
-/// the legacy `runner/` package. "runner" when TICO_RUNNER_ENTRY says so (the deleted
-/// runner/__main__.py set it through runner_support/__main__.py), when this cloud machine's boot record says so, or when its
-/// boot unit still names the old module (its next boot needs it). The record is written by each boot and, once the unit
-/// names runner_support, by the runner's start (runner_support/cloud_machine.py move_at_start). On a cloud machine with
-/// no clear "runner_support" record (a failed write or move), or whose boot unit is missing, unreadable or names neither
-/// module, None: the server shows it as not reported, never as clear.
+/// the legacy `runner/` package, which is deleted. "runner" when TICO_RUNNER_ENTRY says so (an older release's
+/// runner_support/__main__.py), when this cloud machine's boot record says so, or when its boot unit still names the
+/// old module (`python -m runner.cloud_machine`: its next boot fails, docs/updates.md). The record is written by each
+/// boot and, once the unit names runner_support, by the runner's start (runner_support/cloud_machine.py
+/// move_at_start). On a cloud machine with no clear "runner_support" record (a failed write or move), or whose boot
+/// unit is missing, unreadable or names neither module, None: the server shows it as not reported, never as clear.
 /// Anywhere else, "runner_support".
 pub fn entry() -> Option<&'static str> {
     if std::env::var("TICO_RUNNER_ENTRY").as_deref() == Ok("runner") {

@@ -740,7 +740,7 @@ def _briefing(text, title):
 
 
 def _may_write_market(c, author):
-    """Market's writers (backend/market.py): the Librarian, and the top of the org."""
+    """Market's writers (backend/modules/market/market.py): the Librarian, and the top of the org."""
     from . import area_hooks
     from .automations import top_person
 

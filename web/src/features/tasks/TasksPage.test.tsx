@@ -13,11 +13,10 @@ import { forgetPlaces, hearListClicks, openTasksOver } from '@/lib';
 import { writePref } from '@/prefs';
 import { dragTo } from '@/test/drag';
 import type * as VirtualListModule from '@/kit/VirtualList';
-import { ArchivedSections } from './Archived';
 import { leaveNeedsYou, needsYouWithout, useNeedsYou } from './needs';
 import { NeedsYouPage } from './NeedsYouPage';
 import { NeedsYouViews } from './NeedsYouViews';
-import { flowCountQuery, flowListParams, flowListQuery, flowQuery, listParams, loadMoreOf, pipelinesQuery, pipelineTasksQuery, refreshLoaded, STATUS_BACKSTOP_MS, useFlowCountRefresh, type Pipeline, type TaskItem } from './queries';
+import { flowCountQuery, flowListParams, flowListQuery, flowQuery, listParams, loadMoreOf, pipelinesQuery, pipelineTasksQuery, refreshLoaded, shelfQuery, STATUS_BACKSTOP_MS, useFlowCountRefresh, type Pipeline, type TaskItem } from './queries';
 import { TasksPage } from './TasksPage';
 import { NEW_TITLE } from './search';
 
@@ -178,7 +177,7 @@ it('finishes the route’s Needs you read when the shell unsubscribes', async ()
   const stop = new QueryObserver(queryClient, flowQuery).subscribe(() => {});
   stop();
   respond({ status: 200, body: { items: [] } });
-  await expect(loaded).resolves.toEqual({ count: 0, items: [], requests: [], task_ids: [], waits: {}, approvals: [], asks: [], order: [], sorting: false, sortingUntil: null, itemIds: [], itemOrder: [], nextWake: null });
+  await expect(loaded).resolves.toEqual({ count: 0, items: [], requests: [], task_ids: [], waits: {}, approvals: [], asks: [], order: [], sorting: false, sortingUntil: null, version: null, itemIds: [], itemOrder: [], nextWake: null });
 });
 
 it('keeps the Reconcile summary on a Needs you row that folds several items of one task', async () => {
@@ -197,6 +196,14 @@ it('a board card shows its shots to reconcile apart from its turn and status lin
   seed([task('a1', 7, 'Fix the export', 's1', { reconcile: { who: 'human:me', line: 'Reconcile 2 shots' } })]);
   show(<TasksPage pipeline="eng" search={{}} />, '/tasks/eng');
   expect(within(await screen.findByTitle('Fix the export')).getByText('Reconcile 2 shots')).toBeTruthy();
+});
+
+it('a list row shows its shots to reconcile, as its card does', async () => {
+  serve(() => ({ status: 200, body: {} }));
+  seed([task('a1', 7, 'Fix the export', 's1', { reconcile: { who: 'human:me', line: 'Reconcile 2 shots' } })]);
+  show(<TasksPage pipeline="eng" search={{ view: 'list' }} />, '/tasks/eng?view=list');
+  const row = (await screen.findByTitle('Fix the export')).closest('a') as HTMLElement;
+  expect(row.querySelector('.row-pills')?.textContent).toBe('Reconcile 2 shots');
 });
 
 it('keeps Needs you cached when returning to Tasks, where the live needs topic stays followed', async () => {
@@ -267,7 +274,7 @@ describe('Tasks board and list @s0 @s9 @s10', () => {
     expect(row.closest('a')?.getAttribute('href')).toBe('/tasks/eng/7');
   });
 
-  it('a list row is one line: the amber dot only where it waits on you, its title without leading tags, its face and age @P2 @P3', async () => {
+  it('a list row is one line: the amber dot only where it waits on you, its title without leading tags, the card\'s pills, its face and age @P2 @P3', async () => {
     serve(() => ({ status: 200, body: {} }));
     seed([
       task('a1', 7, '(B) (SHIP ASAP) - Fix the export', 's1'),
@@ -280,12 +287,16 @@ describe('Tasks board and list @s0 @s9 @s10', () => {
     await waitFor(() => expect(within(mine).getByRole('img', { name: 'Waits on you' })).toBeTruthy());
     expect(mine.querySelector('.row-title')?.textContent).toBe('Fix the export');
     expect(other.querySelector('.row-title')?.textContent).toBe('[SEC-004] Remove credentials');
-    // one mark, still and amber: no glint, no stopped mark, no Late or Blocks words in the row
+    // one mark, still and amber: no glint, no stopped mark
     const dot = within(mine).getByRole('img', { name: 'Waits on you' });
     expect(dot.className).toBe('dot flow');
     expect([...dot.children].map((c) => c.tagName)).toEqual(['I']);
     expect(other.querySelector('.row-mark')?.childElementCount).toBe(0);
-    expect(within(other).queryByText(/Late|Blocks|Stopped/)).toBeNull();
+    expect(within(other).queryByText(/Stopped/)).toBeNull();
+    // Late and Blocks as the board's card says them, in the row's pills; a task that is neither has none
+    const pills = other.querySelector('.row-pills') as HTMLElement;
+    expect([...pills.children].map((c) => c.textContent)).toEqual(['Late', 'Blocks E613']);
+    expect(mine.querySelector('.row-pills')?.childElementCount).toBe(0);
   });
 
   it('a list row sits in the board’s list, so a press on it opens its task with that list', async () => {
@@ -321,9 +332,13 @@ describe('Tasks board and list @s0 @s9 @s10', () => {
       const later = (await screen.findByRole('button', { name: 'Later stages' })).closest('.board-more') as HTMLElement;
       expect(later.querySelector('.col-flow')).toBeNull();
       // Needs you now names the task in Doing, past the edge; the cards and folds are as they were
-      act(() => queryClient.setQueryData(['flow'], { count: 1, items: [], task_ids: ['a2'] }));
+      act(() => {
+        queryClient.setQueryData(['flow'], { count: 1, items: [], task_ids: ['a2'] });
+      });
       await waitFor(() => expect(later.querySelector('.col-flow > b')?.textContent).toBe('1'));
-      act(() => queryClient.setQueryData(['flow'], { count: 0, items: [], task_ids: [] }));
+      act(() => {
+        queryClient.setQueryData(['flow'], { count: 0, items: [], task_ids: [] });
+      });
       await waitFor(() => expect(later.querySelector('.col-flow')).toBeNull());
     } finally {
       width.mockRestore();
@@ -336,13 +351,29 @@ describe('Tasks board and list @s0 @s9 @s10', () => {
     const { result } = renderHook(() => useNeedsYou(), { wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider> });
     const first = result.current;
     expect(first && [...first]).toEqual(['a1']);
-    act(() => queryClient.setQueryData(['flow'], { count: 1, items: [{ id: 'a1', title: 'Fix the export, renamed' }], task_ids: ['a1'] }));
+    act(() => {
+      queryClient.setQueryData(['flow'], { count: 1, items: [{ id: 'a1', title: 'Fix the export, renamed' }], task_ids: ['a1'] });
+    });
     // the read's news reaches the hook a moment later
     await act(() => new Promise((r) => setTimeout(r, 20)));
     expect(queryClient.getQueryData<{ items: { title: string }[] }>(['flow'])?.items[0]?.title).toBe('Fix the export, renamed');
     expect(result.current).toBe(first);
-    act(() => queryClient.setQueryData(['flow'], { count: 2, items: [], task_ids: ['a1', 'a2'] }));
+    act(() => {
+      queryClient.setQueryData(['flow'], { count: 2, items: [], task_ids: ['a1', 'a2'] });
+    });
     await waitFor(() => expect(result.current && [...result.current]).toEqual(['a1', 'a2']));
+  });
+
+  it('with the whole list unread, the Dot is the count\'s tasks (never a read of the list), and an answer takes its task out at once', async () => {
+    seed([]);
+    queryClient.removeQueries({ queryKey: ['flow'], exact: true });
+    queryClient.setQueryData(['flow', 'count'], { count: 2, wakeAt: null, taskIds: ['a1', 'a2'] });
+    const { result } = renderHook(() => useNeedsYou(), { wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider> });
+    await waitFor(() => expect(result.current && [...result.current]).toEqual(['a1', 'a2']));
+    expect(queryClient.getQueryCache().find({ queryKey: ['flow'], exact: true })?.isActive() ?? false).toBe(false);
+    act(() => void leaveNeedsYou('a1'));
+    await waitFor(() => expect(result.current && [...result.current]).toEqual(['a2']));
+    expect(queryClient.getQueryData<{ count: number }>(['flow', 'count'])?.count).toBe(1);
   });
 
   it('a move shows at once and is taken back with the reason when the server refuses it', async () => {
@@ -450,6 +481,15 @@ describe('Tasks board and list @s0 @s9 @s10', () => {
     expect(within(await screen.findByTitle('Fix the export')).getByText('Blocks E613, #633')).toBeTruthy();
   });
 
+  it('a task that holds up many names two in its Blocks pill and the rest as +N, every one in its tooltip', async () => {
+    serve(() => ({ status: 200, body: {} }));
+    const blocks = Array.from({ length: 12 }, (_, i) => ({ id: `b${i}`, number: 600 + i, label: `E${i + 1}` }));
+    seed([task('a1', 7, 'Fix the export', 's1', { blocks })]);
+    show(<TasksPage pipeline="eng" search={{ view: 'list' }} />, '/tasks/eng?view=list');
+    const pill = within((await screen.findByTitle('Fix the export')).closest('a') as HTMLElement).getByText('Blocks E1, E2 +10');
+    expect(pill.getAttribute('title')).toBe(`Blocks ${blocks.map((b) => b.label).join(', ')}`);
+  });
+
   it("a phone's head keeps ＋ and \"⋯\": Search, Filter and the other view are in it", async () => {
     document.documentElement.dataset.layout = 'cards';
     try {
@@ -546,8 +586,11 @@ describe('Tasks: more of the page @s0 @s9 @s10', () => {
     document.documentElement.dataset.layout = 'cards';
     try {
       const archived = Array.from({ length: 101 }, (_, i) => task(`d${i}`, i + 1, `Archived task ${i + 1}`, 'sd', { status: 'done' }));
-      const empty = { tasks: [], cursor: 'c' };
-      show(<ArchivedSections p={PIPE} filters={{}} shelves={{ snoozed: empty, done: { ...empty, tasks: archived }, closed: empty }} />, '/tasks/eng');
+      seed([]);
+      queryClient.setQueryData(shelfQuery('eng', 'snoozed', {}).queryKey, { tasks: [], cursor: 'c' });
+      queryClient.setQueryData(shelfQuery('eng', 'done', {}).queryKey, { tasks: archived, cursor: 'c' });
+      queryClient.setQueryData(shelfQuery('eng', 'closed', {}).queryKey, { tasks: [], cursor: 'c' });
+      show(<TasksPage pipeline="eng" search={{ view: 'archived' }} />, '/tasks/eng?view=archived');
       fireEvent.click(await screen.findByRole('button', { name: '91 more' }));
       const [, second] = screen.getAllByRole('listitem');
       expect(second?.style.transform).toContain(', 68px,');
@@ -555,6 +598,38 @@ describe('Tasks: more of the page @s0 @s9 @s10', () => {
       delete document.documentElement.dataset.layout;
       height.mockRestore();
       viewportHeight.mockRestore();
+    }
+  });
+
+  it('an archived row with shots to reconcile keeps them on its one line, in a track of their own', async () => {
+    const fs = (await import(/* @vite-ignore */ 'node:' + 'fs')) as { readFileSync(file: URL, encoding: 'utf8'): string };
+    const style = document.createElement('style');
+    const here = import.meta.url; // not inline: Vite would turn `new URL('…', import.meta.url)` into an asset import
+    style.textContent = fs.readFileSync(new URL('./tasks.css', here), 'utf8');
+    document.head.append(style);
+    try {
+      const done = [task('d1', 1, 'Paid shots', 'sd', { status: 'done', reconcile: { who: 'human:me', line: 'Reconcile 2 shots' } }), task('d2', 2, 'Plain', 'sd', { status: 'done' })];
+      seed([]);
+      queryClient.setQueryData(shelfQuery('eng', 'snoozed', {}).queryKey, { tasks: [], cursor: 'c' });
+      queryClient.setQueryData(shelfQuery('eng', 'done', {}).queryKey, { tasks: done, cursor: 'c' });
+      queryClient.setQueryData(shelfQuery('eng', 'closed', {}).queryKey, { tasks: [], cursor: 'c' });
+      show(<TasksPage pipeline="eng" search={{ view: 'archived' }} />, '/tasks/eng?view=archived');
+      const paid = (await screen.findByTitle('Paid shots')).closest('.task') as HTMLElement;
+      const plain = screen.getByTitle('Plain').closest('.task') as HTMLElement;
+      // jsdom computes no grid: the tracks are the last tasks.css rule that sets them and matches the row, one per cell
+      const tracks = (row: HTMLElement) => {
+        const rule = [...style.sheet!.cssRules].filter((r): r is CSSStyleRule => r instanceof CSSStyleRule && !!r.style.gridTemplateColumns && row.matches(r.selectorText)).at(-1)!;
+        const sizes = rule.style.gridTemplateColumns.match(/(?:[^\s(]+|\([^)]*\))+/g)!;
+        return new Map([...row.children].map((cell, i) => [cell.className, sizes[i]] as const));
+      };
+      const cells = tracks(paid);
+      expect(cells.size).toBe(paid.children.length);
+      // the stage in its fixed column, as on every archived row; the reconcile pill after it, as wide as its words
+      expect([cells.get('row-stage'), cells.get('pill')]).toEqual(['104px', 'auto']);
+      expect(tracks(plain).get('row-stage')).toBe('104px');
+      expect([...tracks(plain).values()].every(Boolean)).toBe(true);
+    } finally {
+      style.remove();
     }
   });
 
@@ -987,8 +1062,8 @@ describe('Needs you @s5 @s112', () => {
     order = [3, 2, 1];
     await act(() => queryClient.refetchQueries({ queryKey: ['flow'] }));
     expect(shown()).toEqual(['Task 1', 'Task 2', 'Task 3']); // held: the rows down to it stay
-    fireEvent.pointerDown(document.body); // then somewhere else on the page: the new order at once, no read
-    expect(shown()).toEqual(['Task 3', 'Task 2', 'Task 1']);
+    fireEvent.pointerDown(document.body); // somewhere else on the page lets the completed read's order show
+    await waitFor(() => expect(shown()).toEqual(['Task 3', 'Task 2', 'Task 1']));
   });
 
   it('moving up to another row keeps only the rows down to it; the rest take the latest order', async () => {
@@ -1056,9 +1131,13 @@ describe('Needs you @s5 @s112', () => {
     // the row says what it asks, without its mark; it opens the task
     const row = await screen.findByTitle('Switch the HeyGen check to the new address?');
     expect(row.closest('a')?.getAttribute('href')).toBe('/task/7');
+    // the row says the question whole (is-q: its title wraps), and the card under it holds the rest (slim): never its
+    // first line again, nor who asks
+    expect(row.closest('.flow-row')?.classList.contains('is-q')).toBe(true);
     const card = screen.getByRole('region', { name: 'Question' });
-    expect(within(card).getByText('Switch the HeyGen check to the new address?')).toBeTruthy();
-    expect(within(card).getByText('1. Keep the old one as a fallback?')).toBeTruthy(); // the whole question, not its first line
+    expect(card.textContent).not.toContain('Switch the HeyGen check to the new address?');
+    expect(card.querySelector('.askcard-top')).toBeNull();
+    expect(within(card).getByText('1. Keep the old one as a fallback?')).toBeTruthy();
     expect(within(card).getByRole('textbox', { name: 'Reply' })).toBeTruthy();
     fireEvent.click(within(card).getByRole('button', { name: 'Yes' }));
     await waitFor(() => expect(document.querySelector('.flow-item')).toBeNull());
@@ -1124,7 +1203,10 @@ describe('Needs you @s5 @s112', () => {
     // the email's about is its own row's, beside its line; the ❓ on the same task never takes it
     expect(within(rows[0] as HTMLElement).getByText('Email to Dana Price')).toBeTruthy();
     expect(within(rows[2] as HTMLElement).queryByText('Email to Dana Price')).toBeNull();
-    expect(within(rows[2] as HTMLElement).getByRole('region', { name: 'Question' }).textContent).toContain('Cc the landlord too?');
+    // its card answers it under the row that says it, without saying it again
+    const card = within(rows[2] as HTMLElement).getByRole('region', { name: 'Question' });
+    expect(within(card).getByRole('button', { name: 'Yes' })).toBeTruthy();
+    expect(card.textContent).not.toContain('Cc the landlord too?');
   });
 
   it('two asks on one task past the long-list cap are drawn under keys of their own', async () => {
@@ -1169,7 +1251,11 @@ describe('Needs you @s5 @s112', () => {
     for (const name of ['Snoozed', 'Done', 'Hide archive']) expect(screen.queryByRole('button', { name })).toBeNull();
     expect(reads.some((u) => u.includes('/needs-you/sort'))).toBe(false);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Why here for Help with the order' }));
+    // Why here is a quiet ⓘ, always there, named for its row
+    const why = screen.getByRole('button', { name: 'Why here for Help with the order' });
+    expect(why.className).toContain('ib-quiet');
+    expect(why.textContent).toBe('');
+    fireEvent.click(why);
     expect(await within(await screen.findByRole('dialog', { name: 'Why here' })).findByText('Support intake')).toBeTruthy();
   });
 
@@ -1411,19 +1497,20 @@ describe('Needs you @s5 @s112', () => {
     serve((url) => {
       asked.push(url);
       if (!url.includes('/needs-you')) return { status: 200, body: {} };
-      if (!url.includes('cursor=')) return { status: 200, body: { actor: ME, items: [need('a1', 7, 'Approve the copy')], next: 'v1.1' } };
+      if (!url.includes('cursor=')) return { status: 200, body: { actor: ME, items: [need('a1', 7, 'Approve the copy')], version: 'v1', next: 'v1.1' } };
       if (moved) {
         moved = false;
-        return { status: 200, body: { actor: ME, items: [need('a3', 9, 'Sign the lease')], next: 'v2.1', restart: true } };
+        return { status: 200, body: { actor: ME, items: [need('a3', 9, 'Sign the lease')], version: 'v2', next: 'v2.1', restart: true } };
       }
-      return { status: 200, body: { actor: ME, items: [need('a2', 8, 'Check the totals')], next: null } };
+      return { status: 200, body: { actor: ME, items: [need('a2', 8, 'Check the totals')], version: 'v2', next: null } };
     });
     queryClient.setQueryData(pipelinesQuery.queryKey, [PIPE]);
     show(<NeedsYouPage />, '/needs-you');
     expect(await screen.findByTitle('Check the totals')).toBeTruthy();
     expect(screen.getByTitle('Sign the lease')).toBeTruthy();
     expect(screen.queryByTitle('Approve the copy')).toBeNull();
-    expect(queryClient.getQueryData<{ count: number }>(['flow'])?.count).toBe(2);
+    // the version the rows are from: the page it started over at (a live `needs` event naming it reads nothing)
+    expect(queryClient.getQueryData<{ count: number; version: string }>(['flow'])).toMatchObject({ count: 2, version: 'v2' });
     expect(asked.filter((u) => u.includes('/needs-you?')).map((u) => new URL(u, 'http://x').searchParams.get('cursor'))).toEqual([null, 'v1.1', 'v2.1']);
   });
 
@@ -1510,9 +1597,13 @@ describe('an approved email on its card @s0', () => {
     send(4, { status_line: 'needs_you', turn: { ...bot, state: 'person', who: ME } });
     await waitFor(() => expect(queryClient.getQueryData<{ tasks: TaskItem[] }>(listKey)?.tasks[0]?.version).toBe(4));
     expect(el.querySelector('.status-line')).toBeNull();
-    act(() => queryClient.setQueryData(['flow'], { count: 1, items: [], task_ids: ['a1'] }));
+    act(() => {
+      queryClient.setQueryData(['flow'], { count: 1, items: [], task_ids: ['a1'] });
+    });
     expect(await within(el).findByText('Needs you')).toBeTruthy();
-    act(() => queryClient.setQueryData(['flow'], { count: 0, items: [], task_ids: [] }));
+    act(() => {
+      queryClient.setQueryData(['flow'], { count: 0, items: [], task_ids: [] });
+    });
     await waitFor(() => expect(el.querySelector('.status-line')).toBeNull());
     send(5, { status_line: 'paused', turn: { ...bot, state: 'paused', line: 'Birch has no computer', href: '#/settings/computers' } });
     const line = await within(el).findByTitle('Birch has no computer');
@@ -1563,6 +1654,27 @@ describe('an approved email on its card @s0', () => {
     expect([held[0]?.title, held[0]?.status_line]).toEqual(['One', 'paused']);
     expect(held[1]?.status_line).toBe('working');
   });
+
+  it('keeps the list fault when an older status backstop finishes after a refused More', async () => {
+    const params = listParams('eng', {});
+    const row = task('a1', 7, 'One', 's1', { status_line: 'up_next' });
+    queryClient.setQueryData(listKey, { tasks: [row], cursor: 'c1', next_after: 'p2' });
+    let answer!: (r: Reply) => void;
+    serve((url) => url.includes('ids=')
+      ? new Promise<Reply>((done) => (answer = done))
+      : { status: 403, body: { error: { code: 'forbidden', detail: 'No access' } } });
+
+    const refresh = refreshLoaded(params);
+    await loadMoreOf(params);
+    expect(queryClient.getQueryState(listKey)?.status).toBe('error');
+
+    answer({ status: 200, body: { tasks: [{ ...row, status_line: 'paused' }] } });
+    await refresh;
+    expect(queryClient.getQueryState(listKey)?.status).toBe('error');
+
+    dispatch('tasks', [{ seq: 2, id: row.id, kind: 'run', task: { ...row, version: 2, status_line: 'working' } }]);
+    expect(queryClient.getQueryState(listKey)?.status).toBe('error');
+  });
 });
 
 describe('a list in made order (the list beside an open task, Newest)', () => {
@@ -1591,6 +1703,52 @@ describe('a list in made order (the list beside an open task, Newest)', () => {
     } finally {
       stop();
     }
+  });
+
+  it.each(['list', 'board'] as const)('hides refused %s rows even after a cache-only update during More', async (view) => {
+    const row = task('a1', 7, 'Cached task', 's1');
+    const first = {
+      tasks: [row],
+      cursor: 'c1',
+      ...(view === 'board' ? { stageAfter: { s1: 'p2' } } : { next_after: 'p2' }),
+    };
+    let refuse: ((r: Reply) => void) | undefined;
+    serve((url) => url.includes('after=p2')
+      ? new Promise<Reply>((done) => (refuse = done))
+      : { status: 200, body: first });
+    seed([row]);
+    queryClient.setQueryData(listKey, first);
+    show(<TasksPage pipeline="eng" search={{ view }} />, `/tasks/eng?view=${view}`);
+    expect(await screen.findByTitle('Cached task')).toBeTruthy();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'More tasks' }));
+    await waitFor(() => expect(refuse).toBeDefined());
+    await act(async () => {
+      queryClient.setQueryData(listKey, { ...first, tasks: [{ ...row, title: 'Patched while paging' }] });
+      refuse?.({ status: 403, body: { error: { code: 'forbidden', detail: 'No access' } } });
+    });
+
+    expect(await screen.findByText("Tasks didn't load · no access")).toBeTruthy();
+    expect(screen.queryByTitle('Patched while paging')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByTitle('Cached task')).toBeTruthy();
+  });
+
+  it('keeps a refreshed first page when an older More refuses the same cursor', async () => {
+    const params = listParams('eng', {});
+    const query = pipelineTasksQuery('eng', {});
+    const first = { tasks: [task('a1', 7, 'One', 's1')], cursor: 'c1', next_after: 'p2' };
+    queryClient.setQueryData(query.queryKey, first);
+    let refuse!: (r: Reply) => void;
+    serve((url) => url.includes('after=p2')
+      ? new Promise<Reply>((done) => (refuse = done))
+      : { status: 200, body: first });
+
+    const more = loadMoreOf(params);
+    await queryClient.fetchQuery({ ...query, staleTime: 0 });
+    refuse({ status: 403, body: { error: { code: 'forbidden', detail: 'No access' } } });
+    await more;
+    expect(queryClient.getQueryState(query.queryKey)?.status).toBe('success');
   });
 });
 

@@ -59,7 +59,14 @@ const QUOTA: &str =
 /// The native session log's step that records an error (CORTEX_STEP_TYPE_ERROR_MESSAGE), and how much of what it says
 /// is read: the error leads, a Go stack trace follows.
 const ERROR_STEP: i64 = 17;
+/// The step that records the model's answer (CORTEX_STEP_TYPE_PLANNER_RESPONSE): after one, a 404 is the edge losing
+/// that answer, not the model (T3 Code's transientNotFound).
+const ANSWER_STEP: i64 = 15;
+/// What agy is told, once, when the edge lost the model's answer with a 404: go on in the same conversation.
+const CONTINUE: &str = "continue";
 const ERROR_PAYLOAD: i64 = 16_384;
+/// The furthest reset an error step's delay is taken for (backend/login_holds.py LIMIT_RESET_MAX, a weekly window).
+const RESET_MAX_S: f64 = 8.0 * 86_400.0;
 /// What agy prints in place of a protocol line when it would have a person open a sign-in link.
 const AUTH_LINK: &str = "Open the following link to authenticate the ACP server: ";
 // A test's stuck fake waits out the grace; a second is as good a proof as five.
@@ -608,36 +615,122 @@ fn last_step(log: &Path) -> Option<i64> {
     Some(last.unwrap_or(-1))
 }
 
-/// What the prompt's last step says when it records an error: a step after `before`, so never an earlier turn's.
-fn step_error(log: &Path, before: i64) -> Option<String> {
+/// What the prompt's last step says when it records an error, and whether the model answered in a step before it:
+/// steps after `before` only, so never an earlier turn's.
+fn step_error(log: &Path, before: i64) -> Option<(String, bool)> {
     use rusqlite::types::Value as Sql;
-    let (kind, payload) = steps(log, |db| {
-        db.query_row(
+    let (kind, payload, answered) = steps(log, |db| {
+        // One snapshot for both reads, so a model step agy writes meanwhile is never taken for one before the error.
+        let tx = db.unchecked_transaction()?;
+        let (kind, payload) = tx.query_row(
             "SELECT step_type, substr(step_payload, 1, ?1) FROM steps WHERE idx > ?2 ORDER BY idx DESC LIMIT 1",
             rusqlite::params![ERROR_PAYLOAD, before],
             |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Sql>(1)?)),
-        )
+        )?;
+        let answered = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM steps WHERE idx > ?1 AND step_type = ?2)",
+            rusqlite::params![before, ANSWER_STEP],
+            |r| r.get::<_, bool>(0),
+        )?;
+        Ok((kind, payload, answered))
     })??;
-    (kind == ERROR_STEP).then(|| match payload {
-        Sql::Text(t) => t,
-        Sql::Blob(b) => String::from_utf8_lossy(&b).into_owned(),
-        _ => String::new(),
+    (kind == ERROR_STEP).then(|| {
+        let text = match payload {
+            Sql::Text(t) => t,
+            Sql::Blob(b) => String::from_utf8_lossy(&b).into_owned(),
+            _ => String::new(),
+        };
+        (text, answered)
     })
 }
 
-/// A failure from what an error step says (T3 Code's turnFailure): the quota, else a conversation the model will no
-/// longer take (BROKEN), else a Google account to verify (with its link, scrubbed of known secrets only), else the model
-/// API's own message and status, else that there was an error. Scrubbed of credentials and bounded.
-fn step_failure(text: &str, scrub: &crate::redact::Redactor) -> Failure {
+/// The reset an error step names (T3 Code's resetAtFrom), as `2026-11-09T01:05:00Z`: its quotaResetTimeStamp when that
+/// is a real time, else the first delay of quotaResetDelay, retryDelay (a plain rate limit's google.rpc.RetryInfo) and
+/// Antigravity 1.5's "Resets in 4m42s" in the message, from `now` (epoch seconds). None when it names none.
+fn reset_at(text: &str, now: f64) -> Option<String> {
     use regex::Regex;
     use std::sync::OnceLock;
-    static R: OnceLock<[Regex; 4]> = OnceLock::new();
-    let [quota, broken, api, status] = R.get_or_init(|| {
+    static R: OnceLock<[Regex; 5]> = OnceLock::new();
+    let [stamp, quota_delay, retry_delay, resets_in, part] = R.get_or_init(|| {
+        let duration = r"((?:\d{1,9}(?:\.\d{1,9})?(?:ns|us|µs|μs|ms|h|m|s)){1,6})";
         [
-            Regex::new(r"\breason:QUOTA_EXHAUSTED\b").unwrap(),
-            // The model refuses a thinking block saved without a valid signature. It sits in agy's own history, so every
-            // later prompt in that conversation fails the same way (T3 Code's INVALID_THINKING_SIGNATURE).
-            Regex::new(r"\bmessages\.\d+\.content\.\d+(?:\.thinking\.signature: Field required|: Invalid `signature` in `thinking` block)").unwrap(),
+            Regex::new(
+                r"\bquotaResetTimeStamp:(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z)",
+            )
+            .unwrap(),
+            // regex has no look-ahead: the duration's end is checked below.
+            Regex::new(&format!(r"\bquotaResetDelay:{duration}")).unwrap(),
+            Regex::new(&format!(r"\bretryDelay:{duration}")).unwrap(),
+            Regex::new(&format!(r"\bResets in {duration}")).unwrap(),
+            Regex::new(r"(\d{1,9}(?:\.\d{1,9})?)(ns|us|µs|μs|ms|h|m|s)").unwrap(),
+        ]
+    });
+    let iso = |epoch: f64| {
+        crate::util::iso(&json!(epoch.ceil()))
+            .as_str()
+            .map(|t| t.replace("+00:00", "Z"))
+    };
+    if let Some(c) = stamp.captures(text) {
+        let named = &c[1];
+        let epoch = crate::util::parse_iso(named);
+        // A stamp shaped right that names no real time (month 13) does not read back the same, and one already past
+        // or further off than any plan's period is of no use: the delay decides.
+        let real = iso(epoch.floor()).as_deref().map(|t| &t[..19]) == Some(&named[..19]);
+        let ahead = epoch - now;
+        if epoch > 0.0 && real && ahead > 0.0 && ahead <= RESET_MAX_S {
+            return iso(epoch);
+        }
+    }
+    let seconds = |delay: &str| -> f64 {
+        part.captures_iter(delay)
+            .map(|c| {
+                let unit = match &c[2] {
+                    "ns" => 1e-9,
+                    "us" | "µs" | "μs" => 1e-6,
+                    "ms" => 1e-3,
+                    "s" => 1.0,
+                    "m" => 60.0,
+                    _ => 3600.0,
+                };
+                c[1].parse::<f64>().unwrap_or(0.0) * unit
+            })
+            .sum()
+    };
+    // The first delay that is usable: never one of no time, nor one past any plan's period (the server's hold falls
+    // back to its backoff when none is), so a quota delay of 0s gives way to a retry's.
+    [quota_delay, retry_delay, resets_in]
+        .into_iter()
+        .filter_map(|r| {
+            let c = r.captures(text)?;
+            let m = c.get(1).unwrap();
+            let mut next = text[m.end()..].chars();
+            let ended = match next.next() {
+                None => true,
+                Some('.') => !next.next().is_some_and(|d| d.is_ascii_digit()),
+                Some(ch) => !(ch.is_alphanumeric() || ch == '_'),
+            };
+            ended.then(|| seconds(m.as_str()))
+        })
+        .find(|s| *s > 0.0 && *s <= RESET_MAX_S)
+        .and_then(|s| iso(now + s))
+}
+
+/// The quota failure, with the reset it names when there is one: the server holds the login until then
+/// (backend/login_holds.py `reset_from_text`).
+fn quota_failure(reset: Option<String>) -> String {
+    match reset {
+        Some(at) => format!("{QUOTA}; it resets at {at}"),
+        None => QUOTA.into(),
+    }
+}
+
+/// The model API's error in what an error step says: its HTTP code, message and status name.
+fn api_error(text: &str) -> Option<(String, String, String)> {
+    use regex::Regex;
+    use std::sync::OnceLock;
+    static R: OnceLock<[Regex; 2]> = OnceLock::new();
+    let [api, status] = R.get_or_init(|| {
+        [
             // The Go harness's rendering of a Google API error.
             Regex::new(r"(?s)Error (\d{3}), Message: (.+?), Status: ([A-Z_]+|\d{3}[^,\n]*)")
                 .unwrap(),
@@ -645,8 +738,44 @@ fn step_failure(text: &str, scrub: &crate::redact::Redactor) -> Failure {
             Regex::new(r"(?:^|[^A-Z_])([A-Z_]+) \(code (\d{3})\): ([^\x00-\x1f\x7f]+)").unwrap(),
         ]
     });
-    if quota.is_match(text) {
-        return QUOTA.into();
+    match (api.captures(text), status.captures(text)) {
+        (Some(c), _) => Some((c[1].to_string(), c[2].to_string(), c[3].to_string())),
+        (None, Some(c)) => Some((c[2].to_string(), c[3].to_string(), c[1].to_string())),
+        (None, None) => None,
+    }
+}
+
+/// An error step that is the edge losing the model's answer (T3 Code's transientNotFound): a 404 after the model
+/// answered in this prompt. agy is told to continue rather than the turn failing.
+fn lost_answer(text: &str, answered: bool) -> bool {
+    answered && api_error(text).is_some_and(|(code, _, _)| code == "404")
+}
+
+/// A failure from what an error step says (T3 Code's turnFailure): the quota (any step of a typed `refusal`), else a
+/// conversation the model will no longer take (BROKEN), else a Google account to verify (with its link, scrubbed of
+/// known secrets only), else the model API's own message and status (a 404 before the model answered names a model the
+/// account cannot use), else that there was an error. A quota or a rate limit keeps the reset it names (`reset_at`, from
+/// `now`). Scrubbed of credentials and bounded.
+fn step_failure(
+    text: &str,
+    answered: bool,
+    refused: bool,
+    now: f64,
+    scrub: &crate::redact::Redactor,
+) -> Failure {
+    use regex::Regex;
+    use std::sync::OnceLock;
+    static R: OnceLock<[Regex; 2]> = OnceLock::new();
+    let [quota, broken] = R.get_or_init(|| {
+        [
+            Regex::new(r"\breason:QUOTA_EXHAUSTED\b").unwrap(),
+            // The model refuses a thinking block saved without a valid signature. It sits in agy's own history, so every
+            // later prompt in that conversation fails the same way (T3 Code's INVALID_THINKING_SIGNATURE).
+            Regex::new(r"\bmessages\.\d+\.content\.\d+(?:\.thinking\.signature: Field required|: Invalid `signature` in `thinking` block)").unwrap(),
+        ]
+    });
+    if refused || quota.is_match(text) {
+        return quota_failure(reset_at(text, now)).into();
     }
     if broken.is_match(text) {
         return BROKEN.into();
@@ -657,10 +786,13 @@ fn step_failure(text: &str, scrub: &crate::redact::Redactor) -> Failure {
             verify: Some(scrub.scrub_text(&link).into_owned()),
         };
     }
-    let (code, message, name) = match (api.captures(text), status.captures(text)) {
-        (Some(c), _) => (c[1].to_string(), c[2].to_string(), c[3].to_string()),
-        (None, Some(c)) => (c[2].to_string(), c[3].to_string(), c[1].to_string()),
-        (None, None) => return "Antigravity stopped this turn because of an error".into(),
+    let Some((code, message, name)) = api_error(text) else {
+        return "Antigravity stopped this turn because of an error".into();
+    };
+    let unknown = if code == "404" && !answered {
+        "the model is unknown or not allowed for this account: "
+    } else {
+        ""
     };
     let bounded = |text: &str, most: usize| -> String {
         crate::run_diagnostics::safe(text.trim(), scrub)
@@ -668,11 +800,15 @@ fn step_failure(text: &str, scrub: &crate::redact::Redactor) -> Failure {
             .take(most)
             .collect()
     };
-    format!(
-        "Antigravity stopped this turn: HTTP {code} {}: {}",
+    let said = format!(
+        "Antigravity stopped this turn: HTTP {code} {}: {unknown}{}",
         bounded(&name, KEPT_CHARS),
         bounded(&message, ERROR_CHARS)
-    )
+    );
+    match reset_at(text, now).filter(|_| code == "429" || name == "RESOURCE_EXHAUSTED") {
+        Some(at) => format!("{said}; it resets at {at}"),
+        None => said,
+    }
     .into()
 }
 
@@ -859,6 +995,17 @@ fn conversation(text: &str) -> Option<String> {
                 .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
         .then(|| t.to_string())
     })
+}
+
+/// A prompt's own usage: this turn's, however long the conversation, as input, output and cached. agy's input leaves out
+/// what it read from the cache, which Tico's input counts.
+fn usage(result: &Value) -> (i64, i64, i64) {
+    let usage = &result["usage"];
+    (
+        count(&usage["inputTokens"]).max(0),
+        count(&usage["outputTokens"]).max(0),
+        count(&usage["cachedReadTokens"]).max(0),
+    )
 }
 
 /// Python's `int(value or 0)` for a usage count.
@@ -1058,7 +1205,7 @@ fn children_at_work(home: &Path, root: &str, launches: Option<&[String]>) -> usi
     let at_work = || -> Option<usize> {
         conversation(root).filter(|r| r == root)?;
         let brain = |id: &str, folder: &str| {
-            ["antigravity-acp", "brain", id, ".system_generated", folder].map(String::from)
+            [APP_DATA_DIR, "brain", id, ".system_generated", folder].map(String::from)
         };
         fn rel(p: &[String]) -> Vec<&str> {
             p.iter().map(String::as_str).collect()
@@ -1586,6 +1733,25 @@ struct Stream {
     /// The child agent launches (by `toolCallId`) that did not fail: agy reports no end for a child (it outlives its
     /// launch), so while any is here the prompt is waited for.
     children: Vec<Value>,
+    /// What the turn's earlier prompts spent (a continued turn's first answer): input, output, cached.
+    spent: (i64, i64, i64),
+}
+
+/// The longest question a reply quotes.
+const QUESTION_CHARS: usize = 500;
+
+/// The reply's paragraph for a question agy asked that was cancelled: the whole question redacted, then shortened, so
+/// a secret that crosses the limit is masked whole rather than cut to a prefix the redactor no longer knows.
+fn question_note(question: &str, scrub: &crate::redact::Redactor) -> String {
+    let safe: String = crate::run_diagnostics::safe(question, scrub)
+        .chars()
+        .take(QUESTION_CHARS)
+        .collect();
+    format!(
+        "Antigravity asked a question during the run that no one could answer, so it was cancelled: {}. \
+         Ask it on the task to get an answer.",
+        safe.trim_end().trim_end_matches('.')
+    )
 }
 
 /// How a turn's stream ended.
@@ -2331,10 +2497,13 @@ impl AntigravityHost {
             End::Result(result, failure) => {
                 self.finish(tid, turn, &result, failure, &stream, &stderr)
             }
+            // A continuation that failed: the first answer's usage is still the turn's.
             End::Failed(error) => {
+                self.tokens(tid, turn, stream.spent);
                 self.fail(tid, turn, &error.text, error.verify.as_deref(), &stderr)
             }
             End::Closed(why) => {
+                self.tokens(tid, turn, stream.spent);
                 if let Some(why) = &why {
                     log(&format!("Antigravity stream failed: {why}"));
                 }
@@ -2504,56 +2673,92 @@ impl AntigravityHost {
             }
             None => text.to_string(),
         };
-        // Where the session log stands before the prompt, so only the steps it adds are read after.
-        let native = Some(session_log(&c.agent.home, session));
-        let before = match native.clone() {
-            Some(log) => tokio::task::spawn_blocking(move || last_step(&log))
+        let native = session_log(&c.agent.home, session);
+        let mut prompt = prompt;
+        let mut continued = false;
+        let (answer, failure) = loop {
+            // Where the session log stands before the prompt, so only the steps it adds are read after.
+            let path = native.clone();
+            let before = tokio::task::spawn_blocking(move || last_step(&path))
                 .await
                 .ok()
-                .flatten(),
-            None => None,
-        };
-        let params = acp::prompt(session, &prompt);
-        let mut answer = match self.call(c, "session/prompt", params, None).await {
-            // An answer with neither a result nor an error is no answer.
-            Ok(Answer::Ok(result)) if !result.is_object() => {
-                Answer::Err(json!({"message": "Antigravity answered the prompt with no result"}))
-            }
-            Ok(a) => a,
-            Err(why) => return End::Closed(why),
-        };
-        // Work of this turn's agy goes on with (a command, a schedule, a child agent): the turn waits for what agy says
-        // once it ends (`hold`).
-        if let Answer::Ok(result) = &mut answer {
-            let stop = result["stopReason"].as_str().unwrap_or("end_turn");
-            if stop == "end_turn" && self.work(c).await.total() > 0 {
-                match self.hold(c).await {
-                    Ok(true) => result["stopReason"] = json!("cancelled"),
-                    Ok(false) => {}
-                    Err(why) => return End::Closed(why),
+                .flatten();
+            let params = acp::prompt(session, &prompt);
+            let mut answer = match self.call(c, "session/prompt", params, None).await {
+                // An answer with neither a result nor an error is no answer.
+                Ok(Answer::Ok(result)) if !result.is_object() => Answer::Err(
+                    json!({"message": "Antigravity answered the prompt with no result"}),
+                ),
+                Ok(a) => a,
+                Err(why) => return End::Closed(why),
+            };
+            // Work of this turn's agy goes on with (a command, a schedule, a child agent): the turn waits for what agy
+            // says once it ends (`hold`).
+            if let Answer::Ok(result) = &mut answer {
+                let stop = result["stopReason"].as_str().unwrap_or("end_turn");
+                if stop == "end_turn" && self.work(c).await.total() > 0 {
+                    match self.hold(c).await {
+                        Ok(true) => result["stopReason"] = json!("cancelled"),
+                        Ok(false) => {}
+                        Err(why) => {
+                            // The stream closed while agy's work went on: this prompt's usage is still the turn's.
+                            let (i, o, cached) = usage(result);
+                            let spent = &mut c.stream.spent;
+                            *spent = (spent.0 + i, spent.1 + o, spent.2 + cached);
+                            return End::Closed(why);
+                        }
+                    }
                 }
             }
-        }
-        // An end_turn whose last step records an error: the model API failed and agy streamed that as its answer. A
-        // prompt agy went silent on is read the same way: its log may say why (T3 Code's outcome check on retiring it).
-        let failure = match (&answer, native, before) {
-            (Answer::Ok(result), Some(log), Some(before))
-                if stopped(result["stopReason"].as_str().unwrap_or_default()).is_none() =>
-            {
-                tokio::task::spawn_blocking(move || step_error(&log, before))
-                    .await
-                    .ok()
-                    .flatten()
-                    .map(|text| step_failure(&text, c.scrub))
+            // An end_turn whose last step records an error: the model API failed and agy streamed that as its answer. A
+            // prompt agy went silent on is read the same way: its log may say why (T3 Code's outcome check on retiring
+            // it). A typed refusal (the quota) reads it too, for the reset it names.
+            let refused = matches!(&answer, Answer::Ok(r) if r["stopReason"] == "refusal");
+            let error = match (&answer, before) {
+                (Answer::Ok(result), Some(before))
+                    if refused
+                        || stopped(result["stopReason"].as_str().unwrap_or_default()).is_none() =>
+                {
+                    let path = native.clone();
+                    tokio::task::spawn_blocking(move || step_error(&path, before))
+                        .await
+                        .ok()
+                        .flatten()
+                }
+                (Answer::Late, Some(before)) => {
+                    let path = native.clone();
+                    tokio::task::spawn_blocking(move || step_error(&path, before))
+                        .await
+                        .ok()
+                        .flatten()
+                }
+                _ => None,
+            };
+            // The edge lost the model's answer: agy goes on in the same conversation, once a turn (T3 Code's). Only a
+            // prompt agy ended: a silent one is still open, a cancelled one was stopped, and a refusal is the quota.
+            if let Some((text, answered)) = &error {
+                let ended =
+                    !refused && matches!(&answer, Answer::Ok(r) if r["stopReason"] != "cancelled");
+                if !continued && ended && lost_answer(text, *answered) {
+                    continued = true;
+                    if let Answer::Ok(result) = &answer {
+                        let (i, o, cached) = usage(result);
+                        let spent = &mut c.stream.spent;
+                        *spent = (spent.0 + i, spent.1 + o, spent.2 + cached);
+                    }
+                    // Its reply starts a paragraph of its own, whether or not agy names its messages.
+                    c.stream.new_message = true;
+                    log("Antigravity: a 404 came after the model answered; telling it to continue");
+                    prompt = CONTINUE.into();
+                    continue;
+                }
             }
-            (Answer::Late, Some(log), Some(before)) => {
-                tokio::task::spawn_blocking(move || step_error(&log, before))
-                    .await
-                    .ok()
-                    .flatten()
-                    .map(|text| step_failure(&text, c.scrub))
-            }
-            _ => None,
+            // A continuation's 404 is never an unknown model: the model answered earlier in this turn.
+            let now = crate::util::epoch_s();
+            let failure = error.map(|(text, answered)| {
+                step_failure(&text, answered || continued, refused, now, c.scrub)
+            });
+            break (answer, failure);
         };
         let mut inner = self.inner();
         let stream = &mut *c.stream;
@@ -2659,6 +2864,10 @@ impl AntigravityHost {
         };
         if gate.is_some() && !self.inner().up {
             return Err(None);
+        }
+        // A stop after the turn's last prompt answered: the turn ends as stopped, and nothing more goes to agy.
+        if gate.is_some() && c.stream.prompting && self.inner().cancelled {
+            return Ok(Answer::Ok(json!({"stopReason": "cancelled"})));
         }
         let prompted = (method == "session/prompt").then(|| text_of(&params["sessionId"]));
         // What agy asked while kept is this turn's to answer, as it answers what it asks during the turn.
@@ -2827,7 +3036,8 @@ impl AntigravityHost {
             match acp::classify(&msg) {
                 Message::Response { id, reply } => return Ok(Next::Response(id, reply)),
                 // agy asks its client: a tool's permission is given, as the turn runs with every permission (T3 Code
-                // keeps such a session in its `default` mode and answers; the CLI refuses `yolo`).
+                // keeps such a session in its `default` mode and answers; the CLI refuses `yolo`). A question to its
+                // user is cancelled, as no one is there to answer it, and the reply says what it asked.
                 Message::Request {
                     id: asked,
                     method,
@@ -2835,6 +3045,11 @@ impl AntigravityHost {
                 } => {
                     let reply = acp::answer(asked, &method, &params, acp::Permission::Give);
                     write(&c.agent.io, &reply).await?;
+                    if let Some(question) = acp::question(&method, &params) {
+                        if c.stream.prompting {
+                            self.unanswered(c.tid, c.turn, c.stream, &question, c.scrub);
+                        }
+                    }
                     return Ok(Next::Asked);
                 }
                 Message::Notification { method, params } if method == "session/update" => {
@@ -2948,6 +3163,26 @@ impl AntigravityHost {
                 Next::Response(..) => {}
             }
         }
+    }
+
+    /// A question agy asked its user during the turn, which was cancelled: a paragraph of the reply says what it was,
+    /// so it reaches the task the turn runs for.
+    fn unanswered(
+        &self,
+        tid: &str,
+        turn: &str,
+        stream: &mut Stream,
+        question: &str,
+        scrub: &crate::redact::Redactor,
+    ) {
+        let piece = super::add_piece(&mut stream.streamed, true, &question_note(question, scrub));
+        stream.new_message = true;
+        let _ = self.inner().tx.send(event(
+            "delta",
+            Some(tid),
+            Some(turn),
+            json!({"text": piece, "delta_kind": "text"}),
+        ));
     }
 
     /// One of the turn's session updates; Err ends the stream.
@@ -3068,25 +3303,15 @@ impl AntigravityHost {
                 return;
             }
         }
-        // The prompt's own usage: this turn's, however long the conversation. agy's input leaves out what it read from
-        // the cache, which Tico's input counts.
-        let usage = &result["usage"];
-        let (i, o, c) = (
-            count(&usage["inputTokens"]).max(0),
-            count(&usage["outputTokens"]).max(0),
-            count(&usage["cachedReadTokens"]).max(0),
-        );
-        // A refusal before any model call spent nothing, and says so by sending no usage: the hub may queue it again.
-        if i + o + c > 0 {
-            self.emit(event(
-                "tokens",
-                Some(tid),
-                Some(turn),
-                json!({"input": i + c, "output": o, "cached": c, "total": i + c + o, "usage": {"input": i + c, "cached": c, "output": o}}),
-            ));
-        }
+        let (i, o, c) = usage(result);
+        let (si, so, sc) = stream.spent;
+        self.tokens(tid, turn, (i + si, o + so, c + sc));
         let stop = result["stopReason"].as_str().unwrap_or("end_turn");
-        let failure = stopped(stop).map(Failure::from).or(failure);
+        // A refusal's failure from the session log is the quota with its reset; any other stop says why it stopped.
+        let failure = match (stop, failure) {
+            ("refusal", Some(f)) => Some(f),
+            (_, f) => stopped(stop).map(Failure::from).or(f),
+        };
         if let Some(failure) = failure {
             return self.fail(tid, turn, &failure.text, failure.verify.as_deref(), stderr);
         }
@@ -3113,13 +3338,31 @@ impl AntigravityHost {
         );
     }
 
+    /// What the turn's prompts spent. A refusal before any model call spent nothing, and says so by sending no usage:
+    /// the hub may queue it again.
+    /// A turn stopped meanwhile says nothing more.
+    fn tokens(&self, tid: &str, turn: &str, (i, o, c): (i64, i64, i64)) {
+        let ours = {
+            let inner = self.inner();
+            inner.up && inner.turn.as_deref() == Some(turn)
+        };
+        if ours && i + o + c > 0 {
+            self.emit(event(
+                "tokens",
+                Some(tid),
+                Some(turn),
+                json!({"input": i + c, "output": o, "cached": c, "total": i + c + o, "usage": {"input": i + c, "cached": c, "output": o}}),
+            ));
+        }
+    }
+
     /// A turn agy refused: one failure carrying what it printed too (stderr, redacted and bounded:
     /// run_diagnostics::Stderr), which may name the reason a refusal does not, a sign-in or a quota. `verify` is the
     /// link a person verifies the Google account at, when that is why: kept whole in its own field (`verify_url`),
     /// since the error's words are cut and scrubbed of long runs on their way to the server.
     fn fail(&self, tid: &str, turn: &str, error: &str, verify: Option<&str>, stderr: &str) {
         // The quota (a typed refusal, or the session log's QUOTA_EXHAUSTED) is a usage limit whatever stderr says.
-        let quota = error == QUOTA;
+        let quota = error.starts_with(QUOTA);
         let said = stderr.trim();
         let error = if said.is_empty() {
             error.to_string()
@@ -3249,13 +3492,18 @@ impl AntigravityHost {
         if !running {
             return;
         }
-        // A turn waiting on what agy left running ends now (`hold`); `session/cancel` stops that work in agy.
-        self.inner().cancelled = true;
+        // One deadline for the cancel and the prompt's end: agy may have stopped reading while the reader's own write
+        // holds its input.
+        let by = tokio::time::Instant::now() + CANCEL_WAIT;
+        // A turn waiting on what agy left running ends now (`hold`); `session/cancel` stops that work in agy. Recorded
+        // under the prompt gate, so a prompt the turn would send after its answer (a continuation) never goes.
+        {
+            let gate = tokio::time::timeout_at(by, self.0.gate.lock()).await;
+            self.inner().cancelled = true;
+            drop(gate);
+        }
         self.0.wake.notify_waiters();
         if let Some((stdin, session)) = live {
-            // One deadline for the cancel and the prompt's end: agy may have stopped reading while the reader's own
-            // write holds its input.
-            let by = tokio::time::Instant::now() + CANCEL_WAIT;
             if acp::cancel_by(&stdin, &session, by).await {
                 // Lent while waited on, and given back however the wait ends (this future dropped too), so `stop`
                 // still joins it.
@@ -3429,7 +3677,7 @@ mod tests {
     /// `$REFUSE_FRESH` a prompt in a conversation it began is refused; with `$SIGNED_OUT` it has no sign-in; with `$LINK`
     /// it prints a sign-in link on `authenticate` and has no Google sign-in. A prompt adds a `$STEP` step (`$STEP_TEXT`)
     /// to the conversation's session log, and logs the token its HUB_TOKEN file holds (`.tokens`). A prompt `hang` is
-    /// answered only by `session/cancel`, as cancelled; a prompt `wait` streams `early`, then ` late` once `.go` is
+    /// answered only by `session/cancel`, as cancelled, and a prompt `crossing` is answered by it too, as ended; a prompt `wait` streams `early`, then ` late` once `.go` is
     /// there; a prompt `silent` streams one chunk and then nothing; a prompt `tool` holds a tool open for
     /// `$TOOL_SECONDS` before it answers; a prompt `child` launches a child agent whose launch completes at once and
     /// which works on in its own session for `$TOOL_SECONDS`; a prompt `failed child` launches one that fails at once and
@@ -3463,6 +3711,8 @@ INIT = {"protocolVersion": 1, "agentCapabilities": {"loadSession": True, "prompt
 NO_BROWSER = "@NO_BROWSER@"
 model, level, sid, fresh, hung, steered, servers = "gemini-4-neon", "high", None, False, None, None, []
 out = threading.Lock()
+prompted = 0
+crossing = None
 hub = env("HUB_TOKEN") or ""
 open(log + ".hub", "w").write(hub)
 def chunk(text):
@@ -3498,8 +3748,10 @@ def when(path, then):
         then()
     threading.Thread(target=wait, daemon=True).start()
 def brain(conv, folder):
+    # Like agy: its records go under the app-data dir it was started with, in the gemini dir.
     home = sys.argv[sys.argv.index("--gemini-dir") + 1]
-    path = os.path.join(home, "antigravity-acp", "brain", conv, ".system_generated", folder)
+    app = sys.argv[sys.argv.index("--app-data-dir") + 1]
+    path = os.path.join(home, app, "brain", conv, ".system_generated", folder)
     os.makedirs(path, exist_ok=True)
     return path
 def send(m):
@@ -3524,6 +3776,10 @@ for line in sys.stdin:
         if hung is not None:
             answer(hung, {"stopReason": "cancelled"})
             hung = None
+        if crossing is not None:
+            # Answered as agy does when the answer crossed the cancel: ended, not cancelled.
+            answer(*crossing)
+            crossing = None
     elif method == "initialize":
         answer(i, INIT)
     elif method == "authenticate":
@@ -3557,6 +3813,11 @@ for line in sys.stdin:
         answer(i, {"configOptions": options()})
     elif method == "session/prompt":
         text = p["prompt"][0]["text"]
+        n, prompted = prompted, prompted + 1
+        # USAGE: each prompt's [input, output] tokens, the last again for any after it.
+        spent = json.loads(env("USAGE") or "[[10, 2]]")
+        spent = spent[min(n, len(spent) - 1)]
+        usage = {"inputTokens": spent[0], "outputTokens": spent[1]}
         open(log + ".prompts", "a").write(text + "\n")
         if hub.startswith("tico-file:"):
             open(log + ".tokens", "a").write(open(hub[len("tico-file:"):]).read() + "\n")
@@ -3584,6 +3845,19 @@ for line in sys.stdin:
             db = sqlite3.connect(os.path.join(folder, sid + ".db"))
             db.execute("CREATE TABLE IF NOT EXISTS steps (idx INTEGER PRIMARY KEY, step_type INTEGER, step_payload BLOB)")
             db.execute("INSERT INTO steps (step_type, step_payload) VALUES (?, ?)", (int(env("STEP")), (env("STEP_TEXT") or "").encode()))
+            db.commit()
+            db.close()
+        if env("STEPS"):
+            # Each prompt's own steps, [type, payload] each; the last prompt's again for any after it.
+            import sqlite3
+            plan = json.loads(env("STEPS"))
+            rows = plan[min(n, len(plan) - 1)]
+            home = sys.argv[sys.argv.index("--gemini-dir") + 1]
+            folder = os.path.join(home, "antigravity-cli", "conversations")
+            os.makedirs(folder, exist_ok=True)
+            db = sqlite3.connect(os.path.join(folder, sid + ".db"))
+            db.execute("CREATE TABLE IF NOT EXISTS steps (idx INTEGER PRIMARY KEY, step_type INTEGER, step_payload BLOB)")
+            db.executemany("INSERT INTO steps (step_type, step_payload) VALUES (?, ?)", [(k, t.encode()) for k, t in rows])
             db.commit()
             db.close()
         fixture = env("FIXTURE")
@@ -3644,6 +3918,8 @@ for line in sys.stdin:
                 json.dump({"sender": kid, "content": "all green"}, open(os.path.join(brain(sid, "messages"), "r1.json"), "w"))
                 reply_after(None, "child done")
             when(log + ".report", report)
+        elif env("REFUSE_FROM") and n >= int(env("REFUSE_FROM")):
+            refuse(i, -32603, "Antigravity backend unavailable")
         elif env("REFUSE_FRESH") and fresh:
             refuse(i, -32603, "no")
         elif text == "hang":
@@ -3719,6 +3995,9 @@ for line in sys.stdin:
                 if env("LATE_ASK"):
                     ask()
             threading.Thread(target=late, daemon=True).start()
+        elif text == "crossing":
+            chunk("early")
+            crossing = (i, {"stopReason": "end_turn", "usage": usage})
         elif text == "wait":
             chunk("early")
             for _ in range(500):
@@ -3726,10 +4005,10 @@ for line in sys.stdin:
                     break
                 time.sleep(0.02)
             chunk(" late")
-            answer(i, {"stopReason": "end_turn", "usage": {"inputTokens": 10, "outputTokens": 2}})
+            answer(i, {"stopReason": "end_turn", "usage": usage})
         else:
             send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}}})
-            answer(i, {"stopReason": "end_turn", "usage": {"inputTokens": 10, "outputTokens": 2}})
+            answer(i, {"stopReason": "end_turn", "usage": usage})
     else:
         refuse(i, -32601, "unknown")
 "##
@@ -3737,6 +4016,19 @@ for line in sys.stdin:
             .replace("@NO_BROWSER@", NO_BROWSER),
         );
         path.display().to_string()
+    }
+
+    #[test]
+    fn a_question_is_redacted_whole_before_it_is_shortened() {
+        // A secret the turn knows that crosses the question limit: cut first, its prefix would no longer match.
+        let secret = "acme-vault/value!7Qx#pZ".to_string();
+        let scrub = crate::redact::Redactor::new(std::slice::from_ref(&secret));
+        let words = "ab ".repeat((QUESTION_CHARS - 12) / 3);
+        let asked = format!("{words}{secret} ok?");
+        let note = question_note(&asked, &scrub);
+        assert!(!note.contains("acme-vault"), "{note}");
+        assert!(note.contains(&words), "{note}");
+        assert!(note.chars().count() < QUESTION_CHARS + 200, "{note}");
     }
 
     #[test]
@@ -3986,11 +4278,34 @@ for line in sys.stdin:
             assert_eq!(turn_events(&mut rx).await, expected, "{}", path.display());
             host.stop().await;
         }
-        // The tool's permission agy asked for was given.
+        // The tool's permission agy asked for was given, once and never always: an always saves a consent rule that
+        // outlives the run.
+        let replies: Vec<Value> = rig
+            .read(".replies")
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let reply = |id: i64| {
+            replies
+                .iter()
+                .find(|r| r["id"] == id)
+                .map(|r| r["result"].clone())
+                .unwrap_or_else(|| panic!("no reply to {id}: {replies:?}"))
+        };
+        assert_eq!(
+            reply(97),
+            json!({"outcome": {"outcome": "selected", "optionId": "once"}})
+        );
         assert!(
-            rig.read(".replies").contains(r#""optionId":"allow""#),
-            "{}",
-            rig.read(".replies")
+            replies
+                .iter()
+                .any(|r| r["result"]["outcome"]["optionId"] == "allow"),
+            "{replies:?}"
+        );
+        // Its question to the user was not answered by guess (question.jsonl).
+        assert_eq!(
+            reply(96).get("outcome"),
+            Some(&json!({"outcome": "cancelled"}))
         );
     }
 
@@ -4582,7 +4897,7 @@ for line in sys.stdin:
         let kid = "0b7c4e2a-1d3f-4a5b-9c6d-7e8f90a1b2c3";
         let write = |id: &str, folder: &str, name: &str, v: Value| {
             let dir = home.join(format!(
-                "antigravity-acp/brain/{id}/.system_generated/{folder}"
+                "{APP_DATA_DIR}/brain/{id}/.system_generated/{folder}"
             ));
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join(name), v.to_string()).unwrap();
@@ -4681,6 +4996,283 @@ for line in sys.stdin:
         assert!(!host.restored(&thread));
         assert!(!rig.read(".calls").contains("session/new"));
         host.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_404_after_the_model_answered_is_continued_in_the_same_conversation_and_one_before_fails(
+    ) {
+        let rig = Rig::new();
+        let missing = "Error 404, Message: Requested entity was not found., Status: NOT_FOUND, Details: []\ngoroutine 1";
+        let turn = |steps: Value| {
+            let s = rig.settings(&[("STEPS", steps.to_string())]);
+            let (host, mut rx) = rig.host();
+            let thread = host.start_thread(&s);
+            async move {
+                host.start_turn(&thread, "hi", None).await.unwrap();
+                let events = turn_events(&mut rx).await;
+                host.stop().await;
+                events
+            }
+        };
+        let end = |events: &[Value]| {
+            events
+                .iter()
+                .find(|e| e["kind"] == "turn_failed" || e["kind"] == "turn_completed")
+                .cloned()
+                .unwrap()
+        };
+        let prompts = |calls: &str| -> Vec<(String, String)> {
+            calls
+                .lines()
+                .filter_map(|l| l.strip_prefix("session/prompt "))
+                .map(|p| {
+                    let p: Value = serde_json::from_str(p).unwrap();
+                    (text_of(&p["sessionId"]), text_of(&p["prompt"][0]["text"]))
+                })
+                .collect()
+        };
+        // The model answered (a planner response step), then the edge lost it with a 404: agy is told to continue,
+        // once, in the same conversation, and the turn ends as that answer does.
+        let events = turn(json!([[[15, ""], [17, missing]], [[15, ""]]])).await;
+        assert_eq!(end(&events)["kind"], "turn_completed", "{events:?}");
+        // The continuation's reply is a paragraph of its own, never run into the first answer's.
+        assert!(
+            events.contains(&json!({"kind": "message", "text": "hi\n\ncontinue", "final": true})),
+            "{events:?}"
+        );
+        assert_eq!(
+            prompts(&rig.read(".calls")),
+            [
+                (SAVED.into(), "hi".into()),
+                (SAVED.into(), "continue".into())
+            ]
+        );
+        let _ = std::fs::remove_file(rig.dir.join("args.log.calls"));
+        // Only once: a second 404 fails the turn.
+        let events = turn(json!([[[15, ""], [17, missing]]])).await;
+        let failed = end(&events);
+        assert_eq!(failed["kind"], "turn_failed", "{events:?}");
+        assert_eq!(
+            failed["error"],
+            "Antigravity stopped this turn: HTTP 404 NOT_FOUND: Requested entity was not found."
+        );
+        assert_eq!(prompts(&rig.read(".calls")).len(), 2);
+        let _ = std::fs::remove_file(rig.dir.join("args.log.calls"));
+        // The continuation's own 404 before it answers is no unknown model: the model answered earlier in this turn.
+        let events = turn(json!([[[15, ""], [17, missing]], [[17, missing]]])).await;
+        assert_eq!(
+            end(&events)["error"],
+            "Antigravity stopped this turn: HTTP 404 NOT_FOUND: Requested entity was not found."
+        );
+        let _ = std::fs::remove_file(rig.dir.join("args.log.calls"));
+        // Before the model answered, a 404 is a model this account cannot use: the turn fails, saying so.
+        let events = turn(json!([[[17, missing]]])).await;
+        let failed = end(&events);
+        assert_eq!(failed["kind"], "turn_failed", "{events:?}");
+        assert_eq!(
+            failed["error"],
+            "Antigravity stopped this turn: HTTP 404 NOT_FOUND: the model is unknown or not allowed for this account: Requested entity was not found."
+        );
+        assert_eq!(prompts(&rig.read(".calls")).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_continued_turn_counts_both_prompts_tokens_however_it_ends() {
+        let rig = Rig::new();
+        let missing =
+            "Error 404, Message: Requested entity was not found., Status: NOT_FOUND, Details: []";
+        let steps = json!([[[15, ""], [17, missing]], [[15, ""]]]).to_string();
+        let usage = json!([[100, 7], [20, 3]]).to_string();
+        let turn = |more: Vec<(&'static str, String)>| {
+            let mut vars = vec![("STEPS", steps.clone()), ("USAGE", usage.clone())];
+            vars.extend(more);
+            let s = rig.settings(&vars);
+            let (host, mut rx) = rig.host();
+            let thread = host.start_thread(&s);
+            async move {
+                host.start_turn(&thread, "hi", None).await.unwrap();
+                let events = turn_events(&mut rx).await;
+                host.stop().await;
+                events
+            }
+        };
+        let spent = |events: &[Value]| -> Vec<(i64, i64)> {
+            events
+                .iter()
+                .filter(|e| e["kind"] == "tokens")
+                .map(|e| (e["input"].as_i64().unwrap(), e["output"].as_i64().unwrap()))
+                .collect()
+        };
+        let ended = |events: &[Value]| {
+            events
+                .iter()
+                .find(|e| e["kind"] == "turn_failed" || e["kind"] == "turn_completed")
+                .map(|e| e["kind"].clone())
+        };
+        // Both prompts' usage, once, for the turn that the continuation completed.
+        let events = turn(vec![]).await;
+        assert_eq!(ended(&events), Some(json!("turn_completed")), "{events:?}");
+        assert_eq!(spent(&events), [(120, 10)]);
+        // A continuation agy refuses still reports what the first prompt spent.
+        let refused = json!([[[15, ""], [17, missing]], []]).to_string();
+        let events = turn(vec![("REFUSE_FROM", "1".into()), ("STEPS", refused)]).await;
+        let failed = events.iter().find(|e| e["kind"] == "turn_failed");
+        let error = failed.map(|e| text_of(&e["error"])).unwrap_or_default();
+        assert!(
+            error.contains("Antigravity backend unavailable"),
+            "{events:?}"
+        );
+        assert_eq!(spent(&events), [(100, 7)]);
+        // A second 404 fails the turn with both prompts' usage, once.
+        let again = json!([[[15, ""], [17, missing]]]).to_string();
+        let events = turn(vec![("STEPS", again)]).await;
+        assert_eq!(ended(&events), Some(json!("turn_failed")), "{events:?}");
+        assert_eq!(spent(&events), [(120, 10)]);
+    }
+
+    #[tokio::test]
+    async fn a_stop_before_the_continuation_ends_the_turn_without_sending_it() {
+        let rig = Rig::new();
+        let missing =
+            "Error 404, Message: Requested entity was not found., Status: NOT_FOUND, Details: []";
+        let steps = json!([[[15, ""], [17, missing]], [[15, ""]]]).to_string();
+        let s = rig.settings(&[("STEPS", steps)]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        // agy answers the prompt as ended only on the cancel, as when its answer crosses the stop: the stop is
+        // recorded before that answer is read, with no wait on the test's own timing.
+        host.start_turn(&thread, "crossing", None).await.unwrap();
+        let by = std::time::Instant::now() + Duration::from_secs(10);
+        while rig.read(".prompts").is_empty() {
+            assert!(std::time::Instant::now() < by, "the prompt never went");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let stopping = {
+            let host = host.clone();
+            tokio::spawn(async move { host.interrupt().await })
+        };
+        let events = turn_events(&mut rx).await;
+        stopping.await.unwrap();
+        assert!(
+            events.contains(&json!({"kind": "turn_completed", "status": "interrupted"})),
+            "{events:?}"
+        );
+        assert_eq!(rig.read(".prompts"), "crossing\n");
+        host.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_quota_failure_keeps_the_reset_agy_named() {
+        // T3 Code's resetAtFrom: the stamp wins, else a delay (quotaResetDelay, retryDelay, "Resets in") from now.
+        let rig = Rig::new();
+        let turn = |vars: Vec<(&'static str, String)>| {
+            let s = rig.settings(&vars);
+            let (host, mut rx) = rig.host();
+            async move {
+                let thread = host.start_thread(&s);
+                host.start_turn(&thread, "hi", None).await.unwrap();
+                let events = turn_events(&mut rx).await;
+                host.stop().await;
+                events
+                    .into_iter()
+                    .find(|e| e["kind"] == "turn_failed")
+                    .expect("the turn fails")
+            }
+        };
+        // A stamp two hours from now (one already past gives way to the delay, below).
+        let stamp = crate::util::iso(&json!((crate::util::epoch_s() + 7200.0).floor()))
+            .as_str()
+            .unwrap()
+            .replace("+00:00", "Z");
+        let details = format!("Error 429, Message: Quota exhausted., Status: RESOURCE_EXHAUSTED, Details: [map[metadata:map[quotaResetDelay:3600s quotaResetTimeStamp:{stamp}] reason:QUOTA_EXHAUSTED]]");
+        let failed = turn(vec![("STEP", "17".into()), ("STEP_TEXT", details)]).await;
+        assert_eq!(
+            (failed["error"].as_str(), failed["limit"].as_bool()),
+            (
+                Some(format!("{QUOTA}; it resets at {stamp}").as_str()),
+                Some(true)
+            )
+        );
+        // Antigravity 1.5 names the reset only in its message; a typed refusal reads the session log for it too.
+        let refusal = rig.dir.join("refusal.jsonl");
+        std::fs::write(
+            &refusal,
+            "{\"jsonrpc\": \"2.0\", \"id\": @ID@, \"result\": {\"stopReason\": \"refusal\"}}\n",
+        )
+        .unwrap();
+        let resets_in = "RESOURCE_EXHAUSTED (code 429): You have exhausted your capacity on this model. Resets in 4m42s.";
+        let before = crate::util::epoch_s();
+        let failed = turn(vec![
+            ("STEP", "17".into()),
+            ("STEP_TEXT", resets_in.into()),
+            ("FIXTURE", refusal.display().to_string()),
+        ])
+        .await;
+        let after = crate::util::epoch_s();
+        let error = failed["error"].as_str().unwrap();
+        let at = error
+            .strip_prefix(&format!("{QUOTA}; it resets at "))
+            .unwrap_or_else(|| panic!("{error}"));
+        let at = crate::util::parse_iso(at);
+        assert!(
+            at >= (before + 282.0).floor() && at <= after + 283.0,
+            "{error}"
+        );
+        assert_eq!(failed["limit"], true);
+        // A plain rate limit carries google.rpc.RetryInfo instead: its delay is the reset, and a stamp that names no
+        // real time falls back to it.
+        let retry = "Error 429, Message: Too many requests., Status: RESOURCE_EXHAUSTED, Details: [map[@type:type.googleapis.com/google.rpc.RetryInfo retryDelay:30s] map[metadata:map[quotaResetTimeStamp:2026-13-45T99:00:00Z]]]";
+        let before = crate::util::epoch_s();
+        let failed = turn(vec![("STEP", "17".into()), ("STEP_TEXT", retry.into())]).await;
+        let after = crate::util::epoch_s();
+        let error = failed["error"].as_str().unwrap();
+        let (said, at) = error
+            .split_once("; it resets at ")
+            .unwrap_or_else(|| panic!("{error}"));
+        assert_eq!(
+            said,
+            "Antigravity stopped this turn: HTTP 429 RESOURCE_EXHAUSTED: Too many requests."
+        );
+        let at = crate::util::parse_iso(at);
+        assert!(
+            at >= (before + 30.0).floor() && at <= after + 31.0,
+            "{error}"
+        );
+        // A stamp already past gives way to the quota's delay.
+        let past = "Details: [map[metadata:map[quotaResetDelay:3600s quotaResetTimeStamp:2020-01-01T00:00:00Z]] reason:QUOTA_EXHAUSTED]";
+        let before = crate::util::epoch_s();
+        let failed = turn(vec![("STEP", "17".into()), ("STEP_TEXT", past.into())]).await;
+        let after = crate::util::epoch_s();
+        let error = failed["error"].as_str().unwrap();
+        let at = error
+            .strip_prefix(&format!("{QUOTA}; it resets at "))
+            .unwrap_or_else(|| panic!("{error}"));
+        let at = crate::util::parse_iso(at);
+        assert!(
+            at >= (before + 3600.0).floor() && at <= after + 3601.0,
+            "{error}"
+        );
+        // A quota delay of no time gives way to the retry's.
+        let zero = "Details: [map[metadata:map[quotaResetDelay:0s]] map[retryDelay:60s] reason:QUOTA_EXHAUSTED]";
+        let before = crate::util::epoch_s();
+        let failed = turn(vec![("STEP", "17".into()), ("STEP_TEXT", zero.into())]).await;
+        let after = crate::util::epoch_s();
+        let error = failed["error"].as_str().unwrap();
+        let at = error
+            .strip_prefix(&format!("{QUOTA}; it resets at "))
+            .unwrap_or_else(|| panic!("{error}"));
+        let at = crate::util::parse_iso(at);
+        assert!(
+            at >= (before + 60.0).floor() && at <= after + 61.0,
+            "{error}"
+        );
+        // No reset named: the quota as it was.
+        let failed = turn(vec![
+            ("STEP", "17".into()),
+            ("STEP_TEXT", "Details: [reason:QUOTA_EXHAUSTED]".into()),
+        ])
+        .await;
+        assert_eq!(failed["error"].as_str(), Some(QUOTA));
     }
 
     #[tokio::test]

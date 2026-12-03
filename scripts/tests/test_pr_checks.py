@@ -1178,8 +1178,8 @@ def test_the_main_cache_warm_up_saves_the_keys_pr_checks_restore():
             assert len(setup) == 1 and steps[setup[0]].get("id") == "python" and setup[0] < at[0], name
             install = [i for i, step in enumerate(steps) if "scripts/ci_install.sh" in str(step.get("run", ""))]
             assert install and at[0] < install[0], name
-    # plan, tests, static, types, web, formal, merge, caddy-linux
-    assert sum(venv in str(job) for job in pr["jobs"].values()) == 8
+    # plan, tests, static, web, formal, merge, caddy-linux
+    assert sum(venv in str(job) for job in pr["jobs"].values()) == 7
     for ident, uses, args, runner, lookup in warmed:
         assert runner in ("ubuntu-24.04", "macos-latest"), ident
         assert any((uses, args) == (r[1], r[2]) and runner == r[3] for r in restored), ident
@@ -1327,16 +1327,17 @@ def test_every_job_runs_on_a_github_hosted_runner_and_only_a_ready_pull_request_
         "github.event_name == 'merge_group' || (github.event_name == 'pull_request' && "
         "!github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository)"
     )
-    for name in ("tests", "web", "formal", "rust-lint", "caddy-linux", "advisories"):
+    for name in ("tests", "web", "formal", "rust-lint", "caddy-linux", "advisories", "desktop"):
         assert ready in jobs[name]["if"], name
     for name, output in (
         ("rust-lint", "rust_lint"),
         ("advisories", "advisories"),
+        ("desktop", "desktop"),
         ("caddy-linux", "caddy"),
     ):
         assert f"needs.plan.outputs.{output} == 'true'" in jobs[name]["if"], name
     # Only the cosmetic timing receipt (nothing waits on it) and the merge commit checks (a pull request's own static
-    # checks and types jobs run the same list on its head) run in the merge queue alone.
+    # checks job runs the same list on its head) run in the merge queue alone.
     for name in ("timings", "merge-checks", "release-owner"):
         assert "github.event_name == 'merge_group'" in jobs[name]["if"], name
         assert "github.event_name == 'pull_request'" not in jobs[name]["if"], name
@@ -1345,7 +1346,6 @@ def test_every_job_runs_on_a_github_hosted_runner_and_only_a_ready_pull_request_
     assert set(jobs) == {
         "plan",
         "static",
-        "types",
         "web",
         "formal",
         "merge-checks",
@@ -1354,6 +1354,7 @@ def test_every_job_runs_on_a_github_hosted_runner_and_only_a_ready_pull_request_
         "rust-lint",
         "caddy-linux",
         "advisories",
+        "desktop",
         "timings",
         "release-owner",
     }
@@ -1373,10 +1374,9 @@ def test_a_draft_starts_no_job_and_marking_it_ready_or_pushing_to_a_ready_pull_r
     # On a ready pull request nothing but the draft flag holds back the plan, the static checks and the gate. The static
     # checks run on pull requests only: the merge queue runs them in its merge commit checks job.
     assert doc["jobs"]["plan"]["if"] == "${{ !github.event.pull_request.draft }}"
-    for name in ("static", "types"):
-        assert (
-            doc["jobs"][name]["if"] == "${{ github.event_name == 'pull_request' && !github.event.pull_request.draft }}"
-        ), name
+    assert (
+        doc["jobs"]["static"]["if"] == "${{ github.event_name == 'pull_request' && !github.event.pull_request.draft }}"
+    )
     assert doc["jobs"]["checks"]["if"] == "${{ always() && !github.event.pull_request.draft }}"
     # Every other workflow that runs on a pull request holds its jobs back on a draft too (a push to main still runs).
     for path in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
@@ -1401,9 +1401,11 @@ def test_a_failed_suite_leg_cancels_its_run_and_checks_still_reports():
     assert any(line.startswith('echo "::error title=') for line in lines)
     env = {k: v for k, v in cancel["env"].items() if k != "SUITE"}
     assert env == {"GH_TOKEN": "${{ github.token }}", "GH_REPO": "${{ github.repository }}"}
-    # Only the tests leg and the plan (which cancels superseded queue groups) may cancel; every other job keeps the
-    # workflow's read-only token.
-    assert {name for name, job in jobs.items() if "permissions" in job} == {"tests", "plan"}
+    # Only the tests leg and the plan (which cancels superseded queue groups) may write; every other job keeps a
+    # read-only token (desktop narrows further to contents: read).
+    write_jobs = {name for name, job in jobs.items() if "write" in str(job.get("permissions", ""))}
+    assert write_jobs == {"tests", "plan"}
+    assert jobs["desktop"]["permissions"] == {"contents": "read"}
     # The required gate still runs after a cancel, and a cancelled timing receipt never waits for a runner.
     assert "always()" in jobs["checks"]["if"] and "tests" in jobs["checks"]["needs"]
     assert "!cancelled()" in jobs["timings"]["if"]
@@ -1446,18 +1448,19 @@ def test_checks_is_the_one_gate_and_fails_on_a_failed_or_cancelled_need_while_sk
     (tmp_path / "gh").write_text("#!/bin/sh\necho 'python-6: Run selected tests'\n")
     (tmp_path / "gh").chmod(0o755)
 
-    def gate_run(results):
+    def gate_run(results, **extra_env):
         run_env = {
             **os.environ,
             "PATH": f"{tmp_path}:{os.environ['PATH']}",
             **{key: results[name] for key, name in names.items()},
+            **extra_env,
         }
         return subprocess.run(
             ["bash", "-e", "-c", gate["steps"][0]["run"]], env=run_env, capture_output=True, text=True
         )
 
-    def exit_code(results):
-        return gate_run(results).returncode
+    def exit_code(results, **extra_env):
+        return gate_run(results, **extra_env).returncode
 
     passing = dict.fromkeys(needs, "success")
     assert exit_code(passing) == 0
@@ -1465,6 +1468,14 @@ def test_checks_is_the_one_gate_and_fails_on_a_failed_or_cancelled_need_while_sk
     assert exit_code({**passing, "tests": "failure"}) == 1
     assert exit_code({**passing, "caddy-linux": "cancelled"}) == 1
     assert exit_code({**passing, "plan": "skipped"}) == 0
+    # When the plan selected desktop, a skipped desktop job fails checks on same-repo runs (cannot skip green),
+    # while a fork PR still skips it.
+    assert env["NEED_DESKTOP"] == "${{ needs.plan.outputs.desktop }}"
+    assert exit_code({**passing, "desktop": "skipped"}, NEED_DESKTOP="false") == 0
+    assert exit_code({**passing, "desktop": "skipped"}, NEED_DESKTOP="true", SAME_REPO="true") == 1
+    assert exit_code({**passing, "desktop": "success"}, NEED_DESKTOP="true", SAME_REPO="true") == 0
+    assert exit_code({**passing, "desktop": "skipped"}, NEED_DESKTOP="true", SAME_REPO="false") == 0
+    assert "desktop" in workflow_jobs()["jobs"]["timings"]["needs"]
     cancelled = gate_run({**passing, "tests": "cancelled"})
     assert cancelled.returncode == 1 and "::error::Failed: python-6: Run selected tests." in cancelled.stdout
 
@@ -1692,7 +1703,7 @@ def test_a_ui_change_selects_test_icon_font_through_the_module_that_globs_the_ui
 
 OWNED_TESTS = {  # each test the baselines/ table lists, and the module it tests
     "scripts/tests/test_lint_baseline.py": "lint_baseline",
-    "scripts/tests/test_pyright_baseline.py": "pyright_baseline",
+    "scripts/tests/test_ty_baseline.py": "ty_baseline",
     "scripts/tests/test_baseline_files.py": "baseline_files",
 }
 
@@ -1704,7 +1715,7 @@ def test_a_baseline_piece_runs_only_the_tests_that_own_its_folder():
     assert set(owners) == set(OWNED_TESTS)
     for changed in (
         ["baselines/ruff/backend/hubdb.py.json"],  # changed
-        ["baselines/pyright/backend/store.py.json"],  # changed, in the other baseline
+        ["baselines/ty/backend/store.py.json"],  # changed, in the other baseline
         ["baselines/ruff/backend/removed.py.json"],  # deleted: the piece is no longer in the tree
         ["baselines/ruff/backend/old.py.json", "baselines/ruff/backend/new.py.json"],  # renamed: old and new names
     ):
@@ -1808,13 +1819,14 @@ def test_queue_jobs_start_only_for_a_change_to_their_folders_and_all_start_for_a
         checks.QUEUE_JOB_PATHS, False
     )
     # The screen relay is a Rust crate the lint checks, and the Caddy image compiles it.
-    assert checks.queue_jobs(["relay-rs/src/main.rs"]) == {"rust_lint": True, "advisories": False}
+    assert checks.queue_jobs(["relay-rs/src/main.rs"]) == {"rust_lint": True, "advisories": False, "desktop": False}
     assert checks.selection(["relay-rs/src/main.rs"])["caddy"]
     for name in ("runner-rs/src/sessions.rs", "tools/release-command/src/main.rs", "contracts/runner/schema.json"):
         assert checks.queue_jobs([name])["rust_lint"], name
     assert checks.queue_jobs(["scripts/rust_checks.sh"])["rust_lint"]
-    # The desktop app job is gone: an app/ change starts no queue job of its own.
-    assert checks.queue_jobs(["app/src/main.rs"]) == {"rust_lint": False, "advisories": False}
+    # Electron desktop shell lives under desktop/; legacy app/ paths start no desktop job.
+    assert checks.queue_jobs(["desktop/src/main/main.ts"]) == {"rust_lint": False, "advisories": False, "desktop": True}
+    assert checks.queue_jobs(["app/src/main.rs"]) == {"rust_lint": False, "advisories": False, "desktop": False}
     # The advisory scan starts for a dependency input: a lock, a vendored library, an inventory or the gate itself.
     for name in (
         "backend/requirements-dev.txt",
@@ -1850,27 +1862,27 @@ def test_the_plan_decides_the_queue_jobs_on_both_tiers_and_a_group_checks_its_me
     output = tmp_path / "github-output"
     monkeypatch.setenv("GITHUB_OUTPUT", str(output))
     plan = checks.prepare("merge_group", "queue-base", tmp_path / "plan.json", head="queue-head")
-    assert plan["queue_jobs"] == {"rust_lint": True, "advisories": False}
+    assert plan["queue_jobs"] == {"rust_lint": True, "advisories": False, "desktop": False}
     lines = output.read_text().splitlines()
-    assert {"rust_lint=true", "advisories=false"} <= set(lines)
-    assert not any(line.startswith("desktop=") for line in lines)
+    assert {"rust_lint=true", "advisories=false", "desktop=false"} <= set(lines)
     # A ready pull request runs the same jobs under the same conditions (PR checks == queue checks), so its plan writes
     # the same outputs from its own diff.
     monkeypatch.setattr(checks, "merge_parent", lambda base: base)
     output.write_text("")
     plan = checks.prepare("pull_request", "pr-base", tmp_path / "plan.json")
-    assert plan["queue_jobs"] == {"rust_lint": True, "advisories": False}
-    assert {"rust_lint=true", "advisories=false"} <= set(output.read_text().splitlines())
+    assert plan["queue_jobs"] == {"rust_lint": True, "advisories": False, "desktop": False}
+    assert {"rust_lint=true", "advisories=false", "desktop=false"} <= set(output.read_text().splitlines())
 
     jobs = workflow_jobs()["jobs"]
     outputs = jobs["plan"]["outputs"]
-    assert "desktop" not in outputs and "desktop-app" not in jobs
-    for job, output_name in (("rust-lint", "rust_lint"), ("advisories", "advisories")):
+    assert "desktop-app" not in jobs
+    for job, output_name in (("rust-lint", "rust_lint"), ("advisories", "advisories"), ("desktop", "desktop")):
         assert outputs[output_name] == f"${{{{ steps.plan.outputs.{output_name} }}}}", job
         assert jobs[job]["needs"] == "plan", job
         assert f"needs.plan.outputs.{output_name} == 'true'" in jobs[job]["if"], job
         # The plan decided: no step inside the job diffs the branch again.
         assert not any("git diff" in str(step.get("run", "")) for step in jobs[job]["steps"]), job
+    assert jobs["desktop"]["env"]["ELECTRON_SKIP_BINARY_DOWNLOAD"] == "1"
     # The static checks VM runs on pull requests only; a queue group's merge commit checks job runs in its place.
     assert "github.event_name == 'pull_request'" in jobs["static"]["if"]
 
@@ -1896,7 +1908,7 @@ def test_a_queue_group_runs_every_whole_tree_static_check_on_its_merge_commit_be
     script = (ROOT / "scripts/ci/merge_commit_checks.sh").read_text()
     # Every static check runs on the merge commit too, the per-file ones included: they share configuration (a lint rule
     # one pull request turns on can fail the other's new code).
-    static = [str(step.get("run", "")) for job in ("static", "types") for step in jobs[job]["steps"] if step.get("run")]
+    static = [str(step.get("run", "")) for step in jobs["static"]["steps"] if step.get("run")]
     found = {re.search(r"scripts/[\w/]+\.(?:py|sh)", run).group(0) for run in static if "scripts/" in run}
     found -= {"scripts/ci_install.sh"}  # the static job's install, which the merge commit checks job has already done
     # The old web app's checks are no-ops that the static job still lists until its steps go; the merge commit skips them.
@@ -1914,7 +1926,7 @@ def test_a_queue_group_runs_every_whole_tree_static_check_on_its_merge_commit_be
     }
     for name in found:
         assert name in script, name
-    assert 'LINT_BASE_REF="$base"' in script and 'PYRIGHT_BASE_REF="$base"' in script
+    assert 'LINT_BASE_REF="$base"' in script and 'TY_BASE_REF="$base"' in script
 
     # Each check runs even after one fails, and any failure fails the script.
     fake = tmp_path / "repo"
@@ -3022,6 +3034,69 @@ def test_the_budget_keeps_a_specific_dependency_ahead_of_a_broad_read(tmp_path, 
     assert {broad, linked} <= set(light["python"])
     kept, left = checks.cap_tests([broad, linked], light["narrow"]["tier"], {broad: 1, linked: 10}, budget=10)
     assert kept == [linked] and left == [broad]
+
+
+def test_an_edit_behind_a_hub_runs_the_hubs_tests_that_use_a_name_it_defines(tmp_path, monkeypatch):
+    # M-2a/M-2b split execution.py (68 direct tests, a hub) into modules it binds names from. The map stops at a hub, so
+    # an edit to execution_machines.py selected none of the tests that call its functions through execution.py.
+    smoke_tree(tmp_path)
+    monkeypatch.setattr(checks, "HUB_TEST_USERS", 1)
+    source(tmp_path, "backend/__init__.py", "")
+    source(tmp_path, "backend/split_part.py", "def waking(): pass\ndef sleeping(): pass\n")
+    source(tmp_path, "backend/other_part.py", "def unrelated(): pass\n")
+    source(
+        tmp_path,
+        "backend/facade.py",
+        "from backend import split_part as _part, other_part\n"
+        "from backend.split_part import sleeping as _sleeping\n"
+        "waking = _part.waking\n"
+        "class Api:\n    waking = staticmethod(_part.waking)\n    renamed = staticmethod(_sleeping)\n",
+    )
+    calls = "backend/tests/test_calls_it.py"
+    aliased = "backend/tests/test_imports_it_aliased.py"
+    renamed = "backend/tests/test_calls_the_renamed.py"
+    patches = "backend/tests/test_patches_it.py"
+    neither = "backend/tests/test_neither.py"
+    source(tmp_path, calls, "from backend import facade\ndef test_x(): facade.Api().waking()\n")
+    source(tmp_path, aliased, "from backend.facade import waking as wake\ndef test_x(): wake()\n")
+    # A direct import the facade rebinds in a class body under another name.
+    source(tmp_path, renamed, "from backend import facade\ndef test_x(): facade.Api.renamed()\n")
+    # A monkeypatch target names the facade's re-export, not the split module (the module scanner links that itself).
+    source(tmp_path, patches, "from backend import facade\ndef test_x(m): m.setattr('backend.facade.Api.renamed', 1)\n")
+    source(tmp_path, neither, "from backend import facade\ndef test_x(): facade.Api()\n")
+    graph = checks.DependencyMap(tmp_path)
+
+    def selected(path, event):
+        picked = checks.selection([path], event, root=tmp_path, graph=graph)
+        return checks.narrow(picked, [path], event, root=tmp_path, graph=graph)
+
+    for event in checks.NARROW:
+        plan = selected("backend/split_part.py", event)
+        assert {calls, aliased, renamed, patches} <= set(plan["python"]), event
+        assert neither not in plan["python"], event
+        assert plan["narrow"]["tier"][calls] < plan["narrow"]["tier"].get(neither, 99), event
+        # A module none of whose names a test uses adds no test through the hub.
+        assert not {calls, aliased, renamed, patches, neither} & set(
+            selected("backend/other_part.py", event)["python"]
+        ), event
+
+
+@pytest.mark.parametrize(
+    ("changed", "tests"),
+    [
+        ("backend/execution_machines.py", {"test_cloud_machines.py", "test_manage_enrollment.py"}),
+        ("backend/execution_inputs.py", {"test_inputs.py"}),
+    ],
+)
+def test_an_edit_to_an_execution_split_module_runs_the_tests_that_use_its_functions(changed, tests, repo_map):
+    # Before task 5017 an edit to either module reached only the repository-wide tests in both plans. Heartbeat runs
+    # execution_machines' heartbeat through heartbeat.py, two levels out: the queue runs it, as for an edit to
+    # execution.py itself.
+    for event in checks.NARROW:
+        plan = {Path(t).name for t in light_plan([changed], event, repo_map, added=[])["python"]}
+        assert tests <= plan, (event, tests - plan)
+    if changed == "backend/execution_machines.py":
+        assert "backend/tests/test_heartbeat.py" in light_plan([changed], "merge_group", repo_map, added=[])["python"]
 
 
 def test_the_queue_reaches_a_third_hop_only_for_the_named_hub_and_input(tmp_path, monkeypatch):

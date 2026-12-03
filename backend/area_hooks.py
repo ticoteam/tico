@@ -1,10 +1,10 @@
 # pyright: strict
 """How Core reaches Finance, Market and the lenses, Non-Core areas, without importing them (scripts/landmines.py
-`core-imports-app`, and `core-imports-module` for Finance under backend/modules/finance/). Each area registers here what
-Core calls of it (backend/modules/finance/registration.py for Finance, backend/modules/areas/registration.py for Market
-and the lenses, each called by backend/api_routing.py register_modules), and Core reads it with
-`finance()`, `market()` or `lenses()`. Only backend/app.py and backend/store.py, which build and start the app, still
-import an area themselves.
+`core-imports-app`, and `core-imports-module` for Finance and Market under backend/modules/). Each area registers here
+what Core calls of it (backend/modules/finance/registration.py for Finance, backend/modules/market/registration.py for
+Market, backend/modules/areas/registration.py for the lenses, each called by backend/api_routing.py register_modules),
+and Core reads it with `finance()`, `market()` or `lenses()`. Only backend/app.py, which builds and starts the app,
+still imports an area itself (the lenses; Finance's and Market's routes it imports as a registrar).
 
 - Finance (backend/modules/finance/finance/ and the Finance Owner, backend/modules/finance/bookkeeper.py): Finance upkeep's reads and the Finance
   Owner's checks, an automation's routine filed in the Finance pipeline,
@@ -18,12 +18,13 @@ import an area themselves.
   changes, which Finance's view grants follow (backend/org_hooks.py, spec 7.5).
   Also Finance's setup at each start (backend/app.py). Its jobs and upkeep run in its own lifespan
   (backend/module_lifespans.py), so no Core file imports Finance's actions any more.
-- Market (backend/market.py, market_briefing.py, market_watch.py, modules/market/): who may post the week's
+- Market (backend/modules/market/: market.py, market_briefing.py, market_watch.py and the rest): who may post the week's
   briefing from an automation, the post itself, the page monitors' daily read, the company file's market part
   (company import), a watched page's read and change (listening's Page sources), and the market pages and writers a
   research request names (the Librarian); the market notes (context search, `/api/company-docs`), the Librarian's
   market history (learnings), a market claim readable in a task (Librarian setup) and when the daily curate routine has
-  nothing to read (routines).
+  nothing to read (routines). Also the Librarian's market routines and the market snapshot a store's start seeds
+  (backend/store.py), reached only after that start's own register_modules.
 - Lenses (backend/lenses.py): a lens's name, for a strategy proposal a lens filed (goal asks, strategy cards).
 
 Every process that serves Core registers first: create_app, `manage.py` commands and the test session. A process that
@@ -184,8 +185,9 @@ class Finance(Protocol):
         """Post one priced workflow run to CI against Accrued expenses; its entry id, or "" when it cannot post."""
         ...
 
-    def turn_brief(self, c: Any, reader: str) -> Any:
-        """The Finance lines handed to `reader` at its turn start, or None."""
+    def turn_brief(self, store: Any, reader: str, also: Any = None) -> Any:
+        """The Finance lines handed to `reader` at its turn start, or None: worked out outside any write, after the
+        claim committed. `also(c, lines)` runs in the short write that records them as handed."""
         ...
 
     def cutoffs(self, c: Any, at: str | None) -> Any:
@@ -351,6 +353,17 @@ class Market(Protocol):
         """Why a run of this routine has nothing to read when it is Market's daily curate as shipped, else None."""
         ...
 
+    def ensure_curator(self, c: Any) -> Any:
+        """At a start that read a goals file or seeds the market, and at a roster import that read a goals file: the
+        Librarian's market routines, once each, and the old Market Analyst retired. Idempotent; the Librarian's bot
+        row, or None while there is none."""
+        ...
+
+    def seed_snapshot(self, c: Any, registry_dir: Any) -> list[str]:
+        """At a start that seeds the market: the registry's market snapshot (`market.yaml`), each row once by id;
+        the ids it added."""
+        ...
+
 
 class Lenses(Protocol):
     """What Core needs of the lenses."""
@@ -451,8 +464,8 @@ class _StoreFinance:
             c, book, at, github_run_id=github_run_id, kind=kind, cost_cents=cost_cents, hold_id=hold_id
         )
 
-    def turn_brief(self, c: Any, reader: str) -> Any:
-        return finance_of(c).turn_brief(c, reader)
+    def turn_brief(self, store: Any, reader: str, also: Any = None) -> Any:
+        return _finance_of_store(store).turn_brief(store, reader, also)
 
     def cutoffs(self, c: Any, at: str | None) -> Any:
         return finance_of(c).cutoffs(c, at)
@@ -575,7 +588,7 @@ class FinanceOff:
     ) -> str:
         return ""
 
-    def turn_brief(self, c: Any, reader: str) -> Any:
+    def turn_brief(self, store: Any, reader: str, also: Any = None) -> Any:
         return None
 
     def cutoffs(self, c: Any, at: str | None) -> Any:

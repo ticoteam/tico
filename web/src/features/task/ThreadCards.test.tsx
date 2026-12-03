@@ -4,6 +4,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { queryClient } from '@/data';
 import { approvalCard, useApprovalCards, type ApprovalScope } from './ThreadCards';
 import type { TaskData } from './queries';
+import { plainTaskUrl } from '@/test/taskReads';
 
 /* An approval an agent asked for, as a card in its thread: it names the case and who the email goes to, shows the
    letter, opens the email, and never decides. Made-up rows only; every answer is stubbed. */
@@ -136,10 +137,11 @@ beforeEach(() => {
   const actors = [{ id: 'bot:lo', kind: 'agent', name: 'Legal Owner', slug: 'legal-owner' }];
   queryClient.setQueryData(['directory'], { actors, byId: { 'bot:lo': actors[0], 'bot:legal-owner': actors[0] } });
   read.length = 0;
-  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
-    read.push(String(url));
-    if ((init?.method ?? 'GET') !== 'GET') asked.push(String(url));
-    const r = answer(String(url));
+  vi.stubGlobal('fetch', async (sentUrl: string, init?: RequestInit) => {
+    const url = plainTaskUrl(String(sentUrl));
+    read.push(url);
+    if ((init?.method ?? 'GET') !== 'GET') asked.push(url);
+    const r = answer(url);
     return new Response(JSON.stringify(r.body), { status: r.status ?? 200, headers: { 'Content-Type': 'application/json' } });
   });
 });

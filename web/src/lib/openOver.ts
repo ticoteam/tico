@@ -1,5 +1,5 @@
 import type { AnyRouter } from '@tanstack/react-router';
-import { FROM_NEEDS_YOU, OVER_PAGE } from './places';
+import { FROM_LIST, FROM_NEEDS_YOU, OVER_PAGE } from './places';
 import { coldOf, messageOfHash, openOf, withOpen, type TaskWords } from './taskAddress';
 
 /* A task opens over the page you are on (plan: the task modal). Every way in goes through `router.navigate` (a link, a
@@ -58,12 +58,21 @@ export function openTasksOver(r: AnyRouter): void {
     const open = openOf(here.search as Record<string, unknown>);
     const was = here.state as unknown as Record<string, unknown> | undefined;
     const over = (): boolean => !!was?.[OVER_PAGE];
+    const given = opts.state as Record<string, unknown> | undefined;
+    // From a list: pressed in any list (`data-list`), the next row an answer opens (it says so in its state), a search
+    // hit (`list: 'search:…'`), or the same task changing its own tab/file/list while already opened from a list.
+    // Another task by a link on it (a related task) or a link elsewhere on the page: not.
+    const fromList = (task: string, list: string | undefined, viaWords: boolean): boolean => {
+      if (clickedList !== undefined || given?.[FROM_LIST] === true || given?.[FROM_NEEDS_YOU] === true) return true;
+      if (viaWords && list?.startsWith('search:') && (!open || open.task !== task || open.list !== list)) return true;
+      return clickedList === undefined && !!open && open.task === task && !!(was?.[FROM_LIST] || was?.[FROM_NEEDS_YOU]);
+    };
     // From Needs you: pressed in its list, the next row an answer opens (it says so in its state), or the same task opened
     // from it (a tab, a file) while Needs you stays its list. Another task by a link on it (a related task), a board's
     // list, a search's or a teammate's: not.
     const fromNeedsYou = (task: string, list: string | undefined): boolean => {
       if (list) return false;
-      if (clickedList === '' || (opts.state as Record<string, unknown> | undefined)?.[FROM_NEEDS_YOU] === true) return true;
+      if (clickedList === '' || given?.[FROM_NEEDS_YOU] === true) return true;
       return clickedList === undefined && !!open && open.task === task && !!was?.[FROM_NEEDS_YOU];
     };
     if (!coldOf(to.pathname)) {
@@ -80,7 +89,12 @@ export function openTasksOver(r: AnyRouter): void {
         // the page stays where it was scrolled, its anchor too
         hashScrollIntoView: false,
         replace: !!open || !!opts.replace,
-        state: { ...(typeof opts.state === 'object' && opts.state), [OVER_PAGE]: open ? over() : !opts.replace, [FROM_NEEDS_YOU]: fromNeedsYou(next.task, next.list) },
+        state: {
+          ...(typeof opts.state === 'object' && opts.state),
+          [OVER_PAGE]: open ? over() : !opts.replace,
+          [FROM_LIST]: fromList(next.task, next.list, true),
+          [FROM_NEEDS_YOU]: fromNeedsYou(next.task, next.list),
+        },
         resetScroll: false,
       } as never);
     }
@@ -98,8 +112,14 @@ export function openTasksOver(r: AnyRouter): void {
       hash: messageOfHash(to.hash) ? to.hash : messageOfHash(here.hash) ? undefined : here.hash || undefined,
       hashScrollIntoView: false,
       replace: !!open || !!opts.replace,
-      // the step that opened it over the page: closing steps back to it (lib closeTask); kept as tasks replace it
-      state: { [OVER_PAGE]: open ? over() : !opts.replace, [FROM_NEEDS_YOU]: fromNeedsYou(cold.task, list) },
+      // the step that opened it over the page: closing steps back to it (lib closeTask); kept as tasks replace it. The
+      // link's own marks stay with it (the task's code reads them back).
+      state: {
+        ...(typeof opts.state === 'object' && opts.state),
+        [OVER_PAGE]: open ? over() : !opts.replace,
+        [FROM_LIST]: fromList(cold.task, list, false),
+        [FROM_NEEDS_YOU]: fromNeedsYou(cold.task, list),
+      },
       resetScroll: false,
     } as never);
   }) as Navigate;

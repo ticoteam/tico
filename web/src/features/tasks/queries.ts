@@ -14,7 +14,9 @@ import type {
   Tag,
   TagDetail,
 } from '@/api/schema';
-import { keys, needsYouRead, queryClient, quietRoot, write } from '@/data';
+import { invalidateOnScreen, keys, needsYouRead, queryClient, quietRoot, write } from '@/data';
+import { refuseCachedRead } from '@/data/query-client';
+import { faultHides } from '@/data/readFault';
 import { toast } from '@/kit/Toast';
 import { newId } from '@/lib';
 
@@ -24,6 +26,7 @@ import { newId } from '@/lib';
 // the list may have moved (live/patch.ts), and useFlowCountRefresh at a snooze's end and on the backstop.
 quietRoot('pipelines');
 quietRoot('flow', Infinity);
+quietRoot('flow-snoozed', Infinity);
 quietRoot('tags');
 
 /* ---------------------------------------------------------------- pipelines */
@@ -219,10 +222,13 @@ export async function refreshLoaded(params: TaskListParams): Promise<void> {
   const fresh = new Map<string, TaskItem>();
   for (let i = 0; i < ids.length; i += BY_IDS) {
     const part = ids.slice(i, i + BY_IDS);
-    const page = await operation('GET /api/v2/tasks', { query: { ids: part.join(','), status: 'all', limit: part.length } });
+    // brief: only the status line, turn and Stopped are taken from it, and brief keeps all three
+    const page = await operation('GET /api/v2/tasks', { query: { ids: part.join(','), status: 'all', limit: part.length, brief: true } });
     for (const t of page.tasks) fresh.set(t.id, t);
   }
-  if (!fresh.size) return;
+  const state = queryClient.getQueryState(key);
+  // A read by ID can update statuses, but only a successful list read can restore access to the list.
+  if (!fresh.size || (state && faultHides({ isError: state.status === 'error', error: state.error, data: state.data }))) return;
   const status = (t: TaskItem, f: TaskItem): TaskItem => ({ ...t, status_line: f.status_line ?? null, turn: f.turn, stuck: f.stuck });
   queryClient.setQueryData<TaskPage>(key, (cur) => {
     if (!cur) return cur;
@@ -287,17 +293,17 @@ async function rankedHits(query: TaskListParams, signal: AbortSignal) {
     task by its number, not its pipeline's letters, so it is read by its exact number, snoozed, done or closed alike.
     Under the list root, so the stream's changes reach it. */
 export const taskHitsQuery = (words: string, limit: number) => {
-  const params: TaskListParams = { search: words, limit, brief: true };
+  const params = { search: words, limit, brief: true as const };
   return queryOptions({
     queryKey: keys.tasks.list({ ...params, hits: 'true' }),
     queryFn: async ({ signal }) => {
-      const id = numberIn(words);
+      const id = numberIn(params.search);
       const [found, byId] = await Promise.all([
         rankedHits(params, signal),
         id ? operation('GET /api/v2/tasks', { query: { number: Number(id), limit: 1, brief: true } }, { signal }).catch(() => null) : null,
       ]);
       const exact = byId?.tasks.filter((t) => String(t.number) === id) ?? [];
-      return { ...found, tasks: [...exact, ...found.tasks.filter((t) => !exact.some((e) => e.id === t.id))].slice(0, limit) };
+      return { ...found, tasks: [...exact, ...found.tasks.filter((t) => !exact.some((e) => e.id === t.id))].slice(0, params.limit) };
     },
   });
 };
@@ -308,60 +314,60 @@ const loading = new Set<string>();
 export const loadMore = (pipeline: string, f: Filters) => loadMoreOf(listParams(pipeline, f));
 
 /** Load remaining rows for one stage into the pipeline's open list cache entry. */
-export async function loadStageMore(pipeline: string, stage: string, f: Filters): Promise<void> {
-  const params = listParams(pipeline, f);
+export const loadStageMore = (pipeline: string, stage: string, f: Filters) => appendTaskPage(listParams(pipeline, f), stage);
+
+/** The next page of any list read with these params. */
+export const loadMoreOf = (params: TaskListParams) => appendTaskPage(params);
+
+async function appendTaskPage(params: TaskListParams, stage?: string): Promise<void> {
   const key = keys.tasks.list(params);
-  const id = `${JSON.stringify(key)}::${stage}`;
-  const have = queryClient.getQueryData<TaskPage>(key);
-  if (!have || loading.has(id)) return;
-  const cursor = have.stageAfter?.[stage];
-  if (cursor === null) return;
+  const id = JSON.stringify([key, stage]);
+  const cache = queryClient.getQueryCache();
+  const list = cache.find<TaskPage>({ queryKey: key, exact: true });
+  const have = list?.state.data;
+  if (!list || !have || loading.has(id)) return;
+  const started = list.state;
+  if (faultHides({ isError: started.status === 'error', error: started.error, data: have })) return;
+  const after = stage === undefined ? have.next_after : have.stageAfter?.[stage];
+  if (after === null || (stage === undefined && !after)) return;
+  const { per_stage_limit: _psl, counts: _c, ...base } = params;
+  const query = stage === undefined ? { ...params, after } : { ...base, stage, limit: PAGE, ...(after ? { after } : {}) };
   loading.add(id);
+  let reread = false;
+  const unsubscribe = cache.subscribe((event) => {
+    if (event.query === list && event.type === 'updated' && event.action.type === 'success' && !event.action.manual) reread = true;
+  });
   try {
-    const { per_stage_limit: _psl, counts: _c, ...base } = params;
-    const query: TaskListParams = { ...base, stage, limit: PAGE, ...(cursor ? { after: cursor } : {}) };
     const page = await operation('GET /api/v2/tasks', { query });
+    if (cache.find({ queryKey: key, exact: true }) !== list) return;
+    const state = list.state;
+    if (faultHides({ isError: state.status === 'error', error: state.error, data: state.data })) return;
     queryClient.setQueryData<TaskPage>(key, (cur) => {
-      if (!cur || cur.cursor !== have.cursor || cur.stageAfter?.[stage] !== cursor) return cur;
+      if (!cur) return cur;
+      // A newer read can restart a list while this page is in flight.
+      if (stage === undefined ? cur.next_after !== after : cur.cursor !== have.cursor || cur.stageAfter?.[stage] !== after) return cur;
       const seen = new Set(cur.tasks.map((t) => t.id));
       const fresh = page.tasks.filter((t) => !seen.has(t.id));
       const counted = cur.counted && perStage(fresh, { ...cur.counted });
+      const next = page.next_after ?? null;
       return {
         ...cur,
         tasks: [...cur.tasks, ...fresh],
-        stageAfter: { ...cur.stageAfter, [stage]: page.next_after ?? null },
+        ...(stage === undefined ? { next_after: next } : { stageAfter: { ...cur.stageAfter, [stage]: next } }),
         ...(counted && { counted }),
       };
     });
-  } catch {
-    toast({ text: "Couldn't read more", kind: 'failed' });
+  } catch (error) {
+    if (error instanceof Error && faultHides({ isError: true, error, data: have })) {
+      // Only a successful list fetch supersedes a refusal. A live or optimistic write is not a read.
+      if (cache.find({ queryKey: key, exact: true }) !== list) return;
+      if (!reread) refuseCachedRead(list, error);
+      else void queryClient.invalidateQueries({ queryKey: key, exact: true }, { cancelRefetch: false });
+    } else {
+      toast({ text: "Couldn't read more", kind: 'failed' });
+    }
   } finally {
-    loading.delete(id);
-  }
-}
-
-/** The next page of any list read with these params. */
-export async function loadMoreOf(params: TaskListParams): Promise<void> {
-  const key = keys.tasks.list(params);
-  const id = JSON.stringify(key);
-  const have = queryClient.getQueryData<TaskPage>(key);
-  if (!have?.next_after || loading.has(id)) return;
-  loading.add(id);
-  try {
-    const page = await operation('GET /api/v2/tasks', { query: { ...params, after: have.next_after } });
-    queryClient.setQueryData<TaskPage>(key, (cur) => {
-      // read again from its first page meanwhile (a live insert resets a list in made order): this page no longer
-      // starts where the list ends, so it is dropped rather than leave a hole
-      if (!cur || cur.next_after !== have.next_after) return cur;
-      const seen = new Set(cur.tasks.map((t) => t.id));
-      const fresh = page.tasks.filter((t) => !seen.has(t.id));
-      // the server counted these already: they are not a change
-      const counted = cur.counted && perStage(fresh, { ...cur.counted });
-      return { ...cur, tasks: [...cur.tasks, ...fresh], next_after: page.next_after ?? null, ...(counted && { counted }) };
-    });
-  } catch {
-    toast({ text: "Couldn't read more", kind: 'failed' });
-  } finally {
+    unsubscribe();
     loading.delete(id);
   }
 }
@@ -685,8 +691,10 @@ const SHELF_PAGE = 200;
 
 /** One shelf of a pipeline's archive: snoozed open tasks in queue order; done and closed, the latest first. */
 export function shelfParams(pipeline: string, shelf: Shelf, f: Filters): TaskListParams {
-  // `counts` stays: a shelf past one page still says how many it holds (its `total`).
-  const base: TaskListParams = { ...listParams(pipeline, f), limit: SHELF_PAGE };
+  // `counts` stays: a shelf past one page still says how many it holds (its `total`). Never the board's
+  // `per_stage_limit`: the server takes it over `limit`, so a one-row count would read fifty rows a stage.
+  const { per_stage_limit: _psl, ...board } = listParams(pipeline, f);
+  const base: TaskListParams = { ...board, limit: SHELF_PAGE };
   if (shelf === 'snoozed') return { ...base, snoozed: 'only' };
   return { ...base, status: shelf, sort: 'finished' };
 }
@@ -989,12 +997,12 @@ export function useContactNames(pages: readonly (readonly Pick<FlowItem, 'entity
     queryKey: ['contacts', 'names', ids] as const,
     queryFn: ({ signal }) => operation('POST /api/v2/entities/names', { body: { ids } }, { signal }),
     staleTime: 0,
-    gcTime: 0,
+    gcTime: NAMES_BACKSTOP_MS,
     // Names follow Contacts access live; a name lost while Flow stays open drops within two minutes.
     refetchInterval: NAMES_BACKSTOP_MS,
     refetchOnWindowFocus: true,
   })) });
-  return new Map(reads.flatMap((read) => read.isSuccess && !read.isFetching ? Object.entries(read.data.names) : []));
+  return new Map(reads.flatMap((read) => read.isSuccess ? Object.entries(read.data.names) : []));
 }
 
 export function flowTask(t: TaskItem): FlowItem {
@@ -1035,17 +1043,20 @@ export const flowListQuery = (params: ReturnType<typeof flowListParams>) => infi
   refetchInterval: STATUS_BACKSTOP_MS,
 });
 
-const flowCountStatusQuery = queryOptions({
+export const flowCountStatusQuery = queryOptions({
   queryKey: ['flow', 'count'] as const,
   queryFn: async ({ signal }) => {
     const read = await operation('GET /api/v2/needs-you', { query: { count: true } }, { signal });
     // count=true answers the counts alone, one of the two shapes NeedsYou declares
     if (!('flow_count' in read)) throw new Error('Needs you answered without its counts');
-    // every item, as For you draws one row each (useForYouCount), never a task's items as one
-    return {
+    // every item, as For you draws one row each (useForYouCount), never a task's items as one; and every task an item
+    // names, the Dot where the whole list is not read (useNeedsYou)
+    const counted: { count: number; wakeAt: number | null; taskIds?: string[] } = {
       count: read.count,
       wakeAt: read.snooze_refresh_in_ms == null ? null : performance.now() + read.snooze_refresh_in_ms,
     };
+    if (read.task_ids) counted.taskIds = read.task_ids;
+    return counted;
   },
 });
 
@@ -1085,16 +1096,19 @@ export function useFlowCountRefresh(enabled: boolean) {
     let timer: ReturnType<typeof setTimeout>;
     const refresh = () => {
       timer = setTimeout(refresh, STATUS_BACKSTOP_MS);
-      void queryClient.invalidateQueries({ queryKey: ['flow'] });
-      void queryClient.invalidateQueries({ queryKey: ['needs'] });
+      // a hidden tab only marks them stale, and reads what is on screen once it shows (live/patch.ts)
+      for (const queryKey of [['flow'], ['flow-snoozed'], ['needs']]) invalidateOnScreen({ queryKey });
     };
     timer = setTimeout(refresh, delay);
     return () => clearTimeout(timer);
   }, [enabled, wakeAt, dataUpdatedAt]);
 }
 
+/** The asks the person snoozed (GET /api/v2/needs-you/snoozed, a slow read). Its own root, never under ['flow']: each
+    `needs` event reads Needs you again, and this list moves only by a snooze (the person's own, which reads it again),
+    its end (useFlowCountRefresh) or a reconnect after a gap (a quiet root). A `needs` event only marks it stale. */
 export const flowSnoozedAsksQuery = queryOptions({
-  queryKey: ['flow', 'snoozed'] as const,
+  queryKey: ['flow-snoozed'] as const,
   queryFn: ({ signal }) => operation('GET /api/v2/needs-you/snoozed', {}, { signal }),
 });
 
@@ -1154,6 +1168,9 @@ export interface Flow {
   order?: string[];
   /** Tico is sorting the list: its top rows stay live and the rest wait for the new order. */
   sorting?: boolean;
+  /** The server's version of the list as read (needsYouRead): a live `needs` event naming this version changed
+      nothing here, so the list is not read again for it (live/patch.ts). */
+  version?: string | null;
   /** While `sorting`: when its claim runs out (`useNeedsYouSort` stops showing it and reads the list again then). */
   sortingUntil?: string | null;
   /** Every Needs-you item's id, a task's second ask and a question with no task included. */
@@ -1211,8 +1228,9 @@ export const stagePriorityKey = (stage: string) => keys.tasks.list({ stage, sort
     More; `truncated` past 500), under `stagePriorityKey`. A live insert or move into it reads it again (live/patch.ts),
     never spliced into the order. */
 export const stagePriorityQuery = (pipeline: string, stage: string, f: Filters) => {
-  const params: TaskListParams = { ...listParams(pipeline, f), stage, sort: 'priority' };
-  delete params.counts; // the pipeline's read has the counts
+  // the pipeline's read has the counts; `per_stage_limit` is a whole-board read the server refuses with a priority sort
+  const { per_stage_limit: _psl, counts: _c, ...board } = listParams(pipeline, f);
+  const params: TaskListParams = { ...board, stage, sort: 'priority' };
   return queryOptions({
     queryKey: keys.tasks.list(params),
     queryFn: ({ signal }): Promise<TaskPage & { sorting?: boolean; sorting_until?: string | null }> => operation('GET /api/v2/tasks', { query: params }, { signal }),
@@ -1309,7 +1327,7 @@ export const flowQuery = queryOptions({
     const asks: NonNullable<Flow['asks']> = [];
     const order: string[] = [];
     const itemOrder: string[] = [];
-    const { items: needs, sorting, sortingUntil, nextWake } = await needsYouRead();
+    const { items: needs, sorting, sortingUntil, nextWake, version } = await needsYouRead();
     for (const it of needs) {
       // whose it is, as the server's needs_actor reads it (backend/views.py): a ❓'s agent; an ask's asker, else, for an OK
       // the stage asks for, the task's owner, then who asked for the task, whichever is an agent
@@ -1363,7 +1381,7 @@ export const flowQuery = queryOptions({
       items.push(flowItemOf(it, t, wait));
       order.push(t.id);
     }
-    return { count: items.length + requests.length, items, requests, task_ids: [...named], waits, approvals: [...approvals.values()], asks, order, sorting, sortingUntil, itemIds: needs.map((it) => it.id), itemOrder, nextWake, ...(taskless.length ? { taskless } : {}) };
+    return { count: items.length + requests.length, items, requests, task_ids: [...named], waits, approvals: [...approvals.values()], asks, order, sorting, sortingUntil, version, itemIds: needs.map((it) => it.id), itemOrder, nextWake, ...(taskless.length ? { taskless } : {}) };
   },
 });
 

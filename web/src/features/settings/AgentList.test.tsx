@@ -952,7 +952,7 @@ describe('Settings › Agents and Computers', () => {
         restored = true;
         return ok({ status: 'active', restored: true });
       }
-      if (url === '/api/v2/bots?include_archived=1') return ok([{ ...gamma, state: restored ? 'active' : 'archived', owner_id: 'p1' }]);
+      if (url === '/api/v2/bots?include_archived=1&fields=id%2Cslug%2Cdisplay_name%2Cstate%2Cowner_id%2Cbot_owners') return ok([{ ...gamma, state: restored ? 'active' : 'archived', owner_id: 'p1' }]);
       if (url === '/api/employees') return ok(restored ? [...ROWS, gamma] : ROWS);
       if (url === '/api/v2/operations') return ok({ computers: [{ ...MACHINES[0], bots: restored ? ['a1', 'c3'] : ['a1'] }] });
       return undefined;

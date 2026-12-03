@@ -674,14 +674,19 @@ def test_the_replay_asks_a_stages_own_bar_as_the_server_does_and_compares_the_ve
             ]
         )
         assert asked == [
-            sorted(["part_two", "part_maker", "part_commit", "part_checked", "part_findings", "part_added"])
+            sorted(
+                ["part_two", "part_names", "part_maker", "part_commit", "part_checked", "part_findings", "part_added"]
+            )
         ]
         result = R.compare([row], tmp_path, {})
         assert result["checks"]["two_reviews"]["moves"] == {"unsure -> not_met": 1}
         assert "added paragraph" in result["changed"][0]["reason"]
         assert (
             R.verdict_at(
-                "two_reviews", dict.fromkeys(["two", "maker", "commit", "checked", "findings"], 0.9), 0.5, added="x"
+                "two_reviews",
+                dict.fromkeys(["two", "names", "maker", "commit", "checked", "findings"], 0.9),
+                0.5,
+                added="x",
             )
             == "unsure"
         ), "the added part unanswered is unsure, never met"
@@ -718,7 +723,7 @@ def test_the_replay_gives_the_servers_verdict_for_a_page_jev_did_not_see_whole(t
     short = {"title": "T", "body": "", "version": 1, "links": []}
     (tmp_path / "tasks" / "t.json").write_text(json.dumps(short))
     (tmp_path / "tasks" / "u.json").write_text(json.dumps(short | {"request": {"text": "x" * (P.SPEC_CHARS + 1)}}))
-    good = dict.fromkeys(["two", "maker", "commit", "checked", "findings"], 0.95)
+    good = dict.fromkeys(["two", "names", "maker", "commit", "checked", "findings"], 0.95)
     rows = []
     for verdict_id, file_id, task_id in (
         ("cut-page", "file-a", "t"),

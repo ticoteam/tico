@@ -816,7 +816,7 @@ def _convert_one(c, who, mid, obj, group_done):
         _mark(c, "turn_budget", obj["id"], mid, None)
         return None
     if kind == "budget_bot":
-        row = c.execute(BS.ONE_SQL, (args["bot"],)).fetchone()
+        row = BS.one(c, args["bot"])
         declared = _json(row["config"] if row else None, {})
         declared.update(args["values"])
         BS.write(c, args["bot"], declared)

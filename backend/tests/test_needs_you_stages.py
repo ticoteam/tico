@@ -46,3 +46,17 @@ def test_a_paused_cause_or_an_item_with_no_task_is_in_no_stage():
         {"kind": "task", "task": {"stage_id": None}},
     ]
     assert needs_stages(items) == {"spec": 3}
+
+
+def test_the_counts_dot_names_each_task_once_a_paused_cause_names_them_all():
+    """`task_ids` of GET /api/v2/needs-you?count=true: an item's own task and every task a paused cause holds, each
+    once, in the items' order; a request with no task names none."""
+    from backend.views import _needs_task_ids
+
+    items = [
+        {"kind": "ask", "task_id": "t2"},
+        {"kind": "paused", "task_id": None, "task_ids": ["t1", "t2", "t3"]},
+        {"kind": "access"},
+        {"kind": "question", "task_id": "t1"},
+    ]
+    assert _needs_task_ids(items) == ["t2", "t1", "t3"]

@@ -1592,3 +1592,39 @@ def test_marked_paid_from_a_checking_account_never_connected_goes_through_cleari
         done = act(c, OWNER, "bill_mark_paid", {"bill_id": bid, "money_account_id": money})
         assert done.status == "committed" and done.result["from"] == "account", done
         assert (_balance(c, "1050"), _balance(c, "1000") - cash) == (-5_000, 0)
+
+
+def test_the_open_totals_read_no_lines_unless_the_viewer_has_accounts_cut(books, monkeypatch):  # noqa: F811
+    from backend.modules.finance.finance import tab_ap
+    from backend.modules.finance.finance.context import load
+
+    with books.transaction() as c:
+        made = act(
+            c,
+            OWNER,
+            "account_create",
+            {"code": "6200", "name": "Payroll", "type": "expense", "parent_id": account(c, "6000")},
+        )
+        payroll = str(made.result["account_id"])
+        vendor = _vendor(c)
+        plain = _bill(c, vendor, [{"account_id": account(c, "6900"), "amount": 3_000}], number="A-1")
+        private = _bill(
+            c, vendor, [{"account_id": payroll, "amount": 4_000}], number="A-2", day="2026-09-01", due_date="2026-09-01"
+        )
+        for bid in (plain, private):
+            assert act(c, OWNER, "bill_approve", {"bill_id": bid}).status == "committed"
+        read: list[int] = []
+        real = SAP.lines
+
+        def counted(c, kind, doc_ids):  # noqa: ANN001, ANN202 - a spy on the store read
+            read.append(len(doc_ids))
+            return real(c, kind, doc_ids)
+
+        monkeypatch.setattr(SAP, "lines", counted)
+        ctx = load(c, AT)
+        whole = tab_ap.aging_summary(c, ctx, "bill", set())
+        assert (whole["count"], whole["remaining"], whole["more"]) == (2, 7_000, False)
+        assert sum(whole["aging"].values()) == 7_000 and whole["aging"]["current"] == 3_000
+        assert read == []
+        cut = tab_ap.aging_summary(c, ctx, "bill", {payroll})
+        assert (cut["count"], cut["remaining"]) == (1, 3_000) and read == [2]

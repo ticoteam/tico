@@ -3,7 +3,7 @@
    group's wrapper that leaves the list's layout as the mock draws it, and from paradigms v3.2's search: the kind pills
    under the field, the divider before done and closed tasks, and the one-line foot. The Recent lists' font is .t-label
    (type.css owns the shorthand). Spacing is the mock's, in scale tokens (calc where it sits between steps). */
-.pal{--surface:var(--raised);width:600px;max-height:calc(100vh - 208px);display:flex;flex-direction:column;overflow:hidden;border-radius:var(--r-pane);background:var(--raised);box-shadow:var(--lift-3);color:var(--ink)}
+.pal{--surface:var(--raised);width:600px;max-height:calc(100dvh - 208px);display:flex;flex-direction:column;overflow:hidden;border-radius:var(--r-pane);background:var(--raised);box-shadow:var(--lift-3);color:var(--ink)}
 .pal.is-drop{position:fixed;z-index:var(--z-dialog);top:var(--gap-pane);left:var(--gap-pane);right:var(--gap-pane);width:auto;max-width:600px}
 /* the clear layer that takes a click off the palette (the dim is the sheets' own ::after, so Tico stays lit) */
 .pal-off{position:fixed;inset:0;z-index:var(--z-dialog);background:none}
@@ -44,10 +44,31 @@
 :where(html:not([data-layout="cards"])){
   /* it drops from the menu's head: it starts where the menu starts and covers the menu and the page, which dim;
      Tico at the left stays lit */
-  .pal.is-drop{max-height:calc(100vh - 120px)}
+  .pal.is-drop{max-height:calc(100dvh - 120px)}
   .pal.is-drop .pal-field{height:60px;padding-left:var(--s-5)}
   .shell-frame.is-search>.shell-place:is([data-sheet="menu"],[data-sheet="page"],[data-sheet="stage"])::after{content:"";position:absolute;inset:0;z-index:var(--z-scrim);border-radius:var(--r-pane);background:var(--scrim)}
 }
+/* On a computer with the title bar (J1c): centred under the title bar's search (SearchDialog sets --pal-cx, its centre,
+   and top), inside the window's gutters. With nothing typed it is wider, for Recent, Go to and Team side by side. */
+/* its width is capped at twice the room from that centre to the nearer gutter, so it stays centred under the search
+   (the Mac's window buttons push the search right of the window's middle); never under 320px, and never out of the
+   window (SearchDialog measures again on a resize) */
+.pal.is-drop.is-under{--pal-room:max(0px,min(100vw - 2 * var(--gap-pane),2 * (var(--pal-cx) - var(--gap-pane)),2 * (100vw - var(--gap-pane) - var(--pal-cx))));
+  --pal-min:min(320px,100vw - 2 * var(--gap-pane));--pal-w:max(var(--pal-min),min(600px,var(--pal-room)));
+  left:clamp(var(--gap-pane),calc(var(--pal-cx) - var(--pal-w) / 2),calc(100vw - var(--gap-pane) - var(--pal-w)));right:auto;width:var(--pal-w);max-width:none;transform-origin:50% 0}
+.pal.is-drop.is-under.is-cols{--pal-w:max(var(--pal-min),min(900px,var(--pal-room)));max-height:min(560px,100dvh - 120px)}
+/* pressed open, it grows from the search box; from the keyboard it is simply there (no is-grow). Motion Off: a fade. */
+.pal.is-grow{transition:opacity 180ms cubic-bezier(.23,1,.32,1),scale 180ms cubic-bezier(.23,1,.32,1)}
+.pal.is-grow[data-starting-style]{opacity:0;scale:var(--pop)}
+@media (prefers-reduced-motion:reduce){.pal.is-grow[data-starting-style]{scale:1}}
+/* the columns: each scrolls on its own; a page under a section is set in by its empty lead */
+.pal-body:has(>.pal-list.is-cols){display:flex;flex-direction:column;overflow:hidden}
+.pal-list.is-cols{flex:1 1 auto;min-height:0;display:grid;grid-template-columns:repeat(var(--cols),minmax(0,1fr));grid-template-rows:minmax(0,1fr);gap:var(--s-2)}
+/* a row the arrows reach scrolls clear of its column's sticky name (.pal-group's 38px) */
+.pal-col{min-width:0;min-height:0;overflow:auto;scrollbar-width:thin;padding-bottom:var(--s-1h);scroll-padding-top:38px}
+.pal-col>.pal-group{position:sticky;top:0;z-index:var(--z-stick);background:var(--raised)}
+.pal-col .sr em{display:none}
+.pal-col .sr{grid-template-columns:var(--av-sm) minmax(0,1fr)}
 /* the phone: it stays inside what the keyboard leaves (SearchDialog sets --vv-h and --vv-top from the visual viewport) */
 :where(html[data-layout="cards"]){
   /* a phone's keyboard has its own Enter key: no hint for one */

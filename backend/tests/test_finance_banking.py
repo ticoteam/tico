@@ -1679,3 +1679,31 @@ def test_a_bank_row_ok_names_its_amount_who_and_day_so_two_read_apart(books):
     assert len(long.split("\n")[0]) <= 140 and long.split("\n")[0].endswith("\u2026")
     assert tico.ok_line("Post to /var/data/feeds/x.csv") == tico.OK_LINE
     assert tico.ok_line("") == tico.OK_LINE
+
+
+def test_feed_reads_of_many_rows_carry_every_column_but_the_providers_raw_record(books):
+    """feed_page, unposted_rows, feed_window and open_feed_rows read thousands of rows: each leaves out `raw` (the
+    provider's whole record, which none of their callers read) and keeps every other column, so a column added to
+    fin_feed_txns later is not silently missing from them."""
+    from backend.modules.finance.finance.store import banking as SK
+    from backend.modules.finance.finance.store import ledger as SL
+    from backend.tests.helpers.finance_watch import _bot_card_charges
+
+    with books.transaction() as c:
+        c.execute("INSERT INTO bots(id, slug, state) VALUES('quiet', 'quiet', 'active')")
+        _bot_card_charges(c, "quiet", "card_quiet", ("2026-10-01", "2026-10-02"))
+        money = str(c.execute("SELECT money_account_id FROM fin_cards WHERE id='card_quiet'").fetchone()[0])
+        c.execute("UPDATE fin_feed_txns SET status='covered' WHERE txn_date='2026-10-01'")
+        columns = [str(r[1]) for r in c.execute("PRAGMA table_info(fin_feed_txns)")]
+        book = SL.book(c)
+        assert book is not None
+        reads = {
+            "feed_page": SK.feed_page(c, before=None, most=10, money_account_ids=[money]),
+            "unposted_rows": SK.unposted_rows(c, money),
+            "feed_window": SK.feed_window(c, money, "2026-10-31"),
+            "open_feed_rows": SK.open_feed_rows(c, book.id),
+        }
+    assert list(SK.FEED_SLIM_COLUMNS) == [k for k in columns if k != "raw"]
+    for name, rows in reads.items():
+        assert rows, name
+        assert all(list(r.keys()) == list(SK.FEED_SLIM_COLUMNS) for r in rows), name

@@ -701,7 +701,12 @@ def test_core_imports_module_is_a_ban_on_every_package_under_backend_modules():
     may import what they register: backend/demo/__main__.py registers all but Growth."""
     assert landmines.BY_ID["core-imports-module"].mode == "ban"
     packages = module_packages()
-    assert {"backend.modules.support", "backend.modules.growth", "backend.modules.channels.mail"} <= set(packages)
+    assert {
+        "backend.modules.support",
+        "backend.modules.growth",
+        "backend.modules.channels.mail",
+        "backend.modules.market",
+    } <= set(packages)
     for package in packages:
         text = f"from {package} import x\n"
         found = {CORE: landmines.hits_in(CORE, text, landmines.RULES)}
@@ -764,6 +769,28 @@ def test_finance_under_backend_modules_is_a_module_and_its_old_names_stay_non_co
     }
     for path in ("backend/finance_extra.py", "backend/bookkeeper.py", "backend/finance/x.py"):
         assert not landmines.core_backend(path), path
+
+
+def test_market_under_backend_modules_is_a_module_and_its_old_names_stay_non_core():
+    """M-2 moved the rest of Market (market.py, market_spend.py, market_watch.py, market_briefing.py and the spend
+    catalog) into backend/modules/market/. A Core import of it is core-imports-module, a ban, except in the registrars;
+    a new market*.py at the top of backend/ is still Non-Core, so a Core import of one counts, and the file is not Core."""
+    root = Path(__file__).resolve().parents[2]
+    for name in ("market.py", "market_spend.py", "market_watch.py", "market_briefing.py", "registration.py"):
+        assert (root / "backend/modules/market" / name).exists(), name
+        assert not landmines.core_backend("backend/modules/market/" + name), name
+    assert (root / "backend/modules/market/market_sources/catalog.yaml").exists()
+    assert sorted(p.name for p in (root / "backend").glob("market*")) == []
+    moved = (
+        "from .modules.market import registration\n"
+        "from backend.modules.market.market import find\n"
+        "from .modules.market import market_spend, market_watch\n"
+    )
+    assert hits(CORE, moved) == {"core-imports-module": 3}  # one hit per import statement
+    for path in ("backend/app.py", "backend/api_routing.py", "backend/demo/__main__.py"):
+        assert hits(path, moved) == {}, path
+    assert hits(CORE, "from . import market_extra, market_watch\n") == {"core-imports-app": 2}
+    assert not landmines.core_backend("backend/market_extra.py")
 
 
 def test_a_core_module_named_like_a_module_package_is_not_one():
@@ -1238,9 +1265,10 @@ def test_company_import_listening_librarian_and_inbound_import_no_finance_or_mar
 
 def test_only_the_composition_root_imports_an_app_area():
     """Every other Core file reaches Finance, the Finance Owner, Market and the lenses through backend/area_hooks.py
-    (C-5e): backend/app.py and backend/store.py, which build and start the app, are the only Core files left that
-    core-imports-app counts, and only for Market and the lenses: app.py's three Finance route imports moved under
-    backend/modules/finance/ (A-4), where a registrar's import is not counted."""
+    (C-5e): backend/app.py, which builds and starts the app, is the only Core file left that core-imports-app counts,
+    and only for its two lenses imports: app.py's three Finance route imports moved under backend/modules/finance/
+    (A-4) and its four Market route imports under backend/modules/market/ (M-2), where a registrar's import is not
+    counted, and backend/store.py's start reaches Market through its hook (M-1)."""
     root = Path(__file__).resolve().parents[2]
     hits = {}
     for file in sorted((root / "backend").rglob("*.py")):
@@ -1249,7 +1277,7 @@ def test_only_the_composition_root_imports_an_app_area():
             continue
         if found := landmines.core_imports_app(path, file.read_text(encoding="utf-8")):
             hits[path] = len(found)
-    assert hits == {"backend/app.py": 6, "backend/store.py": 2}
+    assert hits == {"backend/app.py": 2}
 
 
 # The three state-race rules: each was a bug a model checker found (docs/formal-verification.md).
@@ -1532,3 +1560,224 @@ def test_live_timer_rule_wants_the_clear_close_to_the_assignment():
     assert hits(LIVE, far).get("live-timer-reassigned-uncleared") == 1
     near = "  clearTimeout(retryTimer);\n  a();\n  retryTimer = setTimeout(connect, wait);\n"
     assert "live-timer-reassigned-uncleared" not in hits(LIVE, near)
+
+
+WEB = "web/src/features/notes/load.ts"
+SQL = "backend/notes.py"
+PANEL = "web/src/features/notes/NotesPanel.tsx"
+PERF_RULES = ("no-eager-glob", "no-wide-select-star", "no-volatile-use-actor")
+
+
+@pytest.mark.parametrize(
+    ("rule", "path", "bad", "good"),
+    [
+        (
+            "no-eager-glob",
+            WEB,
+            "const all = import.meta.glob('/src/features/*/panel.ts', { eager: true });\n",
+            "const all = import.meta.glob('/src/features/*/panel.ts');\n",
+        ),
+        (
+            "no-eager-glob",
+            WEB,
+            "const all = import.meta.glob<Record<string, unknown>>(\n  ['/src/*/actions.ts', '!/src/x/actions.ts'],\n"
+            "  {\n    import: 'default',\n    eager: true,\n  },\n);\n",
+            "const near = import.meta.glob<Record<string, unknown>>(['/src/search/people.ts', '/src/search/pages.ts'], "
+            "{ eager: true });\n",
+        ),
+        (
+            "no-eager-glob",
+            WEB,
+            "const icons = import.meta.glob('/src/icons/**/*.{svg,png}', { eager: true, query: '?url' });\n",
+            "const icons = import.meta.glob('/src/icons/**/*.{svg,png}', { eager: false });\n",
+        ),
+        (
+            "no-eager-glob",
+            WEB,
+            "const one = import.meta.glob(['/src/features/notes/a.ts', '/src/features/[ab]*/b.ts'], { eager: true });\n",
+            "const one = import.meta.glob(['/src/features/notes/a.ts', '!/src/features/*/b.ts'], { eager: true });\n",
+        ),
+        (
+            "no-wide-select-star",
+            SQL,
+            'rows = c.execute("SELECT * FROM messages WHERE conversation_id=?", (cid,))\n',
+            'rows = c.execute("SELECT id, sender_id, created_at FROM messages WHERE conversation_id=?", (cid,))\n',
+        ),
+        (
+            "no-wide-select-star",
+            SQL,
+            'row = c.execute("SELECT DISTINCT * FROM tasks WHERE id=?", (tid,))\n',
+            'row = c.execute("SELECT DISTINCT * FROM task_tags WHERE task_id=?", (tid,))\n',
+        ),
+        (
+            "no-wide-select-star",
+            SQL,
+            'rows = c.execute("SELECT j.id AS job_id, m.* FROM jobs j JOIN messages m ON m.id=j.message_id")\n',
+            'rows = c.execute("SELECT j.*, m.id AS message_id FROM jobs j JOIN messages m ON m.id=j.message_id")\n',
+        ),
+        (
+            "no-wide-select-star",
+            SQL,
+            'q = f"SELECT tasks.* FROM {VISIBLE} tasks JOIN task_tags tt ON tt.task_id=tasks.id WHERE tt.tag=?"\n',
+            'q = f"SELECT tt.* FROM {VISIBLE} tasks JOIN task_tags tt ON tt.task_id=tasks.id WHERE tt.tag=?"\n',
+        ),
+        (
+            "no-wide-select-star",
+            SQL,
+            "q = (\n    \"SELECT f.*, p.cadence FROM pages p \"\n    \"JOIN bot_files AS f ON f.id=p.file_id WHERE p.file_id=?\"\n)\n",
+            "q = (\n    \"SELECT p.*, f.title FROM pages p \"\n    \"JOIN bot_files AS f ON f.id=p.file_id WHERE p.file_id=?\"\n)\n",
+        ),
+        (
+            "no-wide-select-star",
+            SQL,
+            "q = 'select rowid, * from \"fin_feed_txns\" where money_account_id=?'\n",
+            "q = 'select count(*), max(txn_date) from fin_feed_txns where money_account_id=?'\n",
+        ),
+        (
+            "no-wide-select-star",
+            SQL,
+            'q = "SELECT id FROM jobs WHERE message_id IN (SELECT * FROM messages WHERE kind=?)"\n',
+            'q = "SELECT * FROM jobs WHERE message_id IN (SELECT id FROM messages WHERE kind=?)"\n',
+        ),
+        (
+            "no-volatile-use-actor",
+            PANEL,
+            "  const who = useActor(note.author_id);\n",
+            "  const who = useActorIdentity(note.author_id);\n",
+        ),
+        (
+            "no-volatile-use-actor",
+            "web/src/conversation/Header.tsx",
+            "  const agents = useActors().filter((a) => a.kind === 'agent');\n",
+            "  const count = useActorCount();\n",
+        ),
+    ],
+)
+def test_each_performance_rule_finds_its_bad_case_and_not_its_good_one(rule, path, bad, good):
+    assert hits(path, bad).get(rule) == 1
+    assert rule not in hits(path, good)
+
+
+def test_eager_glob_rule_skips_tooling_tests_comments_and_other_folders():
+    line = "const all = import.meta.glob('/src/features/*/actions.ts', { eager: true });\n"
+    assert hits(WEB, line).get("no-eager-glob") == 1
+    for path in ("web/src/actions/all.ts", "web/src/features/notes/load.test.ts", "web/scripts/gen.ts", "e2e/x.ts"):
+        assert "no-eager-glob" not in hits(path, line), path
+    assert "no-eager-glob" not in hits(WEB, "// " + line)
+    assert "no-eager-glob" not in hits(WEB, "/* old:\n" + line + "*/\n")
+
+
+def test_eager_glob_rule_reads_a_slash_star_in_a_glob_path_as_text_not_a_comment():
+    text = (
+        "const near = import.meta.glob(['/src/search/people.ts'], { eager: true });\n"
+        "const far = import.meta.glob('/src/features/*/search.ts', { eager: true });\n"
+        "/** The providers on hand now. */\n"
+        "export const lazy = import.meta.glob('/src/*/actions.ts', { eager: true }); // and */ here\n"
+    )
+    assert [n for n, _ in landmines.hits_in(WEB, text, landmines.RULES)["no-eager-glob"]] == [2, 4]
+
+
+def test_eager_glob_rule_reports_the_line_the_glob_starts_on_and_a_ban_fails_any_hit():
+    text = "const x = 1;\nconst all = import.meta.glob(\n  '/src/features/*/panel.ts',\n  { eager: true },\n);\n"
+    found = landmines.hits_in(WEB, text, landmines.RULES)
+    assert found["no-eager-glob"] == [(2, "const all = import.meta.glob(")]
+    problems = landmines.compare({WEB: dict(found)}, {})
+    assert len(problems) == 1 and problems[0].startswith("no-eager-glob: ") and "startup bundle" in problems[0]
+
+
+def test_wide_select_rule_reads_sql_not_prose_and_only_shipped_backend_code():
+    prose = '"""SELECT * FROM messages reads the body of every row."""\n# SELECT * FROM tasks\nX = 1\n'
+    assert "no-wide-select-star" not in hits(SQL, prose)
+    sql = 'c.execute("SELECT * FROM bot_files WHERE id=?", (fid,))\n'
+    for path in ("backend/tests/test_notes.py", "backend/migrations/20260101000000_x.py", "clients/x.py"):
+        assert "no-wide-select-star" not in hits(path, sql), path
+    assert "no-wide-select-star" not in hits(SQL, 'c.execute("SELECT * FROM tasks_archive WHERE id=?", (t,))\n')
+    assert "no-wide-select-star" not in hits(SQL, 'c.execute("SELECT * FROM jobs WHERE note=\'FROM tasks\'")\n')
+
+
+def test_wide_select_rule_resolves_each_alias_to_its_own_table():
+    tasks_alias = 'q = "SELECT a.* FROM tasks t JOIN attempts a ON a.task_id=t.id"\n'
+    assert "no-wide-select-star" not in hits(SQL, tasks_alias)
+    renamed = 'q = "SELECT tasks.* FROM jobs tasks WHERE tasks.id=?"\n'
+    assert "no-wide-select-star" not in hits(SQL, renamed)
+    star_over_join = 'q = "SELECT * FROM jobs j JOIN messages m ON m.id=j.message_id"\n'
+    assert hits(SQL, star_over_join).get("no-wide-select-star") == 1
+
+
+def test_wide_select_rule_counts_one_hit_per_line_and_each_union_part():
+    union = 'q = "SELECT f.* FROM bot_files f WHERE f.a=? UNION SELECT f.* FROM bot_files f WHERE f.b=?"\n'
+    assert hits(SQL, union).get("no-wide-select-star") == 1
+    two = 'q = """\nSELECT m.* FROM messages m WHERE m.id=?;\nSELECT * FROM tasks WHERE id=?;\n"""\n'
+    assert [n for n, _ in landmines.hits_in(SQL, two, landmines.RULES)["no-wide-select-star"]] == [2, 3]
+
+
+def test_volatile_actor_rule_reads_only_features_and_conversation_code():
+    line = "  const who = useActor(id);\n"
+    for path in ("web/src/shell/Header.tsx", "web/src/data/directory.ts", "web/src/features/notes/Panel.test.tsx"):
+        assert "no-volatile-use-actor" not in hits(path, line), path
+    assert "no-volatile-use-actor" not in hits(PANEL, "import { useActor, useActors } from '@/data/directory';\n")
+    assert "no-volatile-use-actor" not in hits(PANEL, "  // useActor(id) draws on every turn\n")
+    assert "no-volatile-use-actor" not in hits(PANEL, "  const who = directory.useActor(id);\n")
+
+
+def test_a_new_volatile_actor_call_above_the_baseline_fails_and_says_what_to_use():
+    found = landmines.hits_in(PANEL, "const a = useActor(x);\nconst b = useActor(y);\n", landmines.RULES)
+    problems = landmines.compare({PANEL: dict(found)}, {PANEL: {"no-volatile-use-actor": 1}})
+    assert len(problems) == 1 and "has 2, its baseline allows 1" in problems[0] and "useActorIdentity" in problems[0]
+
+
+def test_the_real_performance_counts_equal_their_baselines():
+    rules = [landmines.BY_ID[rule] for rule in PERF_RULES]
+    found = landmines.counts_of(landmines.scan(rules))
+    baseline = {
+        path: {rule: n for rule, n in counts.items() if rule in PERF_RULES}
+        for path, counts in landmines.read_baseline().items()
+    }
+    assert {p: c for p, c in found.items() if c} == {p: c for p, c in baseline.items() if c}
+
+
+def test_eager_glob_rule_skips_a_glob_written_inside_a_string():
+    text = "const help = \"import.meta.glob('/src/*/x.ts', { eager: true })\";\nconst tip = `import.meta.glob('/src/*/y.ts', { eager: true })`;\n"
+    assert "no-eager-glob" not in hits(WEB, text)
+    assert hits(WEB, text + "const all = import.meta.glob('/src/*/x.ts', { eager: true });\n").get("no-eager-glob") == 1
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT * FROM jobs JOIN messages ON messages.id=jobs.message_id",
+        "SELECT * FROM jobs LEFT JOIN messages ON messages.id=jobs.message_id",
+        "SELECT * FROM jobs CROSS JOIN tasks WHERE tasks.id=?",
+        "SELECT messages.* FROM jobs INNER JOIN messages USING (id)",
+    ],
+)
+def test_wide_select_rule_reads_a_join_keyword_as_a_keyword_not_an_alias(sql):
+    assert hits(SQL, f'q = "{sql}"\n').get("no-wide-select-star") == 1
+
+
+def test_wide_select_rule_keeps_explicit_aliases_after_the_keyword_fix():
+    assert (
+        hits(SQL, 'q = "SELECT m.* FROM jobs j JOIN messages AS m ON m.id=j.message_id"\n').get("no-wide-select-star")
+        == 1
+    )
+    assert "no-wide-select-star" not in hits(
+        SQL, 'q = "SELECT j.* FROM jobs AS j JOIN messages m ON m.id=j.message_id"\n'
+    )
+
+
+def test_volatile_actor_rule_skips_a_call_in_a_trailing_comment_or_a_string():
+    assert "no-volatile-use-actor" not in hits(PANEL, "  const who = useActorIdentity(id); // replaces useActor(id)\n")
+    assert "no-volatile-use-actor" not in hits(PANEL, "  const hint = \"useActor(id)\";\n  /* useActors() */\n")
+    assert hits(PANEL, "  const who = useActor(id); // 'useActor(x)'\n").get("no-volatile-use-actor") == 1
+
+
+def test_volatile_actor_rule_reads_code_after_a_regex_with_a_backtick_and_inside_template_holes():
+    text = (
+        "const fenced = /```|~~~/m.test(words);\n"
+        "const tag = `by ${useActor(id)?.name ?? `someone`}`;\n"
+        "const ratio = a / b; const c = d / e;\n"
+        "const el = <b className={x} />;\n"
+        "const who = useActor(id);\n"
+    )
+    assert [n for n, _ in landmines.hits_in(PANEL, text, landmines.RULES)["no-volatile-use-actor"]] == [2, 5]
+    assert landmines.volatile_actors(PANEL, "const s = `useActor(${x})`;\n") == []

@@ -278,7 +278,7 @@ function MatchOpen({ watch, m }: { watch: string; m: Match }) {
         {m.tag && <Pill>{tagWords(m.tag)}</Pill>}
         <span>{[m.author, fmtDate(at)].filter(Boolean).join(', ')}</span>
         <span className="grow" />
-        {m.url && (
+        {m.url && /^https?:\/\//i.test(m.url) && (
           <a className="verb" href={m.url} target="_blank" rel="noreferrer">
             Open source
           </a>
@@ -417,21 +417,19 @@ function AddSource({ watch, open, onOpenChange }: { watch: string; open: boolean
           {push && <Field label="Name" value={site} onValueChange={setSite} placeholder="Support form" autoFocus />}
         </div>
       </Dialog>
-      {address && (
-        <Dialog
-          open
-          onOpenChange={(o) => !o && setAddress(null)}
-          title="Push address"
-          description="Copy it now. It is not shown again."
-          actions={
-            <Button variant="primary" onClick={() => setAddress(null)}>
-              Done
-            </Button>
-          }
-        >
-          <p className="rr-secret">{address}</p>
-        </Dialog>
-      )}
+      <Dialog
+        open={Boolean(address)}
+        onOpenChange={(o) => !o && setAddress(null)}
+        title="Push address"
+        description="Copy it now. It is not shown again."
+        actions={
+          <Button variant="primary" onClick={() => setAddress(null)}>
+            Done
+          </Button>
+        }
+      >
+        {address && <p className="rr-secret">{address}</p>}
+      </Dialog>
     </>
   );
 }

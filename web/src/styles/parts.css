@@ -10,6 +10,7 @@
 *,*::before,*::after{box-sizing:border-box}
 *{margin:0}
 html,body{height:100%}
+html[data-hidden]{--loop:paused}
 body{background:var(--ground);color:var(--ink);font-family:var(--font-text);font-size:var(--t-base);font-weight:var(--w-text);line-height:var(--lh);font-feature-settings:var(--feat-text);   /* fixed: longhands, the open zero */
   -webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
 a{color:inherit;text-decoration:none}
@@ -42,7 +43,7 @@ b{font-weight:var(--w-strong)}
 .stuck{display:grid;place-items:center;width:18px;height:18px;color:var(--faint)}
 .stuck .ico{width:14px;height:14px;stroke-width:2}
 .typing{display:inline-flex;gap:3px;margin-left:8px;vertical-align:middle}
-.typing i{width:4px;height:4px;border-radius:50%;background:var(--ink-2);animation:typing 1.3s ease-in-out infinite}
+.typing i{width:4px;height:4px;border-radius:50%;background:var(--ink-2);animation:typing 1.3s ease-in-out infinite;animation-play-state:var(--loop,running)}
 .typing i:nth-child(2){animation-delay:.16s}.typing i:nth-child(3){animation-delay:.32s}
 @keyframes typing{0%,60%,100%{opacity:.3;transform:translateY(0)}30%{opacity:1;transform:translateY(-2px)}}
 
@@ -103,7 +104,7 @@ b{font-weight:var(--w-strong)}
 .nav-item{height:var(--ctl);display:flex;align-items:center;gap:10px;padding:0 10px 0 8px;border-radius:var(--r-ctl);color:var(--ink-2);transition:background var(--dur-fast) var(--ease)}
 .nav-item>.ico{width:18px;height:18px;color:var(--muted)}
 .nav-label{flex:1}
-.nav-item:hover,.tree-row:hover,.tree-team:hover,.nav-kid:hover{background:var(--well-2)}
+.nav-item:hover,.tree-row:hover,.tree-team:hover,.nav-kid:hover{background:var(--nav-hover)}
 .nav-item.is-active{background:var(--selected);color:var(--ink);font-weight:var(--w-strong)}
 .nav-item.is-active>.ico{color:var(--ink)}
 .nav-flow{display:inline-flex;align-items:center;gap:6px;color:var(--ink);font-size:var(--t-xs);font-weight:var(--w-strong);font-variant-numeric:tabular-nums}
@@ -163,9 +164,10 @@ h1{font-family:var(--font-display);font-size:var(--t-title);font-weight:var(--w-
 .stage-head.is-stuck{box-shadow:0 1px 0 var(--line)}
 .stage-head h2{font-family:var(--font-text);font-size:var(--t-sec);font-weight:var(--w-title);line-height:var(--lh-tight);color:var(--ink)}
 .stage-n{font-size:var(--t-sm);color:var(--muted);font-variant-numeric:tabular-nums;position:relative;top:.5px}
-.task{grid-template-columns:24px minmax(0,1fr) auto var(--av-sm) 46px}   /* the age column holds "Nov 17" clear of the face */
+.task{grid-template-columns:24px minmax(0,1fr) fit-content(45%) var(--av-sm) 46px}   /* the age column holds "Nov 17" clear of the face; the pills never take more than 45% from the title */
 .row-mark{display:flex;align-items:center}
-.row-pills{display:flex;gap:6px;padding:0 14px 0 16px}
+.row-pills{display:flex;gap:6px;padding:0 14px 0 16px;min-width:0;overflow:hidden}
+.row-pills>.pill{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .stage-fold{display:flex;flex-wrap:wrap;align-items:center;gap:4px 18px;min-height:var(--row);margin-top:6px;padding:8px 0 0 32px;border-top:1px solid var(--line);font-size:var(--t-sm);color:var(--muted)}
 .fold-label{color:var(--ink-2);font-weight:var(--w-strong)}
 .stage-fold a:hover{color:var(--ink)}
@@ -177,7 +179,7 @@ h1{font-family:var(--font-display);font-size:var(--t-title);font-weight:var(--w-
 .empty-art i{height:9px;border-radius:5px;background:var(--well-2)}
 .empty-art i:nth-child(2){opacity:.75}.empty-art i:nth-child(3){opacity:.5}.empty-art i:nth-child(4){opacity:.28}
 
-.sk{display:block;height:10px;border-radius:5px;background:var(--well-2);animation:rest var(--breathe) ease-in-out infinite}
+.sk{display:block;height:10px;border-radius:5px;background:var(--well-2);animation:rest var(--breathe) ease-in-out infinite;animation-play-state:var(--loop,running)}
 .sk-head{height:10px}
 .sk-av{width:var(--av-sm);height:var(--av-sm);border-radius:var(--r-bot)}
 .sk-age{width:20px;justify-self:end}
@@ -401,7 +403,7 @@ time{font-size:var(--t-xs);color:var(--muted);white-space:nowrap;font-variant-nu
   .task .row-mark{grid-area:mark;justify-content:flex-start}
   .task .av{grid-area:av}
   .task .row-age{grid-area:age}
-  .task .row-pills{grid-area:pills;padding:0}
+  .task .row-pills{grid-area:pills;padding:0;flex-wrap:wrap;row-gap:var(--s-1)}
   .task .row-pills:empty{display:none}
   .stage-fold{padding-left:8px}
 
@@ -467,7 +469,8 @@ time{font-size:var(--t-xs);color:var(--muted);white-space:nowrap;font-variant-nu
 .nav-item:focus-visible,.nav-kid:focus-visible,.tree-row:focus-visible,.tree-team:focus-visible,.assistant:focus-visible,.row:focus-visible,.li:focus-visible,.doc-tab:focus-visible,.menu a:focus-visible,.sr:focus-visible,.slot:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
 .doc-tab:focus-visible{border-radius:var(--r-chip)}
 .row:hover{--surface:var(--hover);background:var(--hover)}
-.tree-row:hover,.tree-team:hover,.nav-kid:hover,.assistant:hover,.li:hover,.li-pick:hover{background:var(--well-2)}
+.tree-row:hover,.tree-team:hover,.nav-kid:hover{background:var(--nav-hover)}
+.assistant:hover,.li:hover,.li-pick:hover{background:var(--well-2)}
 .tree-row.is-active{background:var(--selected)}
 .scope-pick:hover{background:var(--hover);color:var(--ink)}
 .doc-tab:hover{color:var(--ink)}

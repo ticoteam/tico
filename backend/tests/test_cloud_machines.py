@@ -4852,3 +4852,41 @@ def test_an_offline_restart_whose_computer_checks_in_during_the_start_stays_runn
     row = cloud.row()
     assert (row["problem"], row["problem_at"], row["state"]) == ("", None, "running")
     assert CM.machine_view(row)["restarting"] is False
+
+
+def test_a_runners_machine_is_found_by_its_index_not_a_scan(tmp_path):
+    """Each claim and check-in looks up the runner's cloud machine (claim_status, held, checked_in): a scan of every bot's
+    row per call was millions a day on a large company."""
+    c = H.connect(tmp_path / "hub.sqlite")
+    try:
+        for sql in (
+            "SELECT bot FROM cloud_machines WHERE runner_id=?",
+            "SELECT 1 FROM cloud_machines WHERE runner_id=? AND next_try_at IS NOT NULL",
+        ):
+            plan = [r[3] for r in c.execute("EXPLAIN QUERY PLAN " + sql, ("runner-1",))]
+            assert any("USING INDEX cloud_machines_runner" in p for p in plan), plan
+    finally:
+        c.close()
+
+
+def test_claim_status_finds_a_pending_deletion_by_index_lookups_only(tmp_path):
+    """Each claim asks whether a deletion waits on the runner's machine: the LEFT JOIN with an OR scanned every deletion
+    and built a temporary index on cloud_machines(machine_id) per claim (TIDY, Dec 1). Both ways a deletion names the
+    runner still hold the claim."""
+    c = H.connect(tmp_path / "hub.sqlite")
+    try:
+        plan = [r[3] for r in c.execute("EXPLAIN QUERY PLAN " + CM.CLAIM_DELETION_SQL, ("runner-1", "runner-1"))]
+        assert not [p for p in plan if p.startswith("SCAN") or "AUTOMATIC" in p], plan
+        c.execute("INSERT INTO cloud_machines(bot,machine_id,runner_id,state) VALUES('a','m-a','runner-a','running')")
+        c.execute("INSERT INTO cloud_machines(bot,machine_id,runner_id,state) VALUES('b','m-b','runner-b','running')")
+        c.execute("INSERT INTO cloud_machines(bot,machine_id,runner_id,state) VALUES('d','m-d','runner-d','running')")
+        # A deletion naming its runner (the machine row has moved on), and one found through the runner's machine.
+        c.execute("INSERT INTO cloud_machine_deletions(machine_id,bot,runner_id) VALUES('m-gone','a','runner-a')")
+        c.execute("INSERT INTO cloud_machine_deletions(machine_id,bot,runner_id) VALUES('m-b','b',NULL)")
+        stopping = "This cloud machine is stopping. Its bots' work waits for it to start again."
+        assert CM.claim_status(c, "runner-a")[0] == stopping
+        assert CM.claim_status(c, "runner-b")[0] == stopping
+        assert CM.claim_status(c, "runner-d")[0] == ""
+        assert CM.claim_status(c, "runner-none")[0] == ""
+    finally:
+        c.close()

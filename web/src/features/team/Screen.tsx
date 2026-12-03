@@ -13,8 +13,15 @@ import { screenSocket, type Computer, type ScreenSession } from './queries';
    POST /api/v2/computers/{id}/screen/sessions, then noVNC over the hub's websocket at its ws_path, view only or in
    control (the computer enforces it). noVNC loads on first use, so it adds nothing to the first load. */
 
-let loading: Promise<typeof RFB> | undefined;
-const loadViewer = (): Promise<typeof RFB> => (loading ??= import('@novnc/novnc').then((m) => m.default));
+let loading: Promise<typeof RFB> | null = null;
+export const loadViewer = (): Promise<typeof RFB> =>
+  (loading ??= import('@novnc/novnc').then(
+    (m) => m.default,
+    (err) => {
+      loading = null;
+      throw err;
+    },
+  ));
 
 /** Why the hub closed the socket; anything else (a used ticket, the hour's limit, the other side) ends the session. */
 const CLOSED: Record<number, string> = { 4404: 'The computer did not answer', 4403: 'The screen is not available' };
@@ -117,7 +124,18 @@ function Live({ c, control, onReconnect }: { c: Computer; control: boolean; onRe
       let code = 0;
       // Added before noVNC's own handler, so the code is known when it says it disconnected.
       ws.addEventListener('close', (e) => (code = e.code));
-      const rfb = new Viewer(target, ws, { shared: true });
+      let rfb: RFB;
+      try {
+        rfb = new Viewer(target, ws, { shared: true });
+      } catch {
+        try {
+          ws.close();
+        } catch {
+          // already closed
+        }
+        setPhase({ is: 'ended', line: 'Could not open the screen' });
+        return;
+      }
       viewer = rfb;
       rfb.viewOnly = !session.control;
       rfb.scaleViewport = true;

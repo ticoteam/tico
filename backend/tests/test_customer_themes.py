@@ -5,7 +5,7 @@ from pathlib import Path
 
 import yaml
 
-from backend import market as M
+from backend.modules.market import market as M
 from backend.tests.helpers.api import get, post  # noqa: F401
 from backend.tests.helpers.market import FIXTURE_REGISTRY
 from clients.routines import validate_schedules

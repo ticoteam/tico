@@ -37,6 +37,7 @@
 /* the rows are a virtual list: it is the scroller inside the column, under the Catch up row */
 .tl-list:has(>.tl-vl){overflow:hidden;display:flex;flex-direction:column;gap:0}
 .tl-vl{flex:1;min-height:0;overflow:auto;scrollbar-width:none}
+.tl-page-fault{padding:var(--s-2) var(--s-3);color:var(--muted);font-size:var(--t-sm);text-align:center}
 
 /* ---------- Catch up: what is new, thread by thread ---------- */
 .conv:has(.cu-list) .conv-col{max-width:none;padding-top:calc(var(--s-2) + var(--s-0))}

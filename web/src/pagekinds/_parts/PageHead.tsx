@@ -43,7 +43,9 @@ export function PageHead({ title, path, lead, after, actions, search, more, onRe
   const back = upOf(trail);
   // the page's own way back (an open task's) also closes it when it was opened from a thread
   const leave = onBack ?? (() => closeArtifact(router, back?.to));
-  const [renaming, setRenaming] = useState(false);
+  const headKey = path || title;
+  const [renamingFor, setRenamingFor] = useState<string | null>(null);
+  const renaming = renamingFor === headKey;
   // a name that arrives after the route drew (its data came later, a rename) reaches the tab title and the page a message to Tico names
   useEffect(() => (over ? undefined : showPageName(title)), [title, over]);
   useEffect(() => watchSteps(router), [router]);
@@ -62,7 +64,7 @@ export function PageHead({ title, path, lead, after, actions, search, more, onRe
           title={`Back to ${back.label}`}
           onClick={(e) => {
             // the page before is this very page: back to it as it was left (its view, filters and place)
-            if (!stepBackIs(router, back.to)) return;
+            if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0 || !stepBackIs(router, back.to)) return;
             e.preventDefault();
             router.history.back();
           }}
@@ -79,10 +81,11 @@ export function PageHead({ title, path, lead, after, actions, search, more, onRe
           {onRename && renaming ? (
             <h1 data-target={`page:${path}`} className={big}>
               <EditableTitle
+                key={headKey}
                 title={title}
                 label="Title"
                 onDone={(next) => {
-                  setRenaming(false);
+                  setRenamingFor(null);
                   if (next && next !== title) onRename(next);
                 }}
               />
@@ -93,8 +96,8 @@ export function PageHead({ title, path, lead, after, actions, search, more, onRe
               title={title}
               className={big ? `is-editable ${big}` : 'is-editable'}
               tabIndex={0}
-              onClick={() => setRenaming(true)}
-              onKeyDown={(e) => e.key === 'Enter' && setRenaming(true)}
+              onClick={() => setRenamingFor(headKey)}
+              onKeyDown={(e) => e.key === 'Enter' && setRenamingFor(headKey)}
             >
               {title}
             </h1>

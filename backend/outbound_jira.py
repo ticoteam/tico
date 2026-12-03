@@ -3,7 +3,8 @@
 
 An action is one write to one issue: `transition` (payload `{"to": "<status name>"}`: the issue moved to that status
 through the transition Jira offers to it) or `comment` (payload `{"body": "<text>"}`). Its destination is the issue key
-(`PROJ-12`) and its `connection_id` the Jira connection, which must be a record integration with a shared read and write
+(`PROJ-12`; two-way sync's `set_title` and `set_status` may name Jira's numeric issue id instead, which a pair is keyed
+on once read, backend/issue_sync.py `_promote`) and its `connection_id` the Jira connection, which must be a record integration with a shared read and write
 key (backend/item_sources/jira.py `integration`, `writable`): the same rule, key lookup and deadline-bounded call as the
 background reads. Jira is an outside system, so the audience is external; the channel's own default for it is On its own
 (record bookkeeping, not a message to people) until the company sets another.
@@ -114,13 +115,15 @@ def prepare(
     connection_id: str,
     task_id: str | None = None,
 ) -> tuple[str, str]:
-    """(external, the issue key as Jira spells it), or a Problem: an unknown operation or payload, a destination that is
-    not an issue key, a connection that is not a record integration with a shared read and write key, or an actor other
+    """(external, the issue key as Jira spells it, or a sync write's numeric issue id), or a Problem: an unknown
+    operation or payload, a destination that is not an issue key (or, for a sync write, an issue id), a connection that is not a record integration with a shared read and write key, or an actor other
     than Tico itself without Read and write on it. Run at enqueue and again before each attempt."""
     _payload(operation, payload)
     if operation in SYNC_OPERATIONS and actor != H.TICO_ACTOR:
         raise Problem("forbidden", "Only two-way sync sets a Jira issue's title or status", 403)
     key = JS.match_key(JS.ISSUE, destination)
+    if key is None and operation in SYNC_OPERATIONS and JS.NUMERIC_ID.match(destination.strip()):
+        key = destination.strip()  # the immutable id a sync pair is promoted to: it never changes when the issue moves
     if key is None:
         raise Problem("validation", "A Jira action's destination is the issue key, e.g. PROJ-12", 422)
     if not connection_id:

@@ -34,6 +34,7 @@ __all__ = [
     "revived_within",
     "revival_scope",
     "_revived_roots",
+    "_revival_checked",
     "prime_checks",
     "task_open_sql",
     "task_hidden",
@@ -250,36 +251,72 @@ def revival_scope(
     missing = sorted(set(roots) - known.keys())
     for start in range(0, len(missing), T.REVIVED_CHUNK):
         part = missing[start : start + T.REVIVED_CHUNK]
-        found = T._revived_roots(c, v, part)
+        found = T._revived_roots(c, v, part, per_row=True)
         known.update({root: root in found for root in part})
     return frozenset(roots), frozenset(root for root in roots if known[root])
 
 
 def _revived_roots(c: Any, v: Any, roots: Any, *, per_row: Any = False):
-    """`per_row`: the roots are few (one thread's view), so their readable check is readable_sql's per-row form, not
-    the list of every readable root it otherwise builds."""
+    """The roots (of `roots`, else every finished-task root) that a restricted or legacy post the viewer reads, after
+    the task's finish, brings back. Each root's finish is worked out once (a materialized table of the roots), not
+    once per post. Named roots have their posts read oldest first in rounds of 1, 4, 16, ... places a root, and a root
+    is done at its first post that passes, so a root with many posts after its finish reads few; every round reads
+    only the roots still unproved that filled their last round, until none is left, so each answer is exact. `per_row`:
+    the roots are few (at most REVIVED_CHUNK), so their readable check is readable_sql's per-row form, not the list of
+    every readable root it otherwise builds."""
+    T = _T()
+    finished = (
+        f"SELECT r.id AS root, {T._finish_sql('t')} AS finish FROM tasks t JOIN conversations r ON r.task_id=t.id "
+        f"AND r.parent_id IS NULL WHERE t.status IN ({T.FINISHED_TASKS}) "
+        f"AND {T.readable_sql(c, v, 'r', per_row=per_row)}"
+    )
+    posts = (
+        "FROM fin JOIN conversations s ON s.root_id=fin.root JOIN messages m ON m.conversation_id=s.id "
+        "WHERE m.kind<>'notice' AND m.deleted_at IS NULL "
+        "AND (m.restricted IS NULL OR m.restricted<>0 OR m.legacy_audience IS NOT NULL) AND m.created_at>fin.finish"
+    )
+    if roots is None:
+        rows = c.execute(f"WITH fin AS MATERIALIZED ({finished}) SELECT fin.root AS revived_root, m.* {posts}")
+        return frozenset(T._revival_checked(c, v, rows, set()))
+    found: set[Any] = set()
+    waiting, low, size = sorted(roots), 0, 1
+    while waiting:
+        rows = c.execute(
+            f"WITH fin AS MATERIALIZED ({finished} AND r.id IN {T._qlist(waiting)}) SELECT p.root AS revived_root, "
+            "m.* FROM (SELECT fin.root AS root, m.id AS mid, ROW_NUMBER() OVER (PARTITION BY fin.root "
+            f"ORDER BY m.created_at, m.id) AS k {posts}) p JOIN messages m ON m.id=p.mid WHERE p.k>? AND p.k<=?",
+            (low, low + size),
+        ).fetchall()
+        read: dict[Any, int] = {}
+        for row in rows:
+            read[row["revived_root"]] = read.get(row["revived_root"], 0) + 1
+        T._revival_checked(c, v, rows, found)
+        # A root that filled its round may hold more posts; one that read fewer has none left.
+        waiting = [root for root in waiting if root not in found and read.get(root, 0) == size]
+        low, size = low + size, size * 4
+    return frozenset(found)
+
+
+def _revival_checked(c: Any, v: Any, stored: Any, found: Any):
+    """Add to `found` the root (`revived_root`) of each of these stored posts that passes its own thread's check and the
+    per-message check, their checks primed together; a root already in `found` is not checked again. `found`."""
     T = _T()
     from . import task_privacy
 
-    scope = f" AND r.id IN {T._qlist(sorted(roots))}" if roots is not None else ""
     rows: list[Any] = []
-    for m in c.execute(
-        "SELECT r.id AS revived_root, m.* FROM tasks t JOIN conversations r ON r.task_id=t.id AND r.parent_id IS NULL "
-        "JOIN conversations s ON s.root_id=r.id JOIN messages m ON m.conversation_id=s.id "
-        f"WHERE t.status IN ({T.FINISHED_TASKS}) AND {T.readable_sql(c, v, 'r', per_row=per_row)}{scope} "
-        "AND m.kind<>'notice' AND m.deleted_at IS NULL "
-        "AND (m.restricted IS NULL OR m.restricted<>0 OR m.legacy_audience IS NOT NULL) "
-        f"AND m.created_at>{T._finish_sql('t')}"
-    ).fetchall():
+    for m in stored:
         message = dict(m)
-        rows.append((message.pop("revived_root"), message))
+        root_id = message.pop("revived_root")
+        if root_id not in found:
+            rows.append((root_id, message))
+    if not rows:
+        return found
     T.prime_checks(c, [message for _, message in rows])
     # Each post's own thread (a sub-thread may be narrower than its root) in one read, then the per-message check.
     places, _ = T.read_threads(c, v, [message["conversation_id"] for _, message in rows])
     tasks = {p["task_id"] for p in places.values() if p.get("task_id")}
     H.prime_tasks(c, tasks, with_tags=False)  # the thread checks read each task row; the per-message checks its parties
     cast(Any, task_privacy)._task_rows(c, tasks)
-    found: set[Any] = set()
     for root_id, message in rows:
         place = places.get(message["conversation_id"])
         if (
@@ -289,7 +326,7 @@ def _revived_roots(c: Any, v: Any, roots: Any, *, per_row: Any = False):
             and T.message_readable(c, v, message, thread_checked=True)
         ):
             found.add(root_id)
-    return frozenset(found)
+    return found
 
 
 def prime_checks(c: Any, rows: Any):

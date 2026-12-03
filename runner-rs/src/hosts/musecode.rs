@@ -6,7 +6,8 @@
 //! `run.terminal.completed|failed|cancelled` ends the run with the final `text` or a `reason`. Token counts are not
 //! in that stream (Muse Code 1.4.8): they are `model_completed` records in the session's durable log, read after
 //! each turn (`session_usage`), with the model `run.model.configured` named. The hub and the bot's remote MCP servers are per-run
-//! `-c mcp_servers.<name>=...` settings whose secrets stay `${VAR}` in the environment. MUSE_NO_AUTO_UPDATE=1
+//! `-c mcp_servers.<name>=...` settings whose secrets stay `${VAR}` in the environment; on a Muse that takes it the hub
+//! is `"mode": "optional"`, so a hub server that cannot start does not fail the run. MUSE_NO_AUTO_UPDATE=1
 //! stops the launcher updating itself; the runner updates harnesses.
 
 use std::collections::{HashMap, HashSet};
@@ -277,12 +278,56 @@ pub fn muse_config(servers: &[Value], env: &Env) -> (Map<String, Value>, Env) {
     (out, extra)
 }
 
+/// The first Muse Code release seen to take `"mode": "optional"` on a `-c mcp_servers.<name>` server (1.4.25, checked
+/// 2026-11-28). An unknown key there refuses the run, so an older or unread release keeps Muse's required default.
+const OPTIONAL_MCP_SINCE: (u64, u64, u64) = (1, 4, 25);
+
+/// The release on Muse Code's own `--version` line, `Muse Code 1.4.25 (1.4.25-R9361.1)`: a wrapper in front of it that
+/// answers with its own number never decides what a run is passed.
+pub fn own_version(text: &str) -> Option<(u64, u64, u64)> {
+    static R: OnceLock<Regex> = OnceLock::new();
+    let r = R.get_or_init(|| Regex::new(r"(?mi)^\s*Muse Code (\d+)\.(\d+)\.(\d+)\b").unwrap());
+    let c = r.captures(text)?;
+    Some((c[1].parse().ok()?, c[2].parse().ok()?, c[3].parse().ok()?))
+}
+
+/// Whether each command's Muse takes an optional MCP server, as the readiness probe last read its version.
+fn optional_mcp() -> &'static Mutex<HashMap<Vec<String>, bool>> {
+    static C: OnceLock<Mutex<HashMap<Vec<String>, bool>>> = OnceLock::new();
+    C.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// The readiness probe's `--version` line for the Muse at `cmd` (hosts::note_version), so a turn starts no process
+/// to learn it. A probe that read nothing (it failed, or the file at that path no longer answers) cannot vouch for
+/// what an earlier probe found, so it turns the optional mode off until a probe reads a release that takes it.
+pub fn note_version(cmd: &[String], version: &str) {
+    let takes = own_version(version).is_some_and(|v| v >= OPTIONAL_MCP_SINCE);
+    optional_mcp()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(cmd.to_vec(), takes);
+}
+
+fn takes_optional_mcp(cmd: &[String]) -> bool {
+    optional_mcp()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(cmd)
+        .copied()
+        .unwrap_or(false)
+}
+
 /// (["-c", "mcp_servers.<name>=<json>", ...], extra environment) for one run: the hub as a stdio server, then
-/// the bot's remote servers. Secrets stay in the environment as `${VAR}`.
-pub fn mcp_overrides(settings: &Settings) -> (Vec<String>, Env) {
+/// the bot's remote servers. Secrets stay in the environment as `${VAR}`. With `optional_hub` the hub is
+/// `"mode": "optional"`, as T3 Code marks its own server: a hub server that cannot start leaves the run without
+/// Tico's tools instead of failing it.
+pub fn mcp_overrides(settings: &Settings, optional_hub: bool) -> (Vec<String>, Env) {
     let mut args = vec![];
     if let Some(hub) = hub_mcp_server_by_name(&settings.env) {
-        let server = json!({"transport": "stdio", "command": hub["command"], "args": hub["args"], "env": hub["env"]});
+        let mut server = json!({"transport": "stdio", "command": hub["command"], "args": hub["args"], "env": hub["env"]});
+        if optional_hub {
+            server["mode"] = json!("optional");
+        }
         args.extend(["-c".into(), format!("mcp_servers.tico={server}")]);
     }
     let (config, extra) = muse_config(&settings.mcp_servers, &settings.env);
@@ -796,7 +841,7 @@ impl MuseCodeHost {
                 effort_for(effort.or(settings.effort.as_deref())),
             ]);
         }
-        argv.extend(mcp_overrides(settings).0);
+        argv.extend(mcp_overrides(settings, takes_optional_mcp(&self.0.cmd)).0);
         argv.extend(["--prompt-file".into(), prompt_file.display().to_string()]);
         argv
     }
@@ -823,7 +868,7 @@ impl MuseCodeHost {
             self.0.data_home.display().to_string(),
         );
         env.extend(QUIET.iter().map(|(k, v)| (k.to_string(), v.to_string())));
-        env.extend(mcp_overrides(settings).1);
+        env.extend(mcp_overrides(settings, takes_optional_mcp(&self.0.cmd)).1);
         env
     }
 
@@ -1528,6 +1573,87 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// A hub that cannot start must not fail the run, as T3 Code marks its own server: Muse's default for a session's
+    /// MCP server is required, and a required one that fails to start ends the run with "Required MCP server `tico`
+    /// failed during startup". `mode` goes only to a Muse whose version line says it takes it, because an unknown key
+    /// refuses the run.
+    #[tokio::test]
+    async fn the_hub_server_is_optional_only_on_a_muse_known_to_take_the_mode() {
+        let dir = temp("muse-optional");
+        let cmd = dir.join("muse").display().to_string();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let host = MuseCodeHost::new("assistant", vec![cmd.clone()], None, dir.join("state"), tx);
+        let mut settings = Settings {
+            cwd: dir.display().to_string(),
+            ..Default::default()
+        };
+        for (k, v) in [
+            ("HUB_API_URL", "https://hub.test"),
+            ("HUB_TOKEN", "tok-secret"),
+            ("HUB_BOT", "assistant"),
+        ] {
+            settings.env.insert(k.into(), v.into());
+        }
+        settings.mcp_servers =
+            vec![json!({"name": "linear", "url": "https://mcp.acme.example/mcp"})];
+        let servers = |host: &MuseCodeHost| -> (Value, Value) {
+            let argv = host.argv("t", &settings, Path::new("prompt"), None);
+            let server = |name: &str| {
+                let prefix = format!("mcp_servers.{name}=");
+                let arg = argv.iter().find_map(|a| a.strip_prefix(&prefix)).unwrap();
+                serde_json::from_str::<Value>(arg).unwrap()
+            };
+            (
+                server("tico")["mode"].clone(),
+                server("linear")["mode"].clone(),
+            )
+        };
+        assert_eq!(
+            servers(&host),
+            (Value::Null, Value::Null),
+            "a version not read yet keeps the default"
+        );
+        note_version(&[cmd.clone()], "Muse Code 1.4.20 (1.4.20-R9000.1)");
+        assert_eq!(
+            servers(&host),
+            (Value::Null, Value::Null),
+            "older than the first release seen to take it"
+        );
+        note_version(&[cmd.clone()], "npx 11.2.0");
+        assert_eq!(
+            servers(&host),
+            (Value::Null, Value::Null),
+            "a wrapper's own number decides nothing"
+        );
+        note_version(&[cmd.clone()], "Muse Code 1.4.25 (1.4.25-R9361.1)");
+        assert_eq!(
+            servers(&host),
+            (json!("optional"), Value::Null),
+            "the hub is optional; a bot's own server stays as its owner set it up"
+        );
+        // A probe that read nothing (it failed, timed out, or the file at this path is now an older Muse that
+        // answers nothing) cannot vouch for the mode any more: the run goes back to the default until a probe reads
+        // a release that takes it again.
+        note_version(&[cmd.clone()], "");
+        assert_eq!(
+            servers(&host),
+            (Value::Null, Value::Null),
+            "a failed probe after a supported one keeps the default"
+        );
+        note_version(&[cmd.clone()], "Muse Code 1.4.25 (1.4.25-R9361.1)");
+        assert_eq!(
+            servers(&host).0,
+            json!("optional"),
+            "a later probe that reads a supported release turns it back on"
+        );
+        // The readiness probe notes the version under the command every Muse turn starts with.
+        let exe = crate::harness_tools::executable_for("musecode");
+        crate::hosts::note_version("musecode", "Muse Code 1.4.26 (1.4.26-R9400.1)", None).await;
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let runner_host = MuseCodeHost::new("assistant", vec![exe], None, dir.join("state"), tx);
+        assert_eq!(servers(&runner_host).0, json!("optional"));
+    }
+
     #[tokio::test]
     async fn an_interrupted_turn_is_interrupted_not_failed() {
         let dir = temp("fake-muse");
@@ -1727,7 +1853,8 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// The installed CLI on its offline echo provider, two turns on one thread with the hub MCP server: both land
+    /// The installed CLI on its offline echo provider, two turns on one thread with the hub MCP server (optional from
+    /// 1.4.25): both land
     /// in one session. `MUSE_BIN=/path/to/muse cargo test real_muse -- --ignored` (needs no account).
     #[tokio::test]
     #[ignore]
@@ -1756,6 +1883,12 @@ mod tests {
             .insert("HUB_API_URL".into(), "http://127.0.0.1:9".into());
         settings.env.insert("HUB_TOKEN".into(), "tok-test".into());
         settings.env.insert("HUB_BOT".into(), "assistant".into());
+        // As the readiness probe would: a Muse that takes it runs the hub as an optional server.
+        let version = std::process::Command::new(&bin)
+            .arg("--version")
+            .output()
+            .unwrap();
+        note_version(&[bin.clone()], &String::from_utf8_lossy(&version.stdout));
         let thread = host.start_thread(&settings);
         for text in ["first", "second"] {
             host.start_turn(&thread, text, None).unwrap();

@@ -1420,11 +1420,27 @@ TASK_VERSIONS_SQL = (
 )
 
 
-def task_file_versions(c, actor, file_ids, *, limit):
-    """Batch the latest version rows and their reviews for a task's visible files."""
+# Each file's current version alone (its newest when the current one has no row, as task_listing falls back), with its
+# review: a task's listing that leaves the versions before it to the file.
+TASK_CURRENT_VERSIONS_SQL = (
+    "SELECT v.*,r.note,r.comment_id FROM json_each(?) ids JOIN bot_files f ON f.id=ids.value "
+    "JOIN bot_file_versions v ON v.file_id=f.id AND v.version=coalesce((SELECT o.version FROM bot_file_versions o "
+    "WHERE o.file_id=f.id AND o.version=f.current_version),(SELECT max(o.version) FROM bot_file_versions o "
+    "WHERE o.file_id=f.id)) "
+    "LEFT JOIN task_file_reviews r ON r.file_id=v.file_id AND r.version=v.version ORDER BY v.file_id"
+)
+
+
+def task_file_versions(c, actor, file_ids, *, limit, current_only=False):
+    """Batch the latest version rows and their reviews for a task's visible files. `current_only`: each file's
+    current version alone."""
     if not file_ids:
         return {}
-    rows = c.execute(TASK_VERSIONS_SQL, (json.dumps(sorted(set(file_ids))), limit, max(0, limit - 1))).fetchall()
+    ids = json.dumps(sorted(set(file_ids)))
+    if current_only:
+        rows = c.execute(TASK_CURRENT_VERSIONS_SQL, (ids,)).fetchall()
+    else:
+        rows = c.execute(TASK_VERSIONS_SQL, (ids, limit, max(0, limit - 1))).fetchall()
     H.prime_messages(c, {v["comment_id"] for v in rows if v["comment_id"]})
     out = defaultdict(list)
     for v in rows:
@@ -1432,13 +1448,16 @@ def task_file_versions(c, actor, file_ids, *, limit):
     return out
 
 
-def task_listing_query(task_id, all_pages):
+def task_listing_query(task_id, all_pages, file_id=None):
     from . import page_links
 
     membership, params = "f.task_id=?", (task_id,)
     if all_pages:
         membership = "f.id IN (" + page_links.TASK_FILE_IDS + ")"
         params += ("task:" + task_id,) * 2
+    if file_id is not None:
+        membership += " AND f.id=?"
+        params += (file_id,)
     return (
         "SELECT f.*,p.file_id AS page_id,p.archived AS page_archived FROM bot_files f "
         "LEFT JOIN pages p ON p.file_id=f.id AND p.deleted_at IS NULL "
@@ -2086,16 +2105,20 @@ class Files:
                     (*[media[key] for key in FIELDS], fid, number),
                 )
 
-    def task_listing(self, c, who, task_id, *, all_pages=False):
+    def task_listing(self, c, who, task_id, *, all_pages=False, latest=False, file_id=None):
+        """`latest`: each file with its current version alone, for a task's first read. `file_id`: that one file of the
+        task's alone, as an open file reads its versions."""
         self.auth.task(c, who, task_id)
         from . import page_links
 
         limit = 200
-        sql, params = task_listing_query(task_id, all_pages)
+        sql, params = task_listing_query(task_id, all_pages, file_id)
         candidates = visible_rows(c, self.auth, who, sql, params)
         rows = list(islice(candidates, limit) if all_pages else candidates)
         actor = privacy.actor(who)
-        histories = task_file_versions(c, actor, [r["id"] for r in rows], limit=50 if all_pages else 0)
+        histories = task_file_versions(
+            c, actor, [r["id"] for r in rows], limit=50 if all_pages else 0, current_only=latest
+        )
         from .file_signings import signed_versions
 
         signed = signed_versions(c, [r["id"] for r in rows if r["mime"] == "application/pdf"])

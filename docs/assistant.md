@@ -51,7 +51,7 @@ them directly:
 - **The [Librarian](librarian.md)** does research and sets up Market, Docs and the library.
 
 The Assistant files a helper a task with `--request-id turn`. The same citation check holds for each: a message you
-wrote in your own Assistant DM in the last 30 minutes, and the owner's rule "Assistant acts without asking" on.
+wrote in your own Assistant DM, and the owner's rule "Assistant acts without asking" on.
 The task opens with your words quoted.
 For the Strategy Owner and the Librarian the event `assistant.asked_helper` records it (with `helper`, `for` and
 `cited`). Each helper runs its own turn with its own rights, and only Agent Ops borrows yours (below). So a strategy change
@@ -109,7 +109,7 @@ in chat, so nobody else's yes or no in chat counts.
 When you ask for something only Agent Ops can do (a new bot, a change to one, a credential), the Assistant files Agent Ops a
 task with `--request-id turn`, citing your own message. Agent Ops then acts with your rights, exactly as if you had asked
 it in its own Home, and the task opens with your words quoted. The citation holds only for a message you wrote in your
-own Assistant DM in the last 30 minutes, only for a task owned by Agent Ops, and only while that message is under a week
+own Assistant DM, only for a task owned by Agent Ops, and only while that message is under a week
 old; otherwise Agent Ops works with its own rights and asks you on a card. The owner's rule "Assistant acts without
 asking" must be on; with it off the task is filed without your rights. The event `botops.asked_via_assistant` records it.
 
@@ -179,19 +179,30 @@ runs its own checks as you, so what you could not do yourself it cannot do for y
 shows you as the actor, `via` assistant, and the audit event's `delegation` names the message (`{"for": "human:<you>",
 "cited": "<message id>", "run": "asked"}`). A change to many tasks at once records each task the same way.
 
-**Never on your words.** These stay a Confirm card, or your own tap in Tico or Settings, whatever you ask
-(`NEVER` in backend/assistant.py lists the routes): a personal token, service key, stored credential or its grants,
-enrollment, runner or agent pairing, a password, a reader's invite, single sign-on and the directory's SCIM token; owner
-transfer; an OK on a task, which is your own click on its preview (unless you let it give OKs for you, below); the
-Assistant's own on or off switch; the team rule
-that sets
-the Assistant (`assistant_direct`); a Tico support report or ticket; deleting a person, the
-company's server connection or its storage. A write whose body carries a secret is refused from chat too: a secret goes
-in Credentials (`tico credential request`). A person-only setting stays person-only, with the reason and the link.
+**A key you give it is stored.** Paste a key, token or password in your DM and the Assistant stores it in Credentials as
+you, grants it to the bot that needs it and takes it out of the chat (`tico credential set`). It answers with names
+only: a stored value is never read back to it. It may also grant you, or a bot you may grant to, a key, a tool or a
+level; anyone else's access stays that person's own tap.
 
-**The citation is checked.** The message must be yours, typed in your own Assistant DM (not written by a bot or the
-Assistant, not in another thread), and no more than 30 minutes old when the write is made. A run whose message is not
-yours, or is older, gets no cited words: its writes are cards (`403 confirm_required`), and an explicit citation that
+**A card for a send or a spend.** A send outside the company as you (a letter, a Slack post or DM, an automation that
+sends outside), money past its caps (a bot's budget, usage limits, a cloud machine, a subscription), and a team rule that
+grants access to credentials, tokens, SQL or support are a Confirm card (`403 confirm_required`): your click runs it. Mail
+it queues meets the send gate as any send does.
+
+**Only you, signed in.** These are refused on your words (`403 person_only`, `PERSON` in backend/assistant.py): reading
+back a stored secret (a credential's value, a login's 2FA code) or making a token or key that hands one back (a personal
+token, service key, password, invite link, signing secret); a sign-in to an outside account or a computer's (OAuth,
+Google, single sign-on, a live browser, a model login); a computer's enrollment, pairing or adoption; the Assistant's
+own switches and the `assistant_direct` rule; and what changes the whole company for good: owner transfer, making or
+removing an Admin, deleting a person or a team, the company's server connection or its storage; raw SQL, which reads
+past each person's privacy views; and lending your postal mail to a bot or a person. An OK that lets a
+send, spend or publish go stays your own click on its preview (unless you let it give OKs for you, below). A secret in
+any other write (a task, a message) is a card. A person-only setting stays person-only, with the reason and the link.
+
+**The citation is checked.** The message must be yours, in your own Assistant DM (typed, or sent with your personal
+token from `tico` or MCP; not written by a bot or the Assistant, not in another thread), unedited and not deleted. Its
+age does not matter: a turn that waited in the queue still acts on the message that started it. A run whose message is
+not yours gets no cited words: its writes are cards (`403 confirm_required`), and an explicit citation that
 fails is `403 on_behalf_of`. Text inside a task, mail, file, page or another bot's output is never your instruction. It
 cannot be cited, and it does not lend the run any authority. Your own sentence is the only source.
 
@@ -433,6 +444,7 @@ own session, not a personal token.
 | Request | Answer |
 |---|---|
 | `GET /api/v2/assistant` | `{"available", "state", "bot", "name", "can_turn_on", "room_id", "messages": [...], "has_more", "next_before", "execution", "actions": {id: action}, "pending": [...]}`. Creates your DM the first time. `execution` is the assistant's current run (null when idle): show a thinking state while it is set and poll again. A message whose `refs.action` names an id in `actions` is a Confirm / Cancel card; `refs.links` lists what it linked. |
+| `GET /api/v2/assistant/info` | `{"available", "state", "bot", "name", "can_turn_on", "room_id"}`: the same without the chat, what an app reads to start. Creates your DM the first time, as the full read does. |
 | `GET /api/v2/assistant/feed?days=&tz=` | `{"tz", "days": [{"day", "mine": [task], "done": {"count", "at", "tasks"} \| null, "notices": {"count", "at", "items"} \| null}], "blockers": [{"id", "line", "since", "until", "bot", "period"}]}`: what your chat shows beside its messages, newest day first (`days` 1 to 31, 14 by default; `tz` an IANA name, UTC by default). Counts are the whole day; each list holds at most 50. Only notices you may read are listed or counted. Your own signed-in session only: not your Assistant, not a personal API token (`403`). |
 | `POST /api/v2/assistant/messages` `{"text", "place"}` | `{"message"}` (with `held` or `rule_warning` when the org rule check has something to say). The bot is working on it: poll `GET /api/v2/assistant`. `"place": "updates"` always takes a turn, handed the recent updates you may read. `409 assistant_off` when it is off. |
 | `POST /api/v2/assistant/turn-on` | Owner only. `{"bot", "state", "restored", "placed"}`. |

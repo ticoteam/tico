@@ -657,6 +657,12 @@ def applies_to(c, bot, rules, ctx=None):
     return [r for r in rules if any(_names(r, key))]
 
 
+def followed_by(c, bot, rules, ctx=None):
+    """Active rules this bot itself must follow (Who only — excludes rules where another actor targets this bot via With)."""
+    key = who_key(c, "bot:" + bot, ctx)
+    return [r for r in rules if _names(r, key)[0]]
+
+
 # ----------------------------------------------------------------------------- permissions
 def _led(ctx, actor):
     """The groups this actor leads, read once per context (a list of rules asks once per rule)."""
@@ -935,7 +941,7 @@ def settings_for(c, bot, ctx=None):
                     }
                 )
 
-    config = c.execute(BS.ONE_SQL, (bot,)).fetchone()
+    config = BS.one(c, bot)
     declared = turn_budgets._declared(config["config"] if config else None)
     own = turn_budgets.own(declared)
     shared = turn_budgets.limits(c, declared)

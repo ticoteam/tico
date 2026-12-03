@@ -471,19 +471,30 @@ def prime_rooms(c, cids):
     H.prime_tasks(c, {row.get("task_id") for row in rows}, with_tags=False)
 
 
+_PRIMED_MESSAGES = ("task_privacy.prime_messages",)  # the messages whose provenance this snapshot has primed
+
+
 def prime_messages(c, messages):
     """Before checking each of these stored messages: look up the tasks their refs name, the messages they reply to
     and answer, their rooms and meeting provenance, and the runs behind them together, so a long task's comments are
-    not a few queries per comment."""
-    messages = [dict(m) for m in messages]
+    not a few queries per comment. A message this snapshot primed already, as given or as another's ancestor, is
+    skipped: what it primed stays until a write drops it with the rest of the read cache."""
+    values = read_cache.cache(c)
+    done = values.setdefault(_PRIMED_MESSAGES, set()) if values is not None else set()
+    messages = [m for m in map(dict, messages) if not m.get("id") or m["id"] not in done]
+    if not messages:
+        return
     refs = [H._json(m.get("refs"), {}) or {} for m in messages]
     # The walks read each message's parents by id, and on a long task those are mostly the page's own messages,
     # given here as views: they are read as stored with the rest of their ancestry.
-    parents = set().union(*(_parent_ids(m, r) for m, r in zip(messages, refs))) if messages else set()
+    parents = set().union(*(_parent_ids(m, r) for m, r in zip(messages, refs)))
     # Views and joins may carry extra columns. Only rows fetched from messages seed its stored-row cache.
     stored = H.prime_messages(c, parents | {m.get("id") for m in messages})
     ancestry_rows = [dict(row) for row in H.prime_message_rows(c, stored.values())]
     ancestry = [H._json(row["refs"], {}) or {} for row in ancestry_rows]
+    # A given message that is stored is among its ancestry rows as stored: its given copy is not parsed a second time.
+    given = [(m, r) for m, r in zip(messages, refs, strict=True) if m.get("id") not in stored]
+    messages, refs = [m for m, _ in given], [r for _, r in given]
     from .files import prime_page_references
 
     # The pages their words name too; their refs' are among them, so prime_references finds them looked up.
@@ -512,6 +523,7 @@ def prime_messages(c, messages):
         if isinstance(r, dict)
     }
     _task_rows(c, about - {None, ""})
+    done.update(m["id"] for m in messages + ancestry_rows if m.get("id"))  # once every read above is kept
 
 
 # Events whose target is a run and whose `tasks` the run took in: carried tasks, and the tasks
@@ -553,9 +565,10 @@ def readable(c, actor, ids, who=None):
 
 
 def make_page_actor(c, actor, message):
-    """The Assistant reads its person's own Make page request with that person's rights."""
+    """The Assistant reads its person's own Make page request with that person's rights: one they asked for by hand,
+    never one a personal token or a relay wrote for them (assistant.on_behalf_of)."""
     refs = H._json(dict(message or {}).get("refs"), {}) or {}
-    if not isinstance(refs, dict) or not isinstance(refs.get("make_page"), dict):
+    if not isinstance(refs, dict) or not isinstance(refs.get("make_page"), dict) or refs.get("via"):
         return actor
     return assistant_room_actor(c, actor, message)
 
@@ -577,41 +590,13 @@ def attempt_reader(c, who, aid):
 def assistant_room_actor(c, actor, message):
     """The person a run for their own message in their Assistant room is read as, else `actor`. The Assistant works
     with that person's rights, so its replies there can link tasks only the person reads; its next run's claim names
-    them in the room's history and must not be refused for it (a refused claim stops the chat answering)."""
-    message = dict(message or {})
-    refs = H._json(message.get("refs"), {}) or {}
-    if (
-        not isinstance(refs, dict)
-        or not isinstance(actor, str)
-        or not actor.startswith("bot:")
-        or actor != message.get("recipient_id")
-        or refs.get("assistant") is not True
-        or refs.get("via")
-        or message.get("deleted_at")
-    ):
+    them in the room's history and must not be refused for it (a refused claim stops the chat answering). Whose own
+    message it is, is rooms.assistant_turn_person: the one rule auth.assistant_principal and rooms.run_scope read too."""
+    if not isinstance(actor, str) or not actor.startswith("bot:"):
         return actor
     from . import rooms
 
-    room = H.conversation(c, message.get("conversation_id")) or {}
-    owner = room.get("owner_id")
-    if (
-        room.get("scope") == "personal"
-        and room.get("room_key") == rooms.ASSISTANT_ROOM
-        and not room.get("closed_at")
-        and owner == message.get("sender_id")
-        and str(owner).startswith("human:")
-        and _signs_in(c, owner)
-    ):
-        return owner
-    return actor
-
-
-def _signs_in(c, person):
-    """Whether the person is on the roster and may sign in now (auth.standing)."""
-    from .auth import standing
-
-    human = H.human(c, H.actor_id(person))
-    return bool(human) and not standing(c, human["id"])
+    return rooms.assistant_turn_person(c, message, actor) or actor
 
 
 def message_readable(c, actor, message, current=False):
@@ -970,6 +955,57 @@ def _prime_payload_messages(c, payload):
         prime_queued(c, H.prime_messages(c, ids).values())
 
 
+def _runner_reader(c, who, payload, principal):
+    """Whom a computer's answer about one run is read as: the bot it hosts, as that run reads."""
+    attempt = payload.get("attempt")
+    aid = payload.get("attempt_id") or (attempt.get("id") if isinstance(attempt, dict) else None)
+    if aid:
+        hosted = c.execute(
+            "SELECT a.bot_id FROM attempts a JOIN assignments x ON x.bot=a.bot_id "
+            "WHERE a.id=? AND a.runner_id=? AND x.runner_id=?",
+            (aid, who.runner_id, who.runner_id),
+        ).fetchone()
+        if not hosted:
+            raise Problem("privacy", "This execution is no longer assigned to this computer", 403)
+        principal = "bot:" + hosted["bot_id"]
+    if isinstance(attempt, dict) and attempt.get("bot_id"):
+        principal = "bot:" + attempt["bot_id"]
+    if aid:
+        origin = read_cache.one(
+            c,
+            "SELECT m.* FROM attempts a JOIN jobs j ON j.id=a.job_id JOIN messages m ON m.id=j.message_id WHERE a.id=?",
+            (aid,),
+        )
+        person = assistant_room_actor(c, principal, origin)
+        # Any other run is read as its claim was built (actor, rooms.run_scope): the shared Assistant's run reads what
+        # its person reads in their own room, its own turn's task, or nothing once its person may not sign in; every
+        # other bot reads as itself.
+        principal = person if person != principal else H.run_principal(principal, aid)
+    return principal
+
+
+def drop_unreadable_history(c, who, answer, principal=None):
+    """A claim's room history keeps only what its run reads now (fail-soft): an older message naming a task, meeting or
+    page its reader has lost is left out of `history` and `moved_history`, so one stale link never refuses every later
+    claim of the room. The rest of the answer is still checked whole (require_payload)."""
+    attempt = answer.get("attempt") if isinstance(answer, dict) else None
+    attempt = attempt if isinstance(attempt, dict) else {}
+    lists = [key for key in ("history", "moved_history") if isinstance(attempt.get(key), list)]
+    if lists and principal is None:
+        principal = _runner_reader(c, who, answer, who.actor) if who.role == "runner" else actor(who)
+    for key in lists:
+        attempt[key] = [item for item in attempt[key] if _payload_readable(c, who, item, principal)]
+    return answer
+
+
+def _payload_readable(c, who, payload, principal):
+    try:
+        require_payload(c, who, payload, principal)
+    except Problem:
+        return False
+    return True
+
+
 def require_payload(c, who, payload, principal=None, checked_for=None):
     """Cached writes are reads too; a stored response cannot restore revoked access.
 
@@ -980,27 +1016,8 @@ def require_payload(c, who, payload, principal=None, checked_for=None):
         _prime_payload_messages(c, payload)
     principal = principal or actor(who)
     if who.role == "runner" and isinstance(payload, dict) and principal == who.actor:
+        principal = _runner_reader(c, who, payload, principal)
         attempt = payload.get("attempt")
-        aid = payload.get("attempt_id") or (attempt.get("id") if isinstance(attempt, dict) else None)
-        if aid:
-            hosted = c.execute(
-                "SELECT a.bot_id FROM attempts a JOIN assignments x ON x.bot=a.bot_id "
-                "WHERE a.id=? AND a.runner_id=? AND x.runner_id=?",
-                (aid, who.runner_id, who.runner_id),
-            ).fetchone()
-            if not hosted:
-                raise Problem("privacy", "This execution is no longer assigned to this computer", 403)
-            principal = "bot:" + hosted["bot_id"]
-        if isinstance(attempt, dict) and attempt.get("bot_id"):
-            principal = "bot:" + attempt["bot_id"]
-        if aid:
-            origin = read_cache.one(
-                c,
-                "SELECT m.* FROM attempts a JOIN jobs j ON j.id=a.job_id "
-                "JOIN messages m ON m.id=j.message_id WHERE a.id=?",
-                (aid,),
-            )
-            principal = assistant_room_actor(c, principal, origin)
         if isinstance(attempt, dict) and attempt.get("bot_id"):
             if not attempt_readable(c, principal, attempt.get("id")):
                 raise Problem("privacy", "This execution is no longer available", 403)
@@ -1610,10 +1627,11 @@ def status_inputs(c, bots):
     for part in H.chunks(out):
         # An f-string, not "+": basedpyright sometimes infers the unannotated H.chunks as Unknown | None.
         actors = [f"bot:{bot}" for bot in part]
+        asked = set(actors)
         marks = " IN (" + ",".join("?" * len(actors)) + ")"
         for t in status_tasks(c, marks, actors * 5):
             for party in {t["owner_id"], t["requester_id"], *json.loads(t.get("markers") or "[]")}:
-                if party in actors:
+                if party in asked:
                     out[H.actor_id(party)]["tasks"].append(t)
         for bot, message in direct_marks(c, marks, actors):
             out[H.actor_id(bot)]["direct"].append(message)
@@ -1630,13 +1648,14 @@ def _prime_focus(c, bots, inputs):
     if read_cache.cache(c) is None:
         return
     marks = ",".join("?" * len(bots))
+    live = {bot: {t["id"] for t in inputs[bot]["tasks"]} for bot in bots}
     named = sorted(
         {
             row["task_id"]
             for row in c.execute(
                 f"SELECT bot,task_id FROM bot_status WHERE bot IN ({marks}) AND task_id IS NOT NULL", bots
             )
-            if not any(t["id"] == row["task_id"] for t in inputs[row["bot"]]["tasks"])
+            if row["task_id"] not in live[row["bot"]]
         }
     )
     if not named:
@@ -1678,7 +1697,11 @@ def status(c, who, row, *, tasks=None, direct=None):
         private = [t for t in tasks if H.task_private(c, t)]
     if any(not task_readable(c, who, t) for t in private):
         row.update(task_id=None, focus="", last_result="", reason="")
-    tasks = [t for t in tasks if task_readable(c, who, t)]
+    if "open_tasks" not in row and "needs_human" not in row:
+        return row
+    # Both counts are of open tasks only: a finished private row decides the focus above, never a count, so it is not
+    # checked again here (a busy team's bots hold hundreds of them).
+    tasks = [t for t in tasks if t["status"] in H.ACTIVE_STATUSES and task_readable(c, who, t)]
     if "open_tasks" in row:
         row["open_tasks"] = sum(
             t["owner_id"] == "bot:" + row["bot"] and t["status"] in H.ACTIVE_STATUSES for t in tasks

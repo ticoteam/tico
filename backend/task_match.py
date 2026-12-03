@@ -86,7 +86,7 @@ def tier(found: Sequence[str], phrase: str, title: str | None, number: int | Non
 
 
 class Requests(Protocol):
-    def hits(self, task_ids: list[str]) -> Iterator[tuple[str, list[str]]]: ...
+    def hit_batches(self, task_ids: list[str]) -> Iterator[list[tuple[str, list[str]]]]: ...
 
 
 Row = Sequence[Any]  # (id, title, number, status), as hubdb_reads.tasks(keys_only=True) answers it
@@ -115,6 +115,7 @@ def ranked(
     *,
     requests: Requests,
     readable: Callable[[str], bool],
+    prime: Callable[[list[str]], None] | None = None,
 ) -> list[str]:
     """The palette's page of `candidates` (the rows the reader's visibility and the other filters leave, a group at a
     time, as [(id, title, number, status)] in the list's order): up to `limit` ids, Open
@@ -125,7 +126,8 @@ def ranked(
     A group's request-only tasks are asked of `requests` (thread_search.Requests) only while the page has room after its
     title, number and label hits, in the list's order, and taken as the page fills: a task counts once
     `readable(message_id)` admits one of its matching requests, oldest first, so a later unreadable request never
-    hides a readable one."""
+    hides a readable one. `prime(message_ids)`, when given, reads each batch of matching requests together
+    (thread_search.Requests.hit_batches) before they are checked one by one."""
     found, phrase = m.words, _phrase(search)
     labels = _labels_with(c, found)
     out: list[str] = []
@@ -147,11 +149,16 @@ def ranked(
                 for row in candidates.rest(done, taken)
                 if (row[3] != "open") == done and str(row[0]) not in taken
             ]
-            for tid, message_ids in requests.hits(rest) if rest else ():
-                if any(readable(mid) for mid in message_ids):
-                    out.append(tid)
-                    if len(out) == limit:
-                        break
+            for batch in requests.hit_batches(rest) if rest else ():
+                if prime is not None:
+                    prime([mid for _, message_ids in batch for mid in message_ids])
+                for tid, message_ids in batch:
+                    if any(readable(mid) for mid in message_ids):
+                        out.append(tid)
+                        if len(out) == limit:
+                            break
+                if len(out) == limit:
+                    break
         if len(out) == limit:
             break
     return out

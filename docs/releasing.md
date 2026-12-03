@@ -23,22 +23,24 @@ later 0.6 phase ([Engineering](dev/pipelines-v3.md#engineering)).
 
 ## The release train
 
-Tico's own releases (ticoteam/tico) go out on their own, at any hour, run by `.github/workflows/train.yml` and
-`scripts/release_train.py`. There are no release windows. No one tags by hand, except a new line's first release ([A new line](#a-new-line)).
+Tico's own releases (ticoteam/tico) go out on four daily PT cut windows (07:00, 11:00, 15:00 and 21:00
+`America/Los_Angeles`), run by `.github/workflows/train.yml` and `scripts/release_train.py`. No one tags by hand, except
+a new line's first release ([A new line](#a-new-line)); urgent fixes use `hotfix.yml` at any hour.
 
-- **When.** A candidate is cut whenever main has merged work past the newest release and no candidate is in flight
-  (no validation running, and the newest tag is published). No new commit, no release. Nothing is stored: every run works
-  this out from GitHub, so a missed event costs time, never a wrong release.
-- **Each step** first promotes the canary's release to stable once it is approved and nothing holds it (see
-  [Approval](#approval)). Then it ships a green candidate, or dispatches Release validation (`ci.yml`) for main's head
-  as the next patch.
-- **A green candidate ships, continuously.** The train tags that commit and publishes it (`release.yml`, dispatched on
-  the tag). As soon as it is published, the train validates main's head when main has moved (the next validation
-  compares with it), then updates the canary. Once the canary runs it healthy and it is approved, stable takes it in the
-  same step: an automatically approved release goes from green to stable in one step, with no wait for another event. The release is published as not latest; only once the canary runs it healthy does the train make
-  it the latest GitHub release and move the images' `latest` tags, so new installs, update checks and desktop apps
-  never get a release the canary has not run. Latest never moves backwards, and a marking that failed is retried by the
-  backstop once the canary runs that release healthy.
+- **When.** The first push or tick after 07:00, 11:00, 15:00 or 21:00 PT cuts that window's candidate with full Release
+  validation (`ci.yml`) whenever main has merged work past the newest release and no candidate is in flight (no
+  validation running, and the newest tag is published). Pushes outside a fresh window exit `go=false` on the read-only
+  guard unless a release is waiting for promotion or `latest` catch-up. No new commit, no release. Nothing is stored:
+  every run works this out from GitHub, so a missed event costs time, never a wrong release.
+- **Each step** first promotes the canary's release to stable once it is approved, healthy, past any risky dwell (15
+  minutes for migrations, runner wire contract changes or High risk notes), and nothing holds it (see
+  [Approval](#approval)). Then it ships a green candidate (deferred while a risky canary release is still dwelling so a
+  newer candidate cannot starve it), or dispatches full Release validation (`ci.yml`) for main's head as the next patch.
+- **A green candidate ships and promotes.** The train tags that commit and publishes it (`release.yml`, dispatched on
+  the tag with `latest=false`). Once the canary runs it healthy, is approved, and clears any risky dwell, stable takes
+  it and the train marks it as the latest GitHub release and moves the images' `latest` tags, so new installs, update
+  checks and desktop apps only follow releases stable is running healthy. Latest never moves backwards, and a marking
+  that failed is caught up from stable's running release on the next run.
 - **Notes and approval.** Each candidate the canary takes gets an issue with its release notes (see
   [Approval](#approval)). When a release publishes, the monitoring Release Owner files the Technical Writer's "Release
   notes for vX.Y.Z" task.
@@ -424,7 +426,7 @@ what a slow content sweep reads runs that sweep in the contracts job (rule 7, `C
 `clients/commands/`, `clients/cli_spec.py`, the CLI code or `e2e/cli/` run `test_e2e_cli.py` with every command
 (`TICO_E2E_CLI_ALL=1`, as the release gate runs it), and `templates/` or `clients/catalog.py` run `test_e2e_templates.py`.
 The Rust and desktop checks run on a ready pull request and in the queue when a
-crate or `app/` changed, and the advisory scan when a dependency input changed (see
+crate or `desktop/` changed, and the advisory scan when a dependency input changed (see
 [Advisory scan](../CONTRIBUTING.md#advisory-scan)). A draft pull request runs no checks
 (every job is skipped); marking it ready for review runs the lint checks and the selected tests. A skipped run is not a pass, so the
 ready-for-review run's `checks` must show passing, not skipped. Main has no check run of its own: the queue tests each
@@ -712,8 +714,7 @@ script does what the installer does after its preflight (checksummed bundle, `.e
 release that adds updater or migration behavior, the upgrade step is done by the *previous* updater, so also read the
 rollback step: it runs on the candidate's updater.
 
-**No screenshots.** A release has no before and after pictures. `.github/workflows/release-shots.yml` and train.yml's
-shots jobs still run, and do nothing, until they are removed.
+**No screenshots.** A release has no before and after pictures.
 
 ### Behaviour replay
 

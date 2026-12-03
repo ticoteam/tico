@@ -1,0 +1,5 @@
+{
+  "web/src/features/money/Access.tsx": {
+    "no-volatile-use-actor": 3
+  }
+}

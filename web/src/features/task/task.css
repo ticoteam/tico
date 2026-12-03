@@ -79,11 +79,52 @@ html[data-layout="cards"] .tv .pk-head .ib{margin-top:calc((var(--t-fig) * var(-
 .tv-chg.is-on{background:var(--well-2);color:var(--ink);font-weight:var(--w-strong);box-shadow:inset 0 0 0 1px var(--line-strong)}
 .tv-add .ico{width:15px;height:15px}
 
-/* ---------- Details: the sections scroll under the tab row ---------- */
-.dt{position:relative;padding:var(--s-2) var(--s-3) var(--s-10) 0}
-/* the rule between two sections starts on the title axis, as the rows' text does (more.css .dt-sec+.dt-sec::before) */
-:where(html:not([data-layout="cards"])) .dt .stage+.stage{position:relative;border-top:0}
-:where(html:not([data-layout="cards"])) .dt .stage+.stage::before{content:"";position:absolute;top:0;right:var(--s-2);left:var(--page-x);height:1px;background:var(--line)}
+/* ---------- Details (v3): one 20px edge for every name, mark and key: the body's 12 plus a row's or a head's 8. The
+   sections' heads are quiet and do not stick; the rule between two sections runs edge to edge on that axis. ---------- */
+.dt{position:relative;container-type:inline-size;padding:var(--s-2) var(--s-3) var(--s-10)}
+:where(html:not([data-layout="cards"])) .dt{--row:30px}
+.dt .stage-head{height:32px;padding:0 var(--s-1) 0 var(--s-2);position:static;background:none}
+.dt .stage-head .sec-name{font-size:var(--t-sm);font-weight:var(--w-strong);color:var(--ink-2)}
+.dt .sec-fold{height:32px;margin:0;padding:0}
+.dt .sec-fold:hover{background:none;color:var(--ink)}
+.dt .stage+.stage{position:relative;border-top:0}
+.dt .stage+.stage::before{content:"";position:absolute;top:0;right:var(--s-2);left:var(--s-2);height:1px;background:var(--line)}
+.dt .row{padding:0 var(--s-2)}
+
+/* the properties: two pairs a line, the keys and the values each on their own column; a wide one (Roles, Labels,
+   Sessions) has a line to itself; one pair a line where the pane is narrow. Each pair is a subgrid, so it keeps its
+   own box (a flight lands on it, a hover washes it). */
+.dt-props{display:grid;grid-template-columns:max-content minmax(0,1fr) max-content minmax(0,1fr);column-gap:var(--s-3);row-gap:0;padding:var(--s-1) var(--s-2) var(--s-2)}
+@container (width < 520px){.dt-props{grid-template-columns:max-content minmax(0,1fr)}}
+.dt-props>.dt-kv{grid-column:span 2;grid-template-columns:subgrid;align-items:center;min-height:var(--row);padding:var(--s-1) 0;border-radius:0}
+.dt-props>.dt-kv:hover{background:none}
+.dt-props>:is(.dt-kv.is-wide,.dt-kv.is-edit){grid-column:1/-1}
+.dt-props>.dt-kv>.dt-k{grid-column:1}
+.dt-props>.dt-kv>.dt-v{grid-column:2/-1;min-height:20px}
+.dt-props>.dt-kv.is-edit .dt-v{margin:calc(var(--s-1) * -1) 0}
+.dt-props .dt-val small{font-size:inherit}
+
+/* Sessions, a property: the agents as pills that wrap, the open one washed, a new one's name strong */
+.dt-sessions>.dt-v{gap:var(--s-1)}
+.row.dt-sess{height:auto;display:inline-flex;align-items:center;gap:var(--s-1h);max-width:100%;padding:var(--s-0) var(--s-2) var(--s-0) var(--s-0);border-radius:var(--r-pill);background:var(--well);font-size:var(--t-sm)}
+.row.dt-sess:hover{background:var(--hover)}
+.row.dt-sess[aria-current="true"]{background:var(--selected)}
+.row.dt-sess .row-title{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.row.dt-sess.is-unread .row-title{font-weight:var(--w-strong);color:var(--ink)}
+.row.dt-sess.is-unread::after{content:"";flex:none;width:6px;height:6px;border-radius:50%;background:var(--ink)}
+
+/* a requirement about a page, a file or an email: its icon says which, and the whole row opens it ("Review ›") */
+.dt-line.is-link{grid-template-columns:24px minmax(0,1fr) var(--av-sm) auto;column-gap:var(--s-1);color:inherit;text-decoration:none;cursor:pointer}
+.dt-kind{width:14px;height:14px;margin-right:var(--s-1h);vertical-align:-2px;stroke-width:1.8;color:var(--muted)}
+.dt-go{height:20px;display:flex;align-items:center;padding-left:var(--s-2);font-size:var(--t-sm);color:var(--ink-2);white-space:nowrap}
+.dt-line.is-link:hover .dt-go{color:var(--ink)}
+.dt-mark>.dot.flow{margin-left:var(--s-0)}
+/* what is finished, folded into a row on the same grid: "2 met ›", "1 done ›", "Show all 12 ›" */
+.dt-line.dt-more{width:100%;border:0;background:none;color:var(--muted);font:inherit;font-size:var(--t-sm);text-align:left;cursor:pointer}
+.dt-line.dt-more:hover{color:var(--ink)}
+.dt-more .dt-text{display:inline-flex;align-items:center;gap:var(--s-1)}
+.dt-more .ico{width:12px;height:12px;stroke-width:2;transition:transform var(--dur-fast) var(--ease)}
+.dt-more .ico.is-open{transform:rotate(90deg)}
 
 /* a line with a mark (a criterion, a requirement); it may wrap */
 .dt-line{display:grid;grid-template-columns:24px minmax(0,1fr) var(--av-sm) 38px;align-items:start;min-height:28px;padding:var(--s-1) var(--s-2);border-radius:var(--r-row)}
@@ -133,6 +174,8 @@ html[data-layout="cards"] .tv .pk-head .ib{margin-top:calc((var(--t-fig) * var(-
 .dt .task.is-done .row-title{color:var(--muted)}
 .dt .task .row-mark>.ico,.dt-file .row-mark .ico,.dt-link .row-mark .ico{width:15px;height:15px;stroke-width:1.8;color:var(--muted)}
 .dt-file{grid-template-columns:24px minmax(0,1fr) auto var(--av-sm) 38px}
+.dt-state{display:grid;place-items:center}
+.dt-state .ico{width:14px;height:14px;stroke-width:2;color:var(--muted)}
 .dt-link{grid-template-columns:24px minmax(0,1fr) auto 38px}
 .dt-file .row-stage,.dt-link .row-stage{padding:0 var(--s-3h) 0 var(--s-4)}
 
@@ -170,6 +213,10 @@ html[data-layout="cards"] .tv .pk-head .ib{margin-top:calc((var(--t-fig) * var(-
   .dt{padding:var(--s-1) var(--s-2) var(--s-6)}
   .dt-line{grid-template-columns:22px minmax(0,1fr) var(--av-sm);min-height:var(--row);padding:var(--s-3) var(--s-2)}
   .dt-kv{grid-template-columns:0 104px minmax(0,1fr);min-height:var(--row);padding:var(--s-3) var(--s-2)}
+  .dt-props{grid-template-columns:104px minmax(0,1fr);padding:0}
+  .dt-props>.dt-kv{grid-column:1/-1;padding:var(--s-3) var(--s-2)}
+  .dt .stage-head{padding-left:var(--s-2)}
+  .tv-tools{padding:0 var(--s-4)}
   .dt .task .row-sub{grid-area:pills;display:flex;align-items:center;gap:var(--s-2)}
   .task.has-stage .row-stage{order:-1}
 }
@@ -297,8 +344,18 @@ html[data-layout="cards"] .tv .pk-head .ib{margin-top:calc((var(--t-fig) * var(-
 .stage-sheet .ss-other{min-height:44px;padding:0;border:0;background:none;color:var(--muted);font:inherit;text-align:left;cursor:pointer}
 .stage-sheet .ss-other:hover{color:var(--ink)}
 
-/* Details' own controls over it (Add, archived files), and who is on the task by face and name */
-.tv-tools{display:flex;justify-content:flex-end;gap:var(--s-1);padding:var(--s-2) var(--page-x) 0}
+/* Details' own bar: its name, then Add and the archived files; then who is on the task by face and name */
+.tv-tools{flex:none;display:flex;align-items:center;gap:var(--s-1);min-height:var(--s-10);padding:0 var(--s-5);font-size:var(--t-sm);border-bottom:1px solid var(--line)}
+.tv-tools-name{flex:none;font-weight:var(--w-strong);color:var(--ink)}
+.tv-tools>.tv-wait{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--muted)}
+
+/* the record at the foot: one quiet line that opens into the properties' grid */
+.dt-foot{display:flex;align-items:center;gap:var(--s-3);min-height:28px;margin-top:var(--s-2);padding:0 var(--s-1) 0 var(--s-2);font-size:var(--t-sm);color:var(--muted);font-variant-numeric:tabular-nums}
+.dt-foot>span:not(.grow){min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.dt-foot-open{flex:none;display:inline-flex;align-items:center;gap:var(--s-1);height:28px;padding:0 var(--s-1);border:0;border-radius:var(--r-chip);background:none;color:var(--ink-2);font:inherit;cursor:pointer}
+.dt-foot-open:hover{background:var(--hover);color:var(--ink)}
+.dt-foot-open .ico{width:12px;height:12px;stroke-width:2;transition:transform var(--dur-fast) var(--ease)}
+.dt-foot-open[aria-expanded="true"] .ico{transform:rotate(90deg)}
 .dt-person{display:inline-flex;align-items:center;gap:var(--s-1h);min-width:0}
 .dt-roles{min-width:0}
 
@@ -307,3 +364,22 @@ html[data-layout="cards"] .tv .pk-head .ib{margin-top:calc((var(--t-fig) * var(-
 .tv-preview>.tv-view{overflow:auto}
 .tv-preview-foot{flex:none;padding:var(--s-2) var(--page-x) var(--s-3);box-shadow:inset 0 1px 0 var(--line)}
 .tv-preview-foot:empty{display:none}
+
+/* A computer's preview in place of Details, Comments beside it (TaskPage): a crumb back to Details naming the thing
+   and its version, the thing, its decision held at the foot */
+.tv-pane{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;overflow:hidden;background:var(--sheet)}
+.tv-pane>.tv-view{overflow:auto}
+/* ⤢: the same preview over the whole window, so nothing in it is drawn again */
+.tv-pane.is-full{position:fixed;inset:0;z-index:var(--z-overlay)}
+/* the height of Details' own bar, its Details where that bar's name stands, so going between them moves nothing */
+.tv-crumb{flex:none;display:flex;align-items:center;gap:var(--s-1);height:var(--s-10);min-width:0;padding:0 var(--s-2) 0 calc(var(--s-5) - var(--s-1h));border-bottom:1px solid var(--line);background:var(--sheet)}
+.tv-crumb-back{flex:none;height:28px;padding:0 var(--s-1h);border:0;border-radius:var(--r-ctl);background:none;color:var(--muted);font:inherit;font-size:var(--t-sm);cursor:pointer}
+.tv-crumb-back:hover{background:var(--hover);color:var(--ink)}
+.tv-crumb-sep{flex:none;width:14px;height:14px;color:var(--faint)}
+.tv-crumb-what{display:flex;align-items:center;gap:var(--s-1h);min-width:0;font-size:var(--t-sm);font-weight:var(--w-strong);color:var(--ink)}
+.tv-crumb-what>.ico{flex:none;width:15px;height:15px;color:var(--muted)}
+.tv-crumb-what>.dot{flex:none}
+.tv-crumb-what>.pill{flex:none;font-weight:var(--w-text)}
+.tv-crumb-name{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.tv-crumb>.grow{flex:1 1 0;min-width:var(--s-2)}
+.tv-crumb>:is(.ib,.tv-ver,.tv-chg){flex:none}

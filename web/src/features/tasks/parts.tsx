@@ -72,8 +72,15 @@ export function Movable({
   );
 }
 
-/** "Blocks E613, E633": the open tasks this one holds up, by their label (or number). */
+/** How many of the tasks it holds up a Blocks pill names; past them, "+N". */
+const BLOCKS_SHOWN = 2;
+
+/** "Blocks E613, E633": the open tasks this one holds up, by their label (or number). Past two, "Blocks E1, E2 +10",
+    every one in its tooltip, so a task that holds up many never crowds its title out of a row or a card. */
 export function Blocks({ t }: { t: { blocks?: readonly { label?: string | null; number: number | null }[] } }) {
   const names = (t.blocks ?? []).map((b) => b.label ?? (b.number != null ? `#${b.number}` : null)).filter(Boolean);
-  return names.length ? <Pill>Blocks {names.join(', ')}</Pill> : null;
+  if (!names.length) return null;
+  const more = names.length - BLOCKS_SHOWN;
+  if (more <= 0) return <Pill>Blocks {names.join(', ')}</Pill>;
+  return <Pill title={`Blocks ${names.join(', ')}`}>Blocks {names.slice(0, BLOCKS_SHOWN).join(', ')} +{more}</Pill>;
 }

@@ -127,4 +127,28 @@ describe('PictureViewer', () => {
     render(<Harness start={null} />);
     expect(screen.queryByRole('dialog')).toBeNull();
   });
+
+  it('closes on a non-drag mouse click on the backdrop at fit, but not when zoomed or dragged', async () => {
+    render(<Harness />);
+    const front = await screen.findByRole('img', { name: 'Front.png' });
+    const stage = front.parentElement!;
+
+    // Drag on backdrop at fit -> must not close
+    fireEvent.pointerDown(stage, { pointerId: 1, pointerType: 'mouse', button: 0, clientX: 20, clientY: 20 });
+    fireEvent.pointerMove(stage, { pointerId: 1, pointerType: 'mouse', button: 0, clientX: 40, clientY: 20 });
+    fireEvent.pointerUp(stage, { pointerId: 1, pointerType: 'mouse', button: 0, clientX: 40, clientY: 20 });
+    expect(screen.getByTestId('at').textContent).toBe('0');
+
+    // Click on backdrop while zoomed -> must not close
+    fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }));
+    fireEvent.pointerDown(stage, { pointerId: 2, pointerType: 'mouse', button: 0, clientX: 20, clientY: 20 });
+    fireEvent.pointerUp(stage, { pointerId: 2, pointerType: 'mouse', button: 0, clientX: 20, clientY: 20 });
+    expect(screen.getByTestId('at').textContent).toBe('0');
+
+    // Return to fit, then click on backdrop -> closes
+    fireEvent.click(screen.getByRole('button', { name: 'Zoom out' }));
+    fireEvent.pointerDown(stage, { pointerId: 3, pointerType: 'mouse', button: 0, clientX: 20, clientY: 20 });
+    fireEvent.pointerUp(stage, { pointerId: 3, pointerType: 'mouse', button: 0, clientX: 20, clientY: 20 });
+    expect(screen.getByTestId('at').textContent).toBe('null');
+  });
 });

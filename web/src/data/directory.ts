@@ -1,8 +1,9 @@
-import { queryOptions, useQuery } from '@tanstack/react-query';
+import { hashKey, queryOptions, replaceEqualDeep, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { useCallback, useSyncExternalStore } from 'react';
 import { api } from '@/api/client';
 import type { GetOrgResponse } from '@/api/schema';
 import { keys } from '@/data/keys';
-import { QUIET_STALE_MS, quietRoot } from '@/data/optimistic';
+import { quietRoot } from '@/data/optimistic';
 
 /** A person or an agent, as every name and face in the app reads it. */
 export interface Actor {
@@ -174,19 +175,76 @@ export function buildDirectory(org: GetOrgResponse, lines: StatusLine[]): Direct
  * The directory with one agent's status line changed (a `bots` event). The same directory when nothing changed;
  * null when it does not hold that agent (read it again). Only that agent's object is new, so only its rows redraw.
  */
-export function withStatus(dir: Directory, bot: string, line: StatusLine | null | undefined): Directory | null {
-  const held = dir.byId[`bot:${bot}`];
-  if (!held) return null;
-  const next = statusOf(line);
-  if (held.status === next.status && held.working === next.working) return dir;
-  const actor = { ...held, ...next };
+export const withStatus = (dir: Directory, bot: string, line: StatusLine | null | undefined): Directory | null => withStatuses(dir, [[bot, line]]);
+
+/**
+ * The directory with a frame's status lines changed, in order (a bot named twice ends on its last line): one copy of
+ * the directory for all of them, never one each. The same directory when nothing changed; null when it does not hold
+ * one of those agents (read it again). Only the changed agents' objects are new, so only their rows redraw.
+ */
+export function withStatuses(dir: Directory, lines: Iterable<readonly [string, StatusLine | null | undefined]>): Directory | null {
+  const last = new Map<string, StatusLine | null | undefined>();
+  for (const [bot, line] of lines) last.set(bot, line);
+  const moved = new Map<Actor, Actor>();
+  for (const [bot, line] of last) {
+    const held = dir.byId[`bot:${bot}`];
+    if (!held) return null;
+    const next = statusOf(line);
+    if (held.status !== next.status || held.working !== next.working) moved.set(held, { ...held, ...next });
+  }
+  if (!moved.size) return dir;
   const byId = { ...dir.byId };
-  for (const k of Object.keys(byId)) if (byId[k] === held) byId[k] = actor;
-  return { ...dir, actors: dir.actors.map((a) => (a === held ? actor : a)), byId };
+  for (const k of Object.keys(byId)) {
+    const actor = moved.get(byId[k]!);
+    if (actor) byId[k] = actor;
+  }
+  const next = { ...dir, actors: dir.actors.map((a) => moved.get(a) ?? a), byId };
+  // A status line moves no name, face or alias: the next directory answers the same identities.
+  const held = identities.get(dir);
+  if (held) identities.set(next, held);
+  return next;
 }
 
-// Renames, titles and team moves have no live topic: re-read after the person's own writes and on reconnect.
-quietRoot(keys.directory()[0]);
+/** An actor without what changes on every agent's turn (`status`, `working`): who they are, as names and faces read it. */
+export type ActorIdentity = Omit<Actor, 'status' | 'working'>;
+
+/** The directory's people and agents as identities, in its order, and by every id form `byId` answers. */
+export interface Identities {
+  actors: readonly ActorIdentity[];
+  byId: Readonly<Record<string, ActorIdentity>>;
+}
+
+// One projection per directory, carried to the next by withStatuses, so a status line answers the very same object and
+// no identity reader draws again or compares anything.
+const identities = new WeakMap<Directory, Identities>();
+
+export function identitiesOf(dir: Directory): Identities {
+  const held = identities.get(dir);
+  if (held) return held;
+  const still = new Map<Actor, ActorIdentity>();
+  const actors = dir.actors.map((a) => {
+    const { working: _working, status: _status, ...identity } = a;
+    still.set(a, identity);
+    return identity;
+  });
+  const byId: Record<string, ActorIdentity> = {};
+  for (const [k, a] of Object.entries(dir.byId)) {
+    if (!still.has(a)) {
+      const { working: _working, status: _status, ...identity } = a;
+      still.set(a, identity);
+    }
+    byId[k] = still.get(a)!;
+  }
+  const made = { actors, byId };
+  identities.set(dir, made);
+  return made;
+}
+
+// Renames, titles and team moves come as the `org` area's event (live/patch.ts reads it again), after the person's own
+// writes and on reconnect; status lines come on the `bots` topic. Nothing else changes it, so a page open reads it
+// again only when it is this old.
+const DIRECTORY_STALE_MS = 10 * 60_000;
+quietRoot(keys.directory()[0], DIRECTORY_STALE_MS);
 
 /** Every person and agent the caller may see, with each agent's status line. */
 export const directoryQuery = queryOptions({
@@ -200,7 +258,17 @@ export const directoryQuery = queryOptions({
     ]);
     return buildDirectory(org, status.bots ?? []);
   },
-  staleTime: QUIET_STALE_MS,
+  staleTime: DIRECTORY_STALE_MS,
+  // Preserve the status-free identities projection across TanStack's structural sharing when a status frame
+  // replaces the outer Directory object without changing any actor's identity.
+  structuralSharing: (oldData, newData) => {
+    const shared = replaceEqualDeep(oldData, newData);
+    if (newData && typeof newData === 'object' && shared && typeof shared === 'object') {
+      const held = identities.get(newData as Directory);
+      if (held) identities.set(shared as Directory, held);
+    }
+    return shared;
+  },
 });
 
 const NONE: Actor[] = [];
@@ -217,8 +285,86 @@ export function useActor(id: string | null | undefined): Actor | undefined {
   return data;
 }
 
+/** Everyone's identity, people first, then agents, and by every id form: the same object while only status lines
+    change, so a page built from names and faces does not draw again on an agent's turn. */
+export function useIdentities(): Identities | undefined {
+  return useQuery({ ...directoryQuery, select: identitiesOf }).data;
+}
+
+/** One person or agent without their status line, by any id form `byId` answers; redraws only when who they are
+    changes (a rename, a team move), never on their turn. `useWorking` gives the face its live mark. */
+export function useActorIdentity(id: string | null | undefined): ActorIdentity | undefined {
+  return useQuery({ ...directoryQuery, select: (d) => (id ? identitiesOf(d).byId[id] : undefined) }).data;
+}
+
+/** How many people and agents the directory holds. */
+export function useActorCount(): number {
+  return useQuery({ ...directoryQuery, select: actorCount }).data ?? 0;
+}
+const actorCount = (d: Directory) => d.actors.length;
+
 /** Everyone: people first, then agents. */
 export function useActors(): Actor[] {
   const { data } = useQuery({ ...directoryQuery, select: (d) => d.actors });
   return data ?? NONE;
+}
+
+/** The directory without what changes on every agent's turn (`working`, `status`): what the org chart is built from. */
+export type DirectoryShape = Pick<Directory, 'actors' | 'teams'>;
+
+// Module-level, so the query keeps its answer between draws, and structurally shared, so a status line's change
+// (withStatus) answers the same object and nothing built from it is built again.
+const shapeOf = (d: Directory): DirectoryShape => ({
+  actors: d.actors.map(({ working: _working, status: _status, ...still }) => still),
+  teams: d.teams,
+});
+
+/** Every person and agent, their names, teams and reporting lines; the same object while only status lines change. */
+export function useDirectoryShape(): DirectoryShape | undefined {
+  return useQuery({ ...directoryQuery, select: shapeOf }).data;
+}
+
+/* Who runs a turn now, for the faces: one listener on the query cache for the whole page, not one query observer per
+   face (two hundred on a big team, each running its select on every status line). A status line tells only the faces
+   of the agent whose flag flipped. It reads the cache alone: the shell's own directory read fills it. */
+interface WorkingStore {
+  held: Directory | undefined;
+  faces: Map<string, Set<() => void>>;
+}
+const workingStores = new WeakMap<QueryClient, WorkingStore>();
+const DIRECTORY_HASH = hashKey(keys.directory());
+const isWorking = (d: Directory | undefined, id: string) => d?.byId[id]?.working === true;
+
+function workingStore(client: QueryClient): WorkingStore {
+  const had = workingStores.get(client);
+  if (had) return had;
+  const store: WorkingStore = { held: client.getQueryData<Directory>(keys.directory()), faces: new Map() };
+  workingStores.set(client, store);
+  client.getQueryCache().subscribe((e) => {
+    if (e.query.queryHash !== DIRECTORY_HASH) return;
+    const next = e.type === 'removed' ? undefined : (e.query.state.data as Directory | undefined);
+    const was = store.held;
+    if (next === was) return;
+    store.held = next;
+    for (const [id, fns] of store.faces) if (isWorking(was, id) !== isWorking(next, id)) for (const fn of [...fns]) fn();
+  });
+  return store;
+}
+
+/** Whether one agent runs a turn now: redraws only when that agent's flag changes. */
+export function useWorking(id: string): boolean {
+  const store = workingStore(useQueryClient());
+  const subscribe = useCallback(
+    (fn: () => void) => {
+      const fns = store.faces.get(id) ?? new Set<() => void>();
+      store.faces.set(id, fns);
+      fns.add(fn);
+      return () => {
+        fns.delete(fn);
+        if (!fns.size && store.faces.get(id) === fns) store.faces.delete(id);
+      };
+    },
+    [store, id],
+  );
+  return useSyncExternalStore(subscribe, () => isWorking(store.held, id), () => false);
 }

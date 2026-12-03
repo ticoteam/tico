@@ -18,9 +18,9 @@ check() {
     status=1
   fi
 }
-# The pinned uv the static checks job installs: basedpyright runs through uvx.
+# The pinned uv the static checks job installs: ruff and ty run through uvx.
 command -v uvx >/dev/null || python3 -m pip install --disable-pip-version-check --quiet uv==0.13.9
-export PYRIGHT_BASE_REF="$base" LINT_BASE_REF="$base"
+export TY_BASE_REF="$base" LINT_BASE_REF="$base"
 check python3 scripts/check_migration_order.py --base "$base" --head "$head" --base-name main
 check bash scripts/lint.sh
 check bash scripts/gates.sh --base "$base"

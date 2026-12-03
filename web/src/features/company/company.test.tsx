@@ -158,7 +158,8 @@ describe('Company @s248 @s250', () => {
     queryClient.setQueryData(floorQuery.queryKey, { factories: [] } as unknown as CompanyFloor);
     show(<CompanyPage search={{}} />, '/company');
     expect(await screen.findByText('Nothing is running yet')).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Set up' })).toBeTruthy();
+    // drawn once the setup actions have loaded (the first button of an area asks for them)
+    expect(await screen.findByRole('button', { name: 'Set up' })).toBeTruthy();
   });
 
   it('shows the mock’s Revenue and Agent spend, and no Goals or Needs you figures @s248', async () => {

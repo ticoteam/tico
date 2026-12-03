@@ -40,7 +40,7 @@ def _tokens(template: str) -> Iterator[tuple[str, str]]:
     for found in _PLACEHOLDER.finditer(template):
         if found.start() > pos:
             yield template[pos : found.start()], ""
-        yield found.group(0), found.group(1)
+        yield found.group(0), str(found.group(1))
         pos = found.end()
     if pos < len(template):
         yield template[pos:], ""

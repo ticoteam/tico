@@ -2,13 +2,13 @@ import { useQuery, type UseQueryOptions } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { Suspense, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { meQuery } from '@/data';
+import { ModulesSettings } from '@/features/modules/exports';
 import { IssueSyncSettings } from '@/features/sync/exports';
 import { AddAgentButton } from '@/features/team/exports';
 import { Empty } from '@/kit/Empty';
 import { Search } from '@/kit/Field';
 import { Link as To } from '@/kit/Link';
-import { Section, Settings } from '@/pagekinds';
-import { StateBody } from '@/pagekinds';
+import { Section, Settings, SkRows, StateBody } from '@/pagekinds';
 import { Billing, Changelog, CheckNow, Health } from './Records';
 import { History, type HistoryWho } from './HistoryViews';
 import { Account, General, People, Security } from './Basics';
@@ -31,6 +31,7 @@ const BODY: Record<SectionId, (p: { open?: string; who?: HistoryWho }) => ReactN
   providers: ({ open }) => <Providers open={open} />,
   tasks: () => <Tasks />,
   'issue-sync': ({ open }) => <IssueSyncSettings open={open} />,
+  modules: () => <ModulesSettings />,
   contacts: ({ open }) => <Contacts open={open} />,
   account: () => <Account />,
   security: () => <Security />,
@@ -165,9 +166,9 @@ type Hit = SettingHit & { href: string };
 
 function useHits(q: string): { hits: Hit[]; loaded: boolean } {
   const me = useQuery(meQuery);
-  const access = useQuery({ ...accessQuery, retry: false });
-  const found = useQuery({ ...settingsCatalogQuery(q), enabled: !!q });
   const owner = me.data?.role === 'owner';
+  const access = useQuery({ ...accessQuery, retry: false, enabled: !!q && !owner });
+  const found = useQuery({ ...settingsCatalogQuery(q), enabled: !!q });
   const admin = owner || access.data?.you === 'owner' || access.data?.you === 'admin';
   // A setting the reader may not change is not offered.
   const may = (h: SettingHit) => (h.who === 'owner' ? owner : h.who === 'admin' ? admin : true);
@@ -175,7 +176,7 @@ function useHits(q: string): { hits: Hit[]; loaded: boolean } {
     const href = hitHref(h.card);
     return href ? [{ ...h, href }] : [];
   });
-  return { hits, loaded: !!found.data };
+  return { hits, loaded: !!found.data && (owner || !access.isPending) };
 }
 
 function Results({ hits, at, onPick }: { hits: Hit[]; at: number; onPick: (h: Hit) => void }) {
@@ -211,9 +212,12 @@ function useSettled(value: string, ms = 200): string {
 
 /** `list`: the plain /settings address. A phone shows the section list there; a wide screen shows the first section. */
 export function SettingsPage({ section, open, who, list = false }: { section: SectionId; open?: string; who?: HistoryWho; list?: boolean }) {
-  // The route loads the section's read (its loading and fault are the router's); only its 403 is said here, beside the
-  // section list. The union of each section's options, typed loosely because only its error is used.
-  const forbidden = isForbidden(useQuery(mainQuery(section) as UseQueryOptions<unknown, Error, unknown, readonly unknown[]>).error);
+  // Settings keeps its header, search and section list mounted across switches: only the open section's body waits
+  // on its main read (or shows its no-access / fault state) when not already cached.
+  const main = useQuery(mainQuery(section) as UseQueryOptions<unknown, Error, unknown, readonly unknown[]>);
+  const forbidden = isForbidden(main.error);
+  const failed = !forbidden && main.data === undefined && main.isError;
+  const loading = !forbidden && main.data === undefined && main.isPending;
   const Body = BODY[section];
   const [q, setQ] = useState('');
   const [at, setAt] = useState(-1);
@@ -247,7 +251,7 @@ export function SettingsPage({ section, open, who, list = false }: { section: Se
       results.current?.querySelector<HTMLElement>(`[data-hit="${Math.max(0, Math.min(at, hits.length - 1))}"]`)?.click();
     }
   };
-  useLanding(section, !searching, open);
+  useLanding(section, !searching && !loading, open);
   return (
     <Settings
       title="Settings"
@@ -255,7 +259,7 @@ export function SettingsPage({ section, open, who, list = false }: { section: Se
       className="set-page"
       open={!list || searching}
       nav={<Nav current={section} />}
-      actions={!searching && !forbidden && HEAD[section] && <Suspense fallback={null}>{HEAD[section]}</Suspense>}
+      actions={!searching && !forbidden && !failed && !loading && HEAD[section] && <Suspense fallback={null}>{HEAD[section]}</Suspense>}
       search={
         <div onKeyDown={keys}>
           <Search
@@ -278,11 +282,25 @@ export function SettingsPage({ section, open, who, list = false }: { section: Se
           ) : null
         ) : forbidden ? (
           // The kind's own no-access body, inside the section: the section list stays beside it.
-          <StateBody state="no-access" title={sectionName(section)} noAccess={NO_ACCESS} skeleton={null}>
+          <StateBody key={section} state="no-access" title={sectionName(section)} noAccess={NO_ACCESS} skeleton={null}>
+            {null}
+          </StateBody>
+        ) : failed ? (
+          <StateBody key={section} state="fault" title={sectionName(section)} onRetry={() => void main.refetch()} skeleton={null}>
+            {null}
+          </StateBody>
+        ) : loading ? (
+          <StateBody key={section} state="loading" title={sectionName(section)} skeleton={<SkRows rows={6} />}>
             {null}
           </StateBody>
         ) : (
-          <Suspense fallback={null}>
+          <Suspense
+            fallback={
+              <StateBody key={section} state="loading" title={sectionName(section)} skeleton={<SkRows rows={6} />}>
+                {null}
+              </StateBody>
+            }
+          >
             <Body open={open} who={who} />
           </Suspense>
         )

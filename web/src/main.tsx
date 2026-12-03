@@ -1,8 +1,9 @@
-import { QueryClientProvider } from '@tanstack/react-query';
+import { QueryClientProvider, QueryErrorResetBoundary } from '@tanstack/react-query';
 import { Link as RouterLink, RouterProvider } from '@tanstack/react-router';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { queryClient } from '@/data/query-client';
+import { startVitals } from '@/data/vitals';
 import { setLinkComponent, type LinkProps } from '@/kit/Link';
 import { appHref, router } from '@/router';
 // after the router, so the modules load in the order the router's own imports give them
@@ -32,6 +33,8 @@ markDesktop();
 startRecovery(router);
 // errors to the install's Sentry project, when its server names one; nothing loads when it names none
 void startErrorReports();
+// each screen's first paint and slowest interaction, by its template alone, for the Health page
+startVitals(router);
 
 const root = document.getElementById('root');
 if (!root) throw new Error('index.html has no #root');
@@ -39,7 +42,9 @@ if (!root) throw new Error('index.html has no #root');
 createRoot(root).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
+      <QueryErrorResetBoundary>
+        <RouterProvider router={router} />
+      </QueryErrorResetBoundary>
       <AssetRecovery />
     </QueryClientProvider>
   </StrictMode>,

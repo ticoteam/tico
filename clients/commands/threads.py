@@ -53,6 +53,12 @@ def whoami(api, args):
             "items": {"type": "string"},
             "description": "References like `task:<id>` or `approval:<id>`",
         },
+        "shows": {
+            "type": "array",
+            "items": {"type": "string", "enum": ["connect:google"]},
+            "description": "A live card the person acts on in place: `connect:google` is the Connect Google card, "
+            "drawn from their own Google state",
+        },
         "visuals": VISUALS,
         "needs_action": {
             "type": "boolean",
@@ -110,7 +116,7 @@ def _message_send(api, args):
             "kind": "steer" if args.get("steer") else "say",
             "conversation_id": args.get("conversation_id"),
             "in_reply_to": args.get("in_reply_to"),
-            "refs": _refs(args.get("refs")),
+            "refs": {**_refs(args.get("refs")), **({"shows": list(args["shows"])} if args.get("shows") else {})},
             **({"attachments": attachments} if attachments else {}),
             **({"command": True} if args.get("command") else {}),
             **_delivery(args),

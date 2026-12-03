@@ -680,6 +680,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
     worked = False  # set only when source_pause is; read only under it
     quota_acted = False
     notice_only = False
+    credit_refused_before_work = False
     if body.outcome in ('failed', 'interrupted') and not row['stop_requested_at']:
         failure = E.run_failures.classify(c, aid, body)  # pyright: ignore[reportUnknownMemberType] - untyped run_failures.classify
         errors = E.limit_errors(c, aid)
@@ -688,14 +689,15 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
             # The runner took the busy notice for work and kept the thread; the turn never ran, so it just waits.
             body = body.model_copy(update={'limited': True, 'continues': False})
         if (
-            body.limited
-            and not any(E.gateway.run_code(e) for e in errors)  # pyright: ignore[reportUnknownMemberType] - untyped clients.gateway.run_code
-            and not (errors and all(E.login_holds.capacity(e) for e in errors))  # pyright: ignore[reportUnknownMemberType] - untyped login_holds.capacity
+            body.limited and not (errors and all(E.login_holds.capacity(e) for e in errors))  # pyright: ignore[reportUnknownMemberType] - untyped login_holds.capacity
         ):
             job = c.execute('SELECT * FROM jobs WHERE id=?', (row['job_id'],)).fetchone()
             facts = E.retry_facts(c, job, row['started_at'], E.H.now())
             quota_acted = bool(facts['consumed'] or E.outside_actions(c, job, row['started_at'], E.H.now()))
-            source_pause = not quota_acted
+            credit_refused_before_work = bool(
+                notice_only and not quota_acted and E.run_failures.credit_refusal(body, errors)  # pyright: ignore[reportUnknownMemberType] - untyped run_failures.credit_refusal
+            )
+            source_pause = not quota_acted and not any(E.gateway.run_code(e) for e in errors)  # pyright: ignore[reportUnknownMemberType] - untyped clients.gateway.run_code
             if source_pause:
                 worked = (
                     not notice_only
@@ -730,6 +732,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                     ),
                     **({"planned_hand_back": True} if planned and body.yielded and not skipped else {}),
                     **({'source_pause': 'quota'} if source_pause else {}),
+                    **({"credit_refused_before_work": True} if credit_refused_before_work else {}),
                     **({"token_gap": True, "lease_continue": True} if token_gap and row["thread_id"] else {}),
                     **({"check": check["runtime"]} if check else {}),
                     # A held reply's marker: its capture is never taken again (attempt_capture).
@@ -905,7 +908,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
     if retryable and body.subscription_unavailable:
         from .repositories import save_metadata  # pyright: ignore[reportUnknownVariableType] - untyped repositories.save_metadata
 
-        config = c.execute(E.BS.ONE_SQL, (row['bot_id'],)).fetchone()
+        config = E.BS.one(c, row['bot_id'])
         config = json.loads(config[0]) if config else {}  # pyright: ignore[reportUnknownVariableType] - json.loads or a bare {} literal, no declared key type
         primary_runtime = E.providers.bot_choice(c, self.store.settings, config)[0]  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType, reportUnknownVariableType] - untyped providers.bot_choice and Store.settings
         save_metadata(
@@ -939,7 +942,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
     if reset_wait:
         # Do not try this empty fallback again in the same primary hold window.
         hold = E.own_login_hold(c, self.store.settings, row['bot_id'])  # pyright: ignore[reportUnknownMemberType] - untyped Store.settings
-        config_row = c.execute(E.BS.ONE_SQL, (row['bot_id'],)).fetchone()
+        config_row = E.BS.one(c, row['bot_id'])
         hold.setdefault('failed_fallback', {})[row['bot_id']] = E.fallback_mark(json.loads(config_row[0] or '{}'))
         E.login_holds._save(c, hold)  # pyright: ignore[reportPrivateUsage, reportUnknownMemberType] - private, untyped login_holds._save, called as before the move
     timeout_cut = E.run_limit_minutes(c, aid)
@@ -1128,7 +1131,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
     else:
         checkpoint_task = E.H.task(c, turn_task_id) if turn_task_id else None
     if checkpoint_task:
-        bot_config = c.execute(E.BS.ONE_SQL, (row["bot_id"],)).fetchone()
+        bot_config = E.BS.one(c, row["bot_id"])
         # The followed config, as the turn's runner keyed it (a branch's session keys come from its original).
         from .shared_bots import follow  # pyright: ignore[reportUnknownVariableType] - untyped shared_bots.follow
 
@@ -1175,7 +1178,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
         )
     E.usage_limits.after_run(c, row["bot_id"], self.store.settings.owner_email)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped usage_limits.after_run and Store.settings.owner_email
     E.finance_run_ended(c, row["job_id"], aid)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped execution.finance_run_ended
-    config = c.execute(E.BS.ONE_SQL, (row["bot_id"],)).fetchone()
+    config = E.BS.one(c, row["bot_id"])
     runtime, model = E.providers.bot_choice(c, self.store.settings, json.loads(config[0]) if config else {})  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType, reportUnknownVariableType] - untyped providers.bot_choice and Store.settings
     # A turn on the bot's task model ran on that model (backend/task_models.py): its usage and limit are that login's.
     ran = None if check else E.task_models.handed_out(c, aid)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType] - untyped check_models.handed_out result and task_models.handed_out

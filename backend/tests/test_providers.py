@@ -169,6 +169,25 @@ def test_gpt_6_1_terra_is_offered_on_codex_at_the_approved_rate(api):
     assert "gpt-6.1-terra" in [m["id"] for m in listed]
 
 
+def test_each_codex_model_names_the_oldest_codex_that_runs_it(api):
+    """Each Codex model carries Codex's own floor for it (`minimal_client_version` in codex-rs/models-manager/models.json
+    at rust-v0.172.0, the same values T3 Code's model manifest gives), and the model list sends it, so a picker can mark
+    a model the computer's Codex is too old for."""
+    floors = {row["id"]: row.get("codex_min_version") for row in P.MODEL_CATALOG if row.get("runtime") == "codex"}
+    assert floors == {
+        "gpt-6.2-sol": "0.166.0",
+        "gpt-6.2-astra": "0.166.0",
+        "gpt-6.1-sol": "0.153.0",
+        "gpt-6.1-terra": "0.153.0",
+        "gpt-6-astra": "0.153.0",
+        "gpt-6-sol": "0.155.0",
+        "gpt-6-luna": "0.155.0",
+        "gpt-5.6-sol": "0.144.0",
+    }
+    listed = api.get("/api/v2/models", headers={"Authorization": "Bearer ana-test"}).json()["models"]
+    assert {m["id"]: m.get("codex_min_version") for m in listed if m["id"] in floors} == floors
+
+
 def test_the_newest_fable_and_sol_are_offered_and_their_predecessors_retired():
     """Fable 5.2 (released 2026-11-09) and Sol 6.2 are offered and priced; Fable 5.1 and Sol 6.1 stay readable for
     bots already on them but are retired, so no new pick can land there. Astra 6.2 is offered beside retired Astra 6."""

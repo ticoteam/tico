@@ -2,6 +2,7 @@ import { QueryObserver } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ApiError } from '@/api/client';
 import { clearHeld, heldCount, hold } from '@/data/held';
+import { quietRoot } from '@/data/optimistic';
 import { queryClient } from '@/data/query-client';
 import { behind, resetBuild } from '@/lib/build';
 import { FakeEventSource, frame, opening, task, taskFrame } from './fake-stream';
@@ -249,6 +250,50 @@ describe('the first connection', () => {
   });
 });
 
+describe('a tab shown again', () => {
+  let visibility: DocumentVisibilityState = 'visible';
+  const setVisible = (state: DocumentVisibilityState) => {
+    visibility = state;
+    document.dispatchEvent(new Event('visibilitychange'));
+  };
+  beforeEach(() => {
+    visibility = 'visible';
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => visibility });
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => visibility === 'hidden' });
+  });
+  afterEach(() => {
+    setVisible('visible');
+    Reflect.deleteProperty(document, 'visibilityState');
+    Reflect.deleteProperty(document, 'hidden');
+  });
+
+  it('after a long absence reconnects from where it was without reading the quiet areas again; a real drop still does', async () => {
+    quietRoot('stream-quiet-test', Infinity);
+    const key = ['stream-quiet-test'];
+    const read = vi.fn(async () => 'x');
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ actor: 'human:a', email: '', role: 'human' })));
+    queryClient.setQueryData(['me'], { id: 'human:a', email: '', role: 'person', slug: null });
+    queryClient.setQueryData(key, 'x');
+    offs.push(new QueryObserver(queryClient, { queryKey: key, queryFn: read }).subscribe(() => {}));
+    startLive();
+    FakeEventSource.last.feed(opening(900));
+    setVisible('hidden');
+    vi.advanceTimersByTime(60_000);
+    setVisible('visible');
+    expect(FakeEventSource.all).toHaveLength(2);
+    expect(FakeEventSource.last.params.get('after')).toBe('900');
+    FakeEventSource.last.feed(opening(905, 900));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(read).not.toHaveBeenCalled();
+
+    window.dispatchEvent(new Event('offline'));
+    window.dispatchEvent(new Event('online'));
+    FakeEventSource.last.feed(opening(910, 905));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('follows', () => {
   it('keeps a task list live across a quick return and marks it stale when the follow expires', () => {
     const key = ['tasks', 'list', { status: 'open' }];
@@ -277,6 +322,30 @@ describe('follows', () => {
     expect(FakeEventSource.last.params.get('topics')?.split(',')).not.toContain('tasks');
     expect(queryClient.getQueryState(key)?.isInvalidated).toBe(true);
     expect(read).not.toHaveBeenCalled();
+  });
+
+  it('opens no new stream for a follow the open one already covers', () => {
+    const board = follow({ allTasks: true });
+    startLive();
+    FakeEventSource.last.feed(opening(900));
+    // a task, or a person's tasks, opened over a board that follows every task: the stream already sends them
+    const task = follow({ task: 't1' });
+    const party = follow({ party: 'human:a' });
+    vi.advanceTimersByTime(30);
+    task();
+    party();
+    vi.advanceTimersByTime(30);
+    expect(FakeEventSource.all).toHaveLength(1);
+    // a thread is new to it: a new stream, and another once it is left
+    const thread = follow({ thread: 'th1' });
+    vi.advanceTimersByTime(30);
+    expect(FakeEventSource.all).toHaveLength(2);
+    thread();
+    vi.advanceTimersByTime(30);
+    expect(FakeEventSource.all).toHaveLength(3);
+    expect(FakeEventSource.last.params.has('thread')).toBe(false);
+    board();
+    vi.advanceTimersByTime(5030);
   });
 
   it('keeps one held restart timer when two opening frames without a change number each release one', () => {

@@ -909,3 +909,15 @@ def test_a_first_wake_leaves_a_pair_whose_audience_never_changed_active(world):
     S.wake(w.store)
     with w.store.read() as c:
         assert S.pair_view(c, w.pair)["state"] == "active"
+
+
+def test_a_live_pair_whose_task_did_not_change_costs_its_wake_no_write(world, monkeypatch):
+    w = paired(world)
+    S.wake(w.store)
+    real = w.store.transaction
+    writes: list[int] = []
+    monkeypatch.setattr(w.store, "transaction", lambda *a, **k: writes.append(1) or real(*a, **k))
+    assert S.wake(w.store) == ([], False)
+    assert writes == []
+    retitle(w, "Ours")
+    assert S.wake(w.store)[0] == [w.pair] and writes

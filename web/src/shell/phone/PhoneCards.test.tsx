@@ -126,6 +126,18 @@ describe('the phone’s bar', () => {
     expect(up()).toBe('none');
   });
 
+  it('tucks an active card when opening Search from the bar so Search does not stack over it', () => {
+    const search = vi.fn();
+    render(cards({ onSearch: search }));
+    fireEvent.click(icon('Tico'));
+    expect(up()).toBe('tico');
+    expect(screen.getByRole('dialog', { name: 'Tico' })).toBeTruthy();
+    fireEvent.click(icon('Search'));
+    expect(search).toHaveBeenCalledOnce();
+    expect(up()).toBe('none');
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
   it('Tico comes up at its latest message with the cursor already in its box (iOS raises the keyboard only then)', () => {
     const tico = (
       <>
@@ -312,7 +324,9 @@ describe('phone: the bar while typing', () => {
       act(() => box.focus());
       expect(typing()).toBe('page');
       act(() => box.blur());
-      act(() => vi.advanceTimersByTime(100));
+      act(() => {
+        vi.advanceTimersByTime(100);
+      });
       expect(typing()).toBeNull();
     } finally {
       vi.useRealTimers();
@@ -389,6 +403,7 @@ function PhoneShell() {
   return (
     <Frame
       arrangement={arr}
+      pageKey={arr === 'call' ? path : undefined}
       tico={<p>Tico</p>}
       menu={<nav aria-label="Main" />}
       page={
@@ -429,6 +444,22 @@ describe('phone: the frame', () => {
     expect(document.querySelector('.phone')).toBeTruthy();
     act(() => foldSheet('tico', false));
     expect(up()).toBe('tico');
+  });
+
+  // Dec 3: Call in Tico's card head opened the call's page under the card, its Leave out of sight and no call bar
+  it("a call's page opened from Tico's card comes forward, so its Leave shows", async () => {
+    const router = onPhone(PhoneShell, '/tasks');
+    await screen.findByRole('heading', { name: 'Tasks' });
+    act(() => foldSheet('tico', false));
+    expect(up()).toBe('tico');
+    await act(() => router.navigate({ to: '/call/abc' as never }));
+    expect(await screen.findByRole('heading', { name: 'Pricing review' })).toBeTruthy();
+    expect(up()).toBe('none');
+    // raised again on the call, it stays up; another call comes forward again
+    act(() => foldSheet('tico', false));
+    expect(up()).toBe('tico');
+    await act(() => router.navigate({ to: '/call/def' as never }));
+    expect(up()).toBe('none');
   });
 
   it('a page with a second chat in its address still opens on the chat (A1)', async () => {
@@ -538,5 +569,27 @@ describe('phone: the frame', () => {
       '/company/finance',
     );
     expect(within(await screen.findByRole('button', { name: 'Company' })).getByText('F')).toBeTruthy();
+  });
+
+  it('syncs useCards() with html[data-layout="cards"] during cramped narrow-desktop fallback', () => {
+    width(820);
+    delete document.documentElement.dataset.layout;
+    const seen: boolean[] = [];
+    const Page = () => {
+      seen.push(useCards());
+      return <h1>Tasks</h1>;
+    };
+    render(
+      <Frame
+        arrangement="chat"
+        tico={<p>Tico</p>}
+        menu={<p>Menu</p>}
+        page={<Page />}
+        chat={<p>Owner chat</p>}
+        bar={{ page: 'tasks', address: '/tasks/eng', name: 'QA Owner', face: <i />, fold: false, ask: false, onFold: () => {} }}
+      />,
+    );
+    expect(document.documentElement.dataset.layout).toBe('cards');
+    expect(seen.at(-1)).toBe(true);
   });
 });

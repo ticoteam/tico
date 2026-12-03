@@ -317,7 +317,7 @@ def seat_parents(c, settings, auth, who):
     from . import strategy_bot
 
     r, configs = roster(c), entries(c)
-    archived = {row["id"] for row in H.bots(c) if row.get("state") == "archived"}
+    archived = H.archived_bots(c)
     chart = strategy_bot.chart_entries(c, settings, r, configs, archived, hidden=strategy_bot.hidden_for(c, who))
     access = auth.bot_accesses(c, who)
     return {
@@ -454,7 +454,7 @@ def clear_chat_session(c, settings, actor, bot, conversation_id, detail=None):
         (conversation_id, H.now()),
     )
     # Drop the provider pointer so the next turn tries a fresh thread instead of resuming the cleared session.
-    config = c.execute(BS.ONE_SQL, (bot,)).fetchone()
+    config = BS.one(c, bot)
     cfg = json.loads(config[0] or "{}") if config else {}
     if config:
         c.execute(
@@ -616,14 +616,13 @@ def fleet_snapshot(c, auth, identity, task_view):
     from .privacy_index import ReadIndex
 
     index = ReadIndex(c, principal)
+    # Only what the read check takes: a queued message's whole row (its body) is never shown here.
     for m in c.execute(
-        "SELECT m.*,j.bot_id,j.attempt_id FROM jobs j JOIN messages m ON m.id=j.message_id WHERE j.state='queued'"
+        "SELECT m.id,m.conversation_id,m.refs,m.in_reply_to,j.bot_id,j.attempt_id FROM jobs j "
+        "JOIN messages m ON m.id=j.message_id WHERE j.state='queued' AND IFNULL(m.deleted_at,'')=''"
     ):
-        if (
-            not dict(m).get("deleted_at")
-            and not dict(m).get("deleted")
-            and index.message(m["id"], m["conversation_id"], m["refs"], m["in_reply_to"])
-            and (not m["attempt_id"] or index.attempt(m["attempt_id"]))
+        if index.message(m["id"], m["conversation_id"], m["refs"], m["in_reply_to"]) and (
+            not m["attempt_id"] or index.attempt(m["attempt_id"])
         ):
             queued[m["bot_id"]] = queued.get(m["bot_id"], 0) + 1
     # One pass for every live attempt: the per-bot SELECT below used to pay once per writable bot.
@@ -1103,7 +1102,7 @@ def people(request: Request, deps: Injected):
         r, configs = roster(c), entries(c)
         from . import people_photos
 
-        archived = {row["id"] for row in H.bots(c) if row.get("state") == "archived"}
+        archived = H.archived_bots(c)
         bare = True  # a bot's bare person id in reports_to is that person (backend/people.py)
         view = P.org_view(r, configs, archived, bare_people=bare)
         # The Strategy Owner switch hangs the Heads' groups under it on the chart (backend/strategy_bot.py).
@@ -1748,7 +1747,7 @@ def bot_files(request: Request, bot: str, deps: Injected):
         if not H.bot(c, bot):
             raise Problem("not_found", "Bot not found", 404)
         auth.require_read(c, who, bot)
-        row = c.execute(BS.ONE_SQL, (bot,)).fetchone()
+        row = BS.one(c, bot)
         config = json.loads(row[0]) if row else {}
         safe = {k: v for k, v in config.items() if k not in ("cwd", "env", "token", "secrets", "secrets_file")}
         instruction = c.execute("SELECT content FROM bot_agent_instructions WHERE bot=?", (bot,)).fetchone()
@@ -1784,7 +1783,7 @@ def bot_session(request: Request, bot: str, deps: Injected):
             attempt = c.execute("SELECT final_text FROM attempts WHERE id=?", (turn["id"],)).fetchone()
             if attempt and attempt[0]:
                 turns.append({"role": "assistant", "text": attempt[0], "ts": turn["finished_at"] or turn["started_at"]})
-        config = c.execute(BS.ONE_SQL, (bot,)).fetchone()
+        config = BS.one(c, bot)
         cfg = json.loads(config[0]) if config else {}
         runtime, model = providers.bot_choice(c, auth.settings, cfg)
         runtime = runtime or "local"
@@ -1847,7 +1846,7 @@ def my_recent(request: Request, deps: Injected, days: int = 7, limit: int = 10):
     **api_v2(
         "Needs you",
         "getNeedsYou",
-        "What waits on the caller and is theirs to act on (kind task, ask, paused, question, access, key, key_drop, goal: a Goals decision filed for them, in place of its Strategy Owner task's ask; tico_ok: a Confirm card of theirs within its 24 hours; notice: a bot of theirs held by its own spending limit), each with `snoozable`, in Tico's order for them (`sorting` while Tico sorts it in the background; a `needs` event follows), with its `version` and `count`; count=true for the counts alone (`count` for all items and `flow_count` for distinct Flow task rows plus requests), version=<held> answers `unchanged` without items while it holds, ids=<comma list> only those items and their `positions`, limit=<n> (at most 200) a page with `next` to pass as cursor=<next> for the one after it (cut from the build that gave the first page while it is held, about 30 s; a cursor from an older version starts again from the top, with `restart`); without limit or cursor, the whole list",
+        "What waits on the caller and is theirs to act on (kind task, ask, paused, question, access, key, key_drop, goal: a Goals decision filed for them, in place of its Strategy Owner task's ask; tico_ok: a Confirm card of theirs within its 24 hours; notice: a bot of theirs held by its own spending limit), each with `snoozable`, in Tico's order for them (`sorting` while Tico sorts it in the background; a `needs` event follows), with its `version` and `count`; count=true for the counts alone (`count` for all items, `flow_count` for distinct Flow task rows plus requests, and `task_ids`, every task an item names, for the Dot), version=<held> answers `unchanged` without items while it holds, ids=<comma list> only those items and their `positions`, limit=<n> (at most 200) a page with `next` to pass as cursor=<next> for the one after it (cut from the build that gave the first page while it is held, about 30 s; a cursor from an older version starts again from the top, with `restart`); without limit or cursor, the whole list",
         "NeedsYou",
     ),
 )
@@ -1912,6 +1911,7 @@ def _needs_answer(app, store, auth, who, count, ids, version, limit, cursor):
                 "actor": who.actor,
                 "count": len(items),
                 "flow_count": flow_count(items),
+                "task_ids": _needs_task_ids(items),
                 "snooze_refresh_in_ms": _refresh_in(needs_wake(snooze_end, items), at),
             }
         at = H.now()  # sampled before the list, as for the count
@@ -1955,6 +1955,17 @@ def _needs_answer(app, store, auth, who, count, ids, version, limit, cursor):
         "next": None,
         **woken,
     }
+
+
+def _needs_task_ids(items):
+    """Every task the items name, once each, in the items' order: an item's own task and each task a paused item names
+    (`task_ids`). The Dot on a board, Roadmap and Tags reads this from the count, never the whole list."""
+    seen = {}
+    for item in items:
+        for tid in (item.get("task_id"), *(item.get("task_ids") or ())):
+            if tid:
+                seen.setdefault(str(tid), None)
+    return list(seen)
 
 
 def _refresh_in(until, at=None):

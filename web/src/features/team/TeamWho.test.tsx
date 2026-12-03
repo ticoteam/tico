@@ -3,7 +3,7 @@ import '@/actions';
 import { QueryClientProvider, QueryObserver } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { run } from '@/actions';
 // eslint-disable-next-line no-restricted-imports -- the test lends its router to dispatch, as the shell's ActionsRoot does
@@ -409,6 +409,34 @@ describe("An agent's column", () => {
     expect(within(waits).getByText('Approve the logo')).toBeTruthy();
     expect(within(waits).queryByText('Pick a font')).toBeNull();
     expect(screen.queryByText('On Pat Doe')).toBeNull();
+  });
+
+  it('shows specific readable Needs you titles under Waits on you instead of repeating generic inbox titles', async () => {
+    serve(
+      tasksOf('open', [
+        task('t10', "legal@acme.example's inbox"),
+        task('t11', "legal@acme.example's inbox"),
+        task('t12', "legal@acme.example's inbox"),
+      ]),
+    );
+    queryClient.setQueryData(['flow'], {
+      count: 3,
+      task_ids: ['t10', 't11', 't12'],
+      items: [
+        { id: 't10', number: 10, title: "legal@acme.example's inbox", about: 'Email to Dana Price', pipeline_id: 'legal', stage_id: 'review', owner_id: ana.id, late: false, stuck: false, since: '2026-11-19T09:00:00Z' },
+        { id: 't11', number: 11, title: "legal@acme.example's inbox", about: 'Send email: Renewal notice', pipeline_id: 'legal', stage_id: 'review', owner_id: ana.id, late: false, stuck: false, since: '2026-11-19T10:00:00Z' },
+        { id: 't12', number: 12, title: "legal@acme.example's inbox", ask: { kind: 'ok', by: ana.id, shows: [], line: 'Approve vendor addendum' }, pipeline_id: 'legal', stage_id: 'review', owner_id: ana.id, late: false, stuck: false, since: '2026-11-19T11:00:00Z' },
+      ],
+    });
+    show(<TeamWho who="ana" />, '/team/ana');
+    const waits = await screen.findByRole('region', { name: /Waits on you/ });
+    expect(within(waits).getByText('Email to Dana Price')).toBeTruthy();
+    expect(within(waits).getByText('Send email: Renewal notice')).toBeTruthy();
+    expect(within(waits).getByText('Approve vendor addendum')).toBeTruthy();
+    // Generic task title stays as subtle context subtitle, never duplicated as the primary title.
+    expect(within(waits).getAllByText("legal@acme.example's inbox")).toHaveLength(3);
+    expect(within(waits).getByRole('link', { name: /Email to Dana Price/ }).getAttribute('href')).toBe('/task/t10');
+    expect(within(waits).getByRole('link', { name: /Approve vendor addendum/ }).getAttribute('href')).toBe('/task/t12');
   });
 
   it('lists what it waits on from someone else, naming who @s609', async () => {
@@ -1239,5 +1267,23 @@ describe('Archive agent @s716', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Archive' }));
     await waitFor(() => expect(posted('/bots/ana/archive')?.body).toEqual({ successor: '0191-bo', expected_revision: 3 }));
     await waitFor(() => expect(router.state.location.pathname).toBe('/'));
+  });
+
+  it('resets local modal state when switching between two agents or two people', async () => {
+    serve();
+    let setWho!: (w: string) => void;
+    function Switchable() {
+      const [who, set] = useState('ana');
+      setWho = set;
+      return <TeamWho who={who} />;
+    }
+    show(<Switchable />, '/team/ana');
+    fireEvent.click(await screen.findByRole('button', { name: 'More' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Archive Ana' }));
+    expect(await screen.findByRole('alertdialog', { name: 'Archive Ana?' })).toBeTruthy();
+    // Switch to Bo while Archive dialog is open on Ana: must unmount Ana's state cleanly
+    act(() => setWho('bo'));
+    expect(await screen.findByRole('heading', { name: 'Bo' })).toBeTruthy();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
   });
 });

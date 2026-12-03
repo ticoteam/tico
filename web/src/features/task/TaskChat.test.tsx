@@ -6,6 +6,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { ActionsRoot } from '@/actions';
 import type { Aim, AimChanges, StreamAsk } from '@/conversation';
 import { queryClient } from '@/data';
+import { openTasksOver } from '@/lib';
 // eslint-disable-next-line no-restricted-imports -- the test hands the chat a stream event, as the shell's startLive does
 import { dispatch, installPatchers } from '@/live/patch';
 import { onAnswered, type Answered } from './answered';
@@ -16,13 +17,17 @@ vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: 
 // The conversation itself is tested in its own folder: here, only which one the task's chat opens.
 vi.mock('@/conversation', async (actual) => ({
   ...(await actual<Record<string, unknown>>()),
-  Conversation: ({ id, title, foot, mentionFirst, view, task, compose, canSend, asks, focus, aim, answering, sendChanges }: { id: string; title: string; foot?: ReactNode; mentionFirst?: readonly string[]; view?: unknown; task?: unknown; compose?: string; canSend?: boolean; asks?: StreamAsk[]; focus?: string | null; aim?: Aim | null; answering?: { start: (ask: string) => void; taken: (ask: string) => void }; sendChanges?: (c: AimChanges, note: string) => Promise<boolean> }) => (
-    <section aria-label={`Chat with ${title}`} data-conversation={id} data-mention-first={mentionFirst?.join(' ')} data-view={JSON.stringify(view ?? null)}
+  Conversation: ({ id, title, foot, mentionFirst, view, task, compose, canSend, asks, focus, aim, answering, sendChanges, extra }: { id: string; title: string; foot?: ReactNode; mentionFirst?: readonly string[]; view?: unknown; task?: unknown; compose?: string; canSend?: boolean; asks?: StreamAsk[]; focus?: string | null; aim?: Aim | null; answering?: { start: (ask: string) => void; taken: (ask: string) => void }; sendChanges?: (c: AimChanges, note: string) => Promise<boolean>; extra?: { id: string }[] }) => (
+    <section aria-label={`Chat with ${title}`} data-conversation={id} data-mention-first={mentionFirst?.join(' ')} data-view={JSON.stringify(view ?? null)} data-extra={JSON.stringify((extra ?? []).map((m) => m.id))}
       data-send={JSON.stringify(task ?? null)} data-compose={compose ?? ''} data-can-send={String(canSend ?? true)}
       data-aim={JSON.stringify(aim === undefined ? 'none' : aim && { ...aim, replyTo: aim.replyTo?.id })}
       data-asks={JSON.stringify((asks ?? []).map(({ node: _n, ...a }) => a))} data-focus={focus ?? ''}>
       {/* what waits on the person is drawn in the stream: here, each ask's own part */}
-      {asks?.map((a) => <div key={a.key}>{a.node}</div>)}
+      {asks?.map((a) => (
+        <div key={a.key} data-ask={a.key}>
+          {a.node}
+        </div>
+      ))}
       {foot}
       {/* the box's sends, as the real one makes them: an answer to the ❓ it names, and a restored Request changes note */}
       {answering && (
@@ -72,8 +77,10 @@ let said: unknown[] = [];
 let posted: unknown[] = [];
 /** The thread read fails this many times before it answers. */
 let roomFails = 0;
+/** Other tasks' details by id (a "Send:" sub-task). */
+let others: Record<string, Record<string, unknown>> = {};
 
-function show(node: ReactNode, at: string) {
+function show(node: ReactNode, at: string, { over = false } = {}) {
   const root = createRootRoute({
     component: () => (
       <>
@@ -83,6 +90,8 @@ function show(node: ReactNode, at: string) {
     ),
   });
   const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: [at] }) });
+  // as the app does where a test says so: a task's address opens it over the page it was opened on
+  if (over) openTasksOver(router);
   render(
     <QueryClientProvider client={queryClient}>
       <RouterProvider router={router} />
@@ -103,6 +112,7 @@ beforeEach(() => {
   said = [];
   posted = [];
   roomFails = 0;
+  others = {};
   queryClient.clear();
   queryClient.setQueryData(['me'], { id: 'human:me', email: '', role: 'person', slug: null });
   const actors = [
@@ -124,7 +134,10 @@ function serveRoom(room: Record<string, unknown>) {
     }
     if (u.endsWith('/api/v2/threads/c7') && roomFails > 0 && roomFails--)
       return new Response(JSON.stringify({ error: { code: 'refused', detail: 'Refused' } }), { status: 409, headers: { 'Content-Type': 'application/json' } });
-    const body = u.includes('/api/v2/tasks/')
+    const other = Object.keys(others).find((id) => new RegExp(`/api/v2/tasks/${id}(\\?|$)`).test(u));
+    const body = other
+      ? { task: others[other], runs: [], children: [] }
+      : u.includes('/api/v2/tasks/')
       ? { task: detail, runs: [], children: [], comments: [], events: [], messages: [], has_more: false, ...top }
       : u.includes('/api/v2/needs-you/snoozed')
         ? { items: snoozed }
@@ -155,9 +168,10 @@ describe('a task’s chat', () => {
     expect(chat.getAttribute('data-mention-first')).toBe('human:ana bot:r2 bot:a1 human:ben');
   });
 
-  it('says under the name that this is the task’s own chat, or its owner’s main chat', async () => {
+  it('names no session under the name in the task’s own chat: the head over it already carries the title', async () => {
     show(<TaskChat task="12" />, '/tasks/p1?task=12');
-    expect((await screen.findByRole('link', { name: 'Fix the sign-in page' })).getAttribute('href')).toBe('/task/t1');
+    await screen.findByRole('region', { name: 'Chat with Birch Builder' });
+    expect(screen.queryByRole('link', { name: 'Fix the sign-in page' })).toBeNull();
     expect(screen.queryByText('Main chat')).toBeNull();
   });
 
@@ -344,6 +358,117 @@ describe('a question for the person, drawn in Comments where it was asked', () =
     expect(router.state.location.search).toMatchObject({ ask: 'r2' });
   });
 
+  it('flattens the Review › row of the thing open in a computer’s preview to "Reviewing" in place; the others keep Review ›', async () => {
+    const docs = [
+      { file_id: 'f1', name: 'spec.md', title: 'Spec', kind: 'page', version: 1 },
+      { file_id: 'f2', name: 'plan.md', title: 'Plan', kind: 'page', version: 1 },
+    ];
+    detail = { ...task, documents: docs, to_leave: [okOn('r1', { shows: ['page:f1'] }), okOn('r2', { shows: ['page:f2'] })] };
+    show(<TaskChat task="12" />, '/tasks/p1?task=12&task.tab=spec-md');
+    const chat = await screen.findByRole('region', { name: 'Chat with Birch Builder' });
+    await waitFor(() => expect(within(chat).getAllByRole('button', { name: 'Review ›' })).toHaveLength(1));
+    const open = within(chat).getByText('Reviewing').closest('.askcard')!;
+    expect(open.classList.contains('is-current')).toBe(true);
+    expect(open.getAttribute('data-target')).toBe('task-review:spec-md');
+    expect(asksOf(chat).map((a) => a.key)).toEqual(['r1', 'r2']);
+    cleanup();
+    // on a phone the preview covers the chat: every row keeps Review ›
+    document.documentElement.dataset.layout = 'cards';
+    try {
+      show(<TaskChat task="12" />, '/tasks/p1?task=12&task.tab=spec-md');
+      const phone = await screen.findByRole('region', { name: 'Chat with Birch Builder' });
+      await waitFor(() => expect(within(phone).getAllByRole('button', { name: 'Review ›' })).toHaveLength(2));
+      expect(within(phone).queryByText('Reviewing')).toBeNull();
+    } finally {
+      delete document.documentElement.dataset.layout;
+    }
+  });
+
+  it('with two asks about one thing, says "Reviewing" only on the one the preview was opened for, and on neither when none is named', async () => {
+    const docs = [{ file_id: 'f1', name: 'spec.md', title: 'Spec', kind: 'page', version: 1 }];
+    detail = { ...task, documents: docs, to_leave: [okOn('r1', { shows: ['page:f1'] }), okOn('r2', { shows: ['page:f1'] })] };
+    const row = (chat: HTMLElement, rid: string) => chat.querySelector<HTMLElement>(`[data-ask="${rid}"]`)!;
+    show(<TaskChat task="12" />, '/tasks/p1?task=12&task.tab=spec-md&task.ask=r2');
+    let chat = await screen.findByRole('region', { name: 'Chat with Birch Builder' });
+    await waitFor(() => expect(within(row(chat, 'r2')).getByText('Reviewing')).toBeTruthy());
+    expect(within(row(chat, 'r1')).getByRole('button', { name: 'Review ›' })).toBeTruthy();
+    cleanup();
+    show(<TaskChat task="12" />, '/tasks/p1?task=12&task.tab=spec-md');
+    chat = await screen.findByRole('region', { name: 'Chat with Birch Builder' });
+    await waitFor(() => expect(within(chat).getAllByRole('button', { name: 'Review ›' })).toHaveLength(2));
+    expect(within(chat).queryByText('Reviewing')).toBeNull();
+  });
+
+  it('hands focus to the top of the preview Review › opened, as its button goes', async () => {
+    const docs = [{ file_id: 'f1', name: 'spec.md', title: 'Spec', kind: 'page', version: 1 }];
+    detail = { ...task, documents: docs, to_leave: [okOn('r1', { shows: ['page:f1'] })] };
+    show(
+      <>
+        <TaskChat task="12" />
+        {/* the preview beside it, as the task's page draws it on a computer */}
+        <section className="tv-pane" aria-label="Spec preview">
+          <div className="tv-crumb">
+            <button type="button" className="tv-crumb-back">
+              Details
+            </button>
+          </div>
+        </section>
+      </>,
+      '/tasks/p1?task=12',
+      { over: true },
+    );
+    const chat = await screen.findByRole('region', { name: 'Chat with Birch Builder' });
+    const review = await within(chat).findByRole('button', { name: 'Review ›' });
+    review.focus();
+    act(() => review.click());
+    await waitFor(() => expect(within(chat).getByText('Reviewing')).toBeTruthy());
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Details' })));
+  });
+
+  const needsItem = (id: string, rid: string, shows: string[]) => ({
+    kind: 'ask',
+    id: `${id}:${rid}`,
+    task_id: id,
+    line: `OK ${rid}?`,
+    since: '2026-11-30T09:00:00Z',
+    task: { id, number: 12, title: task.title, pipeline_id: 'p1', stage_id: 's2', owner_id: 'bot:a1' },
+    ask: { requirement_id: rid, kind: 'ok', line: `OK ${rid}?`, met: false, asked_by: 'bot:r2', shows, may: ['ok', 'no'] },
+  });
+
+  it('keeps the card of a "Send:" task’s other OK on the email the task’s own row draws: no live row draws that very ask', async () => {
+    const send = { id: 't5', number: 15, title: 'Send: Records → lee@acme.example', status: 'open' };
+    detail = { ...task, to_leave: [okOn('r1', { shows: ['email:s1'] })] };
+    top = { children: [send] };
+    others = { t5: { ...task, id: 't5', number: 15, title: send.title, conversation_id: null, to_leave: [okOn('r5', { shows: ['email:s5'] }), okOn('r6', { shows: ['email:s1'] })] } };
+    needs = [needsItem('t1', 'r1', ['email:s1']), needsItem('t5', 'r5', ['email:s5']), needsItem('t5', 'r6', ['email:s1'])];
+    show(<TaskChat task="12" />, '/tasks/p1?task=12');
+    const chat = await screen.findByRole('region', { name: 'Chat with Birch Builder' });
+    await waitFor(() => expect(within(chat).getAllByRole('button', { name: 'Review ›' })).toHaveLength(2));
+    await waitFor(() => expect(JSON.parse(chat.getAttribute('data-extra') ?? '[]')).toEqual(['approval:t5:r6']));
+  });
+
+  it('keeps an email’s card while its row says changes were asked: that row is no live Review ›', async () => {
+    detail = { ...task, to_leave: [okOn('r1', { shows: ['email:s1'], answer: { id: 'a1', value: 'no', note: 'Shorter', by: 'human:me', at: '2026-11-30T10:00:00Z' } })] };
+    needs = [needsItem('t1', 'r1', ['email:s1'])];
+    show(<TaskChat task="12" />, '/tasks/p1?task=12');
+    const chat = await screen.findByRole('region', { name: 'Chat with Birch Builder' });
+    await waitFor(() => expect(asksOf(chat).map((a) => a.key)).toEqual(['r1']));
+    await waitFor(() => expect(JSON.parse(chat.getAttribute('data-extra') ?? '[]')).toEqual(['approval:t1:r1']));
+    expect(within(chat).queryByRole('button', { name: 'Review ›' })).toBeNull();
+  });
+
+  it('draws an email OK once, as its Review › row, never again as an approval card; a "Send:" task’s other OK keeps its card', async () => {
+    const send = { id: 't5', number: 15, title: 'Send: Records → lee@acme.example', status: 'open' };
+    detail = { ...task, to_leave: [okOn('r1', { shows: ['email:s1'] })] };
+    top = { children: [send] };
+    others = { t5: { ...task, id: 't5', number: 15, title: send.title, conversation_id: null, to_leave: [okOn('r5')] } };
+    needs = [needsItem('t1', 'r1', ['email:s1']), needsItem('t5', 'r5', [])];
+    show(<TaskChat task="12" />, '/tasks/p1?task=12');
+    const chat = await screen.findByRole('region', { name: 'Chat with Birch Builder' });
+    expect(await within(chat).findByRole('button', { name: 'Review ›' })).toBeTruthy();
+    await waitFor(() => expect(JSON.parse(chat.getAttribute('data-extra') ?? '[]')).toEqual(['approval:t5:r5']));
+  });
+
   it('keeps an OK’s row while its answer is on its way', async () => {
     detail = { ...task, to_leave: [okOn('r1', { may: [], answer: { id: 'pending', value: 'ok', note: null, by: 'human:me', at: '2026-11-30T12:00:00Z' } })] };
     show(<TaskChat task="12" />, '/tasks/p1?task=12');
@@ -405,7 +530,7 @@ describe("a task's comments and its agents' sessions", () => {
     // every agent's session and the comments, one conversation: no view of the thread
     expect(data(c, 'view')).toBeNull();
     expect(data(c, 'send')).toEqual({ id: 't1' });
-    expect(c.getAttribute('data-compose')).toBe('Add a comment');
+    expect(c.getAttribute('data-compose')).toBe('Comment');
   });
 
 

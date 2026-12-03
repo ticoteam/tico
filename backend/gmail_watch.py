@@ -193,9 +193,12 @@ class Reader:
         return drains.left(cast("Any", self.budget)) or self.read == 1
 
     def item(self, mid: str) -> Json | None:
-        """The message as Gmail has it now, or None when it was deleted meanwhile."""
+        """The message with Gmail's original headers for intake verification and suppression."""
         try:
-            return cast("Json", _gmail("message")(self.c, self.address, mid, include_provider_time=True))
+            return cast(
+                "Json",
+                _gmail("message")(self.c, self.address, mid, include_provider_time=True, require_original_headers=True),
+            )
         except Problem as gone:
             if gone.status == 404:
                 return None

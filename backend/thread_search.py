@@ -102,12 +102,19 @@ class Requests:
     def hits(self, task_ids):
         """(task id, [its matching requests' ids, oldest first]) for each of `task_ids` whose request matches, in their
         order; lazy, so the caller reads no further than it takes."""
+        for batch in self.hit_batches(task_ids):
+            yield from batch
+
+    def hit_batches(self, task_ids):
+        """`hits`, a list at a time: on a broad query each list is what one statement read (REQUEST_BATCH asked
+        tasks), on a narrow one up to REQUEST_BATCH tasks of the answer already read. A caller reads a list's messages
+        together before it checks them one by one, and no statement past the list it stops in runs."""
         if not self.loaded:
             self._load()
         if self.keys is None:
-            for tid in task_ids:
-                if tid in self.found:
-                    yield tid, self.found[tid]
+            found = [(tid, self.found[tid]) for tid in task_ids if tid in self.found]
+            for start in range(0, len(found), REQUEST_BATCH):
+                yield found[start : start + REQUEST_BATCH]
             return
         keys = self.keys
         for start in range(0, len(task_ids), REQUEST_BATCH):
@@ -126,9 +133,9 @@ class Requests:
                 at = bisect.bisect_left(keys, key)
                 if at < len(keys) and keys[at] == key:
                     mine.setdefault(str(task_id), []).append(str(message_id))
-            for tid in part:
-                if tid in mine:
-                    yield tid, mine[tid]
+            batch = [(tid, mine[tid]) for tid in part if tid in mine]
+            if batch:
+                yield batch
 
 
 def has_words(body, query):
@@ -144,10 +151,36 @@ def search(c, query, *, thread_sql, message_sql, readable, args=(), limit=20, be
     """The newest visible hits for `query`: {"hits": [...], "next_cursor"}. `thread_sql` and `message_sql` are SQL
     booleans over `cv` and `m` (see the module docstring), `args` their parameters, in order; `readable(message)` decides
     each candidate from its row. `before` is the `next_cursor` of the page before. Each hit: message_id, thread_id,
-    title, from_actor, created, excerpt."""
+    title, from_actor, created, excerpt.
+
+    Every batch is read and decided in one snapshot: the caller's, or one opened here (a read, rolled back at the end)
+    when the connection has none, so the rows each check reads are read for the whole batch at once (`_prime`)."""
     match = match_expression(query)
     if not match:
         return {"hits": [], "next_cursor": None}
+    if c.in_transaction:
+        return _search(c, match, thread_sql, message_sql, readable, args, limit, before)
+    c.execute("BEGIN")
+    try:
+        return _search(c, match, thread_sql, message_sql, readable, args, limit, before)
+    finally:
+        c.rollback()
+
+
+def _prime(c, rows):
+    """Before a batch of candidates is checked one by one: their rooms, and for a message that may name something
+    private (not restricted=0) its stored row, ancestry and provenance, read together. Neutral rows only, kept for this
+    snapshot (read_cache); each candidate is still decided by `readable`. The batch's own rows carry the join's extra
+    columns, so the stored rows are read again rather than seeded from them."""
+    from . import task_privacy
+
+    task_privacy.prime_rooms(c, {row["conversation_id"] for row in rows})
+    restricted = [row for row in rows if row["restricted"] != 0]
+    if restricted:
+        task_privacy.prime_messages(c, restricted)
+
+
+def _search(c, match, thread_sql, message_sql, readable, args, limit, before):
     limit = max(1, min(int(limit or 20), HITS_MAX))
     sql = (
         "SELECT m.*, k.id AS search_key, cv.subject AS search_title, "
@@ -161,6 +194,8 @@ def search(c, query, *, thread_sql, message_sql, readable, args=(), limit=20, be
     page, scanned, more, last_key = [], 0, False, None
     while scanned < SCAN_MAX and not more:
         rows = c.execute(sql, (match, *args, below, SCAN_BATCH)).fetchall()
+        if rows:
+            _prime(c, rows)
         for row in rows:
             below = row["search_key"]
             scanned += 1

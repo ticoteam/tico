@@ -79,7 +79,7 @@ def readable_goals(c, auth, who, rows):
 
 def org_shape(c):
     roster, entries = views.roster(c), views.entries(c)
-    archived = {row["id"] for row in H.bots(c) if row.get("state") == "archived"}
+    archived = H.archived_bots(c)
     return roster, entries, archived
 
 
@@ -329,7 +329,7 @@ def _exposes(c, auth, goal_owner_actor, kpi_owner):
             readers.append(auth.identity_for_actor(c, H.human_actor(person["id"])))
         except Problem:
             continue  # no longer on the roster: reads nothing
-    readers += [Identity(H.bot_actor(b["id"]), "bot") for b in H.bots(c) if H.bot_actor(b["id"]) != G.AUTO_ACTOR]
+    readers += [Identity(H.bot_actor(b["id"]), "bot") for b in H.bot_roster(c) if H.bot_actor(b["id"]) != G.AUTO_ACTOR]
     for reader in readers:
         access = auth.bot_accesses(c, reader, [s for s in (slug, goal_bot) if s])
         if (not goal_bot or access[goal_bot]["read"]) and not access[slug]["read"]:

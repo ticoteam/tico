@@ -1,6 +1,6 @@
-import { useInfiniteQuery, useQuery, type QueryClient } from '@tanstack/react-query';
+import { useQuery, type QueryClient } from '@tanstack/react-query';
 import { CatchBoundary, Link, Outlet, createRootRouteWithContext, useLocation, useRouter, useRouterState } from '@tanstack/react-router';
-import { Suspense, lazy, useEffect, useState, type CSSProperties, type ReactNode } from 'react';
+import { Suspense, lazy, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { ActionsRoot, run } from '@/actions';
 import { reportCallToDesktop, useCallWindow } from '@/desktop';
@@ -21,8 +21,10 @@ import {
   useOpenTask,
   useActor,
   useDirectory,
+  useDirectoryShape,
   useHeldCount,
   useInitialReleaseRefresh,
+  useWorking,
   type Actor,
   type Directory,
 } from '@/data';
@@ -32,15 +34,14 @@ import { PlanLock, UpdateNotice } from '@/features/notices/exports';
 import { StartScreen, useSetupOwed, useStartGate } from '@/features/start/routing';
 import { SUPPORT_CHAT, supportUnreadQuery } from '@/features/support/routing';
 import { TaskModal } from '@/features/task/exports';
-import { flowQuery, pipelinesQuery, roadmapPipeline, useFlowCountRefresh, useForYouCount } from '@/features/tasks/routing';
+import { flowCountQuery, flowQuery, pipelinesQuery, roadmapPipeline, useFlowCountRefresh, useFlowListLive, useForYouCount } from '@/features/tasks/routing';
 import { teammateAccessQuery, validateTeamSearch, whoHref } from '@/features/team/routing';
 import { ChatSheet, MenuThreads, MessagePick } from '@/features/threads/exports';
-import { asksOf, catchUpQuery, threadListQuery, type Asks } from '@/features/threads/routing';
+import { asksOf, catchUpQuery, type Asks } from '@/features/threads/routing';
 import { Avatar } from '@/kit/Avatar';
 import { Button } from '@/kit/Button';
 import { Icon } from '@/kit/Icon';
 import { Dialog } from '@/kit/Dialog';
-import { IconButton } from '@/kit/IconButton';
 import { MenuItem } from '@/kit/Menu';
 import { OfflineBar, useOfflineSlot } from '@/kit/OfflineBar';
 import { Placeholder } from '@/kit/placeholder/Placeholder';
@@ -53,6 +54,7 @@ import { THEME_KEY, usePref, useTheme, type Theme } from '@/prefs';
 import { openSearch } from '@/search';
 import {
   Frame,
+  MateLive,
   Menu,
   Sheet,
   SheetHead,
@@ -77,12 +79,13 @@ import {
   type MenuNode,
   type MenuTeam,
   orgTree,
+  TitleBar,
   trailOf,
   type OrgNode,
   type TrailPart,
 } from '@/shell';
 import { usePhoneCards } from '@/shell/phone';
-import { PageIntro, TicoSheet, useTicoPower } from '@/tico';
+import { PageIntro, TicoSheet, YourTurn, useTicoPower } from '@/tico';
 import { dot } from '@/tico/dot';
 import { pageName, usePageName } from '@/tico/pageName';
 import { chatAddress, closeTask, notePlace, openOf, pageSearch } from '@/lib';
@@ -132,15 +135,15 @@ function NotFound() {
 
 /* An open task's chat comes with the task's own code: the first load carries the shell only. So does every part the
    root mounts over a page: each loads the first time it has something to show (Later), never before the first paint. */
-const CallBar = lazy(() => import('@/features/calls/exports').then((m) => ({ default: m.CallBar })));
-const CallSide = lazy(() => import('@/features/calls/exports').then((m) => ({ default: m.CallSide })));
-const RingCard = lazy(() => import('@/features/calls/exports').then((m) => ({ default: m.RingCard })));
+const CallBar = lazy(() => import('@/features/calls/pages').then((m) => ({ default: m.CallBar })));
+const CallSide = lazy(() => import('@/features/calls/pages').then((m) => ({ default: m.CallSide })));
+const RingCard = lazy(() => import('@/features/calls/pages').then((m) => ({ default: m.RingCard })));
 const FileViewerHost = lazy(() => import('@/features/library/exports').then((m) => ({ default: m.FileViewerHost })));
 const SupportChat = lazy(() => import('@/features/support/exports').then((m) => ({ default: m.SupportChat })));
 const TeammateChat = lazy(() => import('@/features/team/exports').then((m) => ({ default: m.TeammateChat })));
 const AddTeammate = lazy(() => import('@/features/team/exports').then((m) => ({ default: m.AddTeammate })));
 const TeamAccess = lazy(() => import('@/features/team/exports').then((m) => ({ default: m.TeamAccess })));
-const StartCall = lazy(() => import('@/features/calls/exports').then((m) => ({ default: m.StartCall })));
+const StartCall = lazy(() => import('@/features/calls/pages').then((m) => ({ default: m.StartCall })));
 
 /** Mounted from the first time `on` holds, and kept after: its code loads only once it is needed, and what it shows
     can still close in its own way (a dialog's last step stays drawn while it closes). */
@@ -368,13 +371,14 @@ function App() {
           chat={chat}
           widgets={widgets}
           chatFirst={arrangement === 'agent' && isAgent && !pagePart}
-          pageKey={arrangement === 'agent' ? `${at.path}${pagePart ? '?tab' : ''}` : undefined}
+          pageKey={arrangement === 'agent' ? `${at.path}${pagePart ? '?tab' : ''}` : arrangement === 'call' ? at.path : undefined}
           side={side}
           panel={panel ? <PanelHost /> : undefined}
           trail={trail}
           marks={{ menu: <CompanyMark />, chat: <ChatFace id={chatWho} /> }}
           onSearch={() => openSearch()}
-          edgeActs={{ tico: <SearchButton /> }}
+          turns={<YourTurn />}
+          titleBar={<AppTitleBar />}
           onCloseChat={callChat ? hideCallChat : closeChat}
           onClosePanel={closePanel}
           bar={barShown ? bar : undefined}
@@ -475,16 +479,19 @@ const mate = (a: Actor): MenuMate => ({
   live: a.working,
 });
 
+/* The teammates whose DM asks you, by actor id, as one sorted key: a DM names an agent by its id or slug, and the
+   directory knows both. The same text while the same ones ask, so the menu's rows are not drawn again. */
+const askingKey = (d: Directory, asks: Asks): string => [...new Set([...asks.mates].map((x) => d.byId[x]?.id ?? x))].sort().join('\n');
+
 /* The Team tab's tree (shell/orgTree.ts), its rows as the menu draws them: each person's or agent's DM, and the Dot
-   on whoever asks you something. */
-function menuOrg(d: Directory, meId: string | undefined, asks: Asks): MenuNode[] {
-  // a DM names an agent by its id or slug; the directory knows both
-  const asking = new Set([...asks.mates].map((x) => d.byId[x]?.id ?? x));
+   on whoever asks you something. Built from the directory's shape, so an agent's turn changes none of it (each face
+   reads its own live dot, MateLive). */
+function menuOrg(tree: readonly OrgNode[], asking: ReadonlySet<string>): MenuNode[] {
   const draw = (n: OrgNode): MenuNode =>
     n.kind === 'team'
       ? { ...n, kids: n.kids.map(draw) }
       : { kind: 'mate', key: n.key, mate: { ...mate(n.actor), needs: asking.has(n.actor.id) }, team: n.team, label: n.label, kids: n.kids.map(draw), size: n.size };
-  return orgTree(d, meId).map(draw);
+  return tree.map(draw);
 }
 
 /* A team's ⋯ in the menu: Add teammate onto it, its Rules, and its Access for whoever manages it (read when the menu
@@ -509,66 +516,98 @@ const some = (n: number | undefined) => (n ? n : undefined);
 /** A menu row's press: the same action Tico would run. */
 const press = (id: string, input: unknown = {}) => () => void run(id, input, { via: 'click' });
 
-/** The pages that mark tasks with the Dot or list Needs you: Tasks and its boards, Roadmap, Tags. (A task opens over
-    a page; its list beside it reads what it shows.) */
-const DOTTED = /^(?:\/next)?\/(?:tasks|roadmap|tags)(?:\/|$)/;
+/** You, as the menu and the title bar draw you: your directory row, else your email until it is read. */
+function useMeMate(): { mate: MenuMate; email: string } {
+  const { data: me } = useQuery(meQuery);
+  const self = useActor(me?.id);
+  const email = me?.email ?? '';
+  return {
+    email,
+    mate: self
+      ? mate(self)
+      : { id: me?.id ?? 'me', name: email, short: short(email), hue: 0, kind: 'person', to: `/team/${encodeURIComponent(bare(me?.id ?? ''))}` },
+  };
+}
+
+/* The desktop's title bar (shell/TitleBar), right of the trail: search, every company the app holds with this one's
+   settings, Add company (desktop only), and you with your rows. A phone keeps them in the menu's pick. */
+function AppTitleBar() {
+  const { data: config } = useQuery(configQuery);
+  const companies = useCompanies();
+  const { mate: meMate, email } = useMeMate();
+  const name = config?.company_name || config?.app_name || '';
+  const can = pageShown(modulesOff(config));
+  return (
+    <TitleBar
+      company={name}
+      companies={companies}
+      onSearch={(pointer) => openSearch('', { grow: pointer })}
+      onSettings={can('settings') ? press('shell.goTo', { to: '/settings' }) : undefined}
+      onSwitch={(id) => void run('shell.switchCompany', { id }, { via: 'click' })}
+      onAdd={companies ? press('shell.addCompany') : undefined}
+      me={meMate}
+      accountMenu={<AccountRows me={meMate} email={email} />}
+    />
+  );
+}
 
 function AppMenu({ note }: { note: ReactNode }) {
   const { data: me } = useQuery(meQuery);
   const { data: config } = useQuery(configQuery);
-  const self = useActor(me?.id);
   // Catch up and Support read whole feeds. Give the first page's loader the connection before warming those caches.
   const badgesEnabled = usePageOpened() && !!me;
+  // Its Dots come from Catch up's count alone (its mentions and DMs from a person); the ranked thread list is read only
+  // where it is drawn (the Threads tab and page).
   const { data: catchUp } = useQuery({ ...catchUpQuery, enabled: badgesEnabled });
-  const { data: list } = useInfiniteQuery(threadListQuery);
-  const asks = asksOf(catchUp, list?.pages.flatMap((p) => p.rows) ?? [], me?.id);
-  const org = useDirectory((d) => menuOrg(d, me?.id, asks));
+  const asks = asksOf(catchUp);
+  const shape = useDirectoryShape();
+  const tree = useMemo(() => (shape ? orgTree(shape, me?.id) : undefined), [shape, me?.id]);
+  const asking = useDirectory((d) => askingKey(d, asks)) ?? '';
+  const org = useMemo(() => tree && menuOrg(tree, new Set(asking.split('\n'))), [tree, asking]);
   const reveal = useLocation({ select: (l) => word((l.search as Record<string, unknown>).team) });
   const [access, setAccess] = useState<MenuTeam | null>(null);
   const { data: pipelines } = useQuery(pipelinesQuery);
   // one per item, as For you draws them (its pill counts the same rows)
   const flow = useForYouCount();
-  // Needs you's tasks, read once where its Dots or its list show (Tasks, a board, Roadmap, Tags). Elsewhere the menu
-  // reads only its count.
-  const dotted = useLocation({ select: (l) => DOTTED.test(l.pathname) });
-  useQuery({ ...flowQuery, enabled: badgesEnabled && dotted, select: () => null });
   const { data: support } = useQuery({ ...supportUnreadQuery, enabled: badgesEnabled });
   const companies = useCompanies();
   const [calling, setCalling] = useState(false);
   const [messaging, setMessaging] = useState(false);
   const name = config?.company_name || config?.app_name || '';
-  const meMate: MenuMate = self
-    ? mate(self)
-    : { id: me?.id ?? 'me', name: me?.email ?? '', short: short(me?.email ?? ''), hue: 0, kind: 'person', to: `/team/${encodeURIComponent(bare(me?.id ?? ''))}` };
+  const { mate: meMate } = useMeMate();
   return (
     <>
-      <Menu
-        company={{ name, mark: name.slice(0, 1).toUpperCase() }}
-        me={meMate}
-        org={org ?? []}
-        reveal={reveal}
-        teamMenu={(t) => <TeamRows team={t} onAccess={() => setAccess(t)} />}
-        pipelines={pipelines && [
-          ...pipelines.map((p) => ({ id: p.id, name: p.name, to: `/tasks/${encodeURIComponent(p.id)}` })),
-          // the Features pipeline read as horizons: only a company that has one gets the line
-          ...(roadmapPipeline(pipelines) ? [{ id: 'roadmap', name: 'Roadmap', to: '/roadmap' }] : []),
-        ]}
-        counts={{ flow: some(flow), support: some(support) }}
-        // a module the company runs off has no page in the menu (Company › Finance)
-        can={pageShown(modulesOff(config))}
-        threads={
-          <Suspense fallback={null}>
-            <MenuThreads asks={asks.threads} />
-          </Suspense>
-        }
-        note={note}
-        onHelp={press('support.open')}
-        onMessage={() => setMessaging(true)}
-        onCall={() => setCalling(true)}
-        onAutomations={press('shell.goTo', { to: '/company/routines' })}
-        companyMenu={<CompanyRows name={name} all={companies} />}
-        accountMenu={<AccountRows me={meMate} email={me?.email ?? ''} />}
-      />
+      <MateLive.Provider value={useWorking}>
+        <Menu
+          company={{ name, mark: name.slice(0, 1).toUpperCase() }}
+          me={meMate}
+          org={org ?? []}
+          reveal={reveal}
+          teamMenu={(t) => <TeamRows team={t} onAccess={() => setAccess(t)} />}
+          pipelines={pipelines && [
+            ...pipelines.map((p) => ({ id: p.id, name: p.name, to: `/tasks/${encodeURIComponent(p.id)}` })),
+            // the Features pipeline read as horizons: only a company that has one gets the line
+            ...(roadmapPipeline(pipelines) ? [{ id: 'roadmap', name: 'Roadmap', to: '/roadmap' }] : []),
+          ]}
+          counts={{ flow: some(flow), support: some(support) }}
+          // a module the company runs off has no page in the menu (Company › Finance)
+          can={pageShown(modulesOff(config))}
+          threads={
+            <Suspense fallback={null}>
+              <MenuThreads asks={asks.threads} />
+            </Suspense>
+          }
+          note={note}
+          onHelp={press('support.open')}
+          onMessage={() => setMessaging(true)}
+          onCall={() => setCalling(true)}
+          onAutomations={press('shell.goTo', { to: '/company/routines' })}
+          companyMenu={<CompanyRows name={name} all={companies} />}
+          accountMenu={<AccountRows me={meMate} email={me?.email ?? ''} />}
+          // on a desktop the company and you are in the title bar; a phone's menu card keeps its pick
+          titleBar
+        />
+      </MateLive.Provider>
       <Later on={calling}>
         <StartCall open={calling} onOpenChange={setCalling} sheet />
       </Later>
@@ -633,7 +672,7 @@ function AccountRows({ me, email }: { me: MenuMate; email: string }) {
 }
 
 /* The company's mark, and the Flow mark when something waits on you (from the same read as the menu's count): on the
-   menu's tucked edge and the phone's Company icon. */
+   phone's Company icon. */
 function CompanyMark() {
   const { data: config } = useQuery(configQuery);
   const flow = useForYouCount();
@@ -658,12 +697,6 @@ function CompanyMark() {
 function ChatFace({ id }: { id: string | null | undefined }) {
   const who = useActor(id);
   return who ? <Avatar decorative kind={who.kind} name={who.name} initials={short(who.name)} hue={who.hue ?? 0} size={28} live={who.working} /> : <Icon name="message" />;
-}
-
-/* Search under Tico's Dot on its tucked edge. It opens with the cursor in its field, inside this same press (iOS's
-   keyboard; search/state.ts). */
-function SearchButton() {
-  return <IconButton icon="search" label="Search" onClick={() => openSearch()} />;
 }
 
 /* ---------------------------------------------------------------- the chats */
@@ -708,7 +741,11 @@ function useOwnerBar(place: PageAt, me: string | undefined, address: string): Ow
   // General Manager standing in)
   const ownPage = !!mine || owners?.pages[place.page]?.own === true;
   const pipe = pipeline?.id ?? null;
-  const { data: asks } = useQuery({ ...flowQuery, enabled: opened && !!owner, select: (f) => f.asks });
+  // Needs you's whole list only once something waits on you, or while something else keeps it read: a page with
+  // nothing waiting reads the count alone (the menu's own read). Whether, not how many, so a new count draws nothing.
+  const listLive = useFlowListLive();
+  const { data: someWait } = useQuery({ ...flowCountQuery, enabled: opened && !!owner && !listLive, select: (d) => d.count > 0 });
+  const { data: asks } = useQuery({ ...flowQuery, enabled: opened && !!owner && (listLive || someWait === true), select: (f) => f.asks });
   // the questions the person folded the bar on, by their Needs you item: a new one opens it again, that one does not
   const [dismissed, setDismissed] = useState<ReadonlySet<string>>(() => new Set());
   const waitingHere = (owner ? asks?.filter((a) => (a.by === owner || a.by === who?.id) && (a.pipeline ? a.pipeline === pipe : ownPage)) : undefined) ?? [];

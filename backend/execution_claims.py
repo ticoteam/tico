@@ -606,6 +606,15 @@ def in_scope(c: Any, scope: Any, task_id: Any):
     )
 
 
+# Without the hint SQLite walked the covering attempts_task_bot_state_started over every task-linked attempt ever run
+# (`task_id>?`) on each populated claim and its writer recheck; the partial index holds the live turns only.
+LIVE_TASKS_SQL = (
+    "SELECT bot_id,task_id FROM attempts INDEXED BY attempts_live_lease "
+    "WHERE state IN ('leased','running') AND task_id IS NOT NULL"
+)
+LIVE_LANES_SQL = "SELECT bot_id,lane FROM attempts INDEXED BY attempts_live_lease WHERE state IN ('leased','running')"
+
+
 def live_tasks(c: Any):
     """{(bot, task)} with a turn out now. A later wake for that bot about that task waits for the turn even when its
     lane is another one: a task moved under another of the bot's tasks mid-turn keys a new lane (session_root), and
@@ -620,12 +629,7 @@ def live_tasks(c: Any):
     key = "execution.live_tasks"
     if values is not None and key in values:
         return values[key]
-    out = frozenset(
-        (r[0], r[1])
-        for r in c.execute(
-            "SELECT bot_id,task_id FROM attempts WHERE state IN ('leased','running') AND task_id IS NOT NULL"
-        )
-    )
+    out = frozenset((r[0], r[1]) for r in c.execute(LIVE_TASKS_SQL))
     if values is not None:
         values[key] = out
     return out
@@ -640,9 +644,7 @@ def live_lanes(c: Any):
     key = "execution.live_lanes"
     if values is not None and key in values:
         return values[key]
-    out = frozenset(
-        (r[0], r[1]) for r in c.execute("SELECT bot_id,lane FROM attempts WHERE state IN ('leased','running')")
-    )
+    out = frozenset((r[0], r[1]) for r in c.execute(LIVE_LANES_SQL))
     if values is not None:
         values[key] = out
     return out
@@ -1184,7 +1186,7 @@ def bot_claimable(
         return values if with_job else values[:3]
 
     # Diagnostics skip a held lane to explain the oldest job that could use another lane.
-    from .read_cache import one, rows  # pyright: ignore[reportUnknownVariableType] - untyped module
+    from .read_cache import one, readiness, rows  # pyright: ignore[reportUnknownVariableType] - untyped module
     from .shared_bots import follow  # pyright: ignore[reportUnknownVariableType] - untyped module
 
     runner = cast(Any, one)(c, E.RUNNER_SQL, (runner_id,))
@@ -1194,7 +1196,8 @@ def bot_claimable(
     if not row:
         return result("config")  # the claim reads only bots with a configuration
     held_bots, held_lanes = E.claimed_busy(runner_id)
-    ready = E.readiness_document(runner["readiness"])
+    # Parsed once a snapshot for every bot asked about on this computer; the claim's checks only read it.
+    ready = cast(Any, readiness)(c, runner_id, runner["readiness"])
     why, config = E.claim_refusal(
         c,
         settings,
@@ -1245,7 +1248,7 @@ def queued_reasons(
     """Each queued job with its own claim reason; common bot fences are read once. `ignore_refusals`: last-boot holds
     to look past, as bot_claimable takes it."""
     E = _E()
-    from .read_cache import one, rows  # pyright: ignore[reportUnknownVariableType] - untyped module
+    from .read_cache import one, readiness, rows  # pyright: ignore[reportUnknownVariableType] - untyped module
     from .shared_bots import follow  # pyright: ignore[reportUnknownVariableType] - untyped module
 
     runner = cast(Any, one)(c, E.RUNNER_SQL, (runner_id,))
@@ -1255,7 +1258,8 @@ def queued_reasons(
     if loads is None and E.agent_subscriptions.picks(c, bot):
         loads = E.claim_loads.read(c, settings, {runner_id: runner}, [bot])
     held_bots, held_lanes = E.claimed_busy(runner_id)
-    ready = E.readiness_document(runner["readiness"])
+    # Shared with bot_claimable and Health's other asks of this computer in the snapshot; read only.
+    ready = cast(Any, readiness)(c, runner_id, runner["readiness"])
     why, config = (
         E.claim_refusal(
             c,

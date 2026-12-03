@@ -405,6 +405,7 @@ fn claude_still_has_every_command_and_flag_the_runner_passes() {
         "--add-dir",
         "--model",
         "--effort",
+        "--name",
         "--resume",
         "--fork-session",
         "--session-id",

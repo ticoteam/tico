@@ -25,7 +25,7 @@ describe('the list beside a task open over a board', () => {
     noteList({ pipeline: 'eng', open: '7', rows: [] });
     expect(sortTasks.can!(ctx, { sort: 'newest' })).toBe(true);
     expect(filterTasks.can!(ctx, {})).toBe(true);
-    sortTasks.run(ctx, { sort: 'newest' });
+    await sortTasks.run(ctx, { sort: 'newest' });
     await filterTasks.run(ctx, { q: 'frost', late: true });
     expect(boardSearch('eng')).toEqual({ view: 'list', owner: 'bot:a', sort: 'newest', q: 'frost', late: true });
     expect(router.state.location.search).toEqual({ view: 'list', owner: 'bot:a', task: 7, list: 'eng' });

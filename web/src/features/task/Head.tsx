@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useState, type ReactElement } from "react";
 import { run, type Result } from "@/actions";
+import { copyText } from "@/lib/clipboard";
 import { meQuery, useActor, useActors } from "@/data";
 import { Avatar } from "@/kit/Avatar";
 import { Button } from "@/kit/Button";
@@ -363,14 +364,8 @@ export function MoreMenu({
   };
   const close = () => setAsking(null);
   const copyLink = async () => {
-    try {
-      await navigator.clipboard.writeText(
-        `${location.origin}/task/${t.number ?? t.id}`,
-      );
-      toast({ text: "Link copied" });
-    } catch {
-      toast({ text: "Couldn’t copy the link", kind: "failed" });
-    }
+    const ok = await copyText(`${location.origin}/task/${t.number ?? t.id}`);
+    toast(ok ? { text: "Link copied" } : { text: "Couldn’t copy the link", kind: "failed" });
   };
   const moveTo = (pipeline: string, name: string) => {
     open("move");

@@ -80,15 +80,34 @@ def new_chat(request: Request, bot: str, body: M.Empty, deps: Injected):
 def batch_start(request: Request, body: M.BatchStart, deps: Injected):
     auth = deps.auth
     mutate = deps.mutate
-    task_view = _services(request).task_view
     who = request.state.identity
+    reader = privacy.actor(who)
     views.human_only(who)
+    # Everything a new batch reads, in one read snapshot before the write lock: the fleet's alerts (each bot's state,
+    # queue and machine: batch.fleet_alerts) and the candidates held writers 30-38 s when read inside it (TIDY, Dec 1).
+    # A retry of a start already answered (its Idempotency-Key saved) is replayed by `mutate` without running `work`:
+    # it reads neither.
+    with deps.store.read_transaction() as c:
+        replay = deps.store.saved(c, who, request.url.path, request.headers.get("idempotency-key"))
+        resuming = replay or batch.current(c, who.actor) is not None
+        seen = None if resuming else batch.fleet_alerts(c, auth, who)
+        found = None if replay else batch.prepare(c, who.actor, reader)
+        scope = body.bot if body.bot == batch.NEXT else (H.resolve_bot(c, body.bot) or {}).get("id", body.bot)
 
     def work(c):
-        privacy.require_batch(c, who, batch.current(c, who.actor))
-        snapshot = views.fleet_snapshot(c, auth, who, task_view)
-        scope = body.bot if body.bot == batch.NEXT else (H.resolve_bot(c, body.bot) or {}).get("id", body.bot)
-        return batch.start(c, who.actor, snapshot, scope=scope, reader=privacy.actor(who))
+        # Under the lock: the batch open now (a start that raced this one is resumed, never doubled) and what the
+        # person may read now.
+        open_ = batch.current(c, who.actor)
+        privacy.require_batch(c, who, open_)
+        # A saved answer seen in the read and gone by now (it expired): read here, as before the read snapshot.
+        items = found if found is not None else batch.prepare(c, who.actor, reader)
+        if open_ is None:  # the items as a new batch keeps them, each still readable by the person
+            privacy.require_payload(
+                c, who, [{k: v for k, v in r.items() if k != "_report"} for r in items[0] + items[1]]
+            )
+        # The open batch seen in the read ended since: the alerts are read here, as they always were.
+        warned = seen if seen is not None or open_ else batch.fleet_alerts(c, auth, who)
+        return batch.start(c, who.actor, warned or [], scope=scope, reader=reader, found=items)
 
     return mutate(request, body, work)
 
@@ -100,14 +119,13 @@ def live_brief(request: Request, deps: Injected, since: str = ""):
     `since` (default: the last 12 hours). Reads only; consumes nothing."""
     store = deps.store
     auth = deps.auth
-    task_view = _services(request).task_view
     who = request.state.identity
     views.human_only(who)
     if since and (not H.parse_ts(since) or H.parse_ts(since).tzinfo is None):
         raise Problem("date", "since must be an ISO-8601 date/time with a timezone", 422)
     start = views.since_time(since) or H.shift(H.now(), hours=-12)
     with store.read() as c:
-        snapshot = views.fleet_snapshot(c, auth, who, task_view)
+        warned = batch.fleet_alerts(c, auth, who)
         rows, notes, reports = batch.candidates(c, who.actor, privacy.actor(who))
         said = []
         for m in c.execute(
@@ -134,7 +152,7 @@ def live_brief(request: Request, deps: Injected, since: str = ""):
         return {
             "now": H.now(),
             "since": start,
-            "alerts": batch.alerts(snapshot),
+            "alerts": warned,
             "lineup": batch.lineup(c, who.actor, notes + rows),
             "replies_waiting": len(reports),
             "said": said,
@@ -296,12 +314,17 @@ def batch_commit(request: Request, bid: str, body: M.Empty, deps: Injected):
     def work(c):
         # A bound OK is never given here (batch._apply_decide refuses it): each is the person's own click on its
         # own preview, so nothing a commit applies has a step to run after it.
-        out = batch.commit(c, who, bid, batch_send, rules=gate)
+        return batch.commit(c, who, bid, batch_send, rules=gate)
+
+    out = mutate(request, body, work, durable=True)
+    # The next line-up is a read of all of Needs you: read after the commit, never under its write lock, and read
+    # afresh on a retry too (a receipt saved with an older line-up is answered with the current one).
+    with store.read() as c:
         rows, notes, _ = batch.candidates(c, who.actor, privacy.actor(who))
         line = batch.lineup(c, who.actor, notes + rows)
-        return {**out, "lineup": line, "up_next": batch.up_next(line, out["scope"])}
-
-    return mutate(request, body, work, durable=True)
+        shown = {"lineup": line, "up_next": batch.up_next(line, out.get("scope"))}
+        privacy.require_payload(c, who, shown)
+    return {**out, **shown}
 
 
 @router.post("/api/v2/batch/{bid}/abandon")

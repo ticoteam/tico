@@ -1,8 +1,13 @@
-import { afterEach, describe, expect, it } from 'vitest';
-import { registry } from '@/actions';
+import { beforeAll, afterEach, describe, expect, it } from 'vitest';
+import { loadAllActions, registry } from '@/actions';
 import { queryClient } from '@/data';
 import { orgRulesQuery, routinesQuery, stageRulesQuery } from './queries';
 import { routinesSearch } from './search';
+
+// every area's actions, as Search loads them on its first open
+beforeAll(async () => {
+  await loadAllActions();
+});
 
 // Made-up rows only.
 const sig = () => new AbortController().signal;

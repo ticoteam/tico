@@ -44,6 +44,9 @@ export interface PhoneCardsProps {
   /** Search, from the bar. */
   onSearch?: () => void;
   onCardChange?: (card: PhoneCard) => void;
+  /** A page that comes forward over any card each time this key changes: a call's, by its address (its Leave must show).
+      A call is started or joined from a button in Tico's card or the menu's, and only a link puts a card down by itself. */
+  front?: string;
 }
 
 export interface PhoneCardsControls {
@@ -93,7 +96,7 @@ function Tab({ name, label, on = false, onClick, children }: { name: string; lab
   );
 }
 
-export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tucked = false, chatKey, onSearch, onCardChange }: PhoneCardsProps) {
+export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tucked = false, chatKey, onSearch, onCardChange, front }: PhoneCardsProps) {
   const router = useRouter({ warn: false });
   // a chat that opens comes up and one that ends goes down. An address that already names one (a shared link, a
   // reload) opens on it. A page's own chat (`tucked`) waits behind its icon unless the address names a chat.
@@ -114,6 +117,7 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
   const [seen, setSeen] = useState(second);
   const [wasTucked, setWasTucked] = useState(tucked);
   const [wasKey, setWasKey] = useState(chatKey);
+  const [wasFront, setWasFront] = useState(front);
   if (seen !== second) {
     setSeen(second);
     if (comesUp()) setCard('chat');
@@ -126,6 +130,10 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
   }
   if (wasTucked !== tucked) setWasTucked(tucked);
   if (wasKey !== chatKey) setWasKey(chatKey);
+  if (wasFront !== front) {
+    setWasFront(front);
+    if (front && card !== 'none') setCard('none');
+  }
 
   // ---------- focus and the callback: everything that follows a change of card ----------
   const was = useRef<PhoneCard>('none');
@@ -275,7 +283,14 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
           <div className="ph-dock" data-slot="dock" ref={setDock} />
           <div className="ph-offline offbar-slot" ref={setOffSlot} />
           <nav className="tabbar" aria-label="Bar">
-            <Tab name="search" label="Search" onClick={() => onSearch?.()}>
+            <Tab
+              name="search"
+              label="Search"
+              onClick={() => {
+                if (card !== 'none') tuck();
+                onSearch?.();
+              }}
+            >
               <Icon name="search" />
             </Tab>
             <Tab name="tico" label="Tico" on={card === 'tico'} onClick={typeToTico}>

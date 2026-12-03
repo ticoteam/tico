@@ -70,3 +70,31 @@ def test_an_old_webhook_release_cannot_hand_back_the_new_claim(api):
         assert D.O.release(c, D.TABLE, b.id, b.token) is True
     send = sends(api, hook["id"])[0]
     assert (send["state"], send["claim_token"]) == ("ready", None)
+
+
+def test_an_idle_or_not_due_queue_takes_no_write_lock(api, monkeypatch):
+    # Four workers poll every 5 s: claim, recovery and a rehearsal's withhold read first, and take the writer only when
+    # a send may move. A due send is still claimed, and a stale claim still recovered.
+    store = api.app.state.store
+    real, writes = store.transaction, []
+
+    def counting(*args, **kwargs):
+        writes.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(store, "transaction", counting)
+    now = H.now()
+    assert D.claim(store, now) is None and D.recover(store, now) == 0 and D.withhold(store, now) == 0
+    assert writes == [], "an empty queue"
+    hook = make_hook(api, events=["custom.*"])
+    post(api, f"webhooks/{hook['id']}/send", {"type": "custom.acme"})
+    (send,) = sends(api, hook["id"])
+    writes.clear()
+    early = H.shift(send["next_attempt_at"], seconds=-60)
+    assert D.claim(store, early) is None and D.withhold(store, early) == 0
+    assert writes == [], "a send not due yet"
+    claimed = D.claim(store, H.now())
+    assert claimed and claimed.id == send["id"] and len(writes) == 1
+    writes.clear()
+    assert D.recover(store, H.now()) == 0 and writes == [], "a claim still fresh"
+    assert D.recover(store, H.shift(H.now(), seconds=D.STALE + 1)) == 1 and len(writes) == 1

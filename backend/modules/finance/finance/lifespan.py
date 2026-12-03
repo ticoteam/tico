@@ -18,11 +18,16 @@ start, restart or sweep any of it.
 - A demo (no scheduler) runs the bank worker and the short demo jobs (waiting events, documents) every DEMO_SECONDS,
   only when a developer's local Mercury (TICO_MERCURY_BASE, scripts/finance_e2e.sh) stands in for the real one. With
   no background stop in such a run, Finance stops that worker (and only that one) itself.
+- Turning back on after Finance was off (A-6, finance/turn_off.py): before any worker starts, the inbox rows kept while
+  off are set aside; then one "finance_catch_up" thread checks the org again, opens the missed periods, runs a full bank
+  and books sync, and only then hands the kept inbox back (each event taken in by its version) and registers the
+  webhook presets again. Upkeep does not drain events while it runs; a catch-up that fails ends it all the same.
 
 The vault each worker uses is the one this run's app was built with; what Finance seals reads the vault bound to the
 store that handed out the connection (store/tico.py `_cipher`), never one another app left behind."""
 
 import logging
+import threading
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -58,13 +63,22 @@ def stamp(at: datetime) -> str:
 def start(run: Run) -> None:
     """Finance's part of one run of the lifespan (see the module)."""
     gateway_sync, sync, books_sync, ad_import = _workers()
+    # Back On after being off (turn_off.py): the inbox kept from before is set aside before any worker reads it.
+    catching_up = run.timers and _turn_off().set_aside(run.store)
     if run.timers or run.rehearsal:
         # Stopped on the way out with every other background Loop, under their one join deadline: the app registers
         # backend/background.py's `stop_all` for each run whose timers or rehearsal run (backend/app.py `_lifespan`).
         gateway_sync.start(run.store, run.vault, run.settings, rehearsal=run.rehearsal)
-        sync.start(run.store, run.vault, rehearsal=run.rehearsal)
-        books_sync.start(run.store, run.vault, run.settings, rehearsal=run.rehearsal)
+        if not catching_up:  # else the catch-up starts them once its full sync has run (turn_off.catch_up)
+            sync.start(run.store, run.vault, rehearsal=run.rehearsal)
+            books_sync.start(run.store, run.vault, run.settings, rehearsal=run.rehearsal)
         ad_import.start(run.store, run.vault, rehearsal=run.rehearsal)
+    if catching_up:
+        # A worker of this run: stopped with the others on the way out (between its steps), waited for before the
+        # store closes.
+        halt = threading.Event()
+        run.workers.on_stop("finance_catch_up", halt.set)
+        run.workers.job("finance_catch_up", catch_up, run.store, run.vault, run.settings, halt)
     if run.timers:
         upkeep = Upkeep(run.store, onboarding=run.onboarding, auth=run.auth)
         run.loops.start(upkeep.periodic(_reporter(run.telemetry, "finance_upkeep")))
@@ -78,6 +92,46 @@ def start(run: Run) -> None:
             # which another run in the process may own), signalled with the other stops, then joined after the workers.
             run.workers.on_stop("finance", lambda: stop_demo(0))
             run.workers.on_exit_thread("finance", stop_demo)
+
+
+def _turn_off() -> Any:
+    from . import turn_off
+
+    return turn_off
+
+
+def catch_up(store: Any, vault: Any, settings: Any, halt: threading.Event | None = None) -> list[str]:
+    """Finance's catch-up after it was off, a job of this run (turn_off.catch_up): a full bank pass and the books read
+    through, then the inbox kept from before, then the bank and books workers and the webhook presets. One that fails
+    hands the backlog on as it is, with the owner told; the workers start all the same, unless the app is stopping."""
+    _gateway, sync, books_sync, _ads = _workers()
+    halt = halt or threading.Event()
+
+    def resume() -> None:
+        sync.start(store, vault)
+        books_sync.start(store, vault, settings)
+
+    try:
+        return list(
+            _turn_off().catch_up(
+                store,
+                sync_bank=lambda: sync.step(store, vault),
+                sync_books=lambda: books_sync.pass_once(
+                    store, vault, settings, now=stamp(datetime.now(timezone.utc)), triggers=False
+                ),
+                books_reading=lambda: books_sync.reading(store),
+                resume=resume,
+                halt=halt,
+            )
+        )
+    except Exception as exc:
+        log.exception("Finance's catch-up after being off failed; its backlog is handed on as it is")
+        if not halt.is_set():  # never leave Finance's events held back until another start
+            _turn_off().give_up(store, f"the catch-up failed: {type(exc).__name__}")
+        return []
+    finally:
+        if not halt.is_set():
+            resume()  # a second start is a no-op
 
 
 def stop_demo(timeout: float = background.STOP_WAIT) -> None:
@@ -163,7 +217,8 @@ class Upkeep:
     def jobs(self, at: datetime, failures: list[dict[str, str]]) -> None:
         finance = _actions()
         gateway_sync, sync, _books, _ads = _workers()
-        steps: list[tuple[str, Callable[[Any], object]]] = []
+        steps: list[tuple[str, Callable[[], object]]] = []
+        write, read_first = self._written, self._read_first
         try:
             # Finance's reads and its Finance Owner (backend/modules/finance/registration.py)
             books = area_hooks.finance()
@@ -171,36 +226,54 @@ class Upkeep:
             sync.ensure()  # so does the bank worker
             with self.store.read() as c:
                 ready = books.is_set_up(c)
-                waiting = ready and books.events_waiting(c)
+                # Events kept from before Finance went off wait for its catch-up to end (turn_off.py).
+                waiting = ready and books.events_waiting(c) and not _turn_off().catching_up(c)
         except Exception as exc:  # noqa: BLE001 - the pass's failure goes on its run row, never ends the loop
             failures.append({"finance": type(exc).__name__})
             SR.write(self.store, SR.Run("finance_upkeep", error=SR.failure_words(exc)))
             return
         if not ready:
             if self.due("setup", at, timedelta(hours=1)):
-                steps.append(("finance_setup", lambda c: finance.ensure_setup(c, self.store.settings.owner_email)))
+                steps.append(
+                    ("finance_setup", write(lambda c: finance.ensure_setup(c, self.store.settings.owner_email)))
+                )
                 if self.onboarding is not None:  # its own step: a Finance set up now builds the Finance Owner now
-                    steps.append(("bookkeeper", lambda c: books.ensure_owner(c, self.onboarding, self.auth)))
+                    steps.append(("bookkeeper", write(lambda c: books.ensure_owner(c, self.onboarding, self.auth))))
         else:
             if waiting:
-                steps.append(("finance_events", lambda c: finance.drain_events(c, stamp(at))))
+                steps.append(("finance_events", lambda: self._drain(stamp(at))))
             if self.due("holds", at, timedelta(minutes=10)):
-                steps.append(("finance_holds", lambda c: finance.expire_holds(c, stamp(at))))
+                steps.append(("finance_holds", write(lambda c: finance.expire_holds(c, stamp(at)))))
             if self.due("usage", at, timedelta(hours=1)):
-                steps.append(("finance_usage", lambda c: finance.post_usage(c, stamp(at))))
+                steps.append(("finance_usage", write(lambda c: finance.post_usage(c, stamp(at)))))
             if self.due("prepaids", at, timedelta(hours=1)):
-                steps.append(("finance_prepaids", lambda c: finance.amortize_prepaids(c, stamp(at))))
+                steps.append(("finance_prepaids", write(lambda c: finance.amortize_prepaids(c, stamp(at)))))
             if self.due("documents", at, timedelta(hours=1)):
-                steps.append(("finance_documents", lambda c: finance.watch_documents(c, stamp(at))))
+                steps.append(
+                    (
+                        "finance_documents",
+                        read_first(
+                            lambda r: finance.watch_reads(r, stamp(at)),
+                            lambda c, found: finance.watch_documents(c, stamp(at), found),
+                        ),
+                    )
+                )
             if self.due("period", at, timedelta(days=1)):
-                steps.append(("finance_period", lambda c: finance.open_next_period(c, stamp(at))))
+                steps.append(("finance_period", write(lambda c: finance.open_next_period(c, stamp(at)))))
             if self.due("subscriptions", at, timedelta(days=1)):  # suggests and cancels (subscriptions.py)
-                steps.append(("finance_subscriptions", lambda c: finance.detect_subscriptions(c, stamp(at))))
+                steps.append(
+                    (
+                        "finance_subscriptions",
+                        read_first(
+                            lambda r: finance.subscription_charges(r, stamp(at)),
+                            lambda c, charges: finance.detect_subscriptions(c, stamp(at), charges),
+                        ),
+                    )
+                )
         failed = 0
         for name, step in steps:
             try:
-                with self.store.transaction() as c:
-                    step(c)
+                step()
             except Exception as exc:  # noqa: BLE001 - one step's fault goes on the pass's run row; the next still runs
                 failures.append({name: type(exc).__name__})
                 failed += 1
@@ -211,6 +284,41 @@ class Upkeep:
         else:
             run.did(SR.count_words(len(steps), "step ran", "steps ran") if steps else "Nothing due", quiet=not steps)
         SR.write(self.store, run)
+
+    def _written(self, step: Callable[[Any], object]) -> Callable[[], object]:
+        """A step in one short write transaction of its own."""
+
+        def run() -> object:
+            with self.store.transaction() as c:
+                return step(c)
+
+        return run
+
+    def _read_first(self, read: Callable[[Any], Any], write: Callable[[Any, Any], object]) -> Callable[[], object]:
+        """A step whose long read runs in a read snapshot, and whose write transaction holds the lock only to write
+        what it found: a 400-day charge scan or the close checklists inside it held every writer 15-25 s (TIDY)."""
+
+        def run() -> object:
+            with self.store.read_transaction() as r:
+                found = read(r)
+            with self.store.transaction() as c:
+                return write(c, found)
+
+        return run
+
+    def _drain(self, at: str) -> int:
+        """Waiting `finance.*` events, DRAIN_CHUNK to a write transaction and up to DRAIN_MOST a pass: each event is
+        marked drained in the transaction that hands it on, so a chunk that fails leaves the rest for the next pass."""
+        finance = _actions()
+        drained = 0
+        while drained < finance.DRAIN_MOST:
+            most = min(finance.DRAIN_CHUNK, finance.DRAIN_MOST - drained)
+            with self.store.transaction() as c:
+                n = finance.drain_events(c, at, most)
+            drained += n
+            if n < most:
+                break
+        return drained
 
     def approvals(self, at: datetime, failures: list[dict[str, str]]) -> None:
         """Hourly: a Finance action whose OK was given or taken back ends now (its hold released)."""

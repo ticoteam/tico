@@ -80,7 +80,7 @@ export function hardenSession(ses: Session, origin: string, userAgent: string): 
     permissionAllowed(
       permission,
       {
-        requestingUrl: details.requestingUrl ?? requestingOrigin,
+        requestingUrl: details.requestingUrl || requestingOrigin,
         isMainFrame: details.isMainFrame,
         mediaTypes: details.mediaType && details.mediaType !== 'unknown' ? [details.mediaType] : [],
       },
@@ -130,7 +130,7 @@ export function attachContextMenu(wc: WebContents): void {
       else if (action === 'selectAll') wc.selectAll();
       else if (action === 'replace') wc.replaceMisspelling(arg);
       else if (action === 'learn') wc.session.addWordToSpellCheckerDictionary(arg);
-      else clipboard.writeText(arg);
+      else Promise.resolve(clipboard.writeText(arg)).catch(() => log('warn', 'could not write to clipboard'));
     };
     Menu.buildFromTemplate(
       items.map((i) => (i === 'separator' ? { type: 'separator' as const } : { label: i.label, enabled: i.enabled, click: () => run(i.action, i.arg) })),

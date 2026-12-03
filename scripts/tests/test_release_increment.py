@@ -612,3 +612,22 @@ def test_the_planner_finds_native_files_with_only_the_files_ci_checks_out_beside
     )
     assert done.returncode == 0, done.stderr
     assert done.stdout.strip() == "['backend/tests/test_native.py']"
+
+
+def test_risky_diff_matches_migrations_and_runner_wire_only():
+    for path in (
+        "backend/migrations/20261201000000_add_col.sql",
+        "contracts/runner/schema.json",
+        "backend/runner_wire.py",
+        "runner-rs/src/wire.rs",
+    ):
+        assert ri.risky_diff([path]), path
+    assert not ri.risky_diff(
+        [
+            "web/src/App.tsx",
+            "desktop/src/main/updater.ts",
+            "backend/runner_wire.py.bak",
+            "backend/tasks.py",
+        ]
+    )
+    assert not ri.risky_diff([])

@@ -1,13 +1,18 @@
 import { createMemoryHistory, createRootRoute, createRouter } from '@tanstack/react-router';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
-import { registry, type AnyAction } from '@/actions';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
+import { loadAllActions, registry, type AnyAction } from '@/actions';
 import { bind } from '@/actions/bind';
 import * as providers from './providers';
 import * as results from './results';
 import type { Group } from './results';
 import { SearchDialog } from './SearchDialog';
 import { closeSearch, openSearch } from './state';
+
+// every area's actions, as Search loads them on its first open
+beforeAll(async () => {
+  await loadAllActions();
+});
 
 // Enter in the field opens an exact match, or a row the arrows picked; any other words open the New task box with them
 // as its title. Words reach Tico only through the foot's Ask Tico button.

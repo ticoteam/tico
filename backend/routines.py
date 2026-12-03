@@ -364,7 +364,7 @@ def declared_mailbox(config):
 def message_bot_mailbox(c, person, bot):
     """The address `bot` reads for `person` as their message bot: the mailbox it declares, else their email. Core's
     own reader (backend/leaving.py), so Core never imports the Mail modules for it; mailbox_access uses it too."""
-    found = c.execute(BS.ONE_SQL, (bot,)).fetchone()
+    found = BS.one(c, bot)
     try:
         config = json.loads(found["config"] or "{}") if found else {}
     except ValueError:
@@ -378,7 +378,7 @@ def set_declared_mailbox(c, bot, address):
     address = str(address or "").strip().lower()
     if not MAILBOX.fullmatch(address):
         raise Problem("mailbox", "That is not an email address", 422)
-    found = c.execute(BS.ONE_SQL, (bot,)).fetchone()
+    found = BS.one(c, bot)
     if not found:
         raise Problem("not_found", "Bot not found", 404)
     config = json.loads(found["config"] or "{}")

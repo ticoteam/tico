@@ -168,7 +168,7 @@ def all_parties(c, ctx):
     """Everyone, every team, every person on the chart and every bot that is not archived."""
     out = ["*"] + ["group:" + g for g in sorted(ctx["roster"].get("org_groups") or {})]
     out += ["human:" + p["id"] for p in P.visible_people(ctx["roster"])]
-    out += ["bot:" + b["id"] for b in H.bots(c) if b.get("state") != "archived"]
+    out += ["bot:" + b["id"] for b in H.bot_roster(c) if b.get("state") != "archived"]
     return out
 
 

@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "clients/harness_manifests.py": [
+      {
+        "rule": "missing-union-attribute",
+        "startColumn": 7,
+        "endColumn": 32,
+        "lineCount": 1
+      }
+    ]
+  }
+}

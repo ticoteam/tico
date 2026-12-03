@@ -175,15 +175,25 @@ export type SettledSearchProps = Omit<SearchProps, 'value' | 'onValueChange'> & 
 export function SettledSearch({ value, onSettle, wait = 250, ...rest }: SettledSearchProps) {
   const [words, setWords] = useState(value);
   const [seen, setSeen] = useState(value);
+  const [sent, setSent] = useState<string[]>([]);
   if (seen !== value) {
     setSeen(value);
-    if (value !== words.trim()) setWords(value);
+    const at = sent.indexOf(value);
+    if (at >= 0) {
+      setSent(sent.slice(at + 1));
+    } else {
+      if (sent.length) setSent([]);
+      if (value !== words.trim()) setWords(value);
+    }
   }
   const settle = useEffectEvent(onSettle);
   useEffect(() => {
     const next = words.trim();
     if (next === value) return;
-    const t = setTimeout(() => settle(next), wait);
+    const t = setTimeout(() => {
+      setSent((prev) => [...prev, next]);
+      settle(next);
+    }, wait);
     return () => clearTimeout(t);
   }, [words, value, wait]);
   return <Search {...rest} value={words} onValueChange={setWords} />;

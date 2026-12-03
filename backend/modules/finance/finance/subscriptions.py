@@ -233,12 +233,23 @@ def _upsert_found(c: sqlite3.Connection, book_id: str, found: Found, today: date
     return False
 
 
-def detect(c: sqlite3.Connection, at: str | None = None) -> dict[str, int]:
+def detect_charges(c: sqlite3.Connection, at: str | None = None) -> list[W.Charge] | None:
+    """The daily look's long read, DETECT_DAYS of the book's charges, for a read snapshot before `detect`'s write
+    transaction (Finance upkeep). None before Finance is set up."""
+    from . import reads as FR  # reads imports this module
+
+    if not is_set_up(c):
+        return None
+    return FR.watch_charges(c, SYSTEM, load(c, at).at, DETECT_DAYS)
+
+
+def detect(c: sqlite3.Connection, at: str | None = None, charges: Sequence[W.Charge] | None = None) -> dict[str, int]:
     """The daily look (Finance upkeep): suggest new repeats; move each row's last charge and next charge on from
     the book's latest charge with its key (confirmed rows included: only their dates and last amount move); revive a
     cancelled row the system cancelled when it is charged again (suggested); and cancel a suggested or active row that has
     missed MISSED_PERIODS cadence periods (clearing its confirmation). Returns how many repeats were found, how many
-    suggestions were made, and how many rows were cancelled."""
+    suggestions were made, and how many rows were cancelled. `charges` is `detect_charges`, read before this write
+    transaction; each row is read again here, so a row confirmed since is judged as it is now."""
     from . import reads as FR  # reads imports this module
 
     if not is_set_up(c):
@@ -246,7 +257,7 @@ def detect(c: sqlite3.Connection, at: str | None = None) -> dict[str, int]:
     ctx = load(c, at)
     book_id = ctx.book.id
     today = date.fromisoformat(ctx.today)
-    charges = FR.watch_charges(c, SYSTEM, ctx.at, DETECT_DAYS)
+    charges = list(charges) if charges is not None else FR.watch_charges(c, SYSTEM, ctx.at, DETECT_DAYS)
     found = find(charges, today)
     new = sum(1 for f in found if _upsert_found(c, book_id, f, today, ctx.at))
     latest = _latest_by_key(charges)
@@ -283,63 +294,93 @@ def monthly_of(amount: int, cadence: str) -> int:
     return amount if cadence == "monthly" else int(amount / 12 + 0.5)
 
 
-def _lines_of(c: sqlite3.Connection, charge_id: str) -> list[str]:
-    """The expense lines a charge posted: a feed row's entry's, or the charge's own entry's (an entry charge's id)."""
-    if not charge_id:
-        return []
-    feed = c.execute("SELECT entry_id FROM fin_feed_txns WHERE id=?", (charge_id,)).fetchone()
-    entry = charge_id if feed is None else str(feed[0] or "")
-    if not entry:
-        return []
-    return [
-        str(r[0])
-        for r in c.execute(
-            "SELECT l.id FROM fin_lines l JOIN fin_accounts a ON a.id=l.account_id "
-            "WHERE l.entry_id=? AND a.type='expense' ORDER BY l.line_no",
-            (entry,),
-        ).fetchall()
-    ]
+_IDS_PER_READ = 400  # under SQLite's bound-variable limit, however many subscriptions a book has
 
 
-def _attribution(c: sqlite3.Connection, line_ids: Sequence[str]) -> tuple[CA.Split, ...]:
+def _chunks(ids: Sequence[str]) -> list[list[str]]:
+    return [list(ids[i : i + _IDS_PER_READ]) for i in range(0, len(ids), _IDS_PER_READ)]
+
+
+def _charge_lines(c: sqlite3.Connection, charge_ids: Sequence[str]) -> dict[str, list[str]]:
+    """{charge id: the expense lines it posted, in line order}: a feed row's entry's, or the charge's own entry's (an
+    entry charge's id). Read for every charge at once."""
+    wanted = sorted({x for x in charge_ids if x})
+    feeds: dict[str, str] = {}
+    for part in _chunks(wanted):
+        marks = ",".join("?" * len(part))
+        for fid, entry in c.execute(f"SELECT id, entry_id FROM fin_feed_txns WHERE id IN ({marks})", part):
+            feeds[str(fid)] = str(entry or "")
+    entry_of = {x: feeds.get(x, x) for x in wanted}
+    lines: dict[str, list[str]] = {}
+    for part in _chunks(sorted({e for e in entry_of.values() if e})):
+        marks = ",".join("?" * len(part))
+        for entry, line in c.execute(
+            "SELECT l.entry_id, l.id FROM fin_lines l JOIN fin_accounts a ON a.id=l.account_id "
+            f"WHERE l.entry_id IN ({marks}) AND a.type='expense' ORDER BY l.entry_id, l.line_no",
+            part,
+        ):
+            lines.setdefault(str(entry), []).append(str(line))
+    return {x: lines.get(entry, []) if entry else [] for x, entry in entry_of.items()}
+
+
+def _attribution(line_ids: Sequence[str], in_force: Mapping[str, Any]) -> tuple[CA.Split, ...]:
     """The shares in force on the first of a charge's lines that has any (none: no attribution)."""
     for line_id in line_ids:
-        splits = SATT.in_force_splits(c, line_id)
+        row = in_force.get(line_id)
+        splits = SATT.parse_splits(str(row["splits"])) if row is not None else ()
         if splits:
             return splits
     return ()
 
 
-def _line_seen(ctx: Ctx, viewer: str, line_ids: Sequence[str]) -> bool:
-    if not line_ids:
-        return False
-    return any(ATTR.visible(ctx, viewer, line) for _, line in SL.lines(ctx.c, list(line_ids)).values())
+def _vendor_labels(c: sqlite3.Connection, book_id: str, keys: Sequence[str]) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for part in _chunks(sorted(set(keys))):
+        out.update(SL.vendor_label_texts(c, book_id, part))
+    return out
 
 
 def rows(ctx: Ctx, viewer: str, status: str | None = None) -> list[Row]:
     """The subscriptions the viewer sees (optionally one status): active first, then by vendor name."""
-    prepared: list[tuple[Row, tuple[CA.Split, ...], bool]] = []
-    for r in [dict(x) for x in SS.book_rows(ctx.c, ctx.book.id, status)]:
-        lines = _lines_of(ctx.c, str(r["last_charge_id"] or ""))
-        prepared.append((r, _attribution(ctx.c, lines), _line_seen(ctx, viewer, lines)))
-    shown = VIS.subscriptions_visible(ctx, viewer, [(str(r["id"]), sp, seen) for r, sp, seen in prepared])
+    found = [dict(x) for x in SS.book_rows(ctx.c, ctx.book.id, status)]
     full = ctx.view(viewer).everything
+    lines_of = _charge_lines(ctx.c, [str(r["last_charge_id"] or "") for r in found])
+    every_line = list(dict.fromkeys(x for ls in lines_of.values() for x in ls))
+    in_force = SATT.in_force_rows(ctx.c, every_line)
+    # A full-detail reader sees every subscription and every name: whether they see a charge line decides nothing.
+    seen_lines = (
+        set()
+        if full
+        else {lid for lid, (_, line) in SL.lines(ctx.c, every_line).items() if ATTR.visible(ctx, viewer, line)}
+    )
+    prepared: list[tuple[Row, tuple[CA.Split, ...], bool]] = []
+    for r in found:
+        lines = lines_of.get(str(r["last_charge_id"] or ""), [])
+        prepared.append((r, _attribution(lines, in_force), any(x in seen_lines for x in lines)))
+    shown = VIS.subscriptions_visible(ctx, viewer, [(str(r["id"]), sp, seen) for r, sp, seen in prepared])
     vendors = sorted({str(r["vendor_key"]) for r, _, _ in prepared})
     contacts = SAP.contacts(ctx.c, vendors)
     named = VIS.named_all_time(ctx, ctx.view(viewer), [v for v in vendors if v in contacts])
+    kept = [(r, sp, seen) for r, sp, seen in prepared if str(r["id"]) in shown]
+    labels = _vendor_labels(
+        ctx.c,
+        ctx.book.id,
+        [str(r["vendor_key"]) for r, _, seen in kept if str(r["vendor_key"]) not in contacts and (seen or full)],
+    )
+    cards: dict[str, str] = {}
     out: list[Row] = []
-    for r, splits, seen in prepared:
-        if str(r["id"]) not in shown:
-            continue
+    for r, splits, seen in kept:
         vendor = str(r["vendor_key"])
         contact = contacts.get(vendor)
         if contact is not None:
             name = str(contact["name"]) if named.get(vendor, False) else ""
         elif seen or full:
-            name = SS.vendor_label(ctx.c, ctx.book.id, vendor) or vendor
+            name = labels.get(vendor) or vendor
         else:
             name = ""
         card_id = str(r["card_id"] or "")
+        if card_id and card_id not in cards:
+            cards[card_id] = SS.card_name(ctx.c, card_id)
         confirmed_by = str(r["confirmed_by"] or "")
         cadence = str(r["cadence"])
         out.append(
@@ -352,7 +393,7 @@ def rows(ctx: Ctx, viewer: str, status: str | None = None) -> list[Row]:
                 "monthly": monthly_of(int(r["amount"]), cadence),
                 "seats": None if r["seats"] is None else int(r["seats"]),
                 "next_charge_on": str(r["next_charge_on"]) if r["next_charge_on"] else None,
-                "card": {"id": card_id, "name": SS.card_name(ctx.c, card_id)} if card_id else None,
+                "card": {"id": card_id, "name": cards[card_id]} if card_id else None,
                 "attribution": [{"to": sp.teammate or sp.team, "share": round(sp.share_bps / 100, 2)} for sp in splits],
                 "source": f"detected · confirmed by {confirmed_by}" if confirmed_by else "detected",
                 "as_of": ctx.at,
@@ -425,13 +466,15 @@ def brief_lines(c: sqlite3.Connection, reader: str, at: str) -> list[str]:
     since the start of last month. The previous total counts the subscriptions running then, at their current amounts,
     plus those cancelled since (by updated_at). Nothing when there are none."""
     ctx = load(c, at)
-    active = rows(ctx, reader, "active")
+    seen = rows(ctx, reader)
+    # Each subscription's visibility is its own, so the active ones seen are the seen ones that are active.
+    active = [x for x in seen if x["status"] == "active"]
     if not active:
         return []
     total = monthly_total(active)
     today = date.fromisoformat(ctx.today)
     last_month = _plus_months(today.replace(day=1), -1)
-    shown = {str(x["id"]) for x in rows(ctx, reader)}
+    shown = {str(x["id"]) for x in seen}
     before = 0
     for r in SS.book_rows(c, ctx.book.id):
         if str(r["id"]) not in shown or r["status"] == "suggested" or not r["first_charge_on"]:

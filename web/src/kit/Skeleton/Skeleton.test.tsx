@@ -10,7 +10,9 @@ describe('SkeletonRows', () => {
     render(<SkeletonRows rows={3} label="Loading tasks" />);
     expect(screen.queryByRole('status')).toBeNull();
 
-    act(() => vi.advanceTimersByTime(150));
+    act(() => {
+      vi.advanceTimersByTime(150);
+    });
     const status = screen.getByRole('status', { name: 'Loading tasks' });
     expect(status.getAttribute('aria-busy')).toBe('true');
     const rows = status.querySelectorAll('.row.task.is-skeleton');

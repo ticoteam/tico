@@ -1,0 +1,5 @@
+{
+  "backend/modules/channels/mail/email_sending.py": {
+    "no-wide-select-star": 1
+  }
+}

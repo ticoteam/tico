@@ -355,21 +355,24 @@ def pip_install(root, old, new, run=subprocess.run):
     runner's own interpreter: spawn starts the update process with it (TICO_RUNNER_PYTHON when that is set)."""
     if "backend/requirements.txt" not in changed_files(root, old, new, run):
         return ""
-    done = run(
-        [
-            sys.executable,
-            "-m",
-            "pip",
-            "install",
-            "--disable-pip-version-check",
-            "-q",
-            "-r",
-            str(Path(root) / "backend" / "requirements.txt"),
-        ],
-        capture_output=True,
-        text=True,
-        timeout=900,
-    )
+    try:
+        done = run(
+            [
+                sys.executable,
+                "-m",
+                "pip",
+                "install",
+                "--disable-pip-version-check",
+                "-q",
+                "-r",
+                str(Path(root) / "backend" / "requirements.txt"),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=900,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return f"pip install failed ({type(exc).__name__})"
     if not done.returncode:
         return ""
     if disk_space_error(done.stderr):
@@ -465,11 +468,24 @@ def restart_via_systemd(unit, run=subprocess.run, say=None):
 
 
 def restart_runner(pid, wait=60, env=os.environ, run=subprocess.run):
-    """Restart the runner through its supervisor: `systemctl --user restart` for a systemd unit, otherwise stop it and let
-    the supervisor (launchd KeepAlive, the Docker restart policy, systemd's Restart=always) start it again on whatever is
-    checked out."""
+    """Restart the runner through its supervisor, or signal it when there is no named job."""
     unit = systemd_unit(env)
     if unit and restart_via_systemd(unit, run):
+        return
+    label = env.get("XPC_SERVICE_NAME", "")
+    if kind(env) == "mac" and label.startswith("team.tico") and label.endswith("bot"):
+        # Both restarts target the same job, even after launchd replaces the original PID.
+        try:
+            done = run(
+                ["launchctl", "kickstart", "-k", f"gui/{os.getuid()}/{label}"],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            if done.returncode:
+                _say(f"Tico update: could not restart {label}: launchctl exited {done.returncode}")
+        except (OSError, subprocess.SubprocessError) as exc:
+            _say(f"Tico update: could not restart {label}: {type(exc).__name__}")
         return
     try:
         os.kill(pid, signal.SIGTERM)
@@ -569,7 +585,7 @@ def restart_helpers_systemd(env=os.environ, run=subprocess.run, unit_dir=None, s
 
 
 # -- installed jobs move from `python -m runner` to `python -m runner_support` ----------------------------------
-# Plists and units older installs wrote start `python -m runner ...` through runner/__main__.py, deleted
+# Plists and units older installs wrote start `python -m runner ...` through the legacy runner/ package, deleted
 # once every in-service computer started through runner_support. Every release a computer may run has runner_support/
 # (since 0.5.94; MIN_RUNNER_RELEASE is 0.6.0). The move stays: it still rewrites a side job's unit left on disk.
 # The move runs at every runner start (`python -m runner_support run`, __main__.py), on the code that just started: the
@@ -964,16 +980,18 @@ def update(
 
     def back_out(reason):
         """Old code, old dependencies, old runner: the reverse of what was done, then the reason."""
-        g("checkout", "--quiet", back)
+        restored = g("checkout", "--quiet", back)
+        if restored.returncode or g("rev-parse", "HEAD").stdout.strip() != old:
+            return say("failed", reason + ". Could not restore the previous checkout.")
         note = install(root, target, old) if changed_files(root, old, target, run) else ""
         since = clock()
         restart and restart()
         ok = healthy(old, since) if healthy else True
         return say(
-            "rolled_back" if ok else "failed",
+            "rolled_back" if ok and not note else "failed",
             reason
             + (". Went back to the previous release." if ok else ". The previous release did not start either.")
-            + (" " + note if note else ""),
+            + (f" Could not restore the previous dependencies: {note}" if note else ""),
         )
 
     if recover:

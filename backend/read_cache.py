@@ -2,7 +2,8 @@
 
 No permission result survives a request. Writes invalidate even inside a transaction;
 ending a snapshot or returning a connection to the pool discards its inputs too. The whole
-roster tables and the task steps are shared between snapshots, at an unchanged count (backend/roster_clock.py).
+roster tables and the task steps are shared between snapshots, at an unchanged count (backend/roster_clock.py), and
+so is every bot's row (backend/row_clock.py).
 """
 
 import sqlite3
@@ -11,7 +12,7 @@ from copy import deepcopy
 from typing import Any, TypeVar
 
 from . import bot_settings as BS
-from . import roster_clock
+from . import roster_clock, row_clock
 
 T = TypeVar("T")
 
@@ -32,18 +33,25 @@ def cache(c: Any) -> dict[Any, Any] | None:
 def rows(c, statement, args=()):
     values = cache(c)
     key = (statement, tuple(args))
-    if not args and statement in roster_clock.STATEMENTS:
+    shared = (
+        roster_clock.rows if statement in roster_clock.STATEMENTS else _bots if statement == row_clock.BOTS else None
+    )
+    if not args and shared is not None:
         # Shared across snapshots, so a read outside a transaction (most request reads) shares them too.
         if values is None:
-            return roster_clock.rows(c, statement)
+            return shared(c, statement)
         if key not in values:
-            values[key] = roster_clock.rows(c, statement)
+            values[key] = shared(c, statement)
         return values[key]
     if values is None:
         return tuple(c.execute(statement, args))
     if key not in values:
         values[key] = tuple(c.execute(statement, args))
     return values[key]
+
+
+def _bots(c, _statement):
+    return row_clock.bots(c)
 
 
 def configs(c, slugs=None):
@@ -119,14 +127,21 @@ def _bound(args: Any) -> tuple[Any, ...]:
     return tuple(sorted(args.items())) if isinstance(args, dict) else tuple(args)
 
 
+def _fetch(c: Any, statement: str, args: Any) -> Any:
+    # One bot's declaration comes from every bot's, which the roster shares between requests (BS.one).
+    if statement == BS.ONE_SQL and not isinstance(args, dict):
+        return BS.one(c, list(args)[0])
+    return c.execute(statement, args).fetchone()
+
+
 def one(c: Any, statement: str, args: Iterable[Any] = ()) -> Any:
     """One neutral stored row; never cache a mutation or an answer outside its snapshot."""
     values = cache(c) if _selects(statement) else None
     key = ("one", statement, _bound(args))
     if values is None:
-        return c.execute(statement, args).fetchone()
+        return _fetch(c, statement, args)
     if key not in values:
-        values[key] = c.execute(statement, args).fetchone()
+        values[key] = _fetch(c, statement, args)
     return values[key]
 
 
@@ -138,11 +153,11 @@ def one_dict(c: Any, statement: str, args: Iterable[Any] = ()) -> Any:  # dict |
     page primed as a dict is copied as before; a statement `one` does not cache is read and turned as before."""
     values = cache(c) if _selects(statement) else None
     if values is None:
-        row = c.execute(statement, args).fetchone()
+        row = _fetch(c, statement, args)
         return dict(row) if row is not None else None
     key = ("one", statement, _bound(args))  # one's own entry: the snapshot's row, shared with `one`
     if key not in values:
-        values[key] = c.execute(statement, args).fetchone()
+        values[key] = _fetch(c, statement, args)
     row = values[key]
     if row is None or not isinstance(row, sqlite3.Row):
         return dict(row) if row is not None else None

@@ -22,8 +22,9 @@ def take(ctx: Ctx, period_id: str, month: str, start: str, end: str, by: str) ->
     the account tree as it stands now."""
     c, book = ctx.c, ctx.book.id
     ids = sorted(ctx.accounts)
-    accrual = _sums(SL.rollup_rows(c, book, start, end))
-    cash = _sums([*SL.rollup_rows(c, book, start, end), *SAP.cash_rows(c, book, start, end, ids)])
+    posted = SL.rollup_totals(c, book, start, end, by=("account_id",))
+    accrual = _sums(posted)
+    cash = _sums([*posted, *SAP.cash_rows(c, book, start, end, ids)])
     tree = [asdict(a) for a in ctx.accounts.values()]
     SL.insert_snapshot(
         c,
@@ -70,7 +71,7 @@ def restate(c: sqlite3.Connection, book_id: str, month: str) -> int:
     first, last = dates.month_bounds(dates.day(f"{month}-01"))
     was_doc: dict[str, Any] = json.loads(str(row["pnl"]))
     was = {str(k): int(v) for k, v in was_doc["accrual"].items()}
-    now = _sums(SL.rollup_rows(c, book_id, first.isoformat(), last.isoformat()))
+    now = _sums(SL.rollup_totals(c, book_id, first.isoformat(), last.isoformat(), by=("account_id",)))
     return len({k for k in set(was) | set(now) if was.get(k, 0) != now.get(k, 0)})
 
 

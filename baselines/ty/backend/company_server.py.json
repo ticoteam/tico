@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "backend/company_server.py": [
+      {
+        "rule": "unsupported-operator",
+        "startColumn": 37,
+        "endColumn": 73,
+        "lineCount": 1
+      }
+    ]
+  }
+}

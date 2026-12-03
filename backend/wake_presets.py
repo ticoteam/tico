@@ -231,7 +231,7 @@ def _digest_hour(c, bot, cache):
     from . import profiles
 
     if bot not in cache:
-        row = c.execute(BS.ONE_SQL, (bot,)).fetchone()
+        row = BS.one(c, bot)
         cache[bot] = profiles.digest_hour(H._json(row[0], {}) if row else {})
     return cache[bot]
 
@@ -569,7 +569,7 @@ def _release(c, bot, jobs):
         lines.append(f"- and updates in {len(rooms) - DIGEST_ROOMS} more rooms; your open tasks list them")
     from . import profiles
 
-    row = c.execute(BS.ONE_SQL, (bot,)).fetchone()
+    row = BS.one(c, bot)
     digest = profiles.digest_hour(H._json(row[0], {}) if row else {}) is not None
     held_by = "for your daily digest" if digest else f"for the {_duration(NOTICE_SECONDS)} notice wait"
     sent = H.say(

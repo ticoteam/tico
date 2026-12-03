@@ -725,6 +725,18 @@ export const voidBill = defineAction({
   did: (_i, out) => waits(out, 'Voided'),
 });
 
+/** A scheduled bill taken off its schedule, unpaid: it stays open (refused while a payment for it is live). */
+export const unscheduleBill = defineAction({
+  id: 'finance.unscheduleBill',
+  title: 'Take a bill off its schedule',
+  kind: 'change',
+  // Whether a bill gets paid on its day is the person's own press, as scheduling it is.
+  tico: false,
+  input: z.strictObject({ bill: id, reason: words(200) }),
+  run: (_ctx, { bill, reason }) => decide('bill_unschedule', { bill_id: bill, ...(reason?.trim() ? { reason: reason.trim() } : {}) }),
+  did: (_i, out) => waits(out, 'Unscheduled'),
+});
+
 /** An invoice entered by hand, as a draft: Send sends it. */
 export const newInvoice = defineAction({
   id: 'finance.newInvoice',

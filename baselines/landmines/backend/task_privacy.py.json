@@ -1,0 +1,5 @@
+{
+  "backend/task_privacy.py": {
+    "no-wide-select-star": 11
+  }
+}

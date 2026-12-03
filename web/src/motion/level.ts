@@ -70,5 +70,12 @@ export function useMotionRoot(): void {
   useEffect(() => apply(choice), [choice]);
 }
 
+function syncHidden(): void {
+  if (typeof document === 'undefined') return;
+  document.documentElement.toggleAttribute('data-hidden', document.hidden);
+}
+
 reduceQuery()?.addEventListener?.('change', () => apply());
+if (typeof document !== 'undefined') document.addEventListener('visibilitychange', syncHidden);
 apply();
+syncHidden();

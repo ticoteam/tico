@@ -3,6 +3,7 @@ import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } fr
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryClient } from '@/data';
+import { Toasts } from '@/kit/Toast';
 import { changeBoardSearch, forgetPlaces, keepRows, NEEDS_YOU, nextInList } from '@/lib';
 import { TaskList, type TaskListProps } from './TaskLists';
 
@@ -96,6 +97,57 @@ describe("a pipeline's list", () => {
     act(() => changeBoardSearch('eng', { owner: 'bot:qa' }));
     await waitFor(() => expect(calls.some((c) => c.includes('owner=bot%3Aqa'))).toBe(true));
     await waitFor(() => expect(titles()).toEqual(['Rate fallback', 'Bulk edit stock']));
+  });
+
+  it('reads a task the pointer rests on, never one it sweeps past or the one open', async () => {
+    show({ list: 'eng', open: '7', current: cur(row(7, 'Bulk edit stock', 'review')) });
+    const rate = await screen.findByRole('link', { name: /Rate fallback/ });
+    const bulk = screen.getByRole('link', { name: /Bulk edit stock/ });
+    const reads = (n: number) => calls.filter((c) => c.includes(`/api/v2/tasks/%23${n}`));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      fireEvent.pointerEnter(rate);
+      vi.advanceTimersByTime(30);
+      fireEvent.pointerLeave(rate);
+      fireEvent.pointerEnter(bulk);
+      vi.advanceTimersByTime(200);
+      expect(reads(5)).toEqual([]);
+      expect(reads(7)).toEqual([]);
+      fireEvent.pointerEnter(rate);
+      vi.advanceTimersByTime(60);
+    } finally {
+      vi.useRealTimers();
+    }
+    await waitFor(() => expect(reads(5)).toHaveLength(1));
+    expect(reads(7)).toEqual([]);
+  });
+
+  it('keeps task rows when More fails temporarily and hides them if the next page refuses access', async () => {
+    let status = 503;
+    const first = { tasks: [rows[0], rows[2]], next_after: 'p2', counts: { stage: { review: 3 }, total: 3 } };
+    vi.stubGlobal('fetch', async (url: string) => {
+      const u = new URL(String(url), 'http://x');
+      if (u.pathname !== '/api/v2/tasks') return Response.json({});
+      return u.searchParams.has('after')
+        ? Response.json({ error: { code: 'read_failed', detail: 'Read failed', retryable: false } }, { status })
+        : Response.json(first);
+    });
+
+    render(<Toasts />);
+    show({ list: 'eng', open: '7' });
+    fireEvent.click(await screen.findByRole('button', { name: 'More tasks' }));
+    expect(await screen.findByText("Couldn't read more")).toBeTruthy();
+    expect(titles()).toEqual(['Bulk edit stock', 'Rate fallback', 'More tasks']);
+    expect(nextInList('t7', 'eng')).toBe('5');
+
+    status = 403;
+    fireEvent.click(screen.getByRole('button', { name: 'More tasks' }));
+    expect(await screen.findByText("These tasks didn't load · no access")).toBeTruthy();
+    expect(titles()).toEqual([]);
+    expect(nextInList('t7', 'eng')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText('Rate fallback')).toBeTruthy();
   });
 
   it('sorted, a failed read says why, though the open task names its stage', async () => {

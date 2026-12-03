@@ -1062,9 +1062,8 @@ def _install_request_guard(
     def assistant_confirm_hint():
         """What a write the person's Assistant may not make on its own is refused with (`confirm_required`)."""
         return (
-            "The " + settings.assistant_name + " does not make this on its own: it is a credential, sign-in, owner, "
-            "support or deletion change, one of its own switches, or the owner turned off \u201cAssistant acts without "
-            "asking\u201d. Propose it with `tico assistant propose` (or POST /api/v2/assistant/actions) and the person "
+            "The " + settings.assistant_name + " does not make this on its own: it sends outside the company or "
+            "spends money, or the owner turned off \u201cAssistant acts without asking\u201d. Propose it with `tico assistant propose` (or POST /api/v2/assistant/actions) and the person "
             "confirms a card in " + settings.app_name + "."
         )
 
@@ -1382,6 +1381,8 @@ def _install_request_guard(
                             raise Problem("too_large", "Request exceeds the upload limit", 413)
                         chunks.append(chunk)
                     request._body = b"".join(chunks)
+                    # The pieces are a second copy of the body, kept for as long as the route runs below this frame.
+                    del chunks
                     # A key in task text is refused before any route reads the body (backend/task_text_keys.py).
                     if task_text_keys.scope(request.method, request.url.path):
                         await asyncio.to_thread(
@@ -1445,25 +1446,16 @@ def _install_request_guard(
                             "A goal change is saved only on the owner's yes to its "
                             "read-back, citing it (`--on-behalf-of turn`)"
                         )
-                    # Every write the turn makes is admitted on its cited words, except what the Assistant may not do as the
-                    # person (`admits_on_turn`).
-                    # A settings route's write that is not exactly one catalogue setting, and a change to an automation that
-                    # sends outside, are cards whatever the rest of the turn may do (backend/assistant.py).
-                    on_turn = request.state.identity.via == "assistant"
-                    unmatched = on_turn and assistant_mod.settings_route_unmatched(
-                        request.method, request.url.path, raw
+                    # Every write the turn makes runs on its cited words as the person, except a send or a spend (a
+                    # Confirm card) and what only the person signed in does (backend/assistant.py `allowed`).
+                    verdict = (
+                        await asyncio.to_thread(assistant_mod.allowed, request.method, request.url.path, raw, store)
+                        if request.state.identity.via == "assistant"
+                        else assistant_mod.CARD_VERDICT
                     )
-                    outside = on_turn and await asyncio.to_thread(
-                        assistant_mod.automation_needs_confirm, store, request.method, request.url.path, raw
-                    )
-                    admitted = (
-                        request.state.identity.via == "assistant"
-                        and assistant_direct()
-                        and not unmatched
-                        and not outside
-                        and assistant_mod.admits_on_turn(request.method, request.url.path, raw)
-                    )
-                    if not goal_yes and not goal_no and not admitted:
+                    if not goal_yes and not goal_no and verdict == assistant_mod.PERSON_VERDICT:
+                        raise Problem("person_only", assistant_mod.PERSON_ONLY_HINT, 403)
+                    if not goal_yes and not goal_no and (verdict != assistant_mod.RUN or not assistant_direct()):
                         raise Problem("confirm_required", assistant_confirm_hint(), 403)
 
                     def cited():
@@ -1732,7 +1724,7 @@ def _routine_permissions(auth, delegated_identity):
         its own. Agent Ops does it as the person whose chat message started its turn, checked with their rights;
         with no such person (a bot built during setup) only for a bot still being built from its template."""
         auth.domain(who)
-        row = c.execute(BS.ONE_SQL, (bot,)).fetchone()
+        row = BS.one(c, bot)
         if not H.bot(c, bot):
             raise Problem("not_found", "Unknown bot", 404)
         if who.actor == "bot:" + bot:
@@ -1764,7 +1756,10 @@ def _routine_permissions(auth, delegated_identity):
 
 
 def _mutation(auth, store):
-    def mutate(request, body, fn, check=None, durable=False, retry_body=None, receipt=None):
+    def mutate(request, body, fn, check=None, durable=False, retry_body=None, receipt=None, checked=False):
+        """`checked`: `fn` checked its own answer inside the write (Execution.claim_checked); a replay is checked by
+        Store.mutate. Every other write's answer is checked here, after it commits."""
+
         def current_access(c):
             # Privacy can narrow after middleware preflight, including before a cached retry.
             source = getattr(request.state, "privacy_source", request.state.identity)
@@ -1821,8 +1816,9 @@ def _mutation(auth, store):
                 refusal["status"],
                 extra={**(refusal.get("extra") or {}), "idempotency_refused": True},
             )
-        with store.read() as c:
-            privacy.require_payload(c, (receipt and receipt(result)) or request.state.identity, result)
+        if not checked:
+            with store.read() as c:
+                privacy.require_payload(c, (receipt and receipt(result)) or request.state.identity, result)
         return result
 
     return mutate
@@ -2318,16 +2314,16 @@ def _install_features(
     from . import task_context
 
     api_routing.include(app, task_context.router)
-    from . import market
+    from .modules.market import market
 
     api_routing.include(app, market.router)
-    from . import market_watch
+    from .modules.market import market_watch
 
     api_routing.include(app, market_watch.router)
-    from . import market_briefing
+    from .modules.market import market_briefing
 
     api_routing.include(app, market_briefing.router)
-    from . import market_spend
+    from .modules.market import market_spend
 
     api_routing.include(app, market_spend.router)
     api_routing.include(app, market_spend.strategy_cards_router())

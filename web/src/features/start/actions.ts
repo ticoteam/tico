@@ -77,18 +77,20 @@ export const pasteKey = defineAction({
   target: () => TICO_SHEET,
 });
 
-/* Inviting someone sends mail outside the company: the owner's own press on Tico's card, never Tico's. */
+/* Inviting someone sends mail outside the company: the owner's own press on Tico's card, never Tico's. One person, by
+   their id in the setup file. */
 export const invite = defineAction({
   id: 'setup.invite',
-  title: 'Invite the people from the setup file',
+  title: 'Invite a person from the setup file',
   kind: 'change',
   tico: false,
-  input: z.strictObject({}),
+  input: z.strictObject({ person: z.string().check(z.minLength(1), z.maxLength(200)) }),
   can: () => isOwner(),
-  run: async () => {
-    for (const person of invitees(await queryClient.fetchQuery(setupQuery))) await inviteFromFile(person);
+  run: async (_ctx, i) => {
+    const person = invitees(await queryClient.fetchQuery(setupQuery)).find((p) => p.id === i.person);
+    if (person) await inviteFromFile(person);
   },
-  did: () => 'Invited them',
+  did: () => 'Invited',
   target: () => TICO_SHEET,
 });
 

@@ -71,10 +71,11 @@ describe('the page map', () => {
     }
   });
 
-  it('names the personal pages Tico’s, and Settings › Account and Computers by their own keys', () => {
-    for (const path of ['/calendar', '/threads/mail', '/needs-you', '/learned', '/settings/account']) expect(pageAt(path).owner).toBe('tico');
-    expect(pageAt('/settings/computers').page).toBe('computers');
-    expect(pageAt('/settings/changelog').page).toBe('changelog');
+  it('names the personal pages Tico’s, and maps every Settings section to Settings', () => {
+    for (const path of ['/calendar', '/threads/mail', '/needs-you', '/learned']) expect(pageAt(path).owner).toBe('tico');
+    for (const path of ['/settings', '/settings/general', '/settings/account', '/settings/computers', '/settings/changelog', '/settings/history']) {
+      expect(pageAt(path)).toEqual({ page: 'settings', label: 'Settings', owner: 'page' });
+    }
   });
 
   it('reads only its own entries for an address part, never one an object inherits @4857-S12', () => {

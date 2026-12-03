@@ -3,57 +3,11 @@
 // and clicks through the app's build as a person does. A journey fails on any page error, console error or API refusal
 // it did not expect. What a click wrote is read back from the server (/_e2e/sql, /_e2e/sent: only that test server has
 // them). Run: `npm run e2e` (builds first), `npm run e2e:repeat` (each journey three times).
-import { expect, test as base, type Browser, type BrowserContextOptions, type Locator, type Page } from '@playwright/test';
-import { startSeeded, type Seeded } from './hub/seeded.ts';
-
-const DESKTOP: BrowserContextOptions = { viewport: { width: 1440, height: 900 } };
-const PHONE: BrowserContextOptions = { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 3 };
-
-/** What went wrong on a page the journey did not expect: page errors, console errors, refused or failed API calls. */
-type Watched = Page & { problems: string[] };
-
-const test = base.extend<{ hub: Seeded }>({
-  // A fresh company for each journey (and each repeat): no run sees what another one did.
-  // Playwright reads a fixture's needs from its first argument's pattern: this one needs no other fixture
-  // eslint-disable-next-line no-empty-pattern
-  hub: async ({}, run) => {
-    const hub = await startSeeded();
-    try {
-      await run(hub);
-    } finally {
-      await hub.stop();
-    }
-  },
-});
-
-/** A page signed in as Dana (the local owner link, as a loopback install signs in), watched from its first load. */
-async function open(browser: Browser, hub: Seeded, at: string, options: BrowserContextOptions = DESKTOP): Promise<Watched> {
-  const context = await browser.newContext(options);
-  const page = Object.assign(await context.newPage(), { problems: [] as string[] });
-  page.on('pageerror', (e) => page.problems.push(`page error: ${e.message.slice(0, 300)}`));
-  page.on('console', (m) => {
-    // a refused call is counted once, as its answer below
-    if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) page.problems.push(`console: ${m.text().slice(0, 300)}`);
-  });
-  page.on('response', (r) => {
-    const path = new URL(r.url()).pathname;
-    if (path.startsWith('/api/') && r.status() >= 400) page.problems.push(`${r.status()} ${r.request().method()} ${path}`);
-  });
-  page.on('requestfailed', (r) => {
-    const path = new URL(r.url()).pathname;
-    // a request the page dropped itself (a navigation, a closed stream) is not a failure
-    if (path.startsWith('/api/') && r.failure()?.errorText !== 'net::ERR_ABORTED') page.problems.push(`failed ${r.method()} ${path}`);
-  });
-  await page.goto(`${hub.url}/api/v2/local-signin?token=${encodeURIComponent(hub.token)}&next=${encodeURIComponent(at)}`);
-  return page;
-}
+import { type Locator, type Page } from '@playwright/test';
+import { clean, DESKTOP, expect, open, PHONE, test, type Seeded } from './hub/fixture.ts';
 
 const forYouTasks = (page: Page) => page.locator('.tasks-home .ny-list a.row.task');
 const taskLink = (number: number) => `/task/${number}`;
-
-function clean(page: Watched) {
-  expect(page.problems, 'no page errors, console errors or refused calls').toEqual([]);
-}
 
 /** A call to the test server as Dana (her bearer): the API, or the test routes under /_e2e. */
 async function call<T = unknown>(hub: Seeded, path: string, method = 'GET'): Promise<T> {
@@ -81,7 +35,8 @@ const modal = (page: Page, title?: string) => {
 };
 /** The layers open: the task, a file over it. */
 const layers = (page: Page) => page.locator('.vw');
-const preview = (page: Page) => layers(page).filter({ has: page.locator('.tv-preview') });
+/** A page, a file or an email of the task open: on a computer in Details' place, on a phone a layer of its own. */
+const preview = (page: Page) => page.locator('.tv-pane, .vw:has(.tv-preview)');
 const comments = (task: Locator) => task.getByRole('complementary', { name: 'Comments', exact: true });
 const approveEmail = (sheet: Locator) => sheet.getByRole('button', { name: 'Approve', exact: true });
 /** The address's search, as the app wrote it. */
@@ -105,12 +60,12 @@ const titleWhole = (page: Page) =>
     return words.getBoundingClientRect().width <= h.getBoundingClientRect().width + 0.5;
   });
 
-test('sign in; old and /next links still work; the Tasks title fits when Search opens from More', async ({ browser, hub }) => {
+test('sign in; old and /next links still work; the pipeline title fits when Search opens from More', async ({ browser, hub }) => {
   const [draft] = hub.facts.board.tasks;
   const page = await open(browser, hub, '/');
-  // signed in: home is Tasks, and the menu names Dana
+  // Signed in: home is Tasks, and the desktop account button names Dana.
   await expect(page).toHaveURL(new RegExp(`^${hub.url}/tasks`));
-  await expect(page.locator('[data-sheet="menu"]')).toContainText('Dana');
+  await expect(page.locator('.shell-title').getByRole('button', { name: 'Dana', exact: true })).toBeVisible();
 
   // An old app address, as mail and agents' messages still carry it, opens the task over Tasks in the new app.
   await page.goto(`${hub.url}/#/task/${draft!.number}`);
@@ -121,7 +76,7 @@ test('sign in; old and /next links still work; the Tasks title fits when Search 
   // A link from when the app lived at /next drops the prefix and keeps its query.
   await page.goto(`${hub.url}/next/tasks/launch?view=list`);
   await expect(page).toHaveURL(`${hub.url}/tasks/launch?view=list`);
-  await expect(page.locator('.pk-head h1')).toHaveText('Tasks');
+  await expect(page.locator('.pk-head h1')).toHaveText('Launch');
   await expect(page.getByText(draft!.title)).toBeVisible();
 
   // At 1080 both side panels stay open, leaving less room for the title and search.
@@ -130,7 +85,7 @@ test('sign in; old and /next links still work; the Tasks title fits when Search 
   for (const width of [1000, 1080, 1280, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     await page.goto(`${hub.url}/tasks/launch?view=list`);
-    await expect(head.getByRole('heading', { level: 1 })).toHaveText('Tasks');
+    await expect(head.getByRole('heading', { level: 1 })).toHaveText('Launch');
     await expect(search).toHaveCount(0);
     await head.getByRole('button', { name: 'More', exact: true }).click();
     await page.getByRole('menuitem', { name: 'Search', exact: true }).click();
@@ -327,9 +282,11 @@ test('one history path: a row, a file from Details opened and closed, Close, the
   const gallery = over.getByRole('region', { name: 'Pages and files' });
   await gallery.getByRole('button', { name: /Pages and files/ }).click();
   await gallery.getByRole('link', { name: 'launch-notes', exact: true }).click();
-  await expect(layers(page)).toHaveCount(2);
+  // on a computer it opens in Details' place, no layer over the task
   await expect(preview(page)).toContainText('Launch on Friday.');
+  await expect(layers(page)).toHaveCount(1);
   await page.keyboard.press('Escape');
+  await expect(preview(page)).toHaveCount(0);
   await expect(layers(page)).toHaveCount(1);
   await over.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(layers(page)).toHaveCount(0);
@@ -376,7 +333,9 @@ test('For you: answer a ❓ by tapping an answer on its card, on Tasks, without 
     const row = forYouTasks(page).and(page.locator(`[href="${taskLink(it.number)}"]`));
     await expect(row).toBeVisible();
     const card = row.locator('xpath=ancestor::div[contains(@class,"flow-item")]').getByRole('region', { name: 'Question' });
-    await expect(card).toContainText('Ship the launch note on Friday?');
+    // the row's title is the question; the card under it holds the numbered lines and the answers, never the question again
+    await expect(row).toContainText('Ship the launch note on Friday?');
+    await expect(card).not.toContainText('Ship the launch note on Friday?');
     await expect(card).toContainText('2. Should the beta list get it too?');
     await expect(card.getByRole('textbox', { name: 'Reply' })).toBeVisible();
     await page.screenshot({ path: test.info().outputPath(`needs-you-question-${options.viewport!.width}.png`), fullPage: true });
@@ -408,7 +367,8 @@ test("an approval card in an agent's chat opens the case over the agent's page; 
   const email = preview(page);
   await expect(email.locator('.ap-subj')).toHaveText(subject);
   expect(new URL(page.url()).pathname).toBe('/team/engineering-manager');
-  await email.getByRole('button', { name: 'Close', exact: true }).click();
+  // the crumb's ✕, apart from the task's own Close
+  await email.getByRole('button', { name: 'Close preview', exact: true }).click();
   await expect(email).toHaveCount(0);
   await expect(comments(over)).toBeVisible();
   await over.getByRole('button', { name: 'Close', exact: true }).click();
@@ -451,7 +411,7 @@ test("an agent answering: an @mention in a task's comments shows it got it, its 
   const small = comments(modal(phone, draft!.title));
   const both = [chat, small];
 
-  const box = chat.getByRole('textbox', { name: 'Add a comment' });
+  const box = chat.getByRole('textbox', { name: 'Comment', exact: true });
   await box.fill('@engineering-manager can you check the launch note reads well?');
   await box.press('Enter');
   await expect(chat.locator('.msg', { hasText: 'can you check the launch note reads well?' }).first()).toBeVisible();
@@ -727,7 +687,7 @@ test("a read that failed says why in the page's one line; a restart has no Try a
   expect(page.problems.filter((p) => p !== '503 GET /api/v2/usage')).toEqual([]);
 });
 
-test("phone: a case opening shows its page while it loads; its chat's card for the email raises the email with its Approve", async ({ browser, hub }) => {
+test('phone: a case shows its page while it loads; Review in Comments opens the email with its Approve button', async ({ browser, hub }) => {
   const { subject, number } = hub.facts.mail;
   const page = await open(browser, hub, '/tasks', PHONE);
   const row = forYouTasks(page).and(page.locator(`[href="${taskLink(number)}"]`));
@@ -748,7 +708,8 @@ test("phone: a case opening shows its page while it loads; its chat's card for t
   const chat = comments(over);
   await expect(chat).toBeVisible();
   await expect(approveEmail(over)).toHaveCount(0);
-  await chat.locator('a[data-target^="approval:"]').tap();
+  await chat.getByRole('region', { name: 'Waits on you', exact: true })
+    .getByRole('button', { name: 'Review ›', exact: true }).tap();
   await expect(email.locator('.ap-subj')).toHaveText(subject);
   await expect(approveEmail(email)).toBeEnabled();
   await email.getByRole('button', { name: 'Close', exact: true }).tap();
@@ -818,9 +779,71 @@ test("Library: an app page an agent made is marked App in Pages; it opens as a p
   await expect(row.locator('.tag', { hasText: 'App' })).toBeVisible();
   await row.click();
   await expect(page).toHaveURL(new RegExp(`[?&]file=${made.file_id}`));
-  // the page itself, framed: its own heading inside the frame, under the page's title
-  await expect(page.frameLocator('iframe[title="Creative library"]').getByRole('heading', { name: 'Creative library' })).toBeVisible();
+  // the page itself, framed: visible and carrying its own heading in the scriptless sandboxed srcdoc
+  // (avoiding frameLocator here, since Playwright evaluating inside a scriptless srcdoc logs Chromium's blocked-script console error)
+  const frame = page.locator('iframe[title="Creative library"]');
+  await expect(frame).toBeVisible();
+  await expect(frame).toHaveAttribute('srcdoc', /<h1>Creative library<\/h1>/);
   await page.goBack();
   await expect(page.locator('.page-line').filter({ hasText: 'Creative library' })).toBeVisible();
+  clean(page);
+});
+
+test("startup: Tasks with Tico folded reads no thread list and no full assistant; off Tasks Needs you is never paged; a board's list read answers 304 to its own tag", async ({ browser, hub }) => {
+  const page = await open(browser, hub, '/tasks');
+  await expect(forYouTasks(page)).toHaveCount(2);
+  await page.locator('[data-sheet="tico"] .tico-head').getByRole('button', { name: 'Fold Tico' }).click();
+  const openTico = page.getByRole('button', { name: 'Open Tico' });
+  await expect(openTico).toBeVisible();
+
+  // a fresh start of the app (the fold is remembered on this device): every API read it sends
+  const reads: URL[] = [];
+  page.on('request', (r) => {
+    const url = new URL(r.url());
+    if (r.method() === 'GET' && url.pathname.startsWith('/api/')) reads.push(url);
+  });
+  await page.reload();
+  await expect(openTico).toBeVisible();
+  await expect(forYouTasks(page)).toHaveCount(2);
+  const at = (path: string) => reads.filter((u) => u.pathname === path);
+  // the stream opens after Tico's compact read, once the shell has mounted: what the shell reads went out by then
+  await expect.poll(() => at('/api/v2/assistant/info').length).toBeGreaterThan(0);
+  await expect.poll(() => at('/api/v2/events').length).toBeGreaterThan(0);
+  expect(at('/api/v2/threads').map(String), "the ranked thread list is the Threads tab's and page's, never the shell's").toEqual([]);
+  expect(at('/api/v2/assistant').map(String), "Tico's 200 messages are its chat's to read, never the shell's").toEqual([]);
+
+  // Off Tasks with Tico folded, Needs you is the menu's count (?count=true) only: its full list belongs to For you,
+  // an open Tico, and agent bars, and Learned (Tico's own page) has none of them.
+  const from = reads.length;
+  const needsCount = page.waitForResponse((r) => {
+    const url = new URL(r.url());
+    return r.request().method() === 'GET' && url.pathname === '/api/v2/needs-you' && url.searchParams.get('count') === 'true' && r.status() === 200;
+  });
+  await page.goto(`${hub.url}/learned`);
+  await expect(page.locator('.pk-head h1')).toHaveText('Learned');
+  await needsCount;
+  const since = (path: string) => reads.slice(from).filter((u) => u.pathname === path);
+  await expect.poll(() => since('/api/v2/events').length).toBeGreaterThan(0);
+  expect(
+    since('/api/v2/needs-you').filter((u) => u.searchParams.get('count') !== 'true').map(String),
+    'off Tasks with Tico folded, Needs you is read only as count=true, never as a paged list',
+  ).toEqual([]);
+
+  // A board's list: the app's own read again with the tag it got answers 304 with no body (backend/task_list_routes.py),
+  // so a read the stream asks for again costs nothing while the list is unchanged.
+  const listed = page.waitForResponse((r) => {
+    const url = new URL(r.url());
+    return r.request().method() === 'GET' && url.pathname === '/api/v2/tasks' && url.searchParams.get('pipeline') === hub.facts.board.pipeline && r.status() === 200;
+  });
+  await page.goto(`${hub.url}/tasks/${encodeURIComponent(hub.facts.board.pipeline)}`);
+  const list = await listed;
+  const tag = await list.headerValue('etag');
+  expect(tag, `an ETag on ${list.url()}`).toBeTruthy();
+  const again = await page.evaluate(
+    async ([url, etag]) => (await fetch(url, { headers: { Accept: 'application/json', 'If-None-Match': etag }, credentials: 'same-origin', cache: 'no-store' })).status,
+    [list.url(), tag!] as const,
+  );
+  expect(again, `GET ${new URL(list.url()).search} with its own tag`).toBe(304);
+  await expect(page.getByText(hub.facts.board.tasks[0]!.title)).toBeVisible();
   clean(page);
 });

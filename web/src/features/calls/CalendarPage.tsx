@@ -56,6 +56,7 @@ import {
 import { PeoplePick } from './PeoplePick';
 import { joinNow, LiveMark, press, refsOf, useCards, useNow, useTicoMeet, Who } from './parts';
 import { eventsQuery, findEventsQuery, liveCallsQuery, meetingsQuery, type Meeting, type Review } from './queries';
+import './threadCall.css';
 import './calls.css';
 
 const HOUR = 56;

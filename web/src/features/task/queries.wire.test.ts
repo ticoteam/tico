@@ -34,6 +34,7 @@ import {
   tagTask,
   taskDetailQuery,
   taskFilesQuery,
+  taskFileVersionsQuery,
   taskGoalQuery,
   taskMeetingsQuery,
   undoAnswer,
@@ -85,13 +86,15 @@ describe('task reads by operation', () => {
                 : task;
     await queryClient.fetchQuery(taskDetailQuery('#412'));
     await queryClient.fetchQuery(taskFilesQuery('t 1'));
+    await queryClient.fetchQuery(taskFileVersionsQuery('t1', 'f 9'));
     await queryClient.fetchQuery(taskMeetingsQuery('t1'));
     await queryClient.fetchQuery(taskGoalQuery('g/1'));
     await queryClient.fetchQuery(retiredStagesQuery('old pipe'));
     await queryClient.fetchQuery(pageShownQuery('t1', 'p 1'));
     expect(urls()).toEqual([
-      'GET /api/v2/tasks/%23412',
-      'GET /api/v2/tasks/t%201/files?all=true',
+      'GET /api/v2/tasks/%23412?view=detail',
+      'GET /api/v2/tasks/t%201/files?all=true&versions=latest',
+      'GET /api/v2/tasks/t1/files?all=true&file=f+9',
       'GET /api/v2/tasks/t1/meetings?limit=20',
       'GET /api/v2/goals/g%2F1',
       'GET /api/v2/pipelines/old%20pipe',

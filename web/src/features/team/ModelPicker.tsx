@@ -8,8 +8,8 @@ import { Dialog } from '@/kit/Dialog';
 import { FoldButton } from '@/kit/SectionHead';
 import { Segmented } from '@/kit/Segmented';
 import { Select } from '@/kit/Select';
-import { effortLabel, modelName, pickable, routeTo, startEffort } from './model';
-import { agentQuery, COMPACT_AT, modelsQuery, type AgentRow } from './queries';
+import { effortLabel, modelName, needsNewerCodex, pickable, routeTo, startEffort } from './model';
+import { agentQuery, COMPACT_AT, computersQuery, modelsQuery, type AgentRow } from './queries';
 import './team.css';
 
 const COMPACT = [
@@ -35,6 +35,9 @@ export function ModelPicker({
 }) {
   const { data } = useQuery({ ...modelsQuery, enabled: open });
   const detail = useQuery({ ...agentQuery(agent.slug), enabled: open && !also.length }).data;
+  // The computer the agents are on ("All agents" are all on one): a model its Codex is too old for is marked.
+  const computer = useQuery({ ...computersQuery, enabled: open }).data?.find((c) => c.id === agent.machine?.runner_id);
+  const codex = computer?.readiness?.runtimes?.codex;
   const apply = useAction('agents.setModel');
   const compactAt = useAction('agents.setCompact');
   // A batch starts with no harness chosen, so each agent stays on its own unless one is picked.
@@ -119,13 +122,17 @@ export function ModelPicker({
       <div className="f">
         <span className="f-label">Model</span>
         <RadioGroup className="mp-list" value={model} onValueChange={(id) => pickModel(id as string)} aria-label="Model">
-          {models.map((m) => (
-            <label key={m.id} className={m.id === model ? 'radio is-on' : 'radio'}>
-              <Radio.Root value={m.id} className="radio-box" />
-              <span className="mp-name">{modelName(m.label)}</span>
-              {m.id === data?.default?.model && <em>Default</em>}
-            </label>
-          ))}
+          {models.map((m) => {
+            const update = needsNewerCodex(m, codex);
+            return (
+              <label key={m.id} className={m.id === model ? 'radio is-on' : 'radio'}>
+                <Radio.Root value={m.id} className="radio-box" />
+                <span className="mp-name">{modelName(m.label)}</span>
+                {update && <em title={`${computer?.label ?? 'Its computer'} has Codex ${update.installed}: update Codex there to run this model`}>Needs Codex {update.min}</em>}
+                {m.id === data?.default?.model && <em>Default</em>}
+              </label>
+            );
+          })}
         </RadioGroup>
       </div>
       {efforts.length > 0 && (

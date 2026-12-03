@@ -1,10 +1,11 @@
 """Pooled reads (backend/store.py Store.read): reused, rolled back, and never carrying a caller's state."""
 
 import gc
+import json
 import os
 import sqlite3
 import weakref
-from contextlib import closing
+from contextlib import ExitStack, closing
 
 import pytest
 
@@ -49,6 +50,39 @@ def test_reads_reuse_a_connection_left_clean(tmp_path):
         assert second.read_cache == {}
 
 
+def test_after_a_burst_a_read_takes_a_connection_that_kept_its_page_cache(tmp_path, monkeypatch):
+    """Past POOL_WARM idle, a connection given back hands back its page cache. The next read takes a warm one, not the
+    cold one given back last, and giving it back again keeps its cache: the warm ones stay the working set."""
+    from backend import store as store_module
+
+    s = store(tmp_path)
+    given = []
+    give = s._give
+    monkeypatch.setattr(s, "_give", lambda c: (given.append(c), give(c)))
+    with ExitStack() as burst:
+        for _ in range(store_module.POOL_WARM + 4):
+            burst.enter_context(s.read())
+    warm = set(given[: store_module.POOL_WARM])
+    with s.read() as first:
+        pass
+    with s.read() as second:
+        pass
+    assert first in warm and second is first
+    assert sum(1 for c in s.pool if c.pool_warm) == store_module.POOL_WARM
+
+
+def test_each_connections_page_cache_is_configurable(tmp_path, monkeypatch):
+    monkeypatch.delenv("TICO_SQLITE_CACHE_MIB", raising=False)
+    s = store(tmp_path)
+    with s.read() as c:
+        assert c.execute("PRAGMA cache_size").fetchone()[0] == -8 * 1024
+    for value, mib in (("2", 2), ("junk", 8)):
+        monkeypatch.setenv("TICO_SQLITE_CACHE_MIB", value)
+        s.retire_pool()
+        with s.read() as c:
+            assert c.execute("PRAGMA cache_size").fetchone()[0] == -mib * 1024
+
+
 def test_transaction_control_with_a_semicolon_clears_the_reads(tmp_path):
     s = store(tmp_path)
     with s.read() as c:
@@ -65,6 +99,43 @@ def test_a_connection_a_caller_changed_is_not_reused(tmp_path):
     with s.read() as second:
         assert second is not first
         assert second.execute("SELECT count(*) FROM pragma_function_list WHERE name='who'").fetchone()[0] == 0
+
+
+def test_a_handler_authorizer_or_function_cleared_again_keeps_the_connection_and_one_left_on_closes_it(tmp_path):
+    """A caller's own progress handler, authorizer or function, cleared before its read ends, leaves a connection the
+    next read reuses (a heartbeat or a claimed job must not throw away a warm connection); one still installed, or one
+    whose clearing SQLite refused, closes the connection, so nothing of a caller's reaches another caller's read."""
+    s = store(tmp_path)
+    with s.read() as first:
+        first.set_progress_handler(lambda: 0, 1000)
+        first.set_authorizer(lambda *_: sqlite3.SQLITE_OK)
+        first.create_function("who", 0, lambda: "ana")
+        assert first.execute("SELECT who() FROM t").fetchone()[0] == "ana"
+        first.create_function("WHO", 0, None)  # function names are case-insensitive
+        first.set_authorizer(None)
+        first.set_progress_handler(None, 0)
+    with s.read() as again:
+        assert again is first
+    for install in (
+        lambda c: c.set_progress_handler(lambda: 0, 1000),
+        lambda c: c.set_authorizer(lambda *_: sqlite3.SQLITE_OK),
+        lambda c: c.create_function("who", 0, lambda: "ana"),
+    ):
+        with s.read() as left:
+            install(left)
+        with s.read() as after:
+            assert after is not left
+            assert after.execute("SELECT count(*) FROM pragma_function_list WHERE name='who'").fetchone()[0] == 0
+    with s.read() as busy:
+        busy.execute("INSERT INTO t VALUES(2)")
+        busy.create_function("who", 0, lambda: "ana")
+        running = busy.execute("SELECT who() FROM t")
+        running.fetchone()
+        with pytest.raises(sqlite3.OperationalError):
+            busy.create_function("who", 0, None)  # a statement still runs it
+        running.close()
+    with s.read() as after:
+        assert after is not busy
 
 
 def test_a_replaced_database_file_drops_the_pool(tmp_path):
@@ -344,6 +415,69 @@ def test_sweep_deltas_drops_a_finished_runs_text_pieces_after_a_day_only(tmp_pat
     assert sweep_deltas(s, now) == 0, "the mark moved past what was swept"
 
 
+def test_a_run_the_sweeps_passed_before_it_could_go_is_swept_once_it_can(tmp_path):
+    # Before: the creation-order walk passed a run still running or held for review for good, so its text pieces and
+    # token rows were never swept. Now it waits beside the mark and goes once finished, settled and out of review.
+    from backend.store import H, sweep_deltas, sweep_tokens
+
+    s = store(tmp_path)
+    now = H.now()
+    day = lambda n, at=now: H.shift(at, days=-n)
+    runs = {  # (created, finished, job state)
+        "late": (day(9), None, None),  # still running when both walks pass it
+        "review": (day(9), day(8), "uncertain"),  # finished, but held for review
+        "stale": (day(40), None, None),  # begun more than SWEEP_WAITING_DAYS ago: let go, its rows stay
+    }
+    with s.transaction() as c:
+        c.execute(
+            "CREATE TABLE attempts(id TEXT PRIMARY KEY, created_at TEXT, finished_at TEXT, final_text TEXT, "
+            "settled_at TEXT, input_tokens INTEGER, usage_reason TEXT)"
+        )
+        c.execute("CREATE TABLE jobs(id TEXT PRIMARY KEY, attempt_id TEXT, state TEXT)")
+        c.execute(
+            "CREATE TABLE attempt_events(id INTEGER PRIMARY KEY, attempt_id TEXT, seq INTEGER, kind TEXT, "
+            "payload TEXT, created_at TEXT, UNIQUE(attempt_id,seq))"
+        )
+        c.execute("CREATE TABLE registry_metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        for aid, (created, finished, job) in runs.items():
+            settled = (finished, 100) if finished else (None, None)
+            c.execute("INSERT INTO attempts VALUES(?,?,?,'Hi',?,?,NULL)", (aid, created, finished, *settled))
+            if job:
+                c.execute("INSERT INTO jobs VALUES(?,?,?)", ("job-" + aid, aid, job))
+            for seq, kind in ((1, "delta"), (2, "tokens"), (3, "tool")):
+                c.execute(
+                    "INSERT INTO attempt_events(attempt_id,seq,kind,payload,created_at) VALUES(?,?,?,'{}',?)",
+                    (aid, seq, kind, created),
+                )
+
+    def left():
+        with s.read() as c:
+            return {(r[0], r[1]) for r in c.execute("SELECT attempt_id,kind FROM attempt_events WHERE kind<>'tool'")}
+
+    def waiting(key):
+        with s.read() as c:
+            return {
+                i
+                for _, i in json.loads(
+                    c.execute("SELECT value FROM registry_metadata WHERE key=?", (key,)).fetchone()[0]
+                )
+            }
+
+    everything = {(a, k) for a in runs for k in ("delta", "tokens")}
+    assert (sweep_deltas(s, now), sweep_tokens(s, now)) == (0, 0)
+    assert waiting("delta-sweep-mark-waiting") == waiting("tokens-sweep-mark-waiting") == {"late", "review"}
+    with s.transaction() as c:
+        c.execute("UPDATE jobs SET state='done'")
+        c.execute("UPDATE attempts SET finished_at=?,settled_at=?,input_tokens=5 WHERE id='late'", (now, now))
+    assert (sweep_deltas(s, now), sweep_tokens(s, now)) == (1, 1)  # review now; late finished inside both retentions
+    assert left() == everything - {("review", "delta"), ("review", "tokens")}
+    later = H.shift(now, days=8)
+    assert (sweep_deltas(s, later), sweep_tokens(s, later)) == (1, 1)
+    assert left() == {("stale", "delta"), ("stale", "tokens")}
+    assert waiting("delta-sweep-mark-waiting") == waiting("tokens-sweep-mark-waiting") == set()
+    assert (sweep_deltas(s, later), sweep_tokens(s, later)) == (0, 0)
+
+
 def test_sweep_events_drops_noise_after_a_week_and_the_rest_after_thirty_in_bounded_passes(tmp_path):
     from backend.store import EVENT_NOISE_ACTIONS, EVENT_SWEEP_ACTIONS, H, sweep_events
 
@@ -381,6 +515,7 @@ def test_sweep_events_drops_noise_after_a_week_and_the_rest_after_thirty_in_boun
             "detail TEXT)"
         )
         c.execute("CREATE INDEX events_ts ON events(created_at)")
+        c.execute("CREATE INDEX events_action_ts ON events(action, created_at)")
         c.execute("CREATE TABLE registry_metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         seen = {}
         for action, age in rows:
@@ -402,6 +537,45 @@ def test_sweep_events_drops_noise_after_a_week_and_the_rest_after_thirty_in_boun
         | {f"{action}-8" for action in EVENT_SWEEP_ACTIONS}
         | {f"{action}-40" for action in kept}
     )
+
+
+def test_sweep_events_merges_its_actions_in_time_order_and_resumes_inside_one_timestamp(tmp_path):
+    """Each action is read on its own index range and the ranges merged: a batch is the tier's oldest rows whatever
+    their action, so the mark never passes an older row of another action, and rows sharing the batch's last timestamp
+    are found again by the next batch (the mark is inclusive)."""
+    from backend.store import EVENT_NOISE_ACTIONS, H, sweep_events
+
+    s = store(tmp_path)
+    now = H.now()
+    first, second, third = EVENT_NOISE_ACTIONS[:3]
+    old, older, oldest = (H.shift(now, days=-n) for n in (8, 9, 10))
+    rows = [
+        (first, older),
+        (second, oldest),
+        (third, older),
+        (second, older),
+        (first, old),
+        (second, old),
+        (third, old),
+        ("task.create", oldest),
+    ]
+    with s.transaction() as c:
+        c.execute("CREATE TABLE events(id TEXT PRIMARY KEY, created_at TEXT, actor TEXT, action TEXT, detail TEXT)")
+        c.execute("CREATE INDEX events_action_ts ON events(action, created_at)")
+        c.execute("CREATE TABLE registry_metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        for n, (action, at) in enumerate(rows):
+            c.execute("INSERT INTO events VALUES(?,?,?,?,?)", (f"e{n}", at, "keeper", action, None))
+    order = []
+    while True:
+        with s.read() as c:
+            before = {r[0] for r in c.execute("SELECT id FROM events")}
+        if not sweep_events(s, now, batch=2, most=2):
+            break
+        with s.read() as c:
+            order.append(before - {r[0] for r in c.execute("SELECT id FROM events")})
+    assert order == [{"e1", "e0"}, {"e2", "e3"}, {"e4", "e5"}, {"e6"}]
+    with s.read() as c:
+        assert [r[0] for r in c.execute("SELECT id FROM events")] == ["e7"]
 
 
 def test_sweep_tokens_drops_a_finished_runs_token_rows_after_a_week_only(tmp_path):

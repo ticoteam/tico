@@ -1,23 +1,23 @@
-# Tico's own release train (docs/releasing.md#the-release-train). There are no release windows: a candidate is cut
-# whenever main has merged work past the newest release and no candidate is in flight, at any hour. A release goes out
-# only when main moved since the newest release and the candidate is green; no new commit means no release.
+# Tico's own release train (docs/releasing.md#the-release-train). Candidates are cut on four daily PT windows (07:00,
+# 11:00, 15:00 and 21:00 America/Los_Angeles) whenever main has merged work past the newest release and no candidate is
+# in flight. Every cut runs full Release validation (ci.yml); no new commit means no release.
 # Nothing is stored: each run works the state out from GitHub (scripts/release_train.py).
 #   - On every run of the train job: first promote the canary's (Tico Team) release to stable (TIDY) once it is approved,
-#     not held and healthy (docs/releasing.md#approval). With RELEASE_NEEDS_PERSON off, a release whose notes list no
-#     High risk item is approved automatically; otherwise a person approves it.
+#     not held, healthy and past any risky dwell (15 minutes for migrations, runner wire changes or High risk notes;
+#     docs/releasing.md#approval), then mark it latest (GitHub release and images' latest tags). With
+#     RELEASE_NEEDS_PERSON off, a release whose notes are complete is approved automatically (High risk items included);
+#     cut-short notes or RELEASE_NEEDS_PERSON on wait for a person.
 #   - On every push to main, whenever a Release validation run finishes, on a manual run, and every 20 minutes as a
 #     backstop for a missed event (at :05, :25 and :45): ship the first green candidate (tag it, publish it with
-#     release.yml as not latest, update the canary, then mark it latest, then validate main's head if it moved past
-#     the candidate); otherwise, when no validation is running and main's head has none yet, validate main's head as
-#     the next patch (ci.yml).
+#     release.yml as not latest, update the canary, then promote to stable and mark latest once healthy and past any
+#     risky dwell); otherwise, when no validation is running, the active PT cut window has not run yet, and main's head
+#     has not failed, run full Release validation for main's head as the next patch (ci.yml). Pushes outside a fresh
+#     window exit go=false on the read-only guard unless an approval or lagging latest needs the train job.
 #   - A finished validation arrives as a workflow_dispatch with `validation_run`: ci.yml's last job sends it, because
 #     a run the train dispatched with GITHUB_TOKEN never fires workflow_run. The guard waits for that run to complete,
 #     and the dispatch counts as a finished run (RELEASE_TRAINS applies), not as a manual run.
 #   - A red or cancelled candidate goes on the one `release-train` issue, once; the next release that ships closes it.
 #     A tag whose release did not publish gets its Release workflow once more after 30 minutes.
-#   - A candidate that ships also gets its before and after pictures on its approval issue (release-shots.yml, in the
-#     shots and approval-shots jobs). Those run after the train job: nothing in it waits for them, and neither does
-#     approval.
 # The guard is read-only and outside the concurrency group, so a push with nothing to do costs one small GitHub-hosted
 # job and never queues behind, or displaces, a hotfix. Every job that acts (train here, hotfix in hotfix.yml) shares the
 # `release-train` group, so a push and a finished run can never both start a build or a release.
@@ -104,19 +104,14 @@ jobs:
     environment: release
     concurrency:
       group: release-train
-      cancel-in-progress: false
+      queue: max
     permissions:
       actions: write    # dispatches Release validation, and release.yml on the new tag
       contents: write   # creates the version tag, marks the release latest
       issues: write     # the release-train issue, and each candidate's approval issue
-      packages: write   # points the images' latest tags at the release once the canary is healthy
+      packages: write   # points the images' latest tags at the release once stable is healthy
       pull-requests: read  # the merged pull requests in a candidate's release notes
       checks: read      # their checks
-    outputs:
-      shipped: ${{ steps.step.outputs.shipped }}  # 'true' when the canary runs a candidate and its approval issue is open
-      version: ${{ steps.step.outputs.version }}
-      sha: ${{ steps.step.outputs.sha }}
-      base: ${{ steps.step.outputs.base }}  # the release stable runs: what the candidate's pictures compare with
     env:
       GITHUB_TOKEN: ${{ github.token }}
       CANARY_URL: ${{ vars.CANARY_URL }}
@@ -159,52 +154,3 @@ jobs:
           gh = t.GitHub(os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_TOKEN"])
           t.report(gh, False, ["The release train job ended before it reported (canceled, timed out or crashed); see the run log."])
           EOF
-
-  # A shipped candidate's before and after pictures (release-shots.yml). They run after the train job, outside its lane:
-  # the canary is updated before they start, and no train job needs them.
-  shots:
-    needs: train
-    if: always() && needs.train.outputs.shipped == 'true'
-    permissions:
-      contents: write   # the release shots push their pictures to the release-evidence branch
-    uses: ./.github/workflows/release-shots.yml
-    with:
-      base: ${{ needs.train.outputs.base }}
-      head: ${{ needs.train.outputs.sha }}
-      version: ${{ needs.train.outputs.version }}
-
-  approval-shots:
-    needs: [train, shots]
-    if: always() && needs.train.outputs.shipped == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      actions: read    # downloads the shots artifact of this run
-      contents: read   # the release scripts (sparse checkout)
-      issues: write    # the candidate's approval issue
-    env:
-      GITHUB_TOKEN: ${{ github.token }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: |
-            scripts/release_train.py
-            scripts/release_notes.py
-            scripts/release_increment.py
-            scripts/pr_checks.py
-            scripts/flake_detect.py
-            templates/catalog/release-notes-writer/software/rollout.py
-            backend/release_floor.py
-          sparse-checkout-cone-mode: false
-      # With no artifact (the shots job ended before it uploaded), the download fails and the issue says the pictures
-      # could not be made, with this run's URL.
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        continue-on-error: true
-        with:
-          name: release-shots-${{ needs.train.outputs.version }}
-          path: ${{ runner.temp }}/release-shots
-      - name: Put the pictures on the approval issue
-        env:
-          VERSION: ${{ needs.train.outputs.version }}
-        run: python3 scripts/release_train.py shots-into-approval "$VERSION" "$RUNNER_TEMP/release-shots/release-shots.md"

@@ -214,7 +214,7 @@ def visible_authors(c, auth, who, mine=False, scope=None):
             or (not is_person(slug) and not operators.get(slug) and who.role == "owner")
         }
     if scope == "direct":
-        archived = {row["id"] for row in H.bots(c) if row.get("state") == "archived"}
+        archived = H.archived_bots(c)
         reports = G.reports_of(who.actor, views.roster(c), views.entries(c), archived, True)
         readable &= {a if H.actor_kind(a) == "human" else H.actor_id(a) for a in reports}
     return readable

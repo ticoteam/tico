@@ -102,7 +102,7 @@ def test_a_stopped_bot_asks_its_operator(c):
 
 
 def test_market_insights_ask_the_company_owner_on_the_curators_task(c):
-    from backend import market
+    from backend.modules.market import market
 
     made = market._file_owner_task(c, "bot:builder", ANA, "Decide these market insights.\n\n> one: a claim")
     assert made["owner_id"] == "bot:builder" and len(asked(c, ANA, made["id"], by="bot:builder")) == 1

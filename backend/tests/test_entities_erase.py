@@ -12,7 +12,7 @@ import sqlite3
 import pytest
 
 from backend import hubdb as H
-from backend import market as M
+from backend.modules.market import market as M
 from backend.entities import erase as ER
 from backend.entities import store as ES
 from backend.tests.helpers.api import get, headers  # noqa: F401

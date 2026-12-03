@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "scripts/diff_facts.py": [
+      {
+        "rule": "no-matching-overload",
+        "startColumn": 22,
+        "endColumn": 44,
+        "lineCount": 1
+      }
+    ]
+  }
+}

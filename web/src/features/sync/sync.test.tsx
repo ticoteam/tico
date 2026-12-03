@@ -221,7 +221,9 @@ describe('the banners on a synced task', () => {
     fireEvent.change(await within(banner).findByRole('textbox', { name: 'Why move it anyway' }), { target: { value: 'Reviewed on a call' } });
     const next = { ...held.fields[0]!, line: 'Tico held the move from Jira: Not met: QA report', hold: { ...held.fields[0]!.hold!, line: 'Tico held the move from Jira: Not met: QA report', detail: { target: 'eng-qa', missing: ['QA report'], remote: 's-4' }, seen: 'k2' } };
     pair = active([next]); // the issue moved again: the server and the open task now show the newer hold
-    act(() => queryClient.setQueryData(['tasks', 'detail', 't1', 'sync'], pair));
+    act(() => {
+      queryClient.setQueryData(['tasks', 'detail', 't1', 'sync'], pair);
+    });
     expect(await screen.findByText('QA report')).toBeTruthy();
     banner = screen.getByRole('region', { name: 'Held by Tico' });
     expect(within(banner).queryByRole('textbox', { name: 'Why move it anyway' })).toBeNull();
@@ -233,7 +235,9 @@ describe('the banners on a synced task', () => {
     await waitFor(() => expect(read.some((u) => u.endsWith('/tasks/t1/sync'))).toBe(true));
     const region = await screen.findByRole('status');
     expect(region.textContent).toBe('');
-    act(() => queryClient.setQueryData(['tasks', 'detail', 't1', 'sync'], held));
+    act(() => {
+      queryClient.setQueryData(['tasks', 'detail', 't1', 'sync'], held);
+    });
     expect(await within(region).findByRole('region', { name: 'Held by Tico' })).toBeTruthy();
     expect(screen.getByRole('status')).toBe(region);
   });

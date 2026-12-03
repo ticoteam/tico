@@ -11,11 +11,19 @@ backend/migrations/baseline.sql): a fingerprint of the lines. Same fingerprint k
 when the lines change, `as_of` moves to now and `changed_since` takes the `as_of` the previous lines had. So the people
 page and the bots' turn start see the same brief, and a brief is re-issued only when its numbers move.
 
-Who gets it. `for_turn` is the turn-start hand-off (backend/execution.py): the lines a bot, or a person's Assistant
-turn, is handed, or None. It hands lines only when they differ from the fingerprint handed at this reader's last turn
-start (`delivered_fingerprint`); when they do not, it reads and compares and writes nothing. The runner renders the lines
-as standing lines (runner-rs/src/prompt.rs). `tico_finance_brief` and GET /api/v2/finance/brief return `brief` on demand
-and never move the delivered fingerprint.
+Who gets it. `turn_start` is the turn-start hand-off (the claim route, backend/fleet_runner_routes.py): the lines a
+bot, or a person's Assistant turn, is handed, or None. It hands lines only when they differ from the fingerprint handed
+at this reader's last turn start (`delivered_fingerprint`); when they do not, it reads and compares and writes nothing.
+The runner renders the lines as standing lines (runner-rs/src/prompt.rs). `tico_finance_brief` and
+GET /api/v2/finance/brief return `brief` on demand and never move the delivered fingerprint.
+
+Skipping the work. A turn start that found the reader's lines already handed remembers so in memory (`_seen`, per store
+and reader), with the reader's view version, the day and their `fin_briefs` fingerprints. For REFRESH_SECONDS after it,
+a turn start with the same view version, day and fingerprints hands nothing without working the lines out: one claim
+after another would otherwise read the whole ledger and bank feeds each time. No finance-wide change counter would do,
+since every bot claim places a run hold (runs.py) and every run's end settles one. So a ledger, feed or budget change
+reaches a reader's turn start within REFRESH_SECONDS; a grant, revoke or privacy change, a new day, or an on-demand brief
+that stored new lines, at once. Skipping only ever hands nothing, so it can hold new lines back but never show any.
 
 Later steps hook in at `_later_lines`: subscription lines (step 6, subscriptions.py) and the receipt line (step 7,
 receipts.brief_lines) are in.
@@ -28,18 +36,20 @@ import json
 import logging
 import re
 import sqlite3
-from datetime import date
+import threading
+import weakref
+from datetime import date, datetime
+from collections.abc import Callable
 from typing import Any, cast
 
 from .... import hubdb as H
 from . import receipts as RCP
 from . import reads as R
 from . import subscriptions as SUB
-from .context import Ctx, is_set_up, load
+from .context import Ctx, is_set_up, load, shared
 from .core import dates
 from .core.errors import FinanceError
 from .core.view import View
-from .store import access as SA
 from .store import ledger as SL
 
 MAX_LINES = 6  # a briefing is a few lines, not a report
@@ -47,6 +57,11 @@ LINE_CHARS = 100  # one short line each; the page and the prompt never carry a p
 Row = dict[str, Any]
 log = logging.getLogger(__name__)
 PACE = re.compile(r"[Pp]ace \$[\d,.]+k?")  # the pace figure, which moves with the clock (see fingerprint)
+REFRESH_SECONDS = 300  # how long a turn start trusts that the lines it found handed still stand (module docstring)
+SEEN_MOST = 4096  # readers remembered per store before the memory starts over
+# {store: {reader: (key, at)}}: weak, so a store that is gone (a test's) takes its entries with it.
+_seen: weakref.WeakKeyDictionary[Any, dict[str, tuple[tuple[object, ...], str]]] = weakref.WeakKeyDictionary()
+_seen_lock = threading.Lock()
 
 
 def _int(value: object) -> int:
@@ -154,9 +169,9 @@ def _loose(
     a, z = dates.month_bounds(date.fromisoformat(at[:10]))
     ids = [x.id for x in ctx.accounts.values() if x.type == "expense" and x.id not in private]
     company, team = [0, 0], [0, 0]  # [amount, lines]
-    for r in SL.rollup_rows(c, ctx.book.id, a.isoformat(), z.isoformat(), ids):
-        if str(r["teammate"] or ""):
-            continue
+    for r in SL.rollup_totals(
+        c, ctx.book.id, a.isoformat(), z.isoformat(), ids, by=("account_id", "team"), unattributed=True
+    ):
         account = ctx.accounts.get(r["account_id"])
         tags = {"team": str(r["team"] or ""), "teammate": ""}
         if account is None or not view.sees(account, tags):
@@ -178,9 +193,10 @@ def _loose_lines(c: sqlite3.Connection, ctx: Ctx, view: View, private: dict[str,
     return [f"Unattributed in your team: {_money(amount)} ({_lines_word(n)})."] if n else []
 
 
-def _company_lines(c: sqlite3.Connection, reader: str, at: str) -> list[str]:
+def _company_lines(c: sqlite3.Connection, reader: str, at: str, room: int = MAX_LINES) -> list[str]:
     """Cash, burn, Watch findings and the bank sync time. Each is left out when the reader's view does not cover it:
-    cash and burn need the balance sheet (the owner's unless granted)."""
+    cash and burn need the balance sheet (the owner's unless granted). With `room` lines left in the brief, Watch (the
+    dearest read) is not run once cash and burn fill it: the brief would cut its line."""
     out: list[str] = []
     cash: Row | None = None
     try:
@@ -190,7 +206,7 @@ def _company_lines(c: sqlite3.Connection, reader: str, at: str) -> list[str]:
         out.append(f"Burn {_money(_int(burn['value']))} this month.")
     except FinanceError:
         cash = None
-    if cash is not None:
+    if cash is not None and len(out) < room:
         try:
             findings = R.watch_findings(c, reader, at)
         except FinanceError:
@@ -213,14 +229,20 @@ def compute(c: sqlite3.Connection, reader: str, at: str) -> list[str]:
     Reads only."""
     if not is_set_up(c):
         return []
-    ctx = load(c, at)
-    view = ctx.view(reader)
-    if not view.sees_anything():
-        return _own_lines(c, reader, at)  # a teammate always reads their own budgets (handlers.reads_budget)
-    lines = _budget_lines(c, reader, at)
-    lines += _loose_lines(c, ctx, view, SA.private_lines(c), at)
-    lines += _company_lines(c, reader, at)
-    lines += _later_lines(c, reader, at)
+    # Every read below loads its Ctx on this connection at this time: they share one (the book, the chart, the org and
+    # the reader's view read once, and cash read once for cash and runway). A line past MAX_LINES is never shown, so
+    # once the lines are full nothing after them is read.
+    with shared(c, at):
+        ctx = load(c, at)
+        view = ctx.view(reader)
+        if not view.sees_anything():
+            return _own_lines(c, reader, at)  # a teammate always reads their own budgets (handlers.reads_budget)
+        lines = _budget_lines(c, reader, at)
+        lines += _loose_lines(c, ctx, view, ctx.private(), at)
+        if len(lines) < MAX_LINES:
+            lines += _company_lines(c, reader, at, MAX_LINES - len(lines))
+        if len(lines) < MAX_LINES:
+            lines += _later_lines(c, reader, at)
     return [_short(line) for line in lines][:MAX_LINES]
 
 
@@ -243,15 +265,12 @@ def _save(
     """Store the brief when its numbers moved (`as_of` moves, `changed_since` keeps the old one). With `deliver`, the
     fingerprint handed at turn start is recorded as well. Writes nothing when nothing moved."""
     version = R.view_version(c)
+    got = _answer(row, lines, digest, now, version)
     if row is not None and row["fingerprint"] == digest:
-        # The numbers did not move: the stored lines (with the pace of the time they were issued) stand.
-        lines = json.loads(row["lines"])
-        as_of, changed_since = row["as_of"], row["changed_since"]
         if deliver and row["delivered_fingerprint"] != digest:
             c.execute("UPDATE fin_briefs SET delivered_fingerprint=? WHERE reader=?", (digest, reader))
     else:
-        as_of = now
-        changed_since = row["as_of"] if row is not None else None
+        lines, as_of, changed_since = got["lines"], got["as_of"], got["changed_since"]
         delivered = digest if deliver else (row["delivered_fingerprint"] if row is not None else "")
         c.execute(
             "INSERT INTO fin_briefs(reader, fingerprint, lines, as_of, changed_since, view_version, created_at, "
@@ -261,7 +280,25 @@ def _save(
             "delivered_fingerprint=excluded.delivered_fingerprint",
             (reader, digest, json.dumps(lines, ensure_ascii=False), as_of, changed_since, version, now, delivered),
         )
-    return {"lines": lines, "as_of": as_of, "changed_since": changed_since, "version": version}
+    return got
+
+
+def _answer(row: Row | None, lines: list[str], digest: str, now: str, version: int) -> Row:
+    """The brief as `_save` stores it against `row`: the stored lines and their `as_of` when the numbers did not move
+    (with the pace of the time they were issued), else these lines as of now, changed since the stored `as_of`."""
+    if row is not None and row["fingerprint"] == digest:
+        return {
+            "lines": json.loads(row["lines"]),
+            "as_of": row["as_of"],
+            "changed_since": row["changed_since"],
+            "version": version,
+        }
+    return {
+        "lines": lines,
+        "as_of": now,
+        "changed_since": row["as_of"] if row is not None else None,
+        "version": version,
+    }
 
 
 def brief(c: sqlite3.Connection, reader: str, at: str | None = None) -> Row:
@@ -287,39 +324,102 @@ def on_demand(store: Any, reader: str, at: str | None = None) -> Row:
             row = _row(c, reader)
             if row == seen and R.view_version(c) == version:
                 return _save(c, reader, lines, fingerprint(lines), now, row, deliver=False)
-    # Moved under it twice: worked out under the write lock, as before.
-    with store.transaction() as c:
-        return brief(c, reader, now)
+    # Moved under it twice: answered from one more snapshot, as that snapshot's view reads it, and stored by the next
+    # brief. Working it out under the write lock would hold every other write for as long as the ledger read takes.
+    with store.read_transaction() as c:
+        lines = compute(c, reader, now)
+        return _answer(_row(c, reader), lines, fingerprint(lines), now, R.view_version(c))
 
 
-def for_turn(c: sqlite3.Connection, reader: str, at: str | None = None) -> Row | None:
-    """The turn-start hand-off (backend/execution.py): the lines this reader is handed now, or None. Lines are handed
-    only when they differ from the fingerprint handed at this reader's last turn start. When they do not, this reads
-    and compares and writes nothing. It runs inside every bot's turn claim, so a failure here hands no lines (and is
-    logged) instead of failing the turn; its one write sits in a savepoint that a failure rolls back."""
+def turn_start(
+    store: Any, reader: str, at: str | None = None, also: Callable[[Any, Row], None] | None = None
+) -> Row | None:
+    """The turn-start hand-off, run by the claim route after the claim's write commits (backend/fleet_runner_routes.py):
+    the lines this reader is handed now, or None. Lines are handed only when they differ from the fingerprint handed at
+    this reader's last turn start. They are worked out in a read snapshot, as `on_demand` does: inside the claim's write
+    they held the lock for over a minute on a big company, and runners' heartbeats and renewals answered `busy`.
+    The short write compares and stores; `also(c, handed)` runs in that same write when lines are handed (the route
+    keeps them in the claim's saved answer, so a retried claim gets them too). A failure, or the brief moving under it
+    twice, hands nothing and moves nothing: the next turn start hands the lines."""
+    now = at or H.now()
     try:
-        c.execute("SAVEPOINT finance_brief")
-        try:
-            got = _for_turn(c, reader, at)
-        except BaseException:
-            c.execute("ROLLBACK TO finance_brief")
-            raise
-        finally:
-            c.execute("RELEASE finance_brief")
+        for attempt in range(2):
+            with store.read_transaction() as c:
+                seen, version = _row(c, reader), R.view_version(c)
+                if attempt == 0 and _still_handed(store, reader, _seen_key(version, now, seen), now):
+                    return None  # handed within REFRESH_SECONDS, nothing it keys on moved: no ledger read at all
+                lines = compute(c, reader, now)
+            digest = fingerprint(lines)
+            if _delivered(seen, digest):
+                _remember(store, reader, _seen_key(version, now, seen), now)
+                return None  # the turn start of nearly every claim: these lines were handed already, no write at all
+            with store.transaction() as c:
+                # Stored only as of the snapshot the lines came from: a grant revoked since means the reader may see
+                # less now, and a brief stored since (another turn's start) may have handed these lines already.
+                row = _row(c, reader)
+                if row != seen or R.view_version(c) != version:
+                    continue
+                got = _handed(c, reader, lines, now, row)
+                if got is not None and also is not None:
+                    also(c, got)
+            # Committed: the row now holds these lines as handed.
+            _remember(
+                store, reader, _seen_key(version, now, {"fingerprint": digest, "delivered_fingerprint": digest}), now
+            )
+            return got
     except Exception:
         log.exception("finance brief for %s failed; the turn goes on without it", reader)
         return None
-    return got
+    log.warning("finance brief for %s moved twice while worked out; the next turn start hands it", reader)
+    return None
 
 
-def _for_turn(c: sqlite3.Connection, reader: str, at: str | None) -> Row | None:
-    now = at or H.now()
-    lines = compute(c, reader, now)
+def _seen_key(version: int, now: str, row: Row | None) -> tuple[object, ...]:
+    """What a remembered hand-off stands on: the view version, the day, and the reader's stored and handed
+    fingerprints (an on-demand brief with new lines moves the first)."""
+    marks = None if row is None else (row["fingerprint"], row["delivered_fingerprint"])
+    return (version, now[:10], marks)
+
+
+def _remember(store: Any, reader: str, key: tuple[object, ...], now: str) -> None:
+    try:
+        with _seen_lock:
+            readers = _seen.setdefault(store, {})
+            if len(readers) >= SEEN_MOST and reader not in readers:
+                readers.clear()
+            readers[reader] = (key, now)
+    except TypeError:  # a store that takes no weak reference is not remembered
+        return
+
+
+def _still_handed(store: Any, reader: str, key: tuple[object, ...], now: str) -> bool:
+    try:
+        with _seen_lock:
+            got = _seen.get(store, {}).get(reader)
+    except TypeError:
+        return False
+    if got is None or got[0] != key:
+        return False
+    try:
+        elapsed = (_instant(now) - _instant(got[1])).total_seconds()
+    except (ValueError, TypeError):  # a time that does not parse, or one with no zone beside one with: work it out
+        return False
+    return 0 <= elapsed < REFRESH_SECONDS
+
+
+def _instant(ts: str) -> datetime:
+    return datetime.fromisoformat(ts.replace("Z", "+00:00"))
+
+
+def _handed(c: sqlite3.Connection, reader: str, lines: list[str], now: str, row: Row | None) -> Row | None:
     digest = fingerprint(lines)
-    row = _row(c, reader)
-    if row is not None and row["fingerprint"] == digest and row["delivered_fingerprint"] == digest:
+    if _delivered(row, digest):
         return None
     got = _save(c, reader, lines, digest, now, row, deliver=True)
     if not got["lines"]:
         return None
     return {"lines": got["lines"], "as_of": got["as_of"], "changed_since": got["changed_since"]}
+
+
+def _delivered(row: Row | None, digest: str) -> bool:
+    return row is not None and row["fingerprint"] == digest and row["delivered_fingerprint"] == digest

@@ -38,6 +38,7 @@ from . import models as M
 from . import visuals
 from .media import upload_contract
 from . import rooms
+from .message_via import is_delegated
 from .store import H, Problem, digest
 from .api_contract import api_v2
 from .api_answers.tasks import TaskMakePage
@@ -172,11 +173,13 @@ def write_allowed(method, path, settings=None, body=b"", actor="", owns=None, di
 # ------------------------------------------------------------------ what the person asked for in their own chat
 # A write the person's own Assistant run makes runs without a card when the turn cites the message that started it: the
 # run cites it itself (`X-Tico-On-Behalf-Of` names another message, or `turn`, the one that started the run). The server
-# checks the message, not the words: the person's own, typed in their own Assistant room, in the last INSTRUCTION_TTL_S.
+# checks the message, not the words: the person's own (typed, or sent with their personal token), unedited, in their
+# own open Assistant room, however long its turn waited in the queue.
 # The turn is the person, so their rights stay the ceiling: the route's own checks run as them. Only what `NEVER` names
 # stays a card or the person's own tap. An OK that lets something go (send, spend, publish: backend/task_asks.py) is the
 # person's own click on its preview, never a turn's, a card's or their words to the Assistant (NEVER names its route).
 # When the owner's rule "Assistant acts without asking" is off, all of it is a card again.
+# How recent a spoken call turn must be to lend its words (call_turn); a typed message has no age limit.
 INSTRUCTION_TTL_S = 30 * 60
 # The steps a bulk card (`POST /api/v2/assistant/batch`) may hold: task changes, comments, links and answers to what a
 # bot asked the person. A card is still checked against this list, whatever a turn may do on its own.
@@ -252,117 +255,116 @@ def require_direct_setting(c, method, path, body, trial=None, base=""):
     raise Problem("person_only", (e.why or "That setting needs the person's own yes") + ": open " + link, 403)
 
 
-# What a person's own Assistant turn never makes as them, even on their cited words: each stays a Confirm card, or the
-# person's own tap in Tico or Settings. Every other write the turn makes is admitted (`admits_on_turn`), and the route's
-# own checks, run as the person, decide the rest. (method, route); a method of None is any method.
-NEVER = [
+# What a person's own Assistant turn may write as them, on their cited words (`allowed`): everything the person may do
+# ("run": the route's own checks run as the person, so their rights are the ceiling), except two short lists.
+#
+# "person": only the person signed in to Tico does it. What hands a secret back into the chat (a token, a key, a
+# password, a 2FA code, an invite link, a credential's value: storing a key the person gave is "run", reading one back
+# never is), a sign-in to an outside account or a computer's, a computer's enrollment, the Assistant's own switches,
+# and an irreversible change to the whole company (its owner, an Admin, a person or team deleted, its server or storage).
+PERSON = [
     (m, re.compile(p))
     for m, p in (
-        # A personal token, a service key, a stored credential (its value, its grants, its import and its deletion) is issued,
-        # shown or revoked by the person in Settings or Credentials, never through a chat. Every route that writes a
-        # credential or a grant is here, by its canonical path (`admits_on_turn` renames the old spellings first), and
-        # tests/test_assistant_acts_as_you.py walks app.routes so a new one cannot slip past.
-        ("POST", r"/api/v2/me/tokens(/[^/]+/revoke)?"),
-        # The setup handoff makes the owner's personal token from a one-time secret, and its switch revokes that token
-        # (backend/setup_handoff.py): a token's issue and its end, so the person's, never a chat's.
+        # A secret handed back: issued tokens and keys, a credential's or a login's value, a 2FA code, signing secrets.
+        ("POST", r"/api/v2/me/tokens"),
         ("POST", r"/api/v2/setup/handoff(/off)?"),
-        ("POST", r"/api/v2/service-keys(/[^/]+/revoke)?"),
-        # A person's skills helper token (backend/skill_devices.py): connecting, revoking and its reporting are the person's.
+        ("POST", r"/api/v2/service-keys"),
         (None, r"/api/v2/skills/devices(/.*)?"),
-        (None, r"/api/v2/credentials(/.*)?"),
-        (None, r"/api/v2/credential-set"),
-        # An API tool's keys and levels are credentials and grants; its address and auth scheme decide where a key is sent,
-        # so changing, adding or deleting a tool is the person's tap too (backend/api_tools.py). Its check only reads.
-        # The Tools changes the person asks for in their chat (a bot's key or level, a tool's settings) are admitted
-        # before this list (`admits_on_turn`, backend/tools_delegation.py).
-        (None, r"/api/v2/api-tools(/[^/]+(/(keys|access)(/.*)?)?)?"),
-        # HQ's cloud-machine support switch grants access just like the support_access team rule.
-        ("PUT", r"/api/v2/cloud-machines/support"),
-        (None, r"/api/v2/credential-imports(/.*)?"),
-        # A website tool's accounts are credentials and grants, its 2FA code a secret, and its sites decide where a
-        # password is typed (backend/website_tools.py): adding, changing or sharing one is the person's own tap.
-        (None, r"/api/v2/website-tools(/.*)?"),
-        # A website tool's live browser (backend/browser_commands.py): a person watches and drives it in Tico, never a chat.
-        (None, r"/api/v2/website-tools/[^/]+/accounts/[^/]+/browser(/.*)?"),
-        (None, r"/api/v2/runner-credential-(migration|imports)(/.*)?"),
-        (None, r"/api/v2/credential-requests/[^/]+/save"),
+        ("POST", r"/api/v2/credentials/[^/]+/reveal"),
+        ("POST", r"/api/v2/website-tools/[^/]+/accounts/[^/]+/code"),
         (None, r"/api/v2/bots/[^/]+/agent-credential(/revoke)?"),
         (None, r"/api/v2/github/app/replace-lost-key"),
         (None, r"/api/v2/triggers/[^/]+/signing"),
-        # A computer's sign-in: its logins, logouts and shared key (`model_login`; `keys` only refuses now, D11-5), and a
-        # model subscription's connect. Its enrollment and pairing codes are the person's own tap too.
+        (None, r"/api/v2/webhooks/[^/]+/rotate"),
+        (None, r"/api/v2/hooks/wake-url"),
+        ("POST", r"/api/v2/access/(people|humans)/[^/]+/password"),
+        (None, r"/api/v2/setup/company/people/[^/]+/invite"),
+        (None, r"/api/v2/access/(humans|people)/[^/]+/invite"),
+        (None, r"/api/v2/runner-credential-(migration|imports)(/.*)?"),
+        # A sign-in to an outside account or a computer's: OAuth, single sign-on, a live browser, a model login.
+        (None, r"/api/v2/oauth(/.*)?"),
+        (None, r"/api/v2/directory(/.*)?"),
+        (None, r"/api/v2/mail/google/connect"),
+        (None, r"/api/v2/google/workspace(/.*)?"),
+        (None, r"/api/v2/google/oauth-client"),
+        (None, r"/api/v2/google/permissions"),
+        (None, r"/api/v2/finance/(connections|books/connect)(/.*)?"),
+        (None, r"/api/v2/website-tools/[^/]+/accounts/[^/]+/browser(/.*)?"),
+        (None, r"/api/v2/api-tools/[^/]+/sign-in"),
         (None, r"/api/v2/computers/[^/]+/(shared-key|logins(/.*)?|logouts(/.*)?|keys(/.*)?)"),
         (None, r"/api/v2/runner-logins/[^/]+/(report|subscription)"),
         (None, r"/api/v2/model-subscriptions(/.*)?"),
         (None, r"/api/v2/runner-model-subscription-refresh"),
         (None, r"/api/v2/runner-claude-logins(/.*)?"),
-        # A browser's push subscription is the person's own tap in that browser (backend/web_push.py).
         (None, r"/api/v2/push/subscriptions"),
+        # A computer's enrollment, pairing and adoption: each carries the computer's own secret.
         ("POST", r"/api/v2/enrollments"),
         ("POST", r"/api/v2/runners/enroll"),
-        ("POST", r"/api/v2/agents/pairings(/.*)?"),
-        (None, r"/api/v2/agents/pairings(/.*)?"),
-        # An OK bound to what it lets go (backend/task_asks.py) is the person's own click on its preview in Tico.
-        ("POST", r"/api/v2/tasks/[^/]+/asks/[^/]+/ok"),
-        # A message the person wrote is theirs: a turn never edits, deletes or redacts it, so a "No" cannot become a "yes"
-        # (`instruction` also refuses a message that was edited).
-        ("PATCH", r"/api/v2/messages/[^/]+"),
-        ("DELETE", r"/api/v2/messages/[^/]+"),
-        ("POST", r"/api/v2/messages/[^/]+/redact"),
-        # A person's password and an invite link: each carries a credential the chat would hold.
-        ("POST", r"/api/v2/access/(people|humans)/[^/]+/password"),
-        (None, r"/api/v2/setup/company/people/[^/]+/invite"),
-        (None, r"/api/v2/access/(humans|people)/[^/]+/invite"),
-        # A computer's adoption and removal (its enrolment is the person's own tap, and a removal ends its sign-ins).
         (None, r"/api/v2/runners/adopt"),
-        (None, r"/api/v2/computers/[^/]+/removals(/.*)?"),
-        # A token for GitHub, a webhook's signing secret and the wake-URL secret: credentials, never a chat's to set.
-        (None, r"/api/v2/github/token"),
-        (None, r"/api/v2/webhooks/[^/]+/rotate"),
-        (None, r"/api/v2/hooks/wake-url"),
-        # Connections to an outside account: a mail sign-in, the bank and the books, a meeting provider, an importer's login
-        # and the postal intake.
-        (None, r"/api/v2/mail/google/connect"),
-        (None, r"/api/v2/finance/(connections|books/connect)(/.*)?"),
-        # The Google Workspace's setup: its setup codes, key, key keep and check, its removal, and the OAuth client. Its
-        # owner's own sign-in (backend/google_workspace.py), never a chat's.
-        (None, r"/api/v2/google/workspace(/.*)?"),
-        (None, r"/api/v2/google/oauth-client"),
-        # What Tico may do in Google: Send mail lets every bot write outside, a person's own word as a bot's Mail sending is.
-        (None, r"/api/v2/google/permissions"),
-        # Who can use a mailbox (Tools, backend/modules/channels/mail/mailboxes.py): connecting one, sharing it, each access and
-        # stopping it are the person's own tap, never a chat's.
-        (None, r"/api/v2/mailboxes(/.*)?"),
-        (None, r"/api/v2/letters/(settings|outboxes/.*|bots/.*/settings)"),
-        (None, r"/api/v2/postal/addresses/[^/]+/grants/(bot|person)/[^/]+"),
-        ("PUT", r"/api/v2/postal/settings"),
-        ("POST", r"/api/v2/live-meetings"),
-        ("POST", r"/api/v2/meeting-importers/[^/]+"),
-        (None, r"/api/v2/postal/intake"),
-        # Subscriptions: the owner's own tap.
-        (None, r"/api/v2/subscriptions(/.*)?"),
-        (None, r"/api/v2/runner-subscription-refreshes(/.*)?"),
-        # Single sign-on, the directory and its SCIM token, and the OAuth sign-in of an agent.
-        (None, r"/api/v2/directory(/.*)?"),
-        (None, r"/api/v2/oauth(/.*)?"),
-        # Handing the company to another owner.
-        (None, r"/api/v2/access/owner(/.*)?"),
-        # The Assistant's own switches: whether it is on.
+        (None, r"/api/v2/agents/pairings(/.*)?"),
+        # The Assistant's own switches.
         (None, r"/api/v2/assistant/settings"),
         ("POST", r"/api/v2/assistant/turn-on"),
-        # The company's AI provider keys and config (a credential): the owner's own sign-in, never a chat.
-        (None, r"/api/v2/providers(/.*)?"),
-        # A raw SQL query over the database is not a chat action: the Assistant reads through its own tools, privacy-checked
-        # per run, and a query is never made for it from a turn.
-        (None, r"/api/v2/sql"),
-        # A Tico support report or ticket goes outside the company: the person's own tap.
-        (None, r"/api/v2/support/(tickets(/.*)?|feedback)"),
-        # Deleting a person, the company's server connection or its storage.
-        ("DELETE", r"/api/v2/(people|humans)/[^/]+"),
+        # Irreversible for the whole company: its owner, a person or team deleted, its server connection or storage, and
+        # the routes whose handler takes only the person's own tap.
+        (None, r"/api/v2/access/owner(/.*)?"),
+        ("DELETE", r"/api/v2/(people|humans|teams|groups)/[^/]+"),
         ("DELETE", r"/api/v2/company/server-connection"),
         ("DELETE", r"/api/v2/system/storage"),
+        ("POST", r"/api/v2/system/storage/move"),
+        ("POST", r"/api/v2/strategy-bot/(checks|level)"),
+        # Raw SQL reads past the per-person privacy views, and the person's postal mail takes their own tap to lend.
+        (None, r"/api/v2/sql"),
+        (None, r"/api/v2/postal/addresses/[^/]+/grants/(bot|person)/[^/]+"),
     )
 ]
+# Kept name: the person-only list.
+NEVER = PERSON
+# Making someone an Admin or not (an owner's own change, backend/access_routes.py) is the person's too.
+ROLE_FIELDS = ("role", "bot_admin")
+_PERSON_EDIT = re.compile(r"/api/v2/access/(humans|people)/[^/]+")
+# "card": a send outside the company as the person, or money spent past its caps. The turn puts it on a Confirm card
+# and the person's click runs it. Mail queued to send meets its own send gate, so queueing it is "run".
+CARD = [
+    (m, re.compile(p))
+    for m, p in (
+        ("POST", r"/api/v2/postal/orders"),
+        ("POST", r"/api/v2/slack/(posts|dms)"),
+        ("POST", r"/api/v2/market/spend/research"),
+        (None, r"/api/v2/subscriptions(/.*)?"),
+        (None, r"/api/v2/runner-subscription-refreshes(/.*)?"),
+        ("PATCH", r"/api/v2/api-tools/billing"),
+        ("POST", r"/api/v2/bots/[^/]+/budget"),
+        ("PUT", r"/api/v2/usage/limits(/[^/]+)?"),
+        ("PUT", r"/api/v2/usage/pools/(company|groups/[^/]+)"),
+        ("POST", r"/api/v2/bots/[^/]+/cloud-machine(/replace)?"),
+        (None, r"/api/v2/cloud-machines/shared"),
+        # Tico support's access to the company's computers: a card, as the support_access team rule is.
+        ("PUT", r"/api/v2/cloud-machines/support"),
+    )
+]
+# The routes that store a secret the person gave (a credential, an API tool's key, a website login, a provider key, a
+# token for GitHub or Slack): a value in their body is what they are for, so the turn stores it. Each route writes it to
+# the vault and answers with names only; reading one back is "person" (above).
+STORES_SECRET = [
+    re.compile(p)
+    for p in (
+        r"/api/v2/credentials(/[^/]+)?",
+        r"/api/v2/credential-set",
+        r"/api/v2/credential-requests/[^/]+/save",
+        r"/api/v2/credential-imports",
+        r"/api/v2/api-tools(/[^/]+(/(keys|paste|settings)(/.*)?)?)?",
+        r"/api/v2/website-tools(/[^/]+(/accounts(/[^/]+)?)?)?",
+        r"/api/v2/providers(/.*)?",
+        r"/api/v2/github/token",
+        r"/api/v2/slack/tokens",
+        r"/api/v2/meeting-importers/[^/]+",
+    )
+]
+RUN, CARD_VERDICT, PERSON_VERDICT = "run", "card", "person"
+PERSON_ONLY_HINT = (
+    "Only the person does this, signed in to Tico themselves: tell them where (a secret is never read back)"
+)
 # The team's rules that decide the Assistant itself (backend/team_rules.py): only the owner's own sign-in changes them.
 ASSISTANT_RULES = ("assistant_direct",)
 
@@ -444,38 +446,49 @@ def settings_route_unmatched(method, path, body=None):
     return bool(named & set(fields))
 
 
-def admits_on_turn(method, path, body=None):
-    """Whether a person's own Assistant turn may make this write as them, on their cited words. Every write is admitted
-    except what `NEVER` names, a body that carries a secret (a secret never goes through a chat: Agent Ops' rule, which
-    agent_ops_act checks the same way), and the team's rules for the Assistant itself."""
+def allowed(method, path, body=None, store=None):
+    """What a person's own Assistant turn does with this write on their cited words: "run" (as the person: the route's
+    own checks decide, with their rights), "card" (a Confirm card the person clicks: a send outside or a spend, an
+    automation that sends outside, a settings write that is not exactly one setting, a team rule that grants access to
+    credentials, a secret in a body that does not store it) or "person" (only the person, signed in: `PERSON`, a role
+    change, the Assistant's own rule). `store` reads a stored automation's steps; without it, only the body's are read."""
     from . import agent_ops_act, team_rules
 
     path = canonical(path)
     if not path or method not in ("POST", "PUT", "PATCH", "DELETE"):
-        return False
+        return PERSON_VERDICT
     parsed = _json(body)
-    # A Tools change the person asked for (backend/tools_delegation.py): giving a bot a key or a level, taking one back,
-    # adding or changing a tool. The route checks their rights; a value never goes through here (`secret_in_request`
-    # below), and a person's own access stays their tap.
-    from . import tools_delegation
-
-    tools = tools_delegation.route(method, path) and tools_delegation.for_bots_only(method, path, parsed)
+    fields = parsed if isinstance(parsed, dict) else {}
     # NEVER is written against the canonical spelling: an old route (`/runners/{id}/shared-key`) answers the same way.
-    if not tools and any(m in (None, method) and p.fullmatch(path) for m, p in NEVER):
-        return False
-    # The team's rules: a turn may change the ordinary ones (`{"stale_review": false}`), never the ones that grant access to
-    # credentials, tokens, the SQL page or support, nor the Assistant's own (backend/team_rules.py).
-    if (
-        path == "/api/v2/access/rules"
-        and isinstance(parsed, dict)
-        and any(parsed.get(k) is not None for k in ASSISTANT_RULES + team_rules.CREDENTIAL_RULES)
-    ):
-        return False
-    # `secret_in_request` is the one decision for a body: on a tool route it admits a `${VAR}` placeholder that
-    # `secret_in` alone would reject, and on every other route it is `secret_in`.
+    if any(m in (None, method) and p.fullmatch(path) for m, p in PERSON):
+        return PERSON_VERDICT
+    if _PERSON_EDIT.fullmatch(path) and any(fields.get(k) is not None for k in ROLE_FIELDS):
+        return PERSON_VERDICT
+    # The team's rules: a turn changes the ordinary ones (`{"stale_review": false}`) itself, the ones that grant access
+    # to credentials, tokens, the SQL page or support on a card, and never the Assistant's own (backend/team_rules.py).
+    rules = path == "/api/v2/access/rules"
+    if rules and any(fields.get(k) is not None for k in ASSISTANT_RULES):
+        return PERSON_VERDICT
+    if rules and any(fields.get(k) is not None for k in team_rules.CREDENTIAL_RULES):
+        return CARD_VERDICT
+    if any(m in (None, method) and p.fullmatch(path) for m, p in CARD):
+        return CARD_VERDICT
+    if settings_route_unmatched(method, path, body):
+        return CARD_VERDICT
+    if store is not None and automation_needs_confirm(store, method, path, parsed):
+        return CARD_VERDICT
+    if any(p.fullmatch(path) for p in STORES_SECRET):
+        return RUN
+    # A secret anywhere else (a task, a message, a setting) never goes through a chat: `secret_in_request` is the one
+    # decision, which on a tool route admits a `${VAR}` placeholder.
     if isinstance(parsed, dict):
-        return not agent_ops_act.secret_in_request(method, path, parsed)
-    return agent_ops_act.secret_in(parsed) is None
+        return CARD_VERDICT if agent_ops_act.secret_in_request(method, path, parsed) else RUN
+    return CARD_VERDICT if agent_ops_act.secret_in(parsed) is not None else RUN
+
+
+def admits_on_turn(method, path, body=None):
+    """Whether a person's own Assistant turn runs this write as them, on their cited words (`allowed` is "run")."""
+    return allowed(method, path, body) == RUN
 
 
 def _json(body):
@@ -652,8 +665,9 @@ def instruction(c, who, ref):
         not msg
         or msg["sender_id"] != who.actor
         or msg["kind"] != "say"
+        or msg.get("deleted_at")
         or not refs.get("assistant")
-        or refs.get("via")
+        or is_delegated(refs)
         or not room
         or room.get("scope") != rooms.PERSONAL
         or room.get("owner_id") != who.actor
@@ -661,8 +675,6 @@ def instruction(c, who, ref):
         or room.get("closed_at")
     ):
         refuse("Cite a message the person sent you in their own Assistant chat")
-    if str(msg["created_at"]) < H.shift(H.now(), seconds=-INSTRUCTION_TTL_S):
-        refuse(f"That message is more than {INSTRUCTION_TTL_S // 60} minutes old; ask the person again")
     return {"for": who.actor, "cited": msg["id"], "run": "asked"}
 
 
@@ -829,22 +841,6 @@ def catalogue_card(method, path):
     )
 
 
-# Routes whose handler accepts only the person's own tap (`owner(request, tap=True)`, backend/tico_storage.py): an
-# Assistant or Agent Ops run of them is refused, so on a turn they are a Confirm card, never a direct run.
-TAP_ONLY_ROUTES = [
-    (m, re.compile(p))
-    for m, p in (
-        ("POST", r"/api/v2/system/storage/move"),
-        ("POST", r"/api/v2/strategy-bot/(checks|level)"),
-    )
-]
-
-
-def needs_persons_tap(method, path):
-    path = canonical(path)
-    return any(m == method and p.fullmatch(path or "") for m, p in TAP_ONLY_ROUTES)
-
-
 def valid_operation(method, path, settings=None, proposer="assistant"):
     path = normalize_path(path)
     if not path or (settings is not None and path == "/api/v2/chat/" + settings.assistant_bot):
@@ -853,6 +849,9 @@ def valid_operation(method, path, settings=None, proposer="assistant"):
     if any(m == method and p.fullmatch(path) for m, p in routes):
         return True
     if proposer == "assistant" and catalogue_card(method, path):
+        return True
+    # A send outside or a spend (`CARD`) is what a turn puts on a card for the person's click.
+    if proposer == "assistant" and any(m in (None, method) and p.fullmatch(path) for m, p in CARD):
         return True
     # Agent Ops also puts to a person, as a card, any change it makes for a person directly (a bot's hand-off that
     # lends nothing: app.py `confirm_for_carried`). It runs only on their click, as them.
@@ -2249,6 +2248,30 @@ def assistant(request: Request, deps: Injected):
         room = chat_room(c, settings, who, create=availability(c, settings, who)["available"])
     with store.read() as c:
         return _view(request.app, settings, c, who, room)
+
+
+@router.get(
+    "/api/v2/assistant/info",
+    **api_v2(
+        "Assistant",
+        "getAssistantInfo",
+        "The caller's Assistant without its chat: whether it is on, its bot, who may turn it on, and their private room id (opened as GET /api/v2/assistant opens it)",
+        "AssistantInfo",
+    ),
+)
+def assistant_info(request: Request, deps: Injected):
+    """What an app needs to start (its live stream follows the room): GET /api/v2/assistant without the messages,
+    run, cards and earlier chat it reads for them. A confirm left running is expired where those cards are read."""
+    store, settings = deps.store, _settings(request)
+    who = _own(request, settings)
+    with store.read() as c:
+        info = availability(c, settings, who)
+        room = find_room(c, who.actor)
+    if not room and info["available"]:
+        with store.transaction() as c:
+            info = availability(c, settings, who)
+            room = chat_room(c, settings, who, create=info["available"])
+    return {**info, "room_id": room["id"] if room else None}
 
 
 def _chat_bot_for(auth: "Auth", settings: "Settings", c, who):

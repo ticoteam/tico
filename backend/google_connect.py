@@ -483,7 +483,7 @@ def _failed(store, row, kind):
 
 def _finish(store, settings, row, client, code, verifier):
     """Trade the code for the grant, check it, and keep it sealed while this operation is still the row's."""
-    from . import google_tokens, reconnects
+    from . import connect_cards, google_tokens, reconnects
 
     if client is None:
         return _failed(store, row, "app_config")
@@ -528,6 +528,8 @@ def _finish(store, settings, row, client, code, verifier):
         else:
             H.event(c, "human:" + row["person_id"], "mail.google.connected", row["mailbox"], {})
             reconnects.google_connected(c, row["mailbox"])  # its tasks' reconnect cards end now
+            # The bot that showed them a Connect card just now checks it and confirms (backend/connect_cards.py).
+            connect_cards.connected(c, "human:" + row["person_id"], row["mailbox"])
             # Their own mailbox gets its row, so the server watches it with no message bot (backend/gmail_watch.py).
             channel_hooks.mail().ensure_own_mailboxes(
                 c, [(row["person_id"], row["mailbox"])], connection="personal", created_by="google_connect"

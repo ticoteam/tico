@@ -2,6 +2,7 @@
 letters routed to their owners, Gateway models, a company subscription on a computer, and the connected connectors."""
 
 import hashlib
+import re
 import sqlite3
 import threading
 import urllib.request
@@ -134,6 +135,25 @@ def _macbook_agents_choose_the_provider(built):
             row["runtime"] == "claude" and row["subscription_id"] == subs[0]["id"] and not row["mixed"]
             for row in assigned
         )
+
+
+def _the_demo_computers_run_a_codex_new_enough_for_every_codex_model(built):
+    """The model picker marks a Codex model as needing a newer Codex when a computer's Codex is older than the model's
+    `codex_min_version`, so a demo computer on an old Codex would show every Codex model marked."""
+    from backend import providers
+
+    def release(text):
+        return tuple(int(n) for n in re.search(r"(\d+)\.(\d+)\.(\d+)", text).groups())
+
+    floor = max(release(row["codex_min_version"]) for row in providers.MODEL_CATALOG if row.get("codex_min_version"))
+    with as_ana(built) as api:
+        computers = api.get("/api/v2/operations").json()["computers"]
+    versions = [
+        c["readiness"]["runtimes"]["codex"]["version"]
+        for c in computers
+        if ((c.get("readiness") or {}).get("runtimes") or {}).get("codex")
+    ]
+    assert versions and all(release(v) >= floor for v in versions), versions
 
 
 def _github_and_slack_show_as_connected(built):
@@ -329,6 +349,7 @@ def test_the_demo_services_tell_their_story(built, subtests):
         _letters_carry_the_mailing_address_and_reach_their_owners,
         _gateway_connection_and_models_in_use_per_level,
         _macbook_agents_choose_the_provider,
+        _the_demo_computers_run_a_codex_new_enough_for_every_codex_model,
         _github_and_slack_show_as_connected,
         _bots_declare_their_mcp_tools_as_ready,
         _the_demo_never_asks_the_gateway_its_catalog_or_github,

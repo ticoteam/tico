@@ -20,6 +20,27 @@ import { COMMENTS, viewOf, type View } from './shell';
 import { TaskHead } from './TaskHead';
 import './modal.css';
 
+const NARROW = '(width < 1100px)';
+
+function useNarrow() {
+  const [narrow, setNarrow] = useState(() =>
+    typeof window.matchMedia === 'function' ? window.matchMedia(NARROW).matches : window.innerWidth < 1100,
+  );
+  useEffect(() => {
+    if (typeof window.matchMedia === 'function') {
+      const mq = window.matchMedia(NARROW);
+      const sync = () => setNarrow(mq.matches);
+      sync();
+      mq.addEventListener('change', sync);
+      return () => mq.removeEventListener('change', sync);
+    }
+    const onResize = () => setNarrow(window.innerWidth < 1100);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+  return narrow;
+}
+
 /**
  * A task open over the page you are on (plan: the task modal), whenever the address names one (`?task=`, lib
  * taskAddress): the list it was opened from, the agent's chat on it, and the task. ×, Esc or Back closes it and the page
@@ -76,15 +97,18 @@ export function TaskModal() {
 
   // Comments or Details, as the address says (`tab`): a phone shows one of them, switched by a tap on its tab; a
   // computer shows both, Comments beside Details. A page, a file or an email named by the address opens in the preview
-  // sheet over Comments (TaskPage).
+  // (TaskPage): on a phone a sheet over Comments, on a computer in Details' place, Comments still beside it.
   // Until the task is read neither is chosen: its column shows it loading, or why it can't (gone, no access).
   const on = t ? viewOf(words?.tab).view : undefined;
   const navigate = useNavigate();
   const pick = (view: View) =>
     void navigate({ to: '.', search: changeWords(({ tab: _t, ask: _a, v: _v, vs: _vs, part: _p, ...rest }) => (view === DETAILS ? { ...rest, tab: DETAILS } : rest)) as never, replace: true });
   // the list pulled up (a phone) or out (a narrow window) for this task: a task picked from it folds it again
+  const narrow = useNarrow();
+  const canPull = narrow || cards;
   const [upFor, setUpFor] = useState<string | null>(null);
-  const listUp = upFor === task;
+  if (!canPull && upFor !== null) setUpFor(null);
+  const listUp = canPull && upFor === task;
   const setListUp = (up: boolean) => setUpFor(up ? task : null);
   // the list over the rest, which is out of reach meanwhile; folded, back to what pulled it out
   const pull = useRef<HTMLButtonElement>(null);
@@ -97,6 +121,10 @@ export function TaskModal() {
     if (listUp) listBox.current?.querySelector<HTMLElement>('.li.is-on, .li-pick')?.focus();
   }, [listUp]);
   const others = useSyncExternalStore(hearPlaces, othersListed);
+  // a computer's preview over the whole window (⤢) for this task, while a preview is open
+  const [fullFor, setFullFor] = useState<string | null>(null);
+  const full = !cards && fullFor === task && !!viewOf(words?.tab).preview;
+  if (fullFor && !full) setFullFor(null);
   const [dock, setDock] = useState<HTMLElement | null>(null);
 
   // the phone's keyboard: the modal sits on a layer of its own, outside the phone's cards, so it rides the keys itself,
@@ -142,50 +170,56 @@ export function TaskModal() {
     };
   }, [cards, box]);
 
-  /* Esc, after what sits over or in the task takes its own: another layer (Cmd+K's search, a file opened from it, whose
-     Esc closes that), a field that keeps it (a title being edited), the list pulled out over it; then the task. */
+  /* Esc, after what sits over or in the task takes its own: another layer (Cmd+K's search, a file opened from it,
+     whose Esc closes that), a field that keeps it (a title being edited), the list pulled out over it, a computer's
+     preview at full screen (back in place), then in place of Details (back to Details); then the task. */
   const close = (esc?: KeyboardEvent) => {
     if (fileOpen) return;
     if (esc) {
       const layer = box?.closest('.vw');
-      const other = esc.target instanceof Element ? esc.target.closest('[role="dialog"],[role="alertdialog"]') : null;
+      // the preview at full screen is the task's own, not another layer
+      const other = esc.target instanceof Element ? esc.target.closest('[role="dialog"]:not(.tv-pane),[role="alertdialog"]') : null;
       if (esc.defaultPrevented || !layer || (other && other !== layer)) return;
       if (listUp) return foldList();
+      if (full) return setFullFor(null);
+      if (!cards && viewOf(words?.tab).preview) return pick(DETAILS);
     }
     closeTask(router as unknown as Steps);
   };
   const fold = <IconButton icon="close" label="Close the list" quiet className="tmd-fold" onClick={foldList} />;
-  // covered by the list pulled out: out of reach
+  // covered by the list pulled out, or by the preview over the whole window (⤢): out of reach, so Tab stays in what
+  // covers them; the task's own column holds that preview, so only the list covers it
   const under = listUp || undefined;
+  const covered = listUp || full || undefined;
   return (
     <Viewer open={!!open} onClose={close} onClosed={() => setLast(null)} title={title ?? 'Task'} look="sheet">
       {shown ? (
         <DockSlot value={cards ? dock : null}>
           <div ref={setBox} className={['tmd', listUp && 'is-list-up', cards && typing && 'is-typing'].filter(Boolean).join(' ')} data-pane={on}>
             {/* the task's head over both columns: on a phone it carries Comments | Details; on a computer both show */}
-            <div className="tmd-panes" inert={under}>
+            <div className="tmd-panes" inert={covered}>
               <TaskHead t={t} view={on ?? COMMENTS} onView={pick} onClose={() => close()} compact={cards && typing} tabs={cards} />
             </div>
             {cards ? null : (
-              <button ref={pull} type="button" className="tmd-tab" aria-label="Show the list" title="Show the list" inert={under} onClick={() => setListUp(true)}>
+              <button ref={pull} type="button" className="tmd-tab" aria-label="Show the list" title="Show the list" inert={covered} onClick={() => setListUp(true)}>
                 <Icon name="list" />
               </button>
             )}
             {/* a press on a row here opens it in place, with this list (router.tsx) */}
-            <nav ref={listBox} className="pane nav list tmd-list" aria-label="List" data-list={shown.list ?? ''}>
+            <nav ref={listBox} className="pane nav list tmd-list" aria-label="List" data-list={shown.list ?? ''} inert={(!listUp && full) || undefined}>
               <TaskList list={shown.list} open={shown.task} current={t} end={fold} />
             </nav>
-            <aside className="pane side chat chat-2 tmd-chat" aria-label="Comments" inert={under}>
+            <aside className="pane side chat chat-2 tmd-chat" aria-label="Comments" inert={covered}>
               <TaskChat task={shown.task} />
             </aside>
             {/* the task's page is the column itself (its own region), filling it */}
             <div className="tmd-task" inert={under}>
-              <TaskPage task={shown.task} tab={shown.words.tab} file={shown.words.file} bare />
+              <TaskPage task={shown.task} tab={shown.words.tab} file={shown.words.file} bare full={full} onFull={(on) => setFullFor(on ? task : null)} />
             </div>
             {cards ? (
               <>
-                <div className="tmd-dock" ref={setDock} inert={under} />
-                <button ref={pull} type="button" className="tmd-more" inert={under} onClick={() => setListUp(true)}>
+                <div className="tmd-dock" ref={setDock} inert={covered} />
+                <button ref={pull} type="button" className="tmd-more" inert={covered} onClick={() => setListUp(true)}>
                   <Icon name="chevdown" className="flip" />
                   {others ? `${others} more` : 'The list'}
                 </button>

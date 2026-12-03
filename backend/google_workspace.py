@@ -474,6 +474,9 @@ def forget_tokens():
     """Drop every cached token: the key was replaced or removed, or the Workspace was disconnected."""
     with _LOCK:
         _CACHE.clear()
+    from . import google_mcp
+
+    google_mcp.clear_cache()
 
 
 def oauth_client(c, settings):
@@ -854,6 +857,11 @@ def _settle(c, row, mailbox, ok, kind, message, actor, scopes=None):
     H.event(c, actor, "google.workspace.check", mailbox, {"ok": bool(ok), "kind": kind or ""})
     if ok:
         ensure_mailboxes(c)  # the key works: each team member's mailbox it covers is watched from now on
+    if ok and was_pending:
+        from . import connect_cards
+
+        # The admin who connected it: the bot that showed them a Connect card checks it and confirms.
+        connect_cards.connected(c, str(actor), "the " + str(current["domain"]) + " Workspace")
     return True
 
 
@@ -1195,16 +1203,29 @@ def set_permissions(request: Request, body: PermissionsBody, deps: Injected):
         return {"permissions": permissions(c)}
 
 
+def reads_team(c, who, admins):
+    """Whether `who` reads the team's Google connections: an admin, and the built-ins that look after them, Agent Ops
+    and the Tools page's owner, on their own or acting for a person. Each row is a name, a mailbox and its status:
+    never mail, never a token."""
+    from . import tools_delegation
+
+    if administrator(c, who, admins) or who.via in tools_delegation.DELEGATE_VIAS:
+        return True
+    return who.role == "bot" and (
+        who.actor == H.bot_actor(H.FLEET_MAINTAINER) or tools_delegation.is_tools_owner(c, who.actor)
+    )
+
+
 @router.get(PEOPLE_PATH)
 def team_google(request: Request, deps: Injected, after: str = ""):
-    """Tools > Settings > Email's team list, for an admin: each person with a mailbox, and whether it is connected
-    (`connected`, `none`, `pending`, `failing`, or `workspace` when the Workspace key covers it). A page at a
-    time: `after` is the `next` of the page before."""
+    """Tools > Settings > Email's team list, for an admin, Agent Ops and the Tools Owner (`reads_team`): each person
+    with a mailbox, and whether it is connected (`connected`, `none`, `pending`, `failing`, or `workspace` when the
+    Workspace key covers it). A page at a time: `after` is the `next` of the page before."""
     store = deps.store
     settings = store.settings
     who = request.state.identity
     with store.read() as c:
-        if not administrator(c, who, settings.credential_admins):
+        if not reads_team(c, who, settings.credential_admins):
             raise Problem("forbidden", "Only an admin sees the team's Google connections", 403)
         return team_statuses(c, after.strip())
 
@@ -1365,6 +1386,10 @@ def set_oauth_client(request: Request, body: OAuthClientBody, deps: Injected):
             (now, body.client_id),
         ).rowcount
         H.event(c, who.actor, "google.oauth_client.set", body.client_id, {"reconnect": marked})
+    from . import google_mcp
+
+    google_mcp.clear_cache()
+    with store.read() as c:
         return {"oauth": _oauth_view(c, settings)}
 
 
@@ -1377,4 +1402,8 @@ def remove_oauth_client(request: Request, deps: Injected):
         require_admin(c, who, settings.credential_admins)
         c.execute("DELETE FROM google_oauth_clients WHERE singleton=1")
         H.event(c, who.actor, "google.oauth_client.remove", "", {})
+    from . import google_mcp
+
+    google_mcp.clear_cache()
+    with store.read() as c:
         return {"oauth": _oauth_view(c, settings)}

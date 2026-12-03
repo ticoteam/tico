@@ -263,15 +263,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn call_after_reader_exit_fails_immediately_and_send_error_forgets_pending() {
-        let (to_chrome, chrome_reads) = tokio::net::unix::pipe::pipe().unwrap();
+    async fn call_after_reader_exit_fails_immediately() {
+        let (to_chrome, _chrome_reads) = tokio::net::unix::pipe::pipe().unwrap();
         let (chrome_writes, from_chrome) = tokio::net::unix::pipe::pipe().unwrap();
         let browser = Browser::start(to_chrome, from_chrome);
 
         // Close Chrome's write end so the reader exits and marks Mux closed.
         drop(chrome_writes);
         let mut gone = browser.gone.clone();
-        let _ = tokio::time::timeout(Duration::from_secs(2), gone.wait_for(|g| *g)).await;
+        tokio::time::timeout(Duration::from_secs(2), gone.wait_for(|g| *g))
+            .await
+            .expect("reader must report Chrome's exit")
+            .expect("reader must send the exit signal before dropping it");
 
         let err = tokio::time::timeout(
             Duration::from_secs(1),
@@ -285,48 +288,31 @@ mod tests {
         .await
         .expect("call after reader exit must not hang for 30s")
         .unwrap_err();
-        assert!(
-            err.contains("not running") || err.contains("stopped"),
-            "{err}"
-        );
+        assert_eq!(err, "the browser is not running");
         assert!(browser.mux.lock().unwrap().pending.is_empty());
         assert!(browser.mux.lock().unwrap().closed);
-        drop(chrome_reads);
+    }
 
-        // Send error (writer exited because Chrome's read end closed while reader is still open) forgets pending id.
-        let (to_chrome2, chrome_reads2) = tokio::net::unix::pipe::pipe().unwrap();
-        let (_chrome_writes2, from_chrome2) = tokio::net::unix::pipe::pipe().unwrap();
-        let browser2 = Browser::start(to_chrome2, from_chrome2);
-        drop(chrome_reads2);
-        // Trigger writer failure with one write so the writer drops its receiver.
-        let _ = browser2
-            .call_within(
-                "Browser.getVersion",
-                json!({}),
-                None,
-                Duration::from_millis(50),
-            )
-            .await;
-        // Wait briefly for writer task to exit on broken pipe, then confirm send error cleans up mux.
-        for _ in 0..50 {
-            if browser2.out.is_closed() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        assert!(browser2.out.is_closed());
-        let err2 = browser2
-            .call_within(
-                "Browser.getVersion",
-                json!({}),
-                None,
-                Duration::from_secs(30),
-            )
+    #[tokio::test]
+    async fn send_error_forgets_pending_while_reader_is_open() {
+        // The writer can exit while the reader still reports a live connection.
+        let (out, queue) = mpsc::unbounded_channel();
+        drop(queue);
+        let (_gone_tx, gone) = watch::channel(false);
+        let browser = Browser {
+            out,
+            mux: Mutex::new(Mux::default()),
+            next: AtomicU64::new(1),
+            gone,
+        };
+
+        let err = browser
+            .call("Browser.getVersion", json!({}), None)
             .await
             .unwrap_err();
-        assert!(err2.contains("not running"), "{err2}");
+        assert_eq!(err, "the browser is not running");
         assert!(
-            browser2.mux.lock().unwrap().pending.is_empty(),
+            browser.mux.lock().unwrap().pending.is_empty(),
             "send error must forget pending mux entry"
         );
     }

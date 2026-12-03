@@ -257,6 +257,63 @@ def test_an_upkeep_pass_records_its_finance_upkeep_runs_and_a_failed_step_on_the
     assert SR.BY_KEY["finance_upkeep"].every == 10 == lifespan.UPKEEP_SECONDS
 
 
+def test_the_upkeeps_long_reads_run_before_the_write_lock_and_its_writes_still_land(api, monkeypatch):
+    """The daily charge scan and the hourly close checklists are read in a read snapshot; the write transaction after
+    them holds the lock only to write. Each held every writer 15-25 s inside it (TIDY)."""
+    from backend.modules.finance.finance import reads
+
+    store = api.app.state.store
+    with store.transaction() as c:
+        FA.ensure_setup(c, store.settings.owner_email)
+    seen: list[tuple[str, bool]] = []
+    for name in ("ready_months", "watch_charges"):
+        real = getattr(reads, name)
+
+        def spy(c: Any, *args: Any, _real: Any = real, _name: str = name, **kw: Any) -> Any:
+            seen.append((_name, bool(getattr(c, "write_transaction", False))))
+            return _real(c, *args, **kw)
+
+        monkeypatch.setattr(reads, name, spy)
+    wrote: list[str] = []
+    real_watch, real_detect = FA.watch_documents, FA.detect_subscriptions
+
+    def watch(c: Any, at: Any = None, found: Any = None) -> int:
+        wrote.append(f"watch {bool(getattr(c, 'write_transaction', False))} {found is not None}")
+        return real_watch(c, at, found)
+
+    def detect(c: Any, at: Any = None, charges: Any = None) -> dict[str, int]:
+        wrote.append(f"detect {bool(getattr(c, 'write_transaction', False))} {charges is not None}")
+        return real_detect(c, at, charges)
+
+    monkeypatch.setattr(FA, "watch_documents", watch)
+    monkeypatch.setattr(FA, "detect_subscriptions", detect)
+    upkeep = lifespan.Upkeep(store)
+    assert upkeep.tick() == []
+    assert sorted(set(seen)) == [("ready_months", False), ("watch_charges", False)]
+    assert wrote == ["watch True True", "detect True True"]
+
+
+def test_waiting_events_drain_a_chunk_to_a_transaction_and_at_most_a_full_pass(api, monkeypatch):
+    """A backlog of finance.* events is handed on DRAIN_CHUNK to a write transaction, up to DRAIN_MOST a pass, each
+    chunk committed on its own; the rest wait for the next pass."""
+    store = api.app.state.store
+    waiting = [60]
+    chunks: list[int] = []
+
+    def drain(c: Any, at: Any = None, most: int = FA.DRAIN_MOST) -> int:
+        assert getattr(c, "write_transaction", False)
+        n = min(most, waiting[0])
+        waiting[0] -= n
+        chunks.append(n)
+        return n
+
+    monkeypatch.setattr(FA, "drain_events", drain)
+    upkeep = lifespan.Upkeep(store)
+    assert upkeep._drain(AT) == 60 and chunks == [25, 25, 10]
+    waiting[0], chunks[:] = 500, []
+    assert upkeep._drain(AT) == FA.DRAIN_MOST and chunks == [25] * 8 and waiting[0] == 300
+
+
 # ------------------------------------------------------------------------- the workers, as the lifespan starts them
 def test_the_bank_worker_the_lifespan_starts_paces_its_backfill_pauses_and_wakes_on_a_commit(tmp_path, monkeypatch):
     """Started by Finance's lifespan: a first backfill steps only the backfills every BACKFILL_PAUSE, a finished one
@@ -297,7 +354,7 @@ def test_the_books_worker_the_lifespan_starts_reads_the_next_page_at_once_while_
     passes: list[str] = []
     reading = iter([True, True, True])
     monkeypatch.setattr(books_sync, "pass_once", lambda *a, **k: passes.append("pass") or [])
-    monkeypatch.setattr(books_sync, "_reading", lambda _store: next(reading, False))
+    monkeypatch.setattr(books_sync, "reading", lambda _store: next(reading, False))
     for module in (gateway_sync, sync, ad_import):
         monkeypatch.setattr(module, "start", lambda *a, **k: None)
     app = timers_on(tmp_path)

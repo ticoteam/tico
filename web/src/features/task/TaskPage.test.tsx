@@ -11,6 +11,7 @@ import { answered, answering } from './answered';
 import { pageVersionQuery, taskFilesQuery, type TaskData } from './queries';
 import { loadTask } from './routing';
 import { TaskChat, TaskPage } from './TaskPage';
+import { plainTaskUrl } from '@/test/taskReads';
 
 vi.mock('@/live/follow', () => ({ useFollow: vi.fn() }));
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
@@ -25,13 +26,15 @@ function holdReply() {
 const calls: string[] = [];
 const sent: { method: string; url: string; body: Record<string, unknown> }[] = [];
 /** Anything `reply` leaves (undefined) gets `base`'s answer. */
-function serve(reply: (url: string, method: string, body: Record<string, unknown>) => Reply | Promise<Reply> | undefined) {
-  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+/** `url` as plainTaskUrl reads it; `sent`, as sent. */
+function serve(reply: (url: string, method: string, body: Record<string, unknown>, sent: string) => Reply | Promise<Reply> | undefined) {
+  vi.stubGlobal('fetch', async (sentUrl: string, init?: RequestInit) => {
+    const url = plainTaskUrl(String(sentUrl));
     const method = init?.method ?? 'GET';
-    calls.push(`${method} ${String(url)}`);
+    calls.push(`${method} ${url}`);
     const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : {};
-    if (method !== 'GET') sent.push({ method, url: String(url), body });
-    const r = (await reply(String(url), method, body)) ?? base(String(url));
+    if (method !== 'GET') sent.push({ method, url, body });
+    const r = (await reply(url, method, body, String(sentUrl))) ?? base(url);
     return new Response(JSON.stringify(r.body), { status: r.status, headers: { 'Content-Type': 'application/json' } });
   });
 }
@@ -288,10 +291,10 @@ describe('one open task', () => {
     expect(vi.mocked(useFollow)).toHaveBeenCalledWith({ task: 't1' });
   });
 
-  it('an old link to a page’s tab opens it in the preview sheet, its decision at the foot', async () => {
+  it('an old link to a page’s tab opens it in the preview, its decision at the foot', async () => {
     serve(base);
     show(<TaskPage task="12" tab="qa-report" />, '/tasks/p1/12/qa-report');
-    const sheet = await screen.findByRole('dialog', { name: 'QA report' });
+    const sheet = await screen.findByRole('region', { name: 'QA report preview' });
     expect(await within(sheet).findByTitle('QA report')).toBeTruthy();
     expect(within(await within(sheet).findByRole('region', { name: 'The decision' })).getByRole('button', { name: 'Approve' })).toBeTruthy();
   });
@@ -299,7 +302,7 @@ describe('one open task', () => {
   it('a page called Comments keeps its own slug: its preview opens, never the Comments tab', async () => {
     serve(reads(task({ documents: [{ file_id: 'f3', name: 'Comments', version: 1 }], to_leave: [] } as unknown as Partial<TaskData>)));
     show(<TaskPage task="12" tab="comments" />, '/tasks/p1/12/comments');
-    expect(await screen.findByRole('dialog', { name: 'Comments' })).toBeTruthy();
+    expect(await screen.findByRole('region', { name: 'Comments preview' })).toBeTruthy();
   });
 
   it('in Comments, answers the ask the address names when it has nothing to read; a page’s approval first in line is never offered there unseen', async () => {
@@ -464,7 +467,7 @@ describe('one open task', () => {
     });
     await waitFor(() => expect(calls.some((c) => c.includes('/asks/r1/answer'))).toBe(true));
     // the preview keeps its footer through the send, so the refusal is said where Approve was pressed
-    expect(screen.getByRole('dialog', { name: 'QA report' })).toBeTruthy();
+    expect(screen.getByRole('region', { name: 'QA report preview' })).toBeTruthy();
     await act(async () => refuse());
     expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'The QA report has no checks yet');
     await waitFor(() => {
@@ -513,7 +516,7 @@ describe('one open task', () => {
     expect(calls.some((c) => c.includes('/threads/room/timeline') && c.includes('session=bot%3Ar2'))).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: 'Back to comments' }));
     await waitFor(() => expect(router.state.location.search).toEqual({ task: 12, list: 'p1', 'task.tab': 'chat' }));
-    expect(await screen.findByRole('textbox', { name: 'Add a comment' })).toBeTruthy();
+    expect(await screen.findByRole('textbox', { name: 'Comment' })).toBeTruthy();
   });
 
   it('moves past what is missing only with a reason the person gives', async () => {
@@ -819,6 +822,19 @@ describe('a page’s versions, a new page and a picture', () => {
     expect(marked.getAttribute('srcdoc')).toMatch(/<del[^>]*>email\.<\/del> <ins[^>]*>email or phone\.<\/ins>/);
     expect(screen.getByRole('button', { name: '1 change' }).getAttribute('aria-pressed')).toBe('true');
     expect(screen.getByRole('button', { name: 'Next change' })).toBeTruthy();
+  });
+
+  it('opens the newest version without reading the one before until the browser is idle, then counts its changes', async () => {
+    const idle: (() => void)[] = [];
+    vi.stubGlobal('requestIdleCallback', (fn: () => void) => idle.push(fn));
+    vi.stubGlobal('cancelIdleCallback', () => {});
+    serve((url) => (url.includes('/api/v2/tasks/%2312') || url.endsWith('/api/v2/tasks/t1') ? { status: 200, body: detail(withVersions()) } : (html(url) ?? base(url))));
+    show(<TaskPage task="12" tab="spec" />, '/tasks/p1/12/spec');
+    expect(await screen.findByRole('button', { name: 'Changes' })).toBeTruthy();
+    await waitFor(() => expect(idle.length).toBeGreaterThan(0));
+    expect(calls.filter((c) => c.includes('/api/v2/files/f1?v='))).toEqual([]);
+    act(() => idle.splice(0).forEach((fn) => fn()));
+    expect(await screen.findByRole('button', { name: '1 change' })).toBeTruthy();
   });
 
   it('shows the selected older version even if the read for its change count fails', async () => {
@@ -1378,6 +1394,43 @@ describe('a task’s files and pages @s56 @s76 @s780', () => {
     expect((router.state.location.search as Record<string, unknown>)['task.tab']).toBeUndefined();
     expect((router.state.location.search as Record<string, unknown>)['task.fv']).toBeUndefined();
     expect(screen.queryByAltText('Sign-in screen, v1')).toBeNull();
+  });
+
+  describe('an open file reads its earlier versions as it opens (the listing holds its current one)', () => {
+    const newest = { ...shot, versions: shot.versions.slice(1) };
+    /** The listing with the current version alone; the file's own versions read answers `history`. */
+    const serveHistory = (history: () => Reply) =>
+      serve((url, _method, _body, sent) =>
+        sent.endsWith('/api/v2/tasks/t1/files?all=true&file=f9') ? history() : url.endsWith('/api/v2/tasks/t1/files?all=true') ? { status: 200, body: { files: [newest] } } : files(url),
+      );
+    const failed = { status: 500, body: { error: { code: 'internal', detail: 'no' } } };
+
+    it('reads that file alone, and offers Try again on its versions when that read fails', async () => {
+      let answer: Reply = failed;
+      let asked = 0;
+      // answered only as the file's own read (`file=f9`), never as the task's whole listing
+      serveHistory(() => (asked++, answer));
+      show(<TaskPage task="12" file="f9" />, '/tasks/p1?task=12&list=p1&task.file=f9');
+      await screen.findByRole('button', { name: 'Sign-in screen, full size' });
+      await lastMore();
+      const again = await screen.findByRole('menuitem', { name: /Not read/ });
+      // no Compare with one side unknown, and no list that looks like the only version
+      expect(screen.queryByRole('menuitem', { name: 'Compare' })).toBeNull();
+      expect(asked).toBe(1);
+      answer = { status: 200, body: { files: [shot] } };
+      fireEvent.click(again);
+      await waitFor(() => expect(asked).toBe(2));
+      await lastMore();
+      expect(await screen.findByRole('menuitem', { name: 'Compare' })).toBeTruthy();
+      expect(screen.queryByRole('menuitem', { name: /Not read/ })).toBeNull();
+    });
+
+    it('a comparison the address names says its versions did not load, never one side alone', async () => {
+      serveHistory(() => failed);
+      show(<TaskPage task="12" file="f9" />, '/tasks/p1?task=12&list=p1&task.file=f9&task.fvs=1');
+      expect(await screen.findByText(/Its versions didn't load/)).toBeTruthy();
+      expect(screen.queryByAltText('Sign-in screen, v2')).toBeNull();
+    });
   });
 
   describe('an open file at a version past its listing (it keeps only the newest)', () => {

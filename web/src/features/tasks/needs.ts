@@ -2,7 +2,7 @@ import { useQuery, type QueryKey } from '@tanstack/react-query';
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { queryClient } from '@/data';
 import { hearPlaces, heldRow, holdRow, keepTop, keptOrder, type ListRow } from '@/lib';
-import { flowCountQuery, flowQuery, useFlowListLive, type Flow, type FlowEntry, type FlowItem, type FlowRequest } from './queries';
+import { flowCountQuery, flowCountStatusQuery, flowQuery, useFlowListLive, type Flow, type FlowEntry, type FlowItem, type FlowRequest } from './queries';
 
 /* One dot, one meaning: a task waits on the person when Needs you names it (GET /api/v2/needs-you), never by its turn
    alone. Every place that marks a task with the Dot reads this one set: a board's cards and column counts, a pipeline's
@@ -18,17 +18,41 @@ export const needsYouTasks = (flow: Pick<Flow, 'items' | 'task_ids'>): ReadonlyS
 
 const asSet = (ids: readonly string[] | undefined) => (ids ? new Set(ids) : undefined);
 
-/** The tasks waiting on the signed-in person; undefined until Needs you is read (no Dot until then). Reads it when it
-    is not read yet. */
+/** Each change to Needs you's list in the cache (an invalidation too, which no observer's result says). */
+const hearFlowList = (on: () => void) =>
+  queryClient.getQueryCache().subscribe((e) => {
+    if (e.query.queryKey.length === 1 && e.query.queryKey[0] === flowQuery.queryKey[0]) on();
+  });
+const flowListInvalidated = () => !!queryClient.getQueryState(flowQuery.queryKey)?.isInvalidated;
+
+const countedIds = (d: { taskIds?: string[] }) => d.taskIds;
+
+/** Needs you's tasks: from the list while something on screen keeps it read, or while it is current (read no earlier
+    than the count and not marked for a read again), as useForYouCount takes its count; else from the count's own read
+    (`task_ids`), which `read` reads when nothing keeps the list read. The whole list is read only where its rows are
+    drawn, never for a Dot. */
+function useNeedsYouIds(read: boolean): readonly string[] | undefined {
+  const live = useFlowListLive();
+  const counted = useQuery({ ...flowCountStatusQuery, enabled: read && !live, select: countedIds });
+  const listed = useQuery({ ...flowQuery, enabled: false, select: needsYouIds });
+  const invalidated = useSyncExternalStore(hearFlowList, flowListInvalidated);
+  const current =
+    listed.data !== undefined && (live || counted.data === undefined || (!invalidated && listed.dataUpdatedAt >= counted.dataUpdatedAt));
+  return current ? listed.data : counted.data;
+}
+
+/** The tasks waiting on the signed-in person; undefined until Needs you or its count is read (no Dot until then).
+    Reads the count when nothing keeps the list read. */
 export function useNeedsYou(): ReadonlySet<string> | undefined {
-  const ids = useQuery({ ...flowQuery, select: needsYouIds }).data;
+  const ids = useNeedsYouIds(true);
   return useMemo(() => asSet(ids), [ids]);
 }
 
 /** The same, from what is already read only (never a read of its own, so a task's page costs nothing more); undefined
-    until the app has read Needs you (the shell reads it once), and so no Dot rather than the turn's. */
+    until the app has read Needs you or its count (the menu reads the count on every page), and so no Dot rather than
+    the turn's. */
 export function useNeedsYouRead(): ReadonlySet<string> | undefined {
-  const ids = useQuery({ ...flowQuery, select: needsYouIds, enabled: false }).data;
+  const ids = useNeedsYouIds(false);
   return useMemo(() => asSet(ids), [ids]);
 }
 
@@ -90,13 +114,6 @@ export function forYouRows(flow: ForYouRead, keys: readonly string[] = forYouKey
 
 /** How many rows For you draws, on one pipeline when `pipeline` is named. */
 export const forYouCount = (flow: ForYouRead, pipeline?: string): number => forYouRows(flow, undefined, pipeline).length;
-
-/** Each change to Needs you's list in the cache (an invalidation too, which no observer's result says). */
-const hearFlowList = (on: () => void) =>
-  queryClient.getQueryCache().subscribe((e) => {
-    if (e.query.queryKey.length === 1 && e.query.queryKey[0] === flowQuery.queryKey[0]) on();
-  });
-const flowListInvalidated = () => !!queryClient.getQueryState(flowQuery.queryKey)?.isInvalidated;
 
 /** What waits on the person, counted as For you draws it (one row per item): from the list while something on screen
     keeps it read (useFlowListLive: Tico's ask strip does on every page), with no count read of its own; else from the
@@ -220,11 +237,13 @@ export function needsYouWithout(task: string, wait: string | null, read: Flow | 
     if (!isNeedsYouRead(cur)) return cur;
     if ('wakeAt' in (cur as object)) {
       // the menu's count is one per item (useForYouCount): the list's own once it is read, so a count a live read
-      // already brought down never falls twice; else one less, for the item answered
-      const c = cur as { count?: unknown };
-      if (typeof c.count !== 'number') return cur;
-      if (read) return { ...c, count: forYouCount(apply(read)) };
-      return row ? { ...c, count: Math.max(0, c.count - 1) } : cur;
+      // already brought down never falls twice; else one less, for the item answered. Its Dot (`taskIds`) leaves the
+      // task with its last item.
+      const c = cur as { count?: unknown; taskIds?: string[] };
+      const dot = leaves && c.taskIds?.includes(task) ? { taskIds: c.taskIds.filter((t) => t !== task) } : null;
+      if (typeof c.count === 'number' && read) return { ...c, ...dot, count: forYouCount(apply(read)) };
+      if (typeof c.count === 'number' && row) return { ...c, ...dot, count: Math.max(0, c.count - 1) };
+      return dot ? { ...c, ...dot } : cur;
     }
     return apply(cur as Flow);
   };

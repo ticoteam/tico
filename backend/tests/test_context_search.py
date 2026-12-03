@@ -1,6 +1,6 @@
 """Source discovery is identical over HTTP and MCP, with no private-source leakage."""
 
-from backend import market
+from backend.modules.market import market
 from backend.modules.channels.calls import meetings
 from backend.tests.helpers.api import headers, setup_attempt, runner  # noqa: F401
 from backend.tests.helpers.mcp import call
@@ -85,3 +85,24 @@ def test_meetings_search_and_full_transcript_respect_source_access(api):
     assert not api.get('/api/v2/meetings/search', headers=headers(token)).json()["results"]
     assert api.get('/api/v2/meetings/transcript?id=shared', headers=headers(token)).status_code == 404
     assert api.get('/api/v2/meetings/transcript?id=shared', headers=headers()).status_code == 404
+
+
+def test_a_deep_offset_reads_meetings_a_bounded_batch_at_a_time():
+    """`loaded` never reads more than its cap of full meeting rows in one statement, however far the page starts."""
+    import json
+
+    from backend import context_search
+
+    sizes = []
+
+    class Rows(list):
+        def close(self):
+            pass
+
+    class Connection:
+        def execute(self, _sql, args):
+            sizes.append(len(json.loads(args[0])))
+            return Rows()
+
+    list(context_search.loaded(Connection(), (str(i) for i in range(1000)), 900, cap=256))
+    assert max(sizes) <= 256 and sum(sizes) == 1000

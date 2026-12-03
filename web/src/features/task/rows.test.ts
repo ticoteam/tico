@@ -20,17 +20,20 @@ describe('a task’s history in Comments (R3)', () => {
       ev('e6', 'snooze', 14),
       ev('e7', 'labels', 15),
     ]);
-    expect(out.map((l) => [l.icon, l.who ?? '', l.text])).toEqual([
-      ['⇄', 'Builder → QA Owner', ''],
-      ['✓', '', 'Done'],
-      ['↺', '', 'Reopened by Chris · via Slack'],
-      ['✕', '', 'Closed'],
+    expect(out.map((l) => [l.icon, l.who ?? '', l.to ?? '', l.text, l.via ?? ''])).toEqual([
+      ['arrow', 'Builder', 'QA Owner', '', ''],
+      ['check', '', '', 'Done', ''],
+      ['refresh', '', '', 'Reopened by Chris', 'Slack'],
+      ['close', '', '', 'Closed', ''],
     ]);
   });
 
   it('folds an answered approval to who gave it and what, "You" for the person', () => {
     const out = lines([ev('a1', 'answer', 9, { new: 'ok', actor: 'human:me' }), ev('a2', 'answer', 10, { new: 'no', actor: 'human:chris', via: 'report_manager' })]);
-    expect(out.map((l) => `${l.who} ${l.text}`)).toEqual(['You: Approved', 'Chris: Changes asked · via manager']);
+    expect(out.map((l) => [l.who, l.text, l.via])).toEqual([
+      ['You:', 'Approved', undefined],
+      ['Chris:', 'Changes asked', 'manager'],
+    ]);
   });
 });
 
@@ -43,7 +46,7 @@ describe('an agent’s stored activity in Comments (R4)', () => {
       ev('f4', 'subtask', 9, { new: 'k-unseen' }),
     ]);
     expect(out).toHaveLength(1);
-    expect(out[0]).toMatchObject({ icon: '▸', who: 'Builder', text: '4 files, links & sub-tasks' });
+    expect(out[0]).toMatchObject({ icon: 'chevron', who: 'Builder', text: '4 files, links & sub-tasks' });
     expect(out[0]!.items).toEqual([
       { key: 'f1', text: 'release-report' },
       { key: 'f2', text: 'CI run', href: 'https://ci.acme.example/run/7' },
@@ -70,7 +73,7 @@ describe('an agent’s stored activity in Comments (R4)', () => {
 
   it('shows a merge-queue failure on its own, with its reason and its link', () => {
     const [line] = lines([ev('q1', 'merge_queue_failed', 9, { actor: 'keeper', new: 'https://github.example/acme/app/pull/4@abc123', note: 'checks failed' })]);
-    expect(line).toMatchObject({ icon: '✕', text: 'Merge queue failed: checks failed', href: 'https://github.example/acme/app/pull/4' });
+    expect(line).toMatchObject({ icon: 'alert', text: 'Merge queue failed: checks failed', href: 'https://github.example/acme/app/pull/4' });
     expect(line!.who).toBeUndefined();
   });
 });

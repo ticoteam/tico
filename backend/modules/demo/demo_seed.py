@@ -24,7 +24,8 @@ warnings.filterwarnings("ignore", message=".*starlette.testclient.*")
 from fastapi.testclient import TestClient
 
 from . import demo_content as D
-from backend import docs, goals as G, hubdb, loops, market, onboarding, providers, question_marks, routines, updates
+from backend import docs, goals as G, hubdb, loops, onboarding, providers, question_marks, routines, updates
+from backend.modules.market import market
 from backend.modules.channels.slack import slack_app
 from backend.auth import Identity
 from backend.scheduler import next_due, stamp
@@ -341,7 +342,7 @@ class Builder:
                     name: {
                         "installed": True,
                         "authenticated": "ready",
-                        "version": "2.4.1" if name == "claude" else "0.9.3",
+                        "version": "2.4.1" if name == "claude" else "0.172.0",
                         "models": [self.settings.default_model] if name == "claude" else ["gpt-6-luna"],
                         "controls": ["interrupt", "new-session"],
                     }
@@ -352,7 +353,7 @@ class Builder:
                         "name": "Claude Code" if name == "claude" else "Codex",
                         "runtime": name,
                         "installed": True,
-                        "version": "2.4.1" if name == "claude" else "0.9.3",
+                        "version": "2.4.1" if name == "claude" else "0.172.0",
                         "managed": True,
                         "source": "tools",
                         "authenticated": "ready",

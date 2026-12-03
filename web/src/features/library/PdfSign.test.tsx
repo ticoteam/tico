@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { PDFDocument, PDFName, degrees } from 'pdf-lib';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryClient } from '@/data';
+import { Toasts } from '@/kit/Toast';
 import { fakePdf } from '@/test/fakePdf';
 import { openPdf } from './pdf';
 import { PdfView } from './PdfView';
@@ -89,6 +90,7 @@ describe('writing the marks into the PDF', () => {
 describe('signing a task’s PDF', () => {
   let calls: Array<{ method: string; url: string; body: unknown }>;
   let saved: string | null;
+  let bytesFailure: Response | undefined;
 
   beforeAll(async () => {
     const original = await letter(1);
@@ -101,7 +103,7 @@ describe('signing a task’s PDF', () => {
         return json({ signature: { image: saved, updated_at: '2026-11-20T13:40:00Z' } });
       }
       if (url === '/api/v2/me/signature') return json({ signature: saved && { image: saved, updated_at: '2026-11-20T13:40:00Z' } });
-      if (url === '/api/v2/files/f1/versions/1') return new Response(original as BodyInit, { status: 200 });
+      if (url === '/api/v2/files/f1/versions/1') return bytesFailure ?? new Response(original as BodyInit, { status: 200 });
       if (url === '/api/v2/files/f1/signings')
         return json({ file_id: 'f1', version: 2, signing: { id: 's1', file_id: 'f1', task_id: 't1', signer: 'human:ana', signer_name: 'Ana Example', before_version: 1, after_version: 2, created_at: '2026-11-20T13:40:00Z' } });
       return json({});
@@ -111,6 +113,7 @@ describe('signing a task’s PDF', () => {
   beforeEach(() => {
     calls = [];
     saved = null;
+    bytesFailure = undefined;
     pads.length = 0;
     queryClient.clear();
     vi.mocked(openPdf).mockResolvedValue(fakePdf(2).open);
@@ -166,6 +169,26 @@ describe('signing a task’s PDF', () => {
     const written = await resources(pdf);
     expect(written.images).toMatch(/\/Image/);
     expect(written.fonts).toMatch(/\/Helvetica/);
+  });
+
+  it('explains a failed read of the version being signed and keeps the placed mark', async () => {
+    bytesFailure = new Response('This Tico company is stopped', { status: 503 });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <Toasts />
+        <PdfView src="/api/v2/files/f1/versions/1" title="Declaration" url="/api/v2/files/f1/versions/1" name="declaration.pdf" sign={{ file: 'f1', version: 1, name: 'declaration.pdf' }} />
+      </QueryClientProvider>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Sign' }));
+    const mode = await screen.findByRole('dialog', { name: 'Sign Declaration' });
+    const page = () => mode.querySelector<HTMLElement>('.sg-layer[data-page="1"]');
+    await waitFor(() => expect(page()).not.toBeNull());
+    fireEvent.click(within(mode).getByRole('button', { name: 'Date' }));
+    tapAt(page() as HTMLElement, 500, 320);
+    fireEvent.click(within(mode).getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText("PDF didn't load · company stopped")).toBeTruthy();
+    expect(within(mode).getByRole('textbox', { name: 'Date' })).toBeTruthy();
+    expect(calls.some((c) => c.url === '/api/v2/files/f1/signings')).toBe(false);
   });
 
   it('leaves the file as it was on Cancel', async () => {

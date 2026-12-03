@@ -12,6 +12,8 @@ import { fmtWhen } from '@/lib/format';
 import { Conversation } from './Conversation';
 import { jumpTo } from './Outline';
 import { Message } from './Message';
+import { TicoDot } from './TicoDot';
+import { YourTurn } from './Stream';
 import { showPageName } from '@/tico/pageName';
 import type { Session } from './Session';
 import { markRead, waitsQuery, type Timeline } from './queries';
@@ -25,10 +27,11 @@ const here = import.meta.url;
 
 /* The stream, stood in for: handlers register as they do in the app; `emit` applies one frame. A `messages` frame
    first does what live/patch.ts's built-in patcher does (upsert by id into the timeline), then the module's own. */
+const { followScope } = vi.hoisted(() => ({ followScope: vi.fn() }));
 const handlers = vi.hoisted(() => new Map<string, Set<(batch: unknown[]) => void>>());
 vi.mock('@/live', async (actual) => ({
   ...(await actual<typeof Live>()),
-  useFollow: () => {},
+  useFollow: followScope,
   onTopic: (topic: string, h: (batch: unknown[]) => void) => {
     const set = handlers.get(topic) ?? new Set();
     handlers.set(topic, set.add(h));
@@ -140,6 +143,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   ran.mockClear();
+  followScope.mockClear();
   // sends left unsent go with the session, as at a sign-out
   connectionChanged('signed-out');
   queryClient.clear();
@@ -414,6 +418,40 @@ describe('Conversation', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     await waitFor(() => expect(sends()).toHaveLength(2));
     expect((sends()[1]?.body as { refs: unknown }).refs).toEqual({ from_page: { page: 'tasks', label: 'Tasks' } });
+  });
+
+  it('keeps loaded messages through a temporary fetch error and hides them after a refused read', async () => {
+    const messages = [msg(2, 'bot:qa', 'Private chat message')];
+    seed(messages);
+    let status = 503;
+    serve(() => ({
+      status,
+      body: status === 200 ? { messages, next_cursor: null } : { error: { code: 'read_failed', detail: 'Read failed', retryable: false } },
+    }));
+    show();
+    expect(await screen.findByText('Private chat message')).toBeTruthy();
+
+    await act(() => queryClient.refetchQueries({ queryKey: key, exact: true }));
+    expect(queryClient.getQueryState(key)?.status).toBe('error');
+    expect(screen.getByText('Private chat message')).toBeTruthy();
+
+    status = 403;
+    await act(() => queryClient.refetchQueries({ queryKey: key, exact: true }));
+    expect(await screen.findByText("This chat didn't load · no access")).toBeTruthy();
+    expect(screen.queryByText('Private chat message')).toBeNull();
+
+    const echo = msg(3, ME, 'A message I sent elsewhere');
+    emit('messages', [{ id: echo.id, conversation_id: T, message: echo }]);
+    expect(queryClient.getQueryState(key)?.status).toBe('error');
+    expect(screen.queryByText('Private chat message')).toBeNull();
+
+    status = 503;
+    await act(() => queryClient.refetchQueries({ queryKey: key, exact: true }));
+    expect(screen.queryByText('Private chat message')).toBeNull();
+
+    status = 200;
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText('Private chat message')).toBeTruthy();
   });
 
   it('pages back for a jump when the first page came empty with older pages behind it', async () => {
@@ -770,6 +808,29 @@ describe('the page it sits beside', () => {
     expect(within(hold).queryByRole('button', { name: /Reply/ })).toBeNull();
   });
 
+  it('keeps an active blocker visible at the live end even when its since predates older unloaded pages', async () => {
+    const oldSince = new Date(Date.now() - 20 * 86_400_000).toISOString();
+    queryClient.setQueryData(key, {
+      pages: [{ messages: [msg(1, ME, 'Older loaded message'), msg(2, 'bot:qa', 'Newest loaded message')], next_cursor: 'cursor-older' }],
+      pageParams: [null],
+    });
+    serve(() => ({ status: 200, body: {} }));
+    const drawn = feedLines({
+      tz: 'UTC',
+      days: [],
+      blockers: [{ id: 'notice:usage_limit:ops', line: 'Ops hit its monthly limit', since: oldSince, until: at(60), from_id: 'bot:ops', bot: 'ops', period: 'monthly' }],
+    });
+    render(<Conversation id={T} variant="tico" extra={drawn.extra} feed={drawn.lines} />, {
+      wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
+    });
+    const newest = await screen.findByText('Newest loaded message');
+    const hold = document.querySelector<HTMLElement>('.feed-blocker');
+    expect(hold).not.toBeNull();
+    expect(hold?.textContent).toContain('Ops hit its monthly limit');
+    // The active blocker must appear at the live end (after the newest message), not buried above scrollback
+    expect(newest.compareDocumentPosition(hold!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   it('a stored message whose refs say group or blocker is drawn as the message it is, never as a feed line', async () => {
     seed([
       msg(1, 'bot:qa', 'Here is the summary', { refs: { group: { kind: 'done', label: '99 done today', rows: [], more: 0 } } }),
@@ -1027,6 +1088,24 @@ describe('an agent answering', () => {
     queryClient.setQueryData(['directory'], { actors: [qa], byId: { [qa.id]: qa } });
   });
 
+  it('keeps the Tico bar on the thread status stream when it opens', () => {
+    const bar = render(<TicoDot id={T} />, { wrapper });
+    expect(followScope).toHaveBeenLastCalledWith({ thread: T });
+
+    bar.rerender(<Conversation id={T} variant="tico" />);
+    expect(followScope).toHaveBeenLastCalledWith({ thread: T });
+
+    waiting(wait('up_next', 'm2'));
+    expect(live()).toContain('Got it');
+    starts();
+    waiting(wait('working', 'm2', { run_id: 'r1', detail: 'Thinking' }));
+    words('I found the task');
+    expect(live()).toContain('I found the task');
+
+    waiting(wait('replied', 'm2'));
+    expect(live()).toBeNull();
+  });
+
   it("on a task's comments: the agent an @mention woke got it, then writes its reply under the comment, then the reply takes its place", () => {
     const view = { comments: true } as const;
     const comments = ['thread', T, 'timeline', view];
@@ -1208,8 +1287,10 @@ describe('an agent answering', () => {
     words('Working on something else');
     expect(live()).toBeNull();
 
-    waiting(wait('cant_reply', 'm2', { detail: 'Its computer is offline' }));
+    const href = '/settings/computers?open=computer%3Ar1';
+    waiting(wait('cant_reply', 'm2', { detail: 'Its computer is offline', fix: { label: 'Fix', href } }));
     expect(screen.getByText("QA Owner can't reply. Its computer is offline")).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Fix it' }).getAttribute('href')).toBe(href);
   });
 
   it("names a plan at its usage limit with Switch model and Wait, and Wait hides the line (#3967)", () => {
@@ -1384,35 +1465,47 @@ describe("a task's Comments (R1 to R4)", () => {
     // the oldest loaded message to the newest, or to when the newest page was read
     seedMore([msg(10, 'bot:qa', 'Staging passed'), msg(12, 'bot:qa', 'Ready')], true, at(15));
     const lines = [
-      { key: 'old', at: at(5), icon: '✕', text: 'Closed' },
-      { key: 'mid', at: at(11), icon: '⇄', who: 'Builder → QA Owner', text: '' },
-      { key: 'end', at: at(14), icon: '✓', text: 'Done' },
-      { key: 'later', at: at(20), icon: '↺', text: 'Reopened by Ana' },
-    ];
-    comments({ lines });
+      { key: 'old', at: at(5), icon: 'close', text: 'Closed' },
+      { key: 'mid', at: at(11), icon: 'arrow', who: 'Builder', to: 'QA Owner', text: '' },
+      { key: 'end', at: at(14), icon: 'check', text: 'Done', via: 'Slack' },
+      { key: 'later', at: at(20), icon: 'refresh', text: 'Reopened by Ana' },
+    ] as const;
+    comments({ lines: [...lines] });
     const rows = texts();
     expect(rows.some((r) => r.includes('Closed') || r.includes('Reopened'))).toBe(false);
-    const order = ['Staging passed', 'Builder → QA Owner', 'Ready', 'Done'].map((w) => rows.findIndex((r) => r.includes(w)));
+    const order = ['Staging passed', 'Builder to QA Owner', 'Ready', 'Done via Slack'].map((w) => rows.findIndex((r) => r.includes(w)));
     expect(order.every((i, n) => i >= 0 && (n === 0 || i > order[n - 1]!))).toBe(true);
+    // each line's mark a drawn icon and its parts apart by spacing: no typed glyph, no middle dot
+    const marks = [...document.querySelectorAll('.stream-ev')];
+    expect(marks.length).toBe(2);
+    for (const line of marks) {
+      expect(line.querySelector('.stream-ev-ico svg.ico')).toBeTruthy();
+      expect(line.textContent).not.toMatch(/[·✓✕↺⇄▸→]/);
+    }
     cleanup();
     // all loaded: still nothing from before the oldest message
     seedMore([msg(10, 'bot:qa', 'Staging passed')], false, at(15));
-    comments({ lines });
+    comments({ lines: [...lines] });
     expect(texts().some((r) => r.includes('Closed'))).toBe(false);
     expect(texts().some((r) => r.includes('Done'))).toBe(true);
     cleanup();
     // no message loaded, or only one being sent: no window, no history
     seedMore([msg(10, ME, 'Sending', { pending: 'sending', id: 'tmp:1', seq: undefined })], false, at(59));
-    comments({ lines });
-    expect(texts().some((r) => r.includes('Done') || r.includes('Builder → QA Owner'))).toBe(false);
+    comments({ lines: [...lines] });
+    expect(texts().some((r) => r.includes('Done') || r.includes('Builder to QA Owner'))).toBe(false);
   });
 
   it('opens a bundle in place', () => {
     serve(() => ({ status: 200, body: {} }));
     seedMore([msg(1, 'bot:qa', 'Morning'), msg(2, ME, 'Hi')], false, at(5));
-    comments({ lines: [{ key: 'b', at: at(3), icon: '▸', who: 'Builder', text: '2 files', items: [{ key: 'f1', text: 'release-report' }, { key: 'f2', text: 'CI run', href: 'https://ci.acme.example/7' }] }] });
+    comments({ lines: [{ key: 'b', at: at(3), icon: 'chevron', who: 'Builder', text: '2 files', items: [{ key: 'f1', text: 'release-report' }, { key: 'f2', text: 'CI run', href: 'https://ci.acme.example/7' }] }] });
     expect(screen.queryByText('release-report')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: /Builder · 2 files/ }));
+    const bundle = screen.getByRole('button', { name: /Builder 2 files/ });
+    // its parts stand apart by spacing, never a middle dot; its mark a drawn chevron, not a typed one
+    expect(bundle.textContent).not.toMatch(/[·▸▾]/);
+    expect(bundle.querySelector('.stream-ev-ico svg.ico')).toBeTruthy();
+    fireEvent.click(bundle);
+    expect(bundle.getAttribute('aria-expanded')).toBe('true');
     expect(screen.getByText('release-report')).toBeTruthy();
     expect(screen.getByRole('link', { name: 'CI run' }).getAttribute('href')).toBe('https://ci.acme.example/7');
   });
@@ -1429,9 +1522,21 @@ describe("a task's Comments (R1 to R4)", () => {
     expect(screen.getAllByRole('img', { name: 'Your turn' })).toHaveLength(1);
     expect(screen.getByRole('button', { name: 'Existing' })).toBeTruthy();
     expect(screen.queryByText('Which DSN, old?')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: /Asked again below/ }));
+    const again = screen.getByRole('button', { name: /Asked again below/ });
+    expect(again.textContent).not.toMatch(/[·↻]/);
+    fireEvent.click(again);
     expect(screen.getByText('Which DSN, old?')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Old answer' })).toBeTruthy();
+  });
+
+  it('says Your turn with its count and a drawn arrow up, no middle dot or typed arrow', () => {
+    const onGo = vi.fn();
+    render(<YourTurn n={3} onGo={onGo} />);
+    const go = screen.getByRole('button', { name: 'Your turn (3)' });
+    expect(go.textContent).toBe('Your turn3');
+    expect(go.querySelector('svg.ico.flip')).toBeTruthy();
+    fireEvent.click(go);
+    expect(onGo).toHaveBeenCalledOnce();
   });
 
   it('draws an ask no loaded message backs as a row of its own, at the top of the loaded messages when it is older', () => {
@@ -1560,9 +1665,9 @@ describe("a task's Comments (R1 to R4)", () => {
     expect(screen.getByRole('group', { name: 'Replying to' }).textContent).toContain('Morning');
   });
 
-  it('folds a message drawn past twenty lines, measured as drawn; Read all opens it whole', async () => {
+  it('folds a message drawn past forty lines, measured as drawn, never measuring one too short to; Read all opens it whole', async () => {
     serve(() => ({ status: 200, body: {} }));
-    // as drawn: the long one is 31 lines of 20px, the short one 3, a long single line of words wraps to 2
+    // as drawn: the long one is 41 lines of 20px, the medium one 31 (stays open), the short one 3, a long single line of words wraps to 2
     const drawn = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollHeight')!;
     const real = window.getComputedStyle.bind(window);
     const style = vi
@@ -1572,16 +1677,24 @@ describe("a task's Comments (R1 to R4)", () => {
       configurable: true,
       get(this: HTMLElement) {
         if (!this.classList.contains('msg-body')) return drawn.get!.call(this);
-        return this.textContent?.includes('Step 30') ? 620 : this.textContent?.includes('Short') ? 60 : 40;
+        if (this.textContent?.includes('Step 45')) return 820;
+        if (this.textContent?.includes('Mid 30')) return 620;
+        return this.textContent?.includes('Short') ? 60 : 40;
       },
     });
     try {
-      const long = Array.from({ length: 30 }, (_, i) => `Step ${i + 1}`).join('\n\n');
-      seedMore([msg(1, 'bot:qa', long), msg(2, 'bot:qa', 'Short\n\nstill\n\nshort'), msg(3, 'bot:qa', 'Wide '.repeat(400))], false);
+      const long = Array.from({ length: 45 }, (_, i) => `Step ${i + 1}`).join('\n\n');
+      const medium = Array.from({ length: 30 }, (_, i) => `Mid ${i + 1}`).join('\n\n');
+      seedMore([msg(1, 'bot:qa', long), msg(2, 'bot:qa', medium), msg(3, 'bot:qa', 'Short\n\nstill\n\nshort'), msg(4, 'bot:qa', 'Wide '.repeat(400))], false);
       comments();
       expect(screen.getAllByRole('button', { name: 'Read all ›' })).toHaveLength(1);
+      // the short one is never measured: no style read of its frame
+      const read = style.mock.calls.map(([el]) => el as Element).filter((el) => el.classList.contains('msg-body'));
+      expect(read.some((el) => el.textContent?.includes('Step 45'))).toBe(true);
+      expect(read.some((el) => el.textContent?.includes('Mid 30'))).toBe(true);
+      expect(read.some((el) => el.textContent?.includes('Short'))).toBe(false);
       fireEvent.click(screen.getByRole('button', { name: 'Read all ›' }));
-      expect((await screen.findByRole('dialog', { name: 'Qa' })).textContent).toContain('Step 30');
+      expect((await screen.findByRole('dialog', { name: 'Qa' })).textContent).toContain('Step 45');
     } finally {
       Object.defineProperty(HTMLElement.prototype, 'scrollHeight', drawn);
       style.mockRestore();

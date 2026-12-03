@@ -163,8 +163,10 @@ def scan(c, select, where, params, limit, cursor, keep, budget=None, *, cursor_k
         clauses = list(where)
         args = list(params)
         if position:
-            clauses.append("(f.last_activity_at<? OR (f.last_activity_at=? AND f.id<?))")
-            args += [position[0], position[0], position[1]]
+            # A row value seeks the ordered index (bot_files_recent, bot_files_active_recent) to the cursor; the OR form
+            # stepped through every newer row first. Both columns are NOT NULL, so the two say the same.
+            clauses.append("(f.last_activity_at, f.id) < (?, ?)")
+            args += [position[0], position[1]]
         sql = (
             select
             + (" WHERE " + " AND ".join(clauses) if clauses else "")
@@ -521,15 +523,16 @@ class Library:
                 )
             from .files import prime_visible
 
-            cache, out = {}, []
+            cache, out, texts = {}, [], {}
             weights = {t: 1.0 for t in tokens}
             for start in range(0, len(candidates), SCAN_CHUNK):
                 chunk = candidates[start : start + SCAN_CHUNK]
                 prime_visible(c, chunk)
-                for r in chunk:
-                    if not self.files.visible(c, who, r, cache):
-                        continue
-                    text = r["text"] or ""
+                shown = [r for r in chunk if self.files.visible(c, who, r, cache)]
+                if tokens:
+                    texts.update(file_texts(c, [r["id"] for r in shown]))
+                for r in shown:
+                    text = texts.get(r["id"], "")
                     title_words, body = set(manual._words(r["title"] or "")), text.casefold()
                     have = [t for t in tokens if manual._hits(title_words, t) or manual._stem(t) in body]
                     if tokens and not have:
@@ -564,7 +567,7 @@ class Library:
                         "updated_at": r["last_activity_at"],
                         "url": r["url"] if r["locator"] == "remote_link" else None,
                         "page": r["page_cadence"] is not None,
-                        "excerpt": excerpt(r["text"] or "", tokens),
+                        "excerpt": excerpt(texts.get(r["id"], ""), tokens),
                         "score": round(score, 3),
                         **({"page_marks": page_marks[r["id"]]} if r["id"] in page_marks else {}),
                         **(self.page_info(c, who, r) if r["page_cadence"] is not None else {}),
@@ -590,7 +593,9 @@ class Library:
     def candidates(c, tokens, kind_sql="1", kind_args=(), *, bot="", every=False):
         """Rows whose title or text match, best match first, at most SCAN_MAX: FTS5 when the build has it, else
         titles alone. `bot` keeps one bot's files; `every` wants every word (a list narrowed as it is typed, the bot's
-        Files), never the looser any-word match a question in a sentence falls back to."""
+        Files), never the looser any-word match a question in a sentence falls back to. Each row's `text` is '': the
+        ranking sort would otherwise carry every match's whole document, so a caller reads the few it needs with
+        file_texts."""
         if bot:
             kind_sql, kind_args = "(" + kind_sql + ") AND f.bot_id=?", (*kind_args, bot)
         select = (
@@ -602,7 +607,7 @@ class Library:
             from .docs import Docs
 
             query = select.format(
-                text="file_text.text",
+                text="''",
                 # FTS drives the search: otherwise an IN filter may put a complete MATCH inside every file lookup.
                 source="file_text CROSS JOIN file_text_state s ON s.doc=file_text.rowid "
                 "CROSS JOIN bot_files f ON f.id=s.file_id LEFT JOIN pages p ON p.file_id=f.id",
@@ -649,6 +654,24 @@ class Library:
         result = self.files.write(request, who, {"id": fid, "delete": True}, work)
         drain(self.store, self.files.blobs)
         return result
+
+
+def file_texts(c, ids):
+    """{file id: its indexed text} for `ids`, read by row id; a file without indexed text is left out."""
+    if not ids or not has_fts(c):
+        return {}
+    from .hubdb import chunks
+
+    found = {}
+    for part in chunks(ids):
+        found.update(
+            c.execute(
+                "SELECT s.file_id,file_text.text FROM file_text_state s CROSS JOIN file_text "
+                "ON file_text.rowid=s.doc WHERE s.file_id IN (" + ",".join("?" * len(part)) + ")",
+                part,
+            ).fetchall()
+        )
+    return found
 
 
 # The Library's `tag=` filter: files carrying one tag (its id; an unknown tag's '' keeps none).

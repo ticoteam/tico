@@ -1,0 +1,19 @@
+{
+  "version": 0,
+  "files": {
+    "setup/verify.py": [
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 56,
+        "endColumn": 72,
+        "lineCount": 1
+      },
+      {
+        "rule": "not-subscriptable",
+        "startColumn": 56,
+        "endColumn": 72,
+        "lineCount": 1
+      }
+    ]
+  }
+}

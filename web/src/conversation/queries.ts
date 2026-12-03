@@ -4,7 +4,7 @@
 import { hashKey, infiniteQueryOptions, queryOptions, type InfiniteData } from '@tanstack/react-query';
 import { useSyncExternalStore } from 'react';
 import { api, ApiError, operation, type OperationAnswer } from '@/api/client';
-import type { Assistant, SlackMessage, SlackThread } from '@/api/schema';
+import type { AssistantInfo, SlackMessage, SlackThread } from '@/api/schema';
 import { keys, onConnectionStatus, queryClient, quietRoot, rangeText, sessionEpoch, transient, write } from '@/data';
 import { onPatchReset, onTopic, type TimelineView } from '@/live';
 import { newId } from '@/lib/ids';
@@ -23,18 +23,19 @@ export const liveKey = (id: string) => ['thread', id, 'live'] as const;
 export const waitsKey = (id: string) => ['thread', id, 'waits'] as const;
 export const proposalKey = (aid: string) => ['assistant', 'action', aid] as const;
 
-export type TicoInfo = Pick<Assistant, 'available' | 'bot' | 'can_turn_on' | 'state'> & { room_id: string | null };
+export type TicoInfo = Pick<AssistantInfo, 'available' | 'bot' | 'can_turn_on' | 'state'> & { room_id: string | null };
 
 /**
- * GET /api/v2/assistant, kept to the few fields this app uses: whether Tico is on and its room. The answer also carries
- * the chat's recent messages (about 100 KB), which the chat reads from its timeline instead, so Tico's power and its
- * room share one read: asked for together (the first load, a `bots` change), they cost one.
+ * GET /api/v2/assistant/info: whether Tico is on and its room, without the chat's recent messages, run and cards
+ * (GET /api/v2/assistant's, which the chat reads from its timeline instead). The app's stream waits on it, so it
+ * stays this small. Tico's power and its room share one read: asked for together (the first load, a `bots`
+ * change), they cost one.
  */
 const ticoInfoQuery = queryOptions({
   queryKey: ['assistant', 'info'] as const,
   staleTime: 0,
-  queryFn: async (): Promise<TicoInfo> => {
-    const a = await api.get<Assistant>('/api/v2/assistant');
+  queryFn: async ({ signal }): Promise<TicoInfo> => {
+    const a = await operation('GET /api/v2/assistant/info', {}, { signal });
     return { available: a.available, bot: a.bot, can_turn_on: a.can_turn_on, state: a.state, room_id: a.room_id ?? null };
   },
 });
@@ -1035,8 +1036,13 @@ export const openTasksQuery = (role: DotRole, who: string) => {
 /** The 20 tasks `who` most recently finished in one role: the chat's ✓ lines. */
 export const doneTasksQuery = (role: DotRole, who: string) => {
   const params = { [role]: who, status: 'done', sort: 'finished', exact: 'true', brief: 'true', limit: 20 };
-  const q = new URLSearchParams(Object.entries(params).map(([k, v]) => [k, String(v)]));
-  return queryOptions({ queryKey: keys.tasks.list(params), queryFn: ({ signal }) => api.get<DotTaskList>(`/api/v2/tasks?${q}`, { signal }) });
+  return queryOptions({
+    queryKey: keys.tasks.list(params),
+    queryFn: ({ signal }) => {
+      const q = new URLSearchParams(Object.entries(params).map(([k, v]) => [k, String(v)]));
+      return api.get<DotTaskList>(`/api/v2/tasks?${q}`, { signal });
+    },
+  });
 };
 
 type Latest = OperationAnswer<'GET /api/v2/tasks/latest'>['latest'];

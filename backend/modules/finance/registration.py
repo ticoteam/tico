@@ -1,6 +1,6 @@
 # pyright: strict
 """Finance plugs into Core here: its hooks, its registries and its routes (A-4 moved it out of
-backend/modules/areas/registration.py, which keeps Market and the lenses). Core imports none of Finance
+backend/modules/areas/registration.py, which keeps the lenses; Market registers itself, M-2). Core imports none of Finance
 (scripts/landmines.py `core-imports-module`): Core names what it needs in backend/area_hooks.py and the registries below,
 and `register` fills them. backend/api_routing.py `register_modules` calls it once a process; calling it again changes
 nothing. backend/app.py adds Finance's routes with `mount`.
@@ -30,7 +30,8 @@ from typing import Any
 
 from fastapi import FastAPI
 
-from backend import api_routing, area_hooks, custody_hooks, hubdb, module_lifespans, org_hooks, rules, task_asks
+from backend import api_routing, area_hooks, custody_hooks, hubdb, module_lifespans, module_state, org_hooks, rules
+from backend import task_asks
 from backend import templating, webhook_hooks
 
 from . import bills_address, bookkeeper
@@ -43,6 +44,7 @@ from .finance import custody as finance_custody
 from .finance import delivery as finance_delivery_mod
 from .finance import directory as finance_directory
 from .finance import reads as finance_reads
+from .finance import turn_off as finance_turn_off_mod
 from .finance import visible as finance_visible
 from .finance.core import errors as finance_errors
 from .finance.core import rights as finance_rights
@@ -50,6 +52,7 @@ from .finance.store import ads as finance_ads
 
 _bookkeeper: Any = bookkeeper  # untyped or loosely typed modules, used with the types they have
 _finance_reads: Any = finance_reads
+_finance_turn_off: Any = finance_turn_off_mod
 _bills_address: Any = bills_address
 _finance_ci: Any = finance_ci
 _finance_brief: Any = finance_brief
@@ -192,8 +195,8 @@ class Finance:
             c, book, at, github_run_id=github_run_id, kind=kind, cost_cents=cost_cents, hold_id=hold_id
         )
 
-    def turn_brief(self, c: Any, reader: str) -> Any:
-        return _finance_brief.for_turn(c, reader)
+    def turn_brief(self, store: Any, reader: str, also: Any = None) -> Any:
+        return _finance_brief.turn_start(store, reader, also=also)
 
     def cutoffs(self, c: Any, at: str | None) -> Any:
         return _finance_reads.cutoffs(c, at)
@@ -360,6 +363,27 @@ def _finance_lifespan(run: module_lifespans.Run) -> None:
     lifespan.start(run)
 
 
+def _readiness(c: Any, settings: Any) -> Any:
+    return _finance_turn_off.readiness(c, settings)
+
+
+def _wind_down(c: Any, at: str) -> None:
+    _finance_turn_off.wind_down(c, at)
+
+
+def _reopened(c: Any, blockers: Any, at: str) -> None:
+    _finance_turn_off.reopened(c, blockers, at)
+
+
+def _resumed(c: Any, at: str) -> None:
+    _finance_turn_off.resumed(c, at)
+
+
+# Turning Finance off (finance/turn_off.py): its nine blockers, its final check's two outcomes at a start, and what a
+# cancelled turn-off lets go ahead.
+TURN_OFF = module_state.Hooks(readiness=_readiness, wind_down=_wind_down, reopened=_reopened, resumed=_resumed)
+
+
 def register() -> None:
     custody_hooks.register("finance", finance_custody.CUSTODY)  # always, whether Finance runs for a company or not
     area_hooks.register_finance(FINANCE)
@@ -369,6 +393,7 @@ def register() -> None:
     task_asks.register_on_ok("finance", finance_ok)
     org_hooks.subscribe(org_changed)
     module_lifespans.register("finance", _finance_lifespan)
+    module_state.register("finance", TURN_OFF)
 
 
 # Finance where a company runs it Off: its hooks answer as Off, keeping what the books keep from an erase.
@@ -395,8 +420,9 @@ def mount(app: FastAPI) -> None:
     """Add Finance's routes to `app`, in the order create_app added them before A-4: finance_routes.py's, then
     finance_ads_routes.py's, then the bills address's. create_app calls it where it installed finance_routes, so the
     ad spend and bills address routes now come before Contacts' and Products'; their paths are all under
-    /api/v2/finance/, so neither answers a request the other did."""
-    from . import finance_ads_routes, finance_routes
+    /api/v2/finance/, so neither answers a request the other did. The turn-off sheet's resolve actions come last
+    (turn_off_routes.py, A-6)."""
+    from . import finance_ads_routes, finance_routes, turn_off_routes
 
-    for made in (finance_routes.router, finance_ads_routes.router, bills_address.router):
+    for made in (finance_routes.router, finance_ads_routes.router, bills_address.router, turn_off_routes.router):
         api_routing.include(app, made)

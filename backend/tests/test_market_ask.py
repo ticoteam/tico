@@ -5,7 +5,8 @@ import json
 
 import pytest
 
-from backend import market as M, providers
+from backend import providers
+from backend.modules.market import market as M
 from backend.tests.helpers.api import post  # noqa: F401
 from clients import judge as J
 

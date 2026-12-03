@@ -106,7 +106,15 @@ fn unsupported_version_re() -> &'static Regex {
     })
 }
 
-/// The class an error's words alone show, for a harness that set no field: the old regex rules.
+pub(super) fn credit_refusal(text: &str) -> bool {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| {
+        Regex::new(r"(?i)\b(?:insufficient credits|credit balance is too low|api_error_402)\b|\b(?:http|api error|status|code)[: ]+402\b|\b402 payment required\b").unwrap()
+    })
+    .is_match(text)
+}
+
+/// The class an error's words alone show, for a harness that set no field.
 pub fn from_text(runtime: &str, text: &str) -> Failure {
     if too_large(text) {
         return Failure {
@@ -174,6 +182,14 @@ pub fn claude(result: Option<&Value>, auth_failed: bool, error: &str, now: f64) 
             ..Default::default()
         };
     }
+    if status == Some(402) || credit_refusal(text) || credit_refusal(error) {
+        return Failure {
+            class: USAGE_LIMIT,
+            code: status.map(|s| format!("api_error_{s}")),
+            retryable: Some(true),
+            ..Default::default()
+        };
+    }
     // A gateway in front of Claude can answer 503 for an upstream 429 rate limit, with its own cooldown.
     let gateway_429 = status == Some(503)
         && terminal == Some("api_error")
@@ -224,6 +240,24 @@ mod tests {
     fn result(status: i64, text: &str) -> Value {
         json!({"type": "result", "subtype": "success", "is_error": true, "terminal_reason": "api_error",
                "api_error_status": status, "result": text})
+    }
+
+    #[test]
+    fn provider_credit_refusals_are_recoverable_limits() {
+        for (status, text) in [
+            (402, "Payment Required"),
+            (400, "Credit balance is too low"),
+        ] {
+            let f = claude(Some(&result(status, text)), false, "", NOW);
+            assert!(f.is_limit() && !f.capacity, "{f:?}");
+            assert_eq!(f.retryable, Some(true));
+        }
+        for text in [
+            "HTTP 402 Payment Required: Insufficient credits",
+            "Credit balance is too low",
+        ] {
+            assert!(from_text("pi", text).is_limit());
+        }
     }
 
     #[test]

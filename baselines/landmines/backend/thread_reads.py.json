@@ -1,0 +1,5 @@
+{
+  "backend/thread_reads.py": {
+    "no-wide-select-star": 1
+  }
+}

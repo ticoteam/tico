@@ -230,6 +230,9 @@ BUILD_FLOOR = 2
 # The wait a turn shows when its computer already runs its builds at once. Only a turn on a task with a worktree
 # on that computer waits for it; any other turn starts as usual.
 BUILD_WAIT = "builds at once"
+# The wait a parked turn shows when its bound plan already holds its max_live_turns elsewhere. Neutral and bounded:
+# shown on shared computers without naming the plan or its owner.
+PLAN_WAIT = "a plan turn limit"
 
 
 def build_limit(runner):
@@ -291,14 +294,14 @@ def bot_limit(config):
 
 def at_turn_limit(c, bot):
     """Whether the bot already holds as many turns as its "Turns at once" allows, on every computer together."""
-    row = c.execute(BS.ONE_SQL, (bot,)).fetchone()
+    row = BS.one(c, bot)
     limit = bot_limit(H._json(row[0], {}) if row else {})
     return limit is not None and bot_held(c, bot) >= limit
 
 
 def held_counts(c, bots):
     """{bot: the turns it holds on every computer} for every bot in `bots`, in set queries: bot_held's predicate,
-    grouped by bot."""
+    grouped by bot, its redundant IN included."""
     from .hubdb import chunks
 
     now = H.now()
@@ -306,7 +309,8 @@ def held_counts(c, bots):
     for part in chunks(bots):
         for bot, count in c.execute(
             "SELECT a.bot_id,count(*) FROM attempts a WHERE a.bot_id IN (" + ",".join("?" * len(part)) + ") "
-            "AND (a.state='running' OR (a.state='leased' AND a.lease_until>?)) GROUP BY a.bot_id",
+            "AND a.state IN ('leased','running') AND (a.state='running' OR (a.state='leased' AND a.lease_until>?)) "
+            "GROUP BY a.bot_id",
             (*part, now),
         ):
             counts[bot] = count
@@ -326,7 +330,7 @@ def over_limits(c):
     its turns ran (they end and nothing new starts) or a start got past the check: Health's "Turn limit" warning."""
     out = []
     for bot, count in c.execute(BOT_HELD_TOTALS_SQL, (H.now(),)).fetchall():
-        row = c.execute(BS.ONE_SQL, (bot,)).fetchone()
+        row = BS.one(c, bot)
         limit = bot_limit(H._json(row[0], {}) if row else {})
         if limit is not None and count > limit:
             out.append((bot, count, limit))
@@ -336,10 +340,11 @@ def over_limits(c):
 def bot_held(c, bot, exclude=None):
     """Turns the bot holds on every computer together: what its "Turns at once" is checked against. A turn holds its
     place from its claim until it ends, whether it is starting, parked on a wait or running: a parked turn still
-    belongs to the bot, so the bot's next one cannot start beside it. `exclude` leaves out one attempt."""
+    belongs to the bot, so the bot's next one cannot start beside it. `exclude` leaves out one attempt. The redundant
+    IN lets the read seek the bot's live attempts (attempts_bot_state), not walk every attempt it ever ran."""
     return c.execute(
-        "SELECT count(*) FROM attempts a WHERE a.bot_id=? AND a.id IS NOT ? AND (a.state='running' "
-        "OR (a.state='leased' AND a.lease_until>?))",
+        "SELECT count(*) FROM attempts a WHERE a.bot_id=? AND a.id IS NOT ? AND a.state IN ('leased','running') "
+        "AND (a.state='running' OR (a.state='leased' AND a.lease_until>?))",
         (bot, exclude, H.now()),
     ).fetchone()[0]
 
@@ -475,7 +480,7 @@ def reserve(c, attempt, settings=None, *, harness_allocated=False):
     # The bot's own limit is checked before the computer's: a turn held by its bot waits for the bot's turns, not for
     # a place, so it is not "computer busy" and does not hold the computer's other starts. This turn is already one of
     # the bot's turns (bot_held counts it), so the grant checks the others.
-    bot_config = c.execute(BS.ONE_SQL, (attempt['bot_id'],)).fetchone()
+    bot_config = BS.one(c, attempt['bot_id'])
     bot_cap = bot_limit(H._json(bot_config[0], {}) if bot_config else {})
     if bot_cap is not None and bot_held(c, attempt['bot_id'], exclude=aid) >= bot_cap:
         waiting(c, aid, BOT_WAIT)
@@ -484,6 +489,13 @@ def reserve(c, attempt, settings=None, *, harness_allocated=False):
     if is_build(c, aid) and builds_held(c, rid, exclude=aid) >= build_limit(runner):
         waiting(c, aid, BUILD_WAIT)
         return {'reserved': False, 'waiting': BUILD_WAIT}
+    # A parked turn bound to an owned plan checks max_live_turns before taking a start place, so waking parked turns
+    # cannot burst past the plan's limit while parked turns themselves do not hold slots.
+    from . import agent_subscriptions
+
+    if agent_subscriptions.plan_at_limit(c, aid, attempt['handed_runtime']):
+        waiting(c, aid, PLAN_WAIT)
+        return {'reserved': False, 'waiting': PLAN_WAIT}
     capacity = turn_limit(runner)
     # Waiters ready to run take their turns by original claim order. Login/lane waiters are not ready yet.
     ahead = c.execute(

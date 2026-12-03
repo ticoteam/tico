@@ -7,6 +7,7 @@ export const TaskModal = lazy(() => import('./TaskModal').then((m) => ({ default
 export { loadTask, taskRefQuery, taskDetailQuery, taskAddress } from './routing';
 export { useApprovalCards, approvalCard, type ApprovalScope } from './ThreadCards';
 export { AskCard } from './AskCard';
+export { ChatApprovals } from './ChatApprovals';
 export { ChatQuestions } from './ChatQuestions';
 export { SendMark, TaskSend } from './sending';
 export { RequestCard, requestFrom, requestTitle } from './Requests';

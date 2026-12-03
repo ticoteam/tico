@@ -560,6 +560,12 @@ def parser(off=frozenset()):
     s.add_argument("--conversation")
     s.add_argument("--ref", action="append")
     s.add_argument(
+        "--show",
+        action="append",
+        choices=["connect:google"],
+        help="a live card they act on in place: connect:google is the Connect Google card",
+    )
+    s.add_argument(
         "--command", action="store_true", help="send the text verbatim as a harness command, such as /compact"
     )
     ways = delivery_flags(s, steer=False)

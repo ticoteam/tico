@@ -449,14 +449,12 @@ def plan(
         kind = e.when_held if tried[0] else "direct"
     # The plan is never what a card runs (the card runs the route itself), so Agent Ops acting for a person always gets
     # the card here, and with no way to make one it gets nothing it could run.
-    # A turn's direct change runs only where the gate would admit the run itself (the Assistant's own switches, a credential,
-    # SQL, token or support grant, a sign-in or a removal are the person's own tap): those stay Confirm cards.
+    # A turn's direct change runs only where the gate would run it itself (backend/assistant.py `allowed`): a send, a
+    # spend or a person-only route stays a Confirm card.
     if direct_ok:
-        from .assistant import admits_on_turn, needs_persons_tap
+        from .assistant import admits_on_turn
 
-        direct_ok = admits_on_turn(e.method, "/api/v2/" + request["path"], body) and not needs_persons_tap(
-            e.method, "/api/v2/" + request["path"]
-        )
+        direct_ok = admits_on_turn(e.method, "/api/v2/" + request["path"], body)
         card_direct = not direct_ok
     needs_card = kind == "confirm" or (kind == "direct" and card_direct)
     if direct_ok and not (tried and tried[0]):

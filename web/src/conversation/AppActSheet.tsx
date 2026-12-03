@@ -1,40 +1,39 @@
-import { useActSheet } from '@/data';
-import { Button } from '@/kit/Button';
-import { Dialog } from '@/kit/Dialog';
-import './livepage.css';
+import { useEffect, useState, type ComponentType } from 'react';
+import { useActSheet, type ActSheet } from '@/data';
 
-/* A page app's ask to write (data/pageApp.ts), drawn by Tico outside the frame: each line is what the server will run,
-   in Tico's own words for what it names, never the page's. Nothing is written until Confirm; it runs as the viewer. */
+type Dialog = ComponentType<{ sheet: ActSheet }>;
+
+let loaded: Dialog | null = null;
+let loading: Promise<Dialog> | null = null;
+
+/** The dialog and its styles, loaded with a page app's first ask to write rather than with every page; a failed load
+    is tried again on the next ask. */
+function load(): Promise<Dialog> {
+  loading ??= import('./AppActDialog').then(
+    (m) => (loaded = m.AppActDialog),
+    (e: unknown) => {
+      loading = null;
+      throw e;
+    },
+  );
+  return loading;
+}
+
+/* A page app's ask to write (data/pageApp.ts), drawn by Tico outside the frame. Nothing is written until Confirm, so a
+   dialog that cannot load turns the ask down. */
 export function AppActSheet() {
   const sheet = useActSheet();
-  if (!sheet) return null;
-  const n = sheet.lines.length;
-  return (
-    <Dialog
-      open
-      alert
-      onOpenChange={(open) => {
-        if (!open) void sheet.answer(false);
-      }}
-      title={`${sheet.page} asks to`}
-      description="As you, once."
-      actions={
-        <>
-          <Button onClick={() => sheet.answer(false)}>Cancel</Button>
-          <Button variant="primary" onClick={() => sheet.answer(true)}>
-            {n === 1 ? 'Confirm' : `Confirm ${n}`}
-          </Button>
-        </>
-      }
-    >
-      <ul className="act-lines">
-        {sheet.lines.map((line, i) => (
-          <li key={i}>
-            <b>{line.label}</b>
-            {line.detail && <p>{line.detail}</p>}
-          </li>
-        ))}
-      </ul>
-    </Dialog>
-  );
+  const [Shown, setShown] = useState<Dialog | null>(() => loaded);
+  useEffect(() => {
+    if (!sheet || Shown) return;
+    let live = true;
+    load().then(
+      (d) => live && setShown(() => d),
+      () => live && void sheet.answer(false),
+    );
+    return () => {
+      live = false;
+    };
+  }, [sheet, Shown]);
+  return sheet && Shown ? <Shown sheet={sheet} /> : null;
 }

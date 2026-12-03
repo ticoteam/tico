@@ -28,10 +28,10 @@ export const taskHref = (t: Pick<OwnTask, 'pipeline_id' | 'number' | 'id'>) =>
     Late, as in the old app (ui/app/task-row.ts taskLate): a done one keeps its grey row. `waits`: Needs you names it
     (its Dot), read once by the list, not by each row. `list`: the list a task opened from it has beside it (lib
     taskAddress), else its owner's open tasks. */
-export function OwnRow({ task, waits, sub, list }: { task: OwnTask; waits: boolean; sub?: string; list?: string }) {
+export function OwnRow({ task, waits, title, sub, list }: { task: OwnTask; waits: boolean; title?: string; sub?: string; list?: string }) {
   return (
     <TaskRow
-      title={task.title ?? ''}
+      title={title ?? task.title ?? ''}
       href={taskHref(task)}
       target={`task:${task.number ?? task.id}`}
       // opened from here, the task's list is this one, else its owner's open tasks

@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "backend/modules/channels/calls/meeting_audience.py": [
+      {
+        "rule": "not-subscriptable",
+        "startColumn": 46,
+        "endColumn": 58,
+        "lineCount": 1
+      }
+    ]
+  }
+}

@@ -1465,7 +1465,7 @@ def _run_windows(app, rid, *, final=False):
     when the transcript has passed its end, or when no chunk has arrived for a window's length (+ QUIET_GRACE_MS) since
     its last one: a question followed by silence is routed without waiting for the next words. Returns the seconds
     until the open window closes that way if nothing else arrives (Routing waits that long), else None."""
-    with app.state.store.read() as c:
+    with app.state.store.read_transaction() as c:
         meeting = _meeting(c, rid)
         if meeting["state"] == "paused" or meeting["state"] == "ended" and not final:
             return
@@ -1476,14 +1476,21 @@ def _run_windows(app, rid, *, final=False):
             (rid,),
         ).fetchone()[0]
         routed = _routed_through(c, rid)
-        chunks = [
+        # Only the chunks no closed window has taken are read whole (a seek on the key past `routed`); the transcript's
+        # end and its last arrival are aggregates, so a wake never reloads the routed transcript's text.
+        latest, received = c.execute(
+            "SELECT MAX(end_ms),MAX(created_at) FROM live_meeting_chunks WHERE meeting_id=?", (rid,)
+        ).fetchone()
+        # Chunks no closed window has taken yet. A late one (its start inside a window already closed) waits for the
+        # next window that is open, so it is routed there once and no earlier window takes it again.
+        pending = [
             dict(r)
             for r in c.execute(
-                "SELECT seq,speaker,start_ms,end_ms,text FROM live_meeting_chunks WHERE meeting_id=? ORDER BY seq",
-                (rid,),
+                "SELECT seq,speaker,start_ms,end_ms,text FROM live_meeting_chunks WHERE meeting_id=? AND seq>? "
+                "ORDER BY seq",
+                (rid, routed),
             )
         ]
-        received = c.execute("SELECT MAX(created_at) FROM live_meeting_chunks WHERE meeting_id=?", (rid,)).fetchone()[0]
         bots = []
         for r in c.execute(
             "SELECT bm.bot,bc.description FROM live_meeting_bots bm "
@@ -1498,14 +1505,10 @@ def _run_windows(app, rid, *, final=False):
                     "description": r["description"] or "",
                 }
             )
-    if not chunks:
+    if latest is None:
         return
-    latest = max(row["end_ms"] for row in chunks)
     window_ms = meeting["window_ms"]
     quiet_ms = (H.parse_ts(_now()) - H.parse_ts(received)).total_seconds() * 1000 if received else 0
-    # Chunks no closed window has taken yet. A late one (its start inside a window already closed) waits for the next
-    # window that is open, so it is routed there once and no earlier window takes it again.
-    pending = [row for row in chunks if row["seq"] > routed]
     index = last + 1
     while index * window_ms < latest or pending or (final and index * window_ms < latest + 1):
         start_ms, end_ms = index * window_ms, (index + 1) * window_ms

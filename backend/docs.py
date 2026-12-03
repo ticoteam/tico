@@ -80,7 +80,7 @@ def reserved(c, path, doc_id, actor):
 
 
 # ------------------------------------------------------------------ docs another module writes
-# A module that keeps its own records as docs (Market's pages, backend/market.py) adds a function here: given a doc id,
+# A module that keeps its own records as docs (Market's pages, backend/modules/market/market.py) adds a function here: given a doc id,
 # it answers why the Docs routes may not change that doc (None when it is not theirs). The doc is still listed, read
 # and searched like any other; only its module writes it, so its own permissions and history apply.
 MANAGERS = []

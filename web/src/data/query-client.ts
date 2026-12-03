@@ -1,5 +1,53 @@
-import { QueryClient } from '@tanstack/react-query';
+import { QueryCache, QueryClient, type Query, type QueryKey, type SetDataOptions } from '@tanstack/react-query';
 import { ApiError } from '@/api/client';
+import { passing } from './readFault';
+
+// These reads share complete lists with writers that only know about individual rows.
+function guardedRead([area, kind, view]: QueryKey): boolean {
+  return (area === 'thread' && view === 'timeline') ||
+    ((area === 'threads' || area === 'tasks' || area === 'mail') && kind === 'list') ||
+    (area === 'docs' && (kind === 'list' || kind === 'archived')) ||
+    (area === 'flow' && (kind === undefined || kind === 'count'));
+}
+
+const refusedReads = new WeakMap<object, Error>();
+
+/** A later page fetched outside Query Core can refuse the same list as its first page. */
+export function refuseCachedRead<T>(query: Query<T>, error: Error): void {
+  // A read already in flight could restore its pre-refusal state if it were cancelled later.
+  void query.cancel({ revert: true });
+  refusedReads.set(query, error);
+  query.setState({ status: 'error', error, isInvalidated: true });
+}
+
+const queryCache = new QueryCache({
+  onError(error, query) {
+    if (!guardedRead(query.queryKey)) return;
+    if (!passing(error)) {
+      refusedReads.set(query, error);
+      return;
+    }
+    const refused = refusedReads.get(query);
+    // A temporary failure on retry gives us no new permission to show what was read before the refusal.
+    if (refused) query.setState({ error: refused });
+  },
+  onSuccess(_data, query) {
+    refusedReads.delete(query);
+  },
+});
+
+class ReadQueryClient extends QueryClient {
+  // The guard only inspects the key. Forward the updater untouched and keep the library's tagged-key signature.
+  override setQueryData = ((key: QueryKey, updater: unknown, options?: SetDataOptions) => {
+    if (guardedRead(key)) {
+      const query = this.getQueryCache().get(this.defaultQueryOptions({ queryKey: key }).queryHash);
+      if (query && (refusedReads.has(query) || (query.state.status === 'error' && !passing(query.state.error)))) {
+        return undefined;
+      }
+    }
+    return super.setQueryData(key, updater, options);
+  }) as QueryClient['setQueryData'];
+}
 
 // staleTime Infinity on purpose: the live stream keeps the cache current, so nothing refetches on a timer or on focus.
 // gcTime an hour: a page seen before draws from the cache with no spinner, not only for the ten minutes after.
@@ -7,7 +55,8 @@ import { ApiError } from '@/api/client';
 // are not tried again here: the client already sent them again for a minute (api/client.ts).
 // Offline, writes pause (networkMode 'online') and resume on reconnect. Reads try once anyway ('offlineFirst'): a page
 // whose loader waits on its read then shows its fault with Try again, not loading bars until the network returns.
-export const queryClient = new QueryClient({
+export const queryClient = new ReadQueryClient({
+  queryCache,
   defaultOptions: {
     queries: { staleTime: Infinity, gcTime: 60 * 60_000, refetchOnWindowFocus: false, retry: (n, e) => n < 1 && (!(e instanceof ApiError) || ((e.retryable || e.status >= 500) && e.status !== 503 && e.status !== 0)), networkMode: 'offlineFirst' },
     mutations: { networkMode: 'online' },

@@ -306,6 +306,8 @@ def judged_against(conn: "sqlite3.Connection", row: Row, requirement: Row) -> tu
     if settings.get("with_release"):
         context["release"] = release_tags(conn, row["id"])
     rules: list[str] = []
+    # Tico's QA check is also judged against the task's recorded reviews (task #6060). They are read when the page is
+    # judged, not kept here: page_verdicts.context_now adds them to the key.
     return rubric, context, rules
 
 
@@ -547,7 +549,7 @@ def _pin(
             conn, by, "task_requirement", f"Tico is still reading {unread[0]} from GitHub. Try again soon.", task_id
         )
     document = TR.document_of(found)
-    key = V.rubric_hash(rubric, context, rules)
+    key = V.rubric_hash(rubric, V.context_now(conn, {"context": context}, rubric), rules)
     visit_id = row["visit"]["id"]
     was = (
         next((p for p in current_pages(conn, visit_id, found["id"]) if p["file_id"] == file_id), None)

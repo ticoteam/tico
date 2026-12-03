@@ -82,14 +82,14 @@ esac
 # satisfied (a few seconds, no downloads), and a missing or wrong package is installed, so a broken lock still fails.
 "$RUNNER_TEMP/venv/bin/python" -c '' 2>/dev/null || python3 -m venv --clear "$RUNNER_TEMP/venv"
 "$RUNNER_TEMP/venv/bin/python" -m pip install --disable-pip-version-check --retries 1 --timeout 30 -r backend/requirements-dev.txt
-# Remote commands can run the same pinned Ruff and basedpyright checks as the PR job.
+# Remote commands can run the same pinned Ruff and ty checks as the PR job.
 if [ "${GITHUB_WORKFLOW:-}" = "Remote run" ]; then
   "$RUNNER_TEMP/venv/bin/python" -m pip install --disable-pip-version-check --retries 1 --timeout 30 uv==0.13.9
   case ${SETUP:-} in
     rust | all) rustup toolchain install 1.99 --profile minimal --component rustfmt ;;
   esac
 fi
-# The types job runs basedpyright on the venv alone.
+# The types suite installs the Python venv alone (used by the web job to generate API types).
 [ "$suite" != types ] || exit 0
 # The root packages: TypeScript for scripts/check_node_types.py (the merge commit checks) and Playwright for a browser VM.
 npm ci --fetch-retries=1 --no-audit --no-fund --prefer-offline

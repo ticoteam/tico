@@ -1,6 +1,6 @@
 # pyright: strict
 """The company file's market part, as Market writes it (backend/company_import.py import_strategy reaches it through
-backend/area_hooks.py, filled by backend/modules/areas/registration.py): the market by spend (definition, segments and
+backend/area_hooks.py, filled by backend/modules/market/registration.py): the market by spend (definition, segments and
 their sizes `proposed`, each size on its evidence), its players as market entities with their sites watched, and the
 setup page's posts filed as market insights for the Librarian's next pass. Each part the app refuses is left out and
 named in `skipped` (company_import's `_best_effort`), and the rest of the import goes on."""
@@ -8,7 +8,9 @@ named in `skipped` (company_import's `_best_effort`), and the rest of the import
 from typing import Any, cast
 from urllib.parse import urlsplit
 
-from backend import company_import, market, market_spend, market_watch
+from backend import company_import
+
+from . import market, market_spend, market_watch
 
 MK: Any = market  # untyped modules, used with the types they have
 MS: Any = market_spend

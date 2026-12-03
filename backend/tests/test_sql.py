@@ -6,12 +6,15 @@ views and an authorizer; these tests hold the two to the same answers.
 
 import json
 import re
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from backend.store import H
+from backend import sql as S
+from backend.store import H, Problem
 from backend.tests.helpers.api import as_member, headers, post, ready
 from backend import bot_settings as BS
 from backend import docs
@@ -1442,7 +1445,7 @@ def test_outcome_grants_require_owner_sign_in_and_delegation_does_not_lend_owner
     )
     # The HTTP Assistant policy refuses SQL first; also exercise the database boundary itself.
     for view in ("assistant_action_weekly", "mcp_call_weekly"):
-        assert query(api, "SELECT * FROM " + view, delegated, expected=403)["error"]["code"] == "confirm_required"
+        assert query(api, "SELECT * FROM " + view, delegated, expected=403)["error"]["code"] == "person_only"
     auth, store = api.app.state.auth, api.app.state.store
     who = auth.authenticate({"authorization": "Bearer " + delegated}, "/api/v2/sql", "POST")
     assert who.role == "owner" and who.via == "assistant" and who.task_actor
@@ -1750,3 +1753,42 @@ def test_sql_rate_limit_allows_burst_and_returns_429_with_retry_after(api, monke
     # Advancing 0.5 s refills 1 token (2/s), so the caller can query again.
     clock[0] += 0.5
     assert query(api, "SELECT 1")["rows"] == [[1]]
+
+
+def test_an_answer_stops_at_its_byte_limit_and_says_so(monkeypatch):
+    monkeypatch.setattr(S, "ANSWER_BYTES", 2000)
+    with closing(sqlite3.connect(":memory:")) as conn:
+        conn.execute("CREATE TABLE t(x)")
+        conn.executemany("INSERT INTO t VALUES (?)", [("a" * 100,)] * 50 + [(b"\0" * 3000,)])
+        wide = S.run(conn, "SELECT x FROM t ORDER BY rowid", [], 500, 5)
+        assert 0 < wide["row_count"] < 50 and len(wide["rows"]) == wide["row_count"]
+        assert wide["truncated"] and "limit" in wide["note"] and "BLOB" not in wide["note"]
+        assert wide["rows"][0] == ["a" * 100]
+        blob = S.run(conn, "SELECT x FROM t WHERE typeof(x)='blob'", [], 500, 5)
+        assert blob["rows"] == [] and blob["truncated"]
+        narrow = S.run(conn, "SELECT length(x) FROM t ORDER BY rowid", [], 500, 5)
+        assert narrow["row_count"] == 51 and not narrow["truncated"] and "note" not in narrow
+        capped = S.run(conn, "SELECT length(x) FROM t ORDER BY rowid", [], 50, 5)
+        assert capped["row_count"] == 50 and capped["truncated"]
+
+
+def test_converting_rows_past_the_deadline_stops_the_query(monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(S, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    wire = S._wire_bytes
+
+    def slow(value):
+        clock[0] += 0.1
+        return wire(value)
+
+    monkeypatch.setattr(S, "_wire_bytes", slow)
+
+    class Conn(sqlite3.Connection):
+        _tainted = False
+
+    with closing(sqlite3.connect(":memory:", factory=Conn)) as conn:
+        conn.execute("CREATE TABLE t(x)")
+        conn.executemany("INSERT INTO t VALUES (?)", [(n,) for n in range(150)])
+        with pytest.raises(Problem) as failure:
+            S.run(conn, "SELECT x FROM t", [], 500, 5)
+        assert failure.value.code == "timeout" and conn._tainted

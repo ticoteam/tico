@@ -5,12 +5,14 @@ import copy
 from datetime import datetime, timedelta, timezone
 import io
 import re
+import subprocess
 import sys
 from types import SimpleNamespace
 import zipfile
 from zoneinfo import ZoneInfo
 
 import pytest
+import yaml
 
 from scripts import release_train as rt
 
@@ -291,6 +293,7 @@ def publishes(gh):
 
 
 COMMANDS = []
+REAL_CHANGED_BETWEEN = rt.changed_between
 
 
 @pytest.fixture(autouse=True)
@@ -302,6 +305,8 @@ def clean_log(monkeypatch):
     monkeypatch.setattr(rt, "run_command", lambda argv, timeout=180: COMMANDS.append(argv) or (0, ""))
     # The notes module is tested on its own (test_release_notes.py); here they are a marker naming the range.
     monkeypatch.setattr(rt.release_notes, "build", lambda api, base, head: "NOTES %s..%s" % (base, head))
+    # Default to a non-risky diff so unit tests do not depend on real repository tags; risky dwell tests override it.
+    monkeypatch.setattr(rt, "changed_between", lambda have, want, gh=None, root=rt.ROOT: [])
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
     monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
 
@@ -344,14 +349,36 @@ def plan(gh, now=NOW, finished=None, manual=False):
 
 
 @pytest.mark.parametrize(
+    "now, expected",
+    [
+        (pt(2026, 11, 5, 6, 59), pt(2026, 11, 4, 21, 0)),
+        (pt(2026, 11, 5, 7, 0), pt(2026, 11, 5, 7, 0)),
+        (pt(2026, 11, 5, 10, 59), pt(2026, 11, 5, 7, 0)),
+        (pt(2026, 11, 5, 11, 0), pt(2026, 11, 5, 11, 0)),
+        (pt(2026, 11, 5, 15, 0), pt(2026, 11, 5, 15, 0)),
+        (pt(2026, 11, 5, 21, 0), pt(2026, 11, 5, 21, 0)),
+        (pt(2026, 11, 6, 0, 15), pt(2026, 11, 5, 21, 0)),
+        # Across DST spring-forward (2026-03-08) and fall-back (2026-11-01):
+        (pt(2026, 3, 8, 6, 30), pt(2026, 3, 7, 21, 0)),
+        (pt(2026, 3, 8, 7, 15), pt(2026, 3, 8, 7, 0)),
+        (pt(2026, 11, 1, 6, 30), pt(2026, 10, 31, 21, 0)),
+        (pt(2026, 11, 1, 7, 15), pt(2026, 11, 1, 7, 0)),
+    ],
+)
+def test_current_cut_window_picks_active_pt_boundary_and_falls_back_before_7am(now, expected):
+    assert rt.current_cut_window(now) == expected
+
+
+@pytest.mark.parametrize(
     "now", [NOW, pt(2026, 11, 6, 3, 0), pt(2026, 11, 7, 23, 30)], ids=["morning", "3am", "late-saturday"]
 )
-def test_there_are_no_windows_a_green_candidate_ships_at_any_hour_right_after_the_last_release(now):
-    # v0.6.200 was published a minute before C's validation finished: the next release goes out at once.
+def test_a_green_candidate_ships_at_any_hour_and_a_fresh_window_dispatches_full(now):
+    # A green candidate ships at once whatever the hour.
     gh = FakeGitHub([run(C, at=now)], published=now - timedelta(minutes=1))
     assert plan(gh, now=now)["action"] == "ship"
-    # Main's head with no validation yet is validated at once, whatever the hour.
-    assert plan(FakeGitHub(published=now - timedelta(minutes=1)), now=now)["action"] == "dispatch"
+    # Main's head with no validation in the active PT window dispatches a full validation.
+    picked = plan(FakeGitHub(published=now - timedelta(minutes=1)), now=now)
+    assert (picked["action"], picked["mode"], picked["anchor"], picked["carried"]) == ("dispatch", "full", None, None)
 
 
 def release_run(status="completed", conclusion="failure", at=NOW - timedelta(minutes=40), id=70):
@@ -392,20 +419,24 @@ def test_the_first_green_candidate_of_the_next_release_ships():
     assert plan(FakeGitHub([run(C, "v0.6.200", "v0.6.199", at=MORNING)]))["action"] != "ship"
 
 
-HELD = "a full validation already ran in the last 24h (%s, %s): a person runs Release train by hand to validate again"
-
-
 @pytest.mark.parametrize(
     "runs, action, mode",
     [
-        ([run(D)], "wait", None),  # not on main: no anchor, but its full run is the day's one
-        ([run(C, "v0.6.201", "v0.6.199")], "dispatch", "incremental"),  # an upgrade from another release: an anchor
-        ([run(C, "v0.6.202", "v0.6.201")], "dispatch", "incremental"),  # another version: an anchor
-        ([run(B, conclusion="cancelled")], "wait", None),  # cancelled: no anchor, and the day's full run holds
+        ([run(D, at=MORNING + timedelta(minutes=5))], "wait", None),  # current window already cut
+        ([run(C, "v0.6.201", "v0.6.199", at=MORNING)], "wait", None),  # hotfix/other run at boundary consumes window
+        ([run(C, "v0.6.202", "v0.6.201", at=MORNING - timedelta(minutes=5))], "dispatch", "full"),  # prior window
+        ([run(B, conclusion="cancelled", at=MORNING + timedelta(minutes=1))], "wait", None),  # cancelled in window
+        ([run(B, conclusion="cancelled", at=MORNING - timedelta(hours=1))], "dispatch", "full"),  # prior window
     ],
-    ids=["off-main", "other-previous", "other-version", "older-cancelled"],
+    ids=[
+        "in-window-off-main",
+        "in-window-boundary",
+        "prior-window-other-version",
+        "in-window-cancelled",
+        "prior-window-cancelled",
+    ],
 )
-def test_only_a_green_run_of_main_anchors_a_candidate_and_any_full_run_holds_the_day(runs, action, mode):
+def test_a_non_ceiling_run_in_the_current_window_waits_and_a_prior_window_cuts_full(runs, action, mode):
     picked = plan(FakeGitHub(runs))
     assert (picked["action"], picked.get("mode")) == (action, mode)
 
@@ -428,14 +459,17 @@ def test_a_red_or_cancelled_head_waits_for_a_push_is_reported_and_a_manual_run_v
     assert forced["action"] == "dispatch" and rt.problems(forced) == []
 
 
-def test_a_red_head_waits_for_a_push_and_a_red_older_commit_holds_the_day_until_a_person_runs_it():
-    assert plan(FakeGitHub([run(C, conclusion="failure")]))["action"] == "wait"
-    # An older commit's red run naming no failure is no anchor, so its full run holds the day; a manual run validates.
-    older = plan(FakeGitHub([run(B, conclusion="failure")]))
-    assert (older["action"], older["held"]) == ("wait", HELD % ("https://github.example/run/1", "failure"))
-    forced = plan(FakeGitHub([run(B, conclusion="failure")]), manual=True)
-    assert (forced["action"], forced["mode"]) == ("dispatch", "full")
-    # Hours later, a red head still waits for a push: the same head is not validated again.
+def test_a_red_head_waits_for_a_push_and_a_red_older_commit_in_a_fresh_window_dispatches_full():
+    assert plan(FakeGitHub([run(C, conclusion="failure", at=MORNING - timedelta(hours=1))]))["action"] == "wait"
+    # An older commit failed in the current window: wait for the next window; manual run dispatches full immediately.
+    in_window = plan(FakeGitHub([run(B, conclusion="failure", at=MORNING + timedelta(minutes=5))]))
+    assert in_window["action"] == "wait" and "cut window" in in_window["why"]
+    forced = plan(FakeGitHub([run(B, conclusion="failure", at=MORNING + timedelta(minutes=5))]), manual=True)
+    assert (forced["action"], forced["mode"], forced["anchor"], forced["carried"]) == ("dispatch", "full", None, None)
+    # An older commit failed in a prior window and main moved to C: fresh window dispatches full validation for C.
+    fresh = plan(FakeGitHub([run(B, conclusion="failure", at=MORNING - timedelta(hours=1))]))
+    assert (fresh["action"], fresh["mode"], fresh["anchor"], fresh["carried"]) == ("dispatch", "full", None, None)
+    # Hours later (next window), a red head still waits for a push: the same head is not validated again.
     later = pt(2026, 11, 5, 14, 5)
     assert plan(FakeGitHub([run(C, conclusion="failure", at=MORNING)]), now=later)["action"] == "wait"
 
@@ -510,6 +544,70 @@ def test_the_ceiling_job_counts_as_a_stop_only_on_its_own_message(monkeypatch):
     assert not gh.ceiling_stopped({"id": 9})
 
 
+@pytest.mark.parametrize("cap_reached", [True, False])
+def test_train_classifies_a_ceiling_failure_when_gh_guards_the_job_log(monkeypatch, cap_reached):
+    cut = pt(2026, 11, 5, 15, 5)
+    validation = run(C, id=9, conclusion="failure", at=cut)
+    gh = FakeGitHub([validation])
+    github = rt.GitHub("acme/tico", "token")
+    monkeypatch.setattr(
+        github, "pages", lambda *args, **kwargs: [{"id": 5, "name": "ceiling", "conclusion": "failure"}]
+    )
+    monkeypatch.setattr(gh, "ceiling_stopped", github.ceiling_stopped)
+    # Actions prints the shell source too, even on a failure before the cap check.
+    log = (
+        '\x1b[36;1mif [ "$count" -ge "$CAP" ]; then echo "::error::$CAP full runs today; ceiling reached"; exit 1; fi'
+        "\x1b[0m\n"
+    )
+    if cap_reached:
+        log += "2026-11-05T23:05:00Z ##[error]10 full runs today; ceiling reached\n"
+    else:
+        log += "2026-11-05T23:05:00Z gh: HTTP 502\n"
+
+    def read_log(argv, **kwargs):
+        assert argv[:3] == ["gh", "api", "repos/acme/tico/actions/jobs/5/logs"]
+        assert kwargs["capture_output"]
+        if "--allow-escape-sequences" in argv:
+            return SimpleNamespace(returncode=0, stdout=log, stderr="")
+        return SimpleNamespace(
+            returncode=1,
+            stdout="",
+            stderr="the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway",
+        )
+
+    monkeypatch.setattr(rt, "run_gh", read_log)
+    finished = {"conclusion": "failure", "title": validation["display_title"], "url": validation["html_url"]}
+    before_reset = rt.plan_step(gh, cut + timedelta(minutes=5), finished=finished)
+    after_reset = rt.plan_step(gh, pt(2026, 11, 5, 17, 0), finished=finished)
+
+    if cap_reached:
+        assert (before_reset["action"], before_reset["why"], rt.problems(before_reset)) == ("wait", CEILING_HOLD, [])
+        assert (after_reset["action"], after_reset["mode"], rt.problems(after_reset)) == ("dispatch", "full", [])
+    else:
+        for picked in (before_reset, after_reset):
+            assert picked["action"] == "wait" and "cut window 15:00 PST already ran" in picked["why"]
+            assert rt.problems(picked) == [
+                "Candidate v0.6.201 at %s ended failure: %s" % (C[:12], validation["html_url"])
+            ]
+
+
+def test_job_log_reads_as_empty_when_the_escape_sequence_retry_times_out(monkeypatch):
+    """A hung second read is an unreadable log, not a crash in planning."""
+    github = rt.GitHub("acme/tico", "token")
+
+    def read_log(argv, **kwargs):
+        if "--allow-escape-sequences" in argv:
+            raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+        return SimpleNamespace(
+            returncode=1,
+            stdout="",
+            stderr="the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway",
+        )
+
+    monkeypatch.setattr(rt, "run_gh", read_log)
+    assert github.job_log(5) == ""
+
+
 class FakeCheckout:
     """The checkout's answers: the tokens a range selects (None when its diff cannot be read) and the plan it makes."""
 
@@ -547,49 +645,58 @@ def red_then_anchor(anchor_at=MORNING - timedelta(hours=1), red_at=NOW - timedel
     return gh
 
 
-def test_a_red_validation_reruns_incrementally_once_a_commit_selects_what_failed():
-    # C went red naming its failure, so C is the anchor: the train reruns from it, carrying what failed. No full run.
+def test_plan_step_early_return_order_and_ceiling_precheck_and_full_dispatch():
+    # 1. busy beats everything else (including manual runs).
+    busy_gh = FakeGitHub([run(C, status="in_progress", conclusion=None, at=MORNING + timedelta(minutes=5))])
+    assert rt.plan_step(busy_gh, NOW)["why"].startswith("waiting for")
+    assert rt.plan_step(busy_gh, NOW, manual=True)["why"].startswith("waiting for")
+
+    # 2. window already cut beats head_failed and ceiling precheck.
+    in_window = FakeGitHub(
+        [
+            run(B, id=2, at=MORNING + timedelta(minutes=5), version="v0.6.200", previous="v0.6.199"),
+            run(C, id=1, conclusion="failure", at=MORNING - timedelta(hours=1)),
+        ]
+    )
+    picked = rt.plan_step(in_window, NOW)
+    assert picked["action"] == "wait" and "cut window" in picked["why"]
+
+    # 3. head_failed from a prior window waits; a ceiling-stopped run from yesterday UTC is checked once on that
+    #    head_failed run only and does not block today's fresh window.
+    yesterday = NOW - timedelta(days=1)
+    gh = FakeGitHub(
+        [
+            run(C, id=10, conclusion="failure", at=yesterday),
+            run(B, id=9, conclusion="failure", at=yesterday - timedelta(hours=1)),
+        ]
+    )
+    checked = []
+    gh.ceiling_ids = {10}
+    gh.ceiling_stopped = lambda item: checked.append(item["id"]) or (item["id"] in gh.ceiling_ids)
+    picked = rt.plan_step(gh, NOW)
+    assert checked == [10], "ceiling_stopped must only be called on the single head_failed run"
+    assert (picked["action"], picked["mode"], picked["anchor"], picked["carried"]) == ("dispatch", "full", None, None)
+
+    # 4. ceiling pre-check: >= 9 non-incremental runs today UTC holds automatic cuts; 8 allows; manual still dispatches.
+    prior_today = NOW.replace(hour=1, minute=0)  # same UTC day, before 07:00 PT (15:00 UTC)
+    eight_runs = [out(B, id=i, at=prior_today + timedelta(minutes=i)) for i in range(1, 9)]
+    # An incremental run today does not count toward the full-run pre-check.
+    inc = dict(
+        out(B, id=99, at=prior_today + timedelta(minutes=20)), display_title=rt.title(B, "v0.6.200", "v0.6.199", A)
+    )
+    assert rt.plan_step(FakeGitHub([*eight_runs, inc]), NOW)["action"] == "dispatch"
+    nine_runs = [*eight_runs, out(B, id=9, at=prior_today + timedelta(minutes=10))]
+    held = rt.plan_step(FakeGitHub(nine_runs), NOW)
+    assert held["action"] == "wait" and "pre-check" in held["why"]
+    forced = rt.plan_step(FakeGitHub(nine_runs), NOW, manual=True)
+    assert (forced["action"], forced["mode"], forced["anchor"], forced["carried"]) == ("dispatch", "full", None, None)
+
+    # 5. Fresh window dispatches mode="full" without ever calling failed_tokens or cut_short.
     gh = red_then_anchor()
-    gh.failed = {3: {"backend/tests/test_b.py"}}
-    checkout = FakeCheckout(since={"backend/tests/test_b.py"}, plan=PLAN_TEXT)
-    picked = rt.plan_step(gh, NOW, checkout=checkout)
-    assert (picked["action"], picked["mode"], picked["anchor"]) == ("dispatch", "incremental", C)
-    assert picked["carried"] == ["backend/tests/test_b.py"] and picked["anchor_previous"] == "v0.6.200"
-    assert "carries backend/tests/test_b.py" in picked["why"] and "incrementally on %s" % C[:12] in picked["why"]
-    assert ("tokens_since", C, D) in checkout.calls and ("plan", C, D, {"backend/tests/test_b.py"}) in checkout.calls
-
-
-def test_a_red_validation_waits_and_says_so_while_no_commit_selects_what_failed():
-    gh = red_then_anchor()
-    gh.failed = {3: {"backend/tests/test_b.py"}}
-    picked = rt.plan_step(gh, NOW, checkout=FakeCheckout(since={"ui/tests/threads.cjs"}, plan=PLAN_TEXT))
-    assert picked["action"] == "wait" and "the train waits" in picked["why"]
-    assert "backend/tests/test_b.py" in picked["why"] and gh.dispatched == []
-
-
-def test_a_red_naming_no_failure_reruns_from_the_green_anchor_without_a_second_full():
-    # C's log names nothing, so C is no anchor; B (green, within the day) is. Its next candidate is incremental on B:
-    # a full run is never planned while an anchor is under a day old.
-    gh = red_then_anchor()
-    checkout = FakeCheckout(since={"backend/tests/test_b.py"}, plan=PLAN_TEXT)
-    picked = rt.plan_step(gh, NOW, checkout=checkout)
-    assert (picked["action"], picked["mode"], picked["anchor"]) == ("dispatch", "incremental", B)
-    assert ("plan", B, D, set()) in checkout.calls
-
-
-def test_a_red_that_fail_fast_cut_short_is_no_anchor_but_its_failures_are_carried():
-    # C went red at its first failed part and fail fast cancelled the others: it ran only part of its suite, so it is no
-    # anchor (its cancelled parts never ran). The next candidate is incremental on B, which still covers C's diff, and
-    # carries the failure C did name.
-    gh = red_then_anchor()
-    gh.failed, gh.cut = {3: {"backend/tests/test_b.py"}}, {3}
-    checkout = FakeCheckout(since={"backend/tests/test_b.py"}, plan=PLAN_TEXT)
-    picked = rt.plan_step(gh, NOW, checkout=checkout)
-    assert (picked["action"], picked["mode"], picked["anchor"]) == ("dispatch", "incremental", B)
-    assert picked["carried"] == ["backend/tests/test_b.py"]
-    assert ("plan", B, D, {"backend/tests/test_b.py"}) in checkout.calls
-    # Until a commit selects what it named, it waits as any red does.
-    assert rt.plan_step(gh, NOW, checkout=FakeCheckout(since={"ui/tests/x.cjs"}, plan=PLAN_TEXT))["action"] == "wait"
+    gh.failed_tokens = lambda run_id: pytest.fail("plan_step should not read failed_tokens")
+    gh.cut_short = lambda run_id: pytest.fail("plan_step should not read cut_short")
+    picked = rt.plan_step(gh, NOW, checkout=FakeCheckout(since=set(), plan=None))
+    assert (picked["action"], picked["mode"], picked["anchor"], picked["carried"]) == ("dispatch", "full", None, None)
 
 
 def test_a_cut_short_run_names_the_parts_that_failed_not_the_ones_fail_fast_cancelled(monkeypatch):
@@ -730,71 +837,22 @@ def test_a_gate_receipt_is_read_from_its_report_artifact(monkeypatch):
     assert gh.gate_receipt(9, "product") is None
 
 
-def test_a_stale_anchor_runs_the_full_validation_once_a_day():
-    # The green anchor and the red validation after it are both over a day old: no anchor is left, so one full run.
-    gh = red_then_anchor(anchor_at=NOW - timedelta(hours=26), red_at=NOW - timedelta(hours=25))
-    gh.failed = {3: {"backend/tests/test_b.py"}}
-    picked = rt.plan_step(gh, NOW, checkout=FakeCheckout(since={"backend/tests/test_b.py"}, plan=PLAN_TEXT))
+def test_a_manual_run_dispatches_full_even_when_current_window_ran_or_head_failed():
+    gh = FakeGitHub([run(C, id=3, conclusion="cancelled", at=MORNING + timedelta(minutes=5))], head=D)
+    gh.order = [A, B, C, D]
+    assert rt.plan_step(gh, NOW)["action"] == "wait"
+    forced = rt.plan_step(gh, NOW, manual=True)
+    assert (forced["action"], forced["mode"], forced["anchor"], forced["carried"]) == ("dispatch", "full", None, None)
+
+
+def test_a_ceiling_stopped_run_across_utc_midnight_does_not_consume_the_15pm_pt_window():
+    # 15:05 PST on Nov 5 is 23:05 UTC (Nov 5); 17:00 PST on Nov 5 is 01:00 UTC (Nov 6). Yesterday's UTC ceiling stop
+    # inside the 15:00 PT window must not block the fresh UTC day's cut in that window.
+    stopped_yesterday_utc = run(B, id=11, conclusion="failure", at=pt(2026, 11, 5, 15, 5))
+    gh = FakeGitHub([stopped_yesterday_utc])
+    gh.ceiling_ids = {11}
+    picked = rt.plan_step(gh, pt(2026, 11, 5, 17, 0))
     assert (picked["action"], picked["mode"]) == ("dispatch", "full")
-    assert "no full validation in the last 24 hours" in picked["why"]
-
-
-def test_an_incremental_plan_that_cannot_be_made_waits_rather_than_running_a_second_full_validation():
-    gh = red_then_anchor()
-    gh.failed = {3: {"backend/tests/test_b.py"}}
-    picked = rt.plan_step(gh, NOW, checkout=FakeCheckout(since={"backend/tests/test_b.py"}, plan=None))
-    assert picked["action"] == "wait" and gh.dispatched == []
-    assert "cannot be made" in picked["why"] and "the anchor is not in the checkout" in picked["why"]
-
-
-def test_without_a_checkout_the_validation_is_incremental_on_the_anchor_so_the_guard_dispatches_it():
-    gh = red_then_anchor()
-    gh.failed = {3: {"backend/tests/test_b.py"}}
-    picked = rt.plan_step(gh, NOW)
-    assert (picked["action"], picked["mode"], picked["anchor"]) == ("dispatch", "incremental", C)
-    assert picked["carried"] == ["backend/tests/test_b.py"]
-
-
-def test_a_cancelled_full_is_no_anchor_and_holds_the_day_so_the_train_waits_for_a_person():
-    gh = FakeGitHub([run(C, id=3, conclusion="cancelled", at=NOW - timedelta(hours=1))], head=D)
-    gh.order = [A, B, C, D]
-    picked = rt.plan_step(gh, NOW, checkout=FakeCheckout(since=None, plan=PLAN_TEXT))
-    assert (picked["action"], picked["held"]) == ("wait", HELD % ("https://github.example/run/3", "cancelled"))
-    assert gh.dispatched == [] and rt.problems(picked) == [picked["held"]]
-
-
-def test_a_red_full_naming_no_failure_holds_the_day_and_a_manual_run_validates_again():
-    # (c): an unnamed red full is no anchor either, so it waits for a person; a manual run still dispatches in full.
-    gh = FakeGitHub([run(C, id=3, conclusion="failure", at=NOW - timedelta(hours=1))], head=D)
-    gh.order = [A, B, C, D]
-    checkout = FakeCheckout(since={"backend/tests/test_b.py"}, plan=PLAN_TEXT)
-    picked = rt.plan_step(gh, NOW, checkout=checkout)
-    assert (picked["action"], picked["held"]) == ("wait", HELD % ("https://github.example/run/3", "failure"))
-    assert gh.dispatched == []
-    forced = rt.plan_step(gh, NOW, manual=True, checkout=checkout)
-    assert (forced["action"], forced["mode"], forced["anchor"]) == ("dispatch", "full", None)
-
-
-@pytest.mark.parametrize(
-    "runs, anchor, failed",
-    [
-        (
-            [
-                run(C, id=3, conclusion="cancelled", at=NOW - timedelta(hours=1)),
-                out(B, id=2, at=MORNING - timedelta(hours=1)),
-            ],
-            B,
-            {},
-        ),
-    ],
-    ids=["cancelled"],
-)
-def test_a_second_full_is_never_planned_while_an_anchor_under_a_day_old_exists(runs, anchor, failed):
-    gh = FakeGitHub(runs, head=D)
-    gh.order = [A, B, C, D]
-    gh.failed = failed
-    picked = rt.plan_step(gh, NOW, checkout=FakeCheckout(since={"backend/tests/test_b.py"}, plan=PLAN_TEXT))
-    assert (picked["action"], picked["mode"], picked["anchor"]) == ("dispatch", "incremental", anchor)
 
 
 def test_an_incremental_validation_names_its_anchor_and_plan_and_a_full_one_names_neither():
@@ -837,47 +895,6 @@ def test_validation_records_say_which_runs_are_incremental_and_only_full_green_o
     assert (full["incremental"], full["sha"], full["id"]) == (False, B, 2)
     assert (incremental["incremental"], incremental["sha"], incremental["id"]) == (True, C, 3)
     assert full["previous"] == incremental["previous"] == "v0.6.200"
-
-
-def test_a_red_superseded_by_a_later_green_validation_is_neither_carried_nor_waited_for():
-    # main is A <- B <- C <- D (the head). B is this release's red validation naming its failure, the newest full one
-    # within the day, so it is the anchor. C is an earlier release's green incremental run after B: it supersedes B's
-    # red, so nothing is carried and nothing waits.
-    earlier = dict(
-        run(C, version="v0.6.200", previous="v0.6.199", id=3, at=MORNING - timedelta(minutes=30)),
-        display_title=rt.title(C, "v0.6.200", "v0.6.199", anchor=A),
-    )
-    gh = FakeGitHub(
-        [
-            earlier,
-            run(B, id=2, conclusion="failure", at=MORNING - timedelta(hours=2)),
-            run(A, id=1, at=MORNING - timedelta(hours=3)),
-        ],
-        head=D,
-    )
-    gh.order = [A, B, C, D]
-    gh.failed = {2: {"backend/tests/test_b.py"}}
-    checkout = FakeCheckout(since={"backend/tests/test_b.py"}, plan=PLAN_TEXT)
-    picked = rt.plan_step(gh, NOW, checkout=checkout)
-    assert (picked["action"], picked["mode"], picked["anchor"]) == ("dispatch", "incremental", C)
-    assert checkout.calls == [("plan", C, D, set())]  # the green incremental C anchors: nothing carried, no red read
-    assert "carries" not in picked["why"] and "the train waits" not in picked["why"]
-
-
-def test_an_anchor_of_an_earlier_release_runs_the_product_part_when_the_previous_release_moved():
-    # The newest tag is v0.6.200; the anchor validated v0.6.200 from v0.6.199, a green full run two hours ago.
-    gh = FakeGitHub([run(B, version="v0.6.200", previous="v0.6.199", id=2, at=NOW - timedelta(hours=2))])
-    checkout = FakeCheckout(plan=PLAN_TEXT)
-    picked = rt.plan_step(gh, NOW, checkout=checkout)
-    assert (picked["action"], picked["mode"], picked["anchor"]) == ("dispatch", "incremental", B)
-    assert checkout.previous_changed is True
-    assert "the product part runs: the previous release is v0.6.200, the anchor's was v0.6.199" in picked["why"]
-    # The same previous release (a red full run of the next release that names its failure): not forced.
-    gh = FakeGitHub([run(B, id=2, conclusion="failure", at=MORNING - timedelta(hours=1))])
-    gh.failed = {2: {"backend/tests/test_b.py"}}
-    same = FakeCheckout(since={"backend/tests/test_b.py"}, plan=PLAN_TEXT)
-    assert rt.plan_step(gh, NOW, checkout=same)["mode"] == "incremental"
-    assert same.previous_changed is False
 
 
 # ---- the guard ----
@@ -943,10 +960,19 @@ def test_the_backstop_runs_the_job_for_an_approved_release_that_stable_does_not_
     cut = idle()
     approval_for(cut, "v0.6.200", body="notes\n" + rt.release_notes.CUT_SHORT)
     assert guard(cut, auto, tmp_path, monkeypatch) == {"go": "false"}
-    # While RELEASE_HOLD or a release-blocker holds stable, an approved release does not run the job every 20 minutes.
+    # While RELEASE_HOLD or a release-blocker holds stable, an approved release does not run the job.
     assert guard(labelled, dict(auto, RELEASE_HOLD="billing fix first"), tmp_path, monkeypatch) == {"go": "false"}
     labelled.blockers = [{"number": 7, "title": "Tasks vanish"}]
     assert guard(labelled, auto, tmp_path, monkeypatch) == {"go": "false"}
+    # Every event (push, handover, workflow_run, schedule) checks pending_approval and lagging_latest when go is false.
+    for event in (
+        {"GITHUB_EVENT_NAME": "push"},
+        {"GITHUB_EVENT_NAME": "workflow_dispatch", "VALIDATION_RUN": "1"},
+        {"GITHUB_EVENT_NAME": "workflow_run", "RUN_EVENT": "workflow_dispatch"},
+    ):
+        assert guard(approved, dict(event, RELEASE_TRAINS="on", RELEASE_NEEDS_PERSON="on"), tmp_path, monkeypatch) == {
+            "go": "true"
+        }
 
 
 def test_guard_reports_a_red_head_from_any_event_once(installs, tmp_path, monkeypatch):
@@ -1016,6 +1042,8 @@ def installs(monkeypatch):
         "outcome": "healthy",
         "down": set(),
         "misses": {},  # install -> how many more of its reads go unanswered (502) before it answers again
+        "refused": {},  # install -> the (code, body) every read of its update status answers instead
+        "after_update": {},  # install -> (its update request's answer, the answer every read after it gets)
     }
 
     def call(target, method, path, body=None, key=True):
@@ -1026,6 +1054,12 @@ def installs(monkeypatch):
         if method == "GET" and state["misses"].get(name):
             state["misses"][name] -= 1
             return 502, {}
+        if method == "GET" and name in state["refused"]:
+            return state["refused"][name]
+        if (method, path) == ("POST", rt.UPDATE_PATH) and name in state["after_update"]:
+            state["updated"].append((name, body["version"]))
+            answer, state["refused"][name] = state["after_update"][name]
+            return answer
         if (method, path) == ("POST", rt.UPDATE_PATH):
             version = body["version"]
             state["updated"].append((name, version))
@@ -1087,6 +1121,104 @@ def test_a_status_read_that_goes_unanswered_is_read_again_before_the_step_fails(
     installs["canary"].update(running="0.6.200")
     with pytest.raises(rt.Fail, match="promote: holding, stable: its update status cannot be read"):
         rt.promote(FakeGitHub([]), ENV)
+
+
+def cloud_lock(code="locked", reason="unpaid"):
+    """The body an install's request gate answers with 402 while its Tico Cloud company is locked (backend/cloud_access.py)."""
+    cloud = {"access": "locked", "reason": reason, "plan": "team", "billing_url": "https://pay.example/acme-secret"}
+    return 402, {"error": {"code": code, "detail": "Pay to continue", "retryable": False, "cloud": cloud}}
+
+
+def test_a_cloud_lock_names_the_install_its_reason_and_what_it_stopped(installs):
+    # Nov 25 (canary) and later (stable): the train said only HTTP 402 and dropped the answer that said why.
+    installs["refused"]["stable"] = cloud_lock(reason="unpaid")
+    with pytest.raises(rt.Fail) as held:
+        rt.promote(FakeGitHub([]), ENV)
+    assert re.search(
+        r"promote: holding, stable: .*HTTP 402, Tico Cloud lock \(locked, reason unpaid\)", str(held.value)
+    )
+    installs["refused"]["canary"] = cloud_lock(reason="out_of_credit")
+    with pytest.raises(rt.Fail) as blocked:
+        rt.update_install(rt.install("CANARY", ENV), "v0.6.201")
+    assert re.search(
+        r"canary: rollout to v0\.6\.201 not started: .*HTTP 402, Tico Cloud lock \(locked, reason out_of_credit\)",
+        str(blocked.value),
+    )
+    assert installs["updated"] == []
+    # Only the allowlisted words: never the billing link or any other text of the answer.
+    assert "pay.example" not in str(held.value) + str(blocked.value)
+
+
+@pytest.mark.parametrize(
+    "answer, said",
+    [
+        ((402, {}), "HTTP 402, not a recognized Tico Cloud lock"),  # not JSON (rollout.call answers {})
+        ((402, {"error": {"code": "<b>gone</b>", "cloud": {"reason": "unpaid"}}}), "not a recognized Tico Cloud lock"),
+        ((402, {"error": "locked"}), "not a recognized Tico Cloud lock"),
+        (cloud_lock(reason="<b>ransom</b>"), "Tico Cloud lock (locked, reason not recognized)"),
+        (cloud_lock(reason=None), "Tico Cloud lock (locked, no reason given)"),
+        ((403, cloud_lock()[1]), "HTTP 403, 3 tries"),  # a lock body on any other code is not read
+    ],
+)
+def test_an_unrecognized_402_answer_falls_back_to_a_generic_line(installs, answer, said):
+    installs["refused"]["stable"] = answer
+    with pytest.raises(rt.Fail) as failed:
+        rt.running(rt.install("STABLE", ENV))
+    assert said in str(failed.value)
+    assert "<b>" not in str(failed.value) and "pay.example" not in str(failed.value)
+
+
+def test_a_published_candidate_the_locked_canary_did_not_take_says_so(installs, tmp_path, monkeypatch):
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out"))
+    gh = publishes(FakeGitHub([run(C)]))
+    installs["refused"]["canary"] = cloud_lock()
+    assert rt.cmd_step(gh, ENV, NOW) == 1
+    assert gh.tagged == [("v0.6.201", C)] and installs["updated"] == []
+    body = filed(gh)[-1]["body"]
+    assert "FAILED promote: promote: holding, canary: " in body
+    assert re.search(
+        r"FAILED ship: v0\.6\.201 is published but not deployed: canary: rollout to v0\.6\.201 not started: .*"
+        r"Tico Cloud lock \(locked, reason unpaid\)",
+        body,
+    )
+    # The catch-up of latest reads stable: locked too, it says why latest was not checked rather than nothing.
+    installs["refused"]["stable"] = cloud_lock(reason="out_of_credit")
+    rt.LOG.clear()
+    rt.catch_up_latest(gh, ENV)
+    assert rt.LOG == [
+        "Latest: not checked, stable's update status cannot be read (HTTP 402, Tico Cloud lock (locked, reason "
+        "out_of_credit))"
+    ]
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        # The update request's answer was lost: the updater may have started it.
+        ((0, {"error": "URLError"}), (200, {"state": "healthy", "running": "0.6.200", "to": "0.6.200"})),
+        # The updater took it, then every status read is refused until the wait ends.
+        ((200, {"state": "pulling", "to": "0.6.201", "running": "0.6.200"}), cloud_lock()),
+    ],
+)
+def test_a_candidate_whose_update_was_sent_is_unconfirmed_not_undeployed(installs, tmp_path, monkeypatch, answer):
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out"))
+    clock = iter(range(0, 10 * rt.UPDATE_WAIT, rt.POLL))
+    monkeypatch.setattr(rt, "time", SimpleNamespace(monotonic=lambda: next(clock), sleep=lambda seconds: None))
+    gh = publishes(FakeGitHub([run(C)]))
+    installs["after_update"]["canary"] = answer
+    assert rt.cmd_step(gh, ENV, NOW) == 1
+    assert ("canary", "0.6.201") in installs["updated"]
+    body = filed(gh)[-1]["body"]
+    assert "FAILED ship: v0.6.201 is published; its deployment is unconfirmed: canary " in body
+    assert "not deployed" not in body
+
+
+def test_an_update_refused_with_a_cloud_lock_is_not_deployed_and_names_only_the_reason(installs):
+    installs["after_update"]["canary"] = (cloud_lock(), cloud_lock())
+    with pytest.raises(rt.Fail) as refused:
+        rt.update_install(rt.install("CANARY", ENV), "v0.6.201")
+    assert refused.value.unsent and "Tico Cloud lock (locked, reason unpaid)" in str(refused.value)
+    assert "pay.example" not in str(refused.value)
 
 
 def test_a_near_instant_failure_is_judged_at_once(monkeypatch):
@@ -1269,7 +1401,7 @@ def test_promote_skips_without_keys(installs):
 
 def test_a_new_line_is_never_cut_as_a_patch_of_the_old_one_and_resumes_once_tagged(monkeypatch):
     monkeypatch.setattr(rt, "LINE", (0, 7))
-    gh = FakeGitHub([run(C)])  # a green v0.6.201 candidate of main: it never ships
+    gh = FakeGitHub([run(C, at=MORNING - timedelta(hours=1))])  # a green v0.6.201 candidate of main: it never ships
     held = plan(gh)
     assert held["action"] == "wait" and "tag v0.7.0 by hand" in held["held"]
     assert rt.problems(held) == [held["held"]]  # reported once on the release-train issue
@@ -1422,8 +1554,9 @@ def test_a_step_promotes_then_ships_the_green_candidate_and_closes_the_issues(in
     assert installs["updated"] == [("stable", "0.6.200"), ("canary", "0.6.201")]
     assert gh.tagged == [("v0.6.201", C)]
     assert gh.dispatched == [("release.yml", "v0.6.201", {"desktop": "false", "latest": "false"})]
-    # Latest only once the canary is healthy: the GitHub release and each image's latest tag.
-    assert gh.latest == ["v0.6.201"]
+    # Latest moves only after stable promotes: v0.6.200 promoted to stable (marked latest), while v0.6.201 is still
+    # awaiting approval on canary so it is NOT marked latest yet.
+    assert gh.latest == ["v0.6.200"]
     assert COMMANDS == [
         [
             "docker",
@@ -1432,7 +1565,7 @@ def test_a_step_promotes_then_ships_the_green_candidate_and_closes_the_issues(in
             "create",
             "-t",
             "ghcr.io/ticoteam/%s:latest" % image,
-            "ghcr.io/ticoteam/%s:v0.6.201" % image,
+            "ghcr.io/ticoteam/%s:v0.6.200" % image,
         ]
         for image in rt.IMAGES
     ]
@@ -1443,28 +1576,28 @@ def test_a_step_promotes_then_ships_the_green_candidate_and_closes_the_issues(in
     assert rt.plan_step(gh, NOW + timedelta(minutes=5))["action"] == "none"
 
 
-def test_a_shipped_candidate_behind_main_has_main_validated_in_the_same_step(installs, tmp_path, monkeypatch):
-    # B is green as v0.6.201 and main moved on to C: the step ships B, then validates C as v0.6.202 at once. Waiting for
-    # another event could take hours: a quiet main has no pushes, and GitHub drops most backstop schedules.
+def test_a_shipped_candidate_behind_main_has_main_validated_in_the_same_step_when_window_is_fresh(
+    installs, tmp_path, monkeypatch
+):
+    # B went green in a prior window (before 07:00 PT) and main moved on to C: the step ships B, then starts full
+    # validation of C as v0.6.202 in the fresh 07:00 PT window.
     monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out"))
-    checkout = FakeCheckout(since={"backend/tests/test_b.py"}, plan=PLAN_TEXT)
-    monkeypatch.setattr(rt.increment, "Checkout", lambda root: checkout)
-    gh = publishes(FakeGitHub([run(B)]))
+    gh = publishes(FakeGitHub([run(B, at=MORNING - timedelta(minutes=10))]))
     assert rt.cmd_step(gh, ENV, NOW) == 0
     assert gh.tagged == [("v0.6.201", B)] and installs["updated"][-1] == ("canary", "0.6.201")
     (validation,) = [inputs for workflow, _, inputs in gh.dispatched if workflow == "ci.yml"]
     assert validation["candidate_sha"] == C and validation["version"] == "v0.6.202"
     assert validation["previous_release"] == "v0.6.201"
+    assert "anchor" not in validation
 
 
 def test_the_next_validation_starts_once_the_release_is_published_before_the_canary_updates(
     installs, tmp_path, monkeypatch
 ):
-    # The canary update, its health check and the latest tags take a minute or more; the next validation only needs
-    # the published release it compares with.
+    # When the active cut window is fresh, the next validation starts as soon as the release is published, before the
+    # canary updates.
     monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out"))
-    monkeypatch.setattr(rt.increment, "Checkout", lambda root: FakeCheckout(since=set(), plan=PLAN_TEXT))
-    gh = publishes(FakeGitHub([run(B)]))
+    gh = publishes(FakeGitHub([run(B, at=MORNING - timedelta(minutes=10))]))
     order, listed = [], gh.on_dispatch
 
     def dispatched(workflow, ref, inputs):
@@ -1587,18 +1720,24 @@ def test_a_hold_added_during_a_failed_rollout_stays_with_the_candidate(installs,
 def test_a_failed_image_move_is_reported_and_the_release_stays_not_latest(installs, monkeypatch):
     monkeypatch.setattr(rt, "run_command", lambda argv, timeout=180: (1, "denied: permission_denied"))
     gh = publishes(FakeGitHub([run(C)]))
-    assert rt.cmd_step(gh, ENV, NOW) == 1
+    assert rt.cmd_step(gh, AUTO, NOW) == 1
     assert gh.latest == [] and "permission_denied" in filed(gh)[0]["body"]
 
 
 def test_latest_never_moves_backwards(installs):
     gh = publishes(FakeGitHub([run(C)]))
-    gh.latest_ = "v0.6.202"  # pushed by a person while the canary was updating
+    gh.latest_ = "v0.6.202"  # pushed by a person while the release was rolling out
     assert rt.mark_latest(gh, "v0.6.201") is False and COMMANDS == [] and gh.latest == []
-    assert rt.cmd_step(gh, ENV, NOW) == 0
-    assert ("canary", "0.6.201") in installs["updated"] and gh.latest == [] and COMMANDS == []
+    assert rt.cmd_step(gh, AUTO, NOW) == 0
+    assert ("stable", "0.6.201") in installs["updated"] and gh.latest == [] and COMMANDS == []
     assert filed(gh)[0]["title"] == "Release v0.6.201 shipped, not marked latest (a newer release is)"
     assert "v0.6.202, a newer release" in filed(gh)[0]["body"]
+    # Without STABLE configured, ship() falls back to marking latest after canary healthy.
+    no_stable = {key: value for key, value in ENV.items() if not key.startswith("STABLE")}
+    installs["canary"]["running"] = "0.6.200"
+    gh2 = publishes(FakeGitHub([run(C)]))
+    assert rt.cmd_step(gh2, no_stable, NOW) == 0
+    assert installs["updated"][-1] == ("canary", "0.6.201") and gh2.latest == ["v0.6.201"]
 
 
 def test_the_github_release_is_marked_only_after_every_image_moved(installs, monkeypatch):
@@ -1615,39 +1754,71 @@ def test_the_github_release_is_marked_only_after_every_image_moved(installs, mon
 
 
 def lagging():
-    """v0.6.201 was published and the canary updated, but marking it latest did not finish."""
+    """v0.6.201 was published, but marking it latest did not finish."""
     gh = FakeGitHub([run(C)], tags={"v0.6.200": A, "v0.6.201": C}, head=C)
     gh.releases["v0.6.201"] = released("v0.6.201")
     return gh
 
 
-def test_a_missed_latest_is_caught_up_once_the_canary_runs_it_healthy(installs, tmp_path, monkeypatch):
+def test_a_missed_latest_is_caught_up_from_stable_running_healthy(installs, tmp_path, monkeypatch):
     gh = lagging()
     assert rt.lagging_latest(gh) == "v0.6.201"
-    # The guard cannot read the canary: only the backstop runs the job for it; a push with nothing else to do does not.
+    # Every event wakes the train job when lagging_latest sees a retired-approval release ahead of latest,
+    # but NOT while RELEASE_HOLD / a blocker holds stable, and NOT while an open unapproved approval record waits.
     on = {"RELEASE_TRAINS": "on"}
     assert (
         guard(gh, dict(on, GITHUB_EVENT_NAME="schedule", SCHEDULE=rt.BACKSTOP_CRON), tmp_path, monkeypatch)["go"]
         == "true"
     )
-    assert guard(gh, dict(on, GITHUB_EVENT_NAME="push"), tmp_path, monkeypatch)["go"] == "false"
-    # The canary still runs the older release (rolled back): it stays not latest, quietly.
-    assert rt.cmd_step(gh, ENV, NOW) == 0 and gh.latest == [] and filed(gh) == []
+    assert guard(gh, dict(on, GITHUB_EVENT_NAME="push"), tmp_path, monkeypatch)["go"] == "true"
+    assert (
+        guard(gh, dict(on, GITHUB_EVENT_NAME="push", RELEASE_HOLD="billing fix"), tmp_path, monkeypatch)["go"]
+        == "false"
+    )
+    gh_waiting = lagging()
+    approval_for(gh_waiting, "v0.6.201")
+    assert (
+        guard(gh_waiting, dict(on, GITHUB_EVENT_NAME="push", RELEASE_NEEDS_PERSON="on"), tmp_path, monkeypatch)["go"]
+        == "false"
+    )
+    assert (
+        guard(
+            gh_waiting,
+            dict(on, GITHUB_EVENT_NAME="schedule", SCHEDULE=rt.BACKSTOP_CRON, RELEASE_NEEDS_PERSON="on"),
+            tmp_path,
+            monkeypatch,
+        )["go"]
+        == "false"
+    )
+    # Canary runs v0.6.201, but stable still runs v0.6.199: latest does NOT advance until stable runs it healthy.
     installs["canary"].update(running="0.6.201", state="healthy")
+    assert rt.cmd_step(gh, ENV, NOW) == 0 and gh.latest == [] and filed(gh) == []
+    # Stable runs v0.6.201 rolled_back: stays not latest.
+    installs["stable"].update(running="0.6.201", state="rolled_back")
+    assert rt.cmd_step(gh, ENV, NOW) == 0 and gh.latest == []
+    # Once stable runs v0.6.201 healthy, catch_up_latest marks v0.6.201 latest.
+    installs["stable"].update(running="0.6.201", state="healthy")
     assert rt.cmd_step(gh, ENV, NOW) == 0 and gh.latest == ["v0.6.201"] and len(COMMANDS) == 3
     assert rt.lagging_latest(gh) is None
+    # When stable runs v0.6.200 healthy, latest is v0.6.199, and canary runs v0.6.201: catch-up marks v0.6.200 only.
+    gh2 = lagging()
+    gh2.latest_ = "v0.6.199"
+    installs["stable"].update(running="0.6.200", state="healthy")
+    installs["canary"].update(running="0.6.201", state="healthy")
+    rt.catch_up_latest(gh2, ENV)
+    assert gh2.latest == ["v0.6.200"]
 
 
 def test_an_unpublished_tag_is_released_again_once_and_recorded(installs):
     gh = publishes(FakeGitHub([run(C)]))
     gh.tags_["v0.6.201"] = B
     gh.release_runs = [release_run()]
-    assert rt.cmd_step(gh, dict(ENV, GITHUB_EVENT_NAME="schedule", SCHEDULE=rt.BACKSTOP_CRON), NOW) == 0
+    assert rt.cmd_step(gh, dict(AUTO, GITHUB_EVENT_NAME="schedule", SCHEDULE=rt.BACKSTOP_CRON), NOW) == 0
     assert gh.dispatched == [("release.yml", "v0.6.201", {"desktop": "false", "latest": "false"})]
-    assert gh.tagged == [] and ("canary", "0.6.201") in installs["updated"] and gh.latest == ["v0.6.201"]
+    assert gh.tagged == [] and ("stable", "0.6.201") in installs["updated"] and gh.latest == ["v0.6.201"]
     record = filed(gh)[0]
-    assert record["title"] == "Release v0.6.201 republished" and gh.closed == [record["number"]]
-    assert "release/70" in record["body"]
+    assert record["title"] == "Release v0.6.201 republished" and record["state"] == "closed"
+    assert record["number"] in gh.closed and "release/70" in record["body"]
 
 
 def test_a_step_validates_main_and_waits_until_the_run_is_listed(installs):
@@ -1662,8 +1833,8 @@ def test_a_step_validates_main_and_waits_until_the_run_is_listed(installs):
     assert rt.plan_step(gh, NOW)["action"] == "wait"
 
 
-def test_a_red_candidate_goes_on_the_issue_and_holds_main_until_a_person_validates_it(installs):
-    gh = publishes(FakeGitHub([run(B, conclusion="failure")]))
+def test_a_red_candidate_goes_on_the_issue_and_waits_for_next_window_until_a_person_validates_it(installs):
+    gh = publishes(FakeGitHub([run(B, conclusion="failure", at=MORNING + timedelta(minutes=5))]))
     env = dict(
         ENV,
         GITHUB_EVENT_NAME="workflow_run",
@@ -1674,10 +1845,10 @@ def test_a_red_candidate_goes_on_the_issue_and_holds_main_until_a_person_validat
     )
     assert rt.cmd_step(gh, env, NOW) == 1
     assert len(gh.created) == 1 and "run/red" in gh.created[0]["body"]
-    # Its full validation named no failure, so it holds the day: main's head is not validated automatically.
-    assert HELD % ("https://github.example/run/1", "failure") in gh.created[0]["body"]
+    # The active PT cut window already ran: main's head waits for the next window automatically.
+    assert "cut window" in gh.created[0]["body"]
     assert gh.dispatched == [] and gh.tagged == []
-    # A person runs Release train by hand: main's head is validated.
+    # A person runs Release train by hand: main's head gets a full validation immediately.
     assert rt.cmd_step(gh, dict(ENV, GITHUB_EVENT_NAME="workflow_dispatch"), NOW) == 0
     assert [d[0] for d in gh.dispatched] == ["ci.yml"] and gh.tagged == []
 
@@ -1765,6 +1936,15 @@ def test_an_existing_tag_at_another_commit_or_a_refused_tag_says_so():
 # ---- hotfix ----
 
 
+def test_release_jobs_share_a_queue_that_keeps_pending_hotfixes():
+    for change in ("train", "hotfix"):
+        workflow = yaml.safe_load((rt.ROOT / ".github" / "workflows" / f"{change}.yml").read_text())
+        concurrency = workflow["jobs"][change]["concurrency"]
+        assert concurrency["group"] == "release-train"
+        assert concurrency["queue"] == "max"
+        assert concurrency.get("cancel-in-progress", False) is False
+
+
 def hotfix_github():
     gh = FakeGitHub()
 
@@ -1819,21 +1999,22 @@ def test_hotfix_respects_holds_on_stable_unless_overridden(installs, tmp_path, m
     env = dict(ENV, RELEASE_HOLD=hold, GITHUB_ACTOR="chris")
     assert rt.cmd_hotfix(gh, env, "", "Tasks vanish from the board after an update", True) == 0
     assert installs["updated"] == [("canary", "0.6.201")] and "Stable: held" in filed(gh)[0]["body"]
+    assert gh.latest == [], "held hotfix leaves latest to promote()"
     assert approval_of(gh, "v0.6.201")["state"] == "open", "a held hotfix waits for an approval"
     gh = hotfix_github()
     gh.blockers = blockers
     installs["updated"].clear()
     monkeypatch.setattr(rt, "LOG", [])
     assert rt.cmd_hotfix(gh, env, "", "Tasks vanish from the board after an update", True, True) == 0
-    assert installs["updated"] == [("stable", "0.6.201")]
+    assert installs["updated"] == [("stable", "0.6.201")] and gh.latest == ["v0.6.201"]
     assert "HOLD OVERRIDDEN by chris" in filed(gh)[0]["body"]
 
 
-def test_hotfix_without_promote_leaves_stable_and_records_the_reason(installs, tmp_path, monkeypatch):
+def test_hotfix_without_promote_leaves_stable_and_latest_and_records_the_reason(installs, tmp_path, monkeypatch):
     monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out"))
     gh = hotfix_github()
     assert rt.cmd_hotfix(gh, ENV, B, "Tasks vanish from the board after an update", False) == 0
-    assert installs["updated"] == [("canary", "0.6.201")]
+    assert installs["updated"] == [("canary", "0.6.201")] and gh.latest == []
     record = filed(gh)[0]
     assert record["title"].startswith("Hotfix v0.6.201: Tasks vanish") and gh.closed == [record["number"]]
     assert "NOTES v0.6.199..%s" % B in record["body"], "the hotfix's notes are on its issue"
@@ -1873,7 +2054,7 @@ def test_failed_hotfix_validation_stops_before_tagging(installs, tmp_path, monke
     assert open_issues(gh) and "Release validation ended failure" in filed(gh)[0]["body"]
 
 
-# ---- the release shots: a shipped candidate's pictures on its approval issue, and the train job's outputs for them ----
+# ---- release base and step completion output ----
 
 
 def step_outputs(path):
@@ -1883,73 +2064,21 @@ def step_outputs(path):
     return dict(line.split("=", 1) for line in lines)
 
 
-def test_a_shipped_candidate_hands_its_version_sha_and_base_to_the_shots(installs, tmp_path, monkeypatch):
+def test_step_marks_reported_on_completion_and_leaves_it_unset_if_report_crashes(installs, tmp_path, monkeypatch):
     monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out"))
     gh = publishes(FakeGitHub([run(C)]))
     assert rt.cmd_step(gh, ENV, NOW) == 0
-    # The base is the release stable runs: what the approver reads the changes since, and the pictures compare with.
-    assert step_outputs(tmp_path / "out") == {
-        "reported": "true",
-        "shipped": "true",
-        "version": "v0.6.201",
-        "sha": C,
-        "base": "v0.6.199",
-    }
+    assert step_outputs(tmp_path / "out") == {"reported": "true"}
 
-
-def test_the_shipped_candidate_is_in_the_outputs_even_if_the_step_dies_after_it(installs, tmp_path, monkeypatch):
-    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out"))
-    gh = publishes(FakeGitHub([run(C)]))
+    (tmp_path / "out").write_text("")
 
     def dies(*args, **kwargs):
         raise RuntimeError("the runner went away")
 
     monkeypatch.setattr(rt, "report", dies)
     with pytest.raises(RuntimeError, match="runner went away"):
-        rt.cmd_step(gh, ENV, NOW)
-    # The canary runs the candidate, so its shots still run; reported is missing, so the job's fallback reports the death.
-    assert installs["updated"] == [("canary", "0.6.201")]
-    assert step_outputs(tmp_path / "out") == {
-        "shipped": "true",
-        "version": "v0.6.201",
-        "sha": C,
-        "base": "v0.6.199",
-    }
-
-
-def test_a_later_step_that_fails_keeps_the_shipped_candidate_in_the_outputs(installs, tmp_path, monkeypatch):
-    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out"))
-    gh = publishes(FakeGitHub([run(C)]))
-
-    def refused(gh, version):
-        raise rt.Fail("the latest marking was refused")
-
-    monkeypatch.setattr(rt, "mark_latest", refused)
-    assert rt.cmd_step(gh, ENV, NOW) == 1
-    assert step_outputs(tmp_path / "out") == {
-        "reported": "true",
-        "shipped": "true",
-        "version": "v0.6.201",
-        "sha": C,
-        "base": "v0.6.199",
-    }
-
-
-def test_a_step_whose_canary_rolls_back_hands_no_candidate_to_the_shots(installs, tmp_path, monkeypatch):
-    installs["outcome"] = "rolled_back"
-    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out"))
-    gh = publishes(FakeGitHub([run(C)]))
-    assert rt.cmd_step(gh, ENV, NOW) == 1
-    assert step_outputs(tmp_path / "out") == {"reported": "true", "shipped": "false"}
-
-
-def test_without_stable_the_pictures_compare_with_the_previous_release(installs, tmp_path, monkeypatch):
-    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out"))
-    gh = publishes(FakeGitHub([run(C)]))
-    no_stable = {key: value for key, value in ENV.items() if not key.startswith("STABLE")}
-    assert rt.cmd_step(gh, no_stable, NOW) == 0
-    assert installs["updated"] == [("canary", "0.6.201")]
-    assert step_outputs(tmp_path / "out")["base"] == "v0.6.200"
+        rt.cmd_step(publishes(FakeGitHub([run(C)])), ENV, NOW)
+    assert step_outputs(tmp_path / "out") == {}
 
 
 def test_the_base_is_stables_release_and_an_unreachable_stable_falls_back_to_the_previous_tag(installs):
@@ -1967,77 +2096,100 @@ def test_a_stable_that_cannot_be_read_is_noted_and_the_previous_tag_stands(insta
     assert any("stable's release cannot be read (stable is down)" in line for line in rt.LOG)
 
 
-def test_putting_pictures_on_an_approval_changes_nothing_now_releases_have_none(tmp_path, monkeypatch):
+# ---- risky dwell and anti-starvation ----
+
+
+@pytest.mark.parametrize(
+    "changed, body",
+    [
+        (["backend/migrations/20261201000000_x.sql"], "notes"),
+        (["contracts/runner/schema.json"], "notes"),
+        (["backend/runner_wire.py"], "notes"),
+        (["runner-rs/src/wire.rs"], "notes"),
+        ([], HIGH_RISK_NOTES),
+    ],
+    ids=["migration", "runner-contract", "runner-wire-py", "runner-wire-rs", "high-risk-heading"],
+)
+def test_risky_release_waits_15_minutes_without_sleeping_then_promotes_and_marks_latest(
+    installs, monkeypatch, changed, body
+):
+    monkeypatch.setattr(rt, "changed_between", lambda have, want, gh=None, root=rt.ROOT: changed)
+    monkeypatch.setattr(rt, "sleep", lambda seconds: pytest.fail("risky dwell must not sleep inside the lock"))
     gh = FakeGitHub()
-    issue, _ = rt.open_approval(gh, ENV, "v0.6.201", C, "NOTES v0.6.199..%s" % C)
-    assert "What it looks like" not in issue["body"]
-    body = issue["body"]
-    edits = []
-    monkeypatch.setattr(gh, "edit", lambda *args, **kwargs: edits.append(args))
-    shots = tmp_path / "release-shots.md"
-    shots.write_text("## What it looks like\n\npictures\n")
-    assert rt.cmd_shots_into_approval(gh, "v0.6.201", str(shots)) == 0
-    assert rt.cmd_shots_into_approval(gh, "v0.6.202", str(tmp_path / "missing.md")) == 0
-    assert edits == [] and issue["body"] == body
+    approval_for(gh, "v0.6.200", body=body)
+    # 5 minutes elapsed (integer epoch seconds as backend/releases.py writes) -> wait without sleeping.
+    installs["canary"]["history"] = [{"version": "0.6.200", "since": int((NOW - timedelta(minutes=5)).timestamp())}]
+    assert rt.promote(gh, AUTO, now=NOW) == ("wait", "risky-dwell")
+    assert installs["updated"] == [] and gh.latest == []
+    # 15 minutes elapsed -> promotes to stable and marks latest.
+    monkeypatch.setattr(rt, "sleep", lambda seconds: None)
+    installs["canary"]["history"] = [{"version": "0.6.200", "since": int((NOW - timedelta(minutes=15)).timestamp())}]
+    assert rt.promote(gh, AUTO, now=NOW) == ("v0.6.200", "v0.6.199")
+    assert installs["updated"] == [("stable", "0.6.200")] and gh.latest == ["v0.6.200"]
 
 
-def test_two_incrementals_in_a_row_select_only_their_own_diff_and_the_carried_failures():
-    # Full A (green, 5 h ago), incremental B (green, 3 h ago, anchored on A), incremental C (red, names a failed test,
-    # 1 h ago), head D. C anchors D: the plan runs C..D and what C failed, never A..D again. (A and B validated the
-    # release that is out: a green of the next release ships at once.)
-    gh = FakeGitHub(
-        [
-            dict(
-                run(C, id=3, conclusion="failure", at=NOW - timedelta(hours=1)),
-                display_title=rt.title(C, "v0.6.201", "v0.6.200", anchor=B),
-            ),
-            dict(
-                out(B, id=2, at=NOW - timedelta(hours=3)), display_title=rt.title(B, "v0.6.200", "v0.6.199", anchor=A)
-            ),
-            out(A, id=1, at=NOW - timedelta(hours=5)),
-        ],
-        head=D,
-    )
-    gh.order = [A, B, C, D]
-    gh.failed = {3: {"backend/tests/test_b.py"}}
-    checkout = FakeCheckout(since={"backend/tests/test_b.py"}, plan=PLAN_TEXT)
-    picked = rt.plan_step(gh, NOW, checkout=checkout)
-    assert (picked["action"], picked["mode"], picked["anchor"]) == ("dispatch", "incremental", C)
-    assert [call for call in checkout.calls if call[0] == "plan"] == [("plan", C, D, {"backend/tests/test_b.py"})]
-    # Green B and then green C: the next head selects only C..D, carrying nothing.
-    gh = FakeGitHub(
-        [
-            dict(
-                out(C, id=3, at=NOW - timedelta(hours=1)), display_title=rt.title(C, "v0.6.200", "v0.6.199", anchor=B)
-            ),
-            dict(
-                out(B, id=2, at=NOW - timedelta(hours=3)), display_title=rt.title(B, "v0.6.200", "v0.6.199", anchor=A)
-            ),
-            out(A, id=1, at=NOW - timedelta(hours=5)),
-        ],
-        head=D,
-    )
-    gh.order = [A, B, C, D]
-    checkout = FakeCheckout(since=None, plan=PLAN_TEXT)
-    picked = rt.plan_step(gh, NOW, checkout=checkout)
-    assert (picked["action"], picked["mode"], picked["anchor"], picked["carried"]) == ("dispatch", "incremental", C, [])
-    assert [call for call in checkout.calls if call[0] == "plan"] == [("plan", C, D, set())]
+def test_risky_dwell_falls_back_to_speed_since_and_fails_closed_when_unreadable(installs, monkeypatch):
+    monkeypatch.setattr(rt, "changed_between", lambda have, want, gh=None, root=rt.ROOT: ["backend/runner_wire.py"])
+    gh = FakeGitHub()
+    approval_for(gh, "v0.6.200")
+    installs["canary"]["history"] = []  # no history.since -> falls back to speed endpoint; unreadable -> fail closed
+    assert rt.promote(gh, AUTO, now=NOW) == ("wait", "risky-dwell")
+    assert installs["updated"] == []
+    # Provide speed fallback with 16 minutes elapsed -> promotes.
+    orig_call = rt.rollout.call
+
+    def with_speed(target, method, path, body=None, key=True):
+        if method == "GET" and path.startswith(rt.SPEED_PATH):
+            return 200, {"release": "0.6.200", "base": "0.6.199", "since": 1000, "now": 1000 + 16 * 60, "routes": []}
+        return orig_call(target, method, path, body, key)
+
+    monkeypatch.setattr(rt.rollout, "call", with_speed)
+    assert rt.promote(gh, AUTO, now=NOW) == ("v0.6.200", "v0.6.199")
+    assert installs["updated"] == [("stable", "0.6.200")]
 
 
-def test_a_full_validation_older_than_a_day_runs_even_when_a_fresh_incremental_anchors_the_chain():
-    gh = FakeGitHub(
-        [
-            dict(
-                out(C, id=3, at=NOW - timedelta(hours=1)), display_title=rt.title(C, "v0.6.200", "v0.6.199", anchor=B)
-            ),
-            out(B, id=2, at=NOW - timedelta(hours=26)),
-        ],
-        head=D,
-    )
-    gh.order = [A, B, C, D]
-    picked = rt.plan_step(gh, NOW, checkout=FakeCheckout(plan=PLAN_TEXT))
-    assert (picked["action"], picked["mode"]) == ("dispatch", "full")
-    assert "no full validation in the last 24 hours" in picked["why"]
+def test_risky_dwell_defers_entire_ship_action_while_still_allowing_dispatch(installs, monkeypatch):
+    monkeypatch.setattr(rt, "changed_between", lambda have, want, gh=None, root=rt.ROOT: ["backend/migrations/x.sql"])
+    # Canary just received risky v0.6.200 (2 minutes ago); green candidate v0.6.201 is ready to ship.
+    installs["canary"]["history"] = [{"version": "0.6.200", "since": (NOW - timedelta(minutes=2)).isoformat()}]
+    gh = publishes(FakeGitHub([run(C)]))
+    approval_for(gh, "v0.6.200")
+    assert rt.cmd_step(gh, AUTO, NOW) == 0
+    # Anti-starvation: ship is completely deferred (no tag, no release dispatch, no canary overwrite).
+    assert gh.tagged == [] and gh.dispatched == [] and installs["updated"] == []
+    assert any("deferring ship of v0.6.201" in line for line in rt.LOG)
+    # Meanwhile, if main needs a new validation (dispatch, not ship), dispatch STILL runs!
+    gh2 = publishes(FakeGitHub())
+    approval_for(gh2, "v0.6.200")
+    assert rt.cmd_step(gh2, AUTO, NOW) == 0
+    assert [w for w, _, _ in gh2.dispatched] == ["ci.yml"] and gh2.tagged == [] and installs["updated"] == []
+
+
+def test_changed_between_reads_real_git_diff_and_falls_back_to_tag_commits(tmp_path):
+    import subprocess
+
+    def git(*args):
+        subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True)
+
+    git("init", "-q")
+    git("config", "user.email", "dev@acme.example")
+    git("config", "user.name", "Acme Dev")
+    (tmp_path / "a.txt").write_text("1\n")
+    git("add", "a.txt")
+    git("commit", "-qm", "first")
+    git("tag", "v0.6.199")
+    (tmp_path / "backend").mkdir()
+    (tmp_path / "backend/runner_wire.py").write_text("v = 2\n")
+    git("add", "backend/runner_wire.py")
+    git("commit", "-qm", "second")
+    sha2 = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=tmp_path, check=True, capture_output=True, text=True
+    ).stdout.strip()
+    assert REAL_CHANGED_BETWEEN("v0.6.199", sha2, root=tmp_path) == ["backend/runner_wire.py"]
+    # Tag created on GitHub only (not in local git refs yet) resolves via gh.tag_commit().
+    gh = FakeGitHub(tags={"v0.6.199": "v0.6.199", "v0.6.200": sha2})
+    assert REAL_CHANGED_BETWEEN("v0.6.199", "v0.6.200", gh=gh, root=tmp_path) == ["backend/runner_wire.py"]
+    assert REAL_CHANGED_BETWEEN("v0.6.199", "v0.6.999", root=tmp_path) is None
 
 
 def test_a_github_reply_cut_short_is_retried(monkeypatch):

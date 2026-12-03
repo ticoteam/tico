@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { diffWords, frameDoc, markChanges, parsePage, type Op } from './changes';
 
 /** The words an edit keeps, removes and adds, read back from its ops. */
@@ -52,9 +52,65 @@ describe('a page against an older version', () => {
     expect(html).toMatch(/<script nonce="[a-z0-9]+">/);
   });
 
+  it('omits script injection and locks script-src to none when both marked and escape are false', () => {
+    const doc = parsePage('<h1>Plain page</h1><script>alert(1)</script>');
+    const html = frameDoc(doc, false, false);
+    expect(html).toContain("script-src 'none'");
+    expect(html).not.toContain('<script');
+  });
+
   it('reads a Markdown version as its text', () => {
     const doc = parsePage('# Title\n\n<b>not markup</b>', true);
     expect(doc.querySelector('pre')?.textContent).toBe('# Title\n\n<b>not markup</b>');
     expect(doc.querySelector('b')).toBeNull();
+  });
+
+  it('hardens frameDoc against scripts, base, link, non-refresh meta http-equiv, SVG href/xlink:href, and unsafe link protocols', () => {
+    const spy = vi.spyOn(crypto, 'getRandomValues');
+    try {
+      const doc = parsePage(
+        '<base href="https://evil.test/">' +
+        '<link rel="stylesheet" href="https://evil.test/a.css">' +
+        '<meta http-equiv="Content-Security-Policy" content="default-src *">' +
+        '<meta http-equiv="set-cookie" content="a=1">' +
+        '<script>alert(1)</script>' +
+        '<a id="js" href="  JaVa\tScRiPt:alert(1)">JS</a>' +
+        '<a id="data" href="data:text/html,<script>alert(1)</script>">Data</a>' +
+        '<a id="vbs" href="vbscript:msgbox(1)">VBS</a>' +
+        '<area id="area-js" href="javascript:alert(2)">' +
+        '<a id="ok" href="https://example.com">Safe</a>' +
+        '<a id="frag" href="#top">Top</a>' +
+        '<svg><a id="svg-a" href="javascript:alert(3)" xlink:href="javascript:alert(4)">x</a><use id="svg-u" href="https://evil.test/s.svg#x" xlink:href="#y"></use></svg>',
+      );
+      const html = frameDoc(doc, true);
+      expect(spy).toHaveBeenCalled();
+      const parsed = new DOMParser().parseFromString(html, 'text/html');
+      // Only our own stepping script exists, never the document's <script>
+      const scripts = [...parsed.querySelectorAll('script')];
+      expect(scripts).toHaveLength(1);
+      expect(scripts[0]!.textContent).not.toContain('alert(1)');
+      expect(parsed.querySelector('base')).toBeNull();
+      expect(parsed.querySelector('link')).toBeNull();
+      // Only our own CSP meta http-equiv exists
+      const metas = [...parsed.querySelectorAll('meta[http-equiv]')];
+      expect(metas).toHaveLength(1);
+      const csp = metas[0]!.getAttribute('content') ?? '';
+      expect(csp).toContain("base-uri 'none'");
+      expect(csp).toContain("form-action 'none'");
+      // Unsafe hrefs stripped, safe ones kept
+      expect(parsed.getElementById('js')?.getAttribute('href')).toBeNull();
+      expect(parsed.getElementById('data')?.getAttribute('href')).toBeNull();
+      expect(parsed.getElementById('vbs')?.getAttribute('href')).toBeNull();
+      expect(parsed.getElementById('area-js')?.getAttribute('href')).toBeNull();
+      expect(parsed.getElementById('ok')?.getAttribute('href')).toBe('https://example.com');
+      expect(parsed.getElementById('frag')?.getAttribute('href')).toBe('#top');
+      // SVG href and xlink:href stripped
+      expect(parsed.getElementById('svg-a')?.getAttribute('href')).toBeNull();
+      expect(parsed.getElementById('svg-a')?.getAttribute('xlink:href')).toBeNull();
+      expect(parsed.getElementById('svg-u')?.getAttribute('href')).toBeNull();
+      expect(parsed.getElementById('svg-u')?.getAttribute('xlink:href')).toBeNull();
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

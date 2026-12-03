@@ -5,11 +5,12 @@ import { hearPlaces, heldRow, holdRow } from '@/lib';
 import { QuestionCard, questionLine } from '@/features/task/exports';
 import { Button, FillContext } from '@/kit/Button';
 import { Empty } from '@/kit/Empty';
+import { IconButton } from '@/kit/IconButton';
 import { Popover, useCards } from '@/kit/Popover';
 import { TaskRow } from '@/kit/Row';
 import { Swipe, useSwipeGuard, type SwipeSide } from '@/kit/Swipe';
 import { useFollow } from '@/live/follow';
-import { List, ReadFault, Section } from '@/pagekinds';
+import { faultHides, List, ReadFault, Section } from '@/pagekinds';
 import { AskRow } from './AskSheet';
 import { Capped, LIST_CAP, LIST_SHOW, PHONE_ROW_H, RowMore, ROW_H } from './capped';
 import { forYouRows, useForYouDrawn, useNeedsYouDrawn, type ForYouRow } from './needs';
@@ -51,8 +52,10 @@ function useTicoOrder(flow: Flow, pipeline?: string) {
     came from. */
 function OriginDetails({ it, reason }: { it: FlowItem; reason: string | undefined }) {
   const origin = useQuery(flowOriginQuery(it.id));
-  const cause = origin.data?.cause;
-  const madeBy = origin.data?.made_by?.name;
+  const hide = faultHides(origin);
+  const data = hide ? undefined : origin.data;
+  const cause = data?.cause;
+  const madeBy = data?.made_by?.name;
   const detail = cause?.type === 'automation' ? cause.name
     : cause?.type === 'rule' ? cause.text
     : cause?.type === 'parent_task' ? cause.title
@@ -63,7 +66,7 @@ function OriginDetails({ it, reason }: { it: FlowItem; reason: string | undefine
       {typeof detail === 'string' && detail && <p>{detail}</p>}
       {typeof madeBy === 'string' && madeBy && <p>Filed by {madeBy}</p>}
       {origin.isPending && <p role="status">Loading</p>}
-      {origin.isError && <p>Origin unavailable</p>}
+      {hide && <ReadFault what="Origin" reads={[origin]} inline />}
     </>
   );
 }
@@ -73,10 +76,11 @@ function OriginDetails({ it, reason }: { it: FlowItem; reason: string | undefine
     the next one. */
 const answersHere = (row: ForYouRow): boolean => !!row.entry?.question;
 
-/** The card under a ❓'s row: the ❓ whole, with the answers the agent offers and a reply box. Answered, its row
-    leaves For you; the task's other items keep theirs. */
+/** The card under a ❓'s row: the row's title is its question, so the card (slim) holds the rest: its numbered
+    lines, the answers the agent offers and a reply box. Answered, its row leaves For you; the
+    task's other items keep theirs. */
 function RowCard({ it, q }: { it: FlowItem; q: FlowQuestion }) {
-  return <QuestionCard key={q.id} id={q.id} task={it.id} line={q.line} detail={q.detail} choices={q.choices} who={q.by} />;
+  return <QuestionCard key={q.id} id={q.id} task={it.id} line={q.line} detail={q.detail} choices={q.choices} who={q.by} slim />;
 }
 
 /** A task's row, with no mark: a list that is all yours needs none. In For you (`entry`), one item that waits
@@ -99,9 +103,10 @@ function FlowRow({ it, entry, contact, snooze }: { it: FlowItem; entry?: FlowEnt
     />
   );
   return (
-    <div className="flow-row">
+    // a ❓'s row is its question's one place (its card under it does not say it again): it says it whole
+    <div className={entry?.question ? 'flow-row is-q' : 'flow-row'}>
       {snooze ? <Swipe left={snooze}>{row}</Swipe> : row}
-      <Popover trigger={<Button variant="quiet" aria-label={`Why here for ${title}`}>Why here</Button>} className="flow-why" label="Why here" align="end">
+      <Popover trigger={<IconButton icon="info" label={`Why here for ${title}`} size="sm" quiet className="flow-why-btn" />} className="flow-why" label="Why here" align="end">
         <OriginDetails it={it} reason={entry ? entry.line : it.reason} />
       </Popover>
     </div>
@@ -148,7 +153,7 @@ function useFlowList(owner: string | undefined, shelf: 'open' | 'snoozed' | 'don
 function FlowShelf({ owner, shelf }: { owner?: string; shelf: 'snoozed' | 'done' }) {
   const read = useFlowList(owner, shelf);
   if (read.isPending) return <p className="flow-shelf-state" role="status">Loading</p>;
-  if (read.isLoadingError)
+  if (faultHides(read))
     return (
       <p className="flow-shelf-state">
         <ReadFault what={shelf === 'done' ? 'Done tasks' : 'Snoozed tasks'} reads={[read]} inline />
@@ -178,21 +183,22 @@ function SnoozedAsk({ id, title, href, until }: { id: string; title: string; hre
 function SnoozedAsks({ bare = false }: { bare?: boolean }) {
   const read = useQuery(flowSnoozedAsksQuery);
   if (read.isPending) return <p className="flow-shelf-state" role="status">Loading asks</p>;
-  if (read.isError)
+  if (faultHides(read))
     return (
       <p className="flow-shelf-state">
         <ReadFault what="Asks" reads={[read]} inline />
       </p>
     );
-  if (!read.data.items.length) return bare ? <p className="flow-shelf-state">Nothing snoozed</p> : null;
-  const rows = read.data.items.map((it) => (
+  const items = read.data?.items ?? [];
+  if (!items.length) return bare ? <p className="flow-shelf-state">Nothing snoozed</p> : null;
+  const rows = items.map((it) => (
     <SnoozedAsk key={it.id} id={it.id} title={it.about || it.line || it.task?.title || 'Ask'}
       href={it.href ?? (it.task ? `/task/${it.task.number ?? encodeURIComponent(it.task.id)}` : undefined)}
       until={it.snoozed_until} />
   ));
   if (bare) return rows;
   return (
-    <Section name="Asks" count={read.data.items.length}>
+    <Section name="Asks" count={items.length}>
       {rows}
     </Section>
   );
@@ -202,8 +208,20 @@ function SnoozedAsks({ bare = false }: { bare?: boolean }) {
     for each item that waits on a task (forYouRows), each with its relationship's name, and under a ❓'s row its card.
     The first card has the filled button. While Tico sorts it, rows past the top LIVE wait, dimmed. `pipeline`: that
     pipeline's rows alone (its For you pill), with `none` drawn when it has none. */
-function Mine({ sorting, bare = false, pipeline, none }: { sorting: boolean; bare?: boolean; pipeline?: string; none?: ReactNode }) {
-  const flow = useSuspenseQuery(flowQuery).data;
+interface MineProps {
+  sorting: boolean;
+  bare?: boolean;
+  pipeline?: string;
+  none?: ReactNode;
+}
+
+function Mine(props: MineProps) {
+  const read = useSuspenseQuery(flowQuery);
+  if (faultHides(read)) return <ReadFault what="Needs you" reads={[read]} />;
+  return <MineRows {...props} flow={read.data} />;
+}
+
+function MineRows({ flow, sorting, bare = false, pipeline, none }: MineProps & { flow: Flow }) {
   const { rows, on, held } = useTicoOrder(flow, pipeline);
   const names = useContactNames([flow.items]);
   const cards = useCards();
@@ -251,8 +269,9 @@ function Mine({ sorting, bare = false, pipeline, none }: { sorting: boolean; bar
     the list beside a task. Whether its rows past the top LIVE wait for the new order. */
 function useMineSort(on: boolean): boolean {
   const flow = useQuery({ ...flowQuery, enabled: on });
-  const sorting = useNeedsYouSort(on ? flow.data : undefined);
-  return sorting && (flow.data?.count ?? 0) > LIVE;
+  const data = on && !faultHides(flow) ? flow.data : undefined;
+  const sorting = useNeedsYouSort(data);
+  return sorting && (data?.count ?? 0) > LIVE;
 }
 
 /** Needs you as a page of its own: what waits on you (Mine), or, from the All link in its head on Tasks (`?view=all`),
@@ -270,7 +289,7 @@ export function NeedsYouPage() {
       path="/needs-you"
       // Always here, the same height either way: the rows never shift when it clears.
       after={all ? undefined : <span className="flow-sorting" role="status">{waiting ? 'Tico is sorting…' : ''}</span>}
-      state={all && read.isPending ? 'loading' : all && read.isLoadingError ? 'fault' : 'ready'}
+      state={all && read.isPending ? 'loading' : all && faultHides(read) ? 'fault' : 'ready'}
       reads={[read]}
       className="tasks-page"
       sections={all

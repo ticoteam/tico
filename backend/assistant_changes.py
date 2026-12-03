@@ -278,14 +278,30 @@ def cited_words(c, delegation):
 
 
 def move_delegation(c, row):
-    """The cited request of a move or hand-over: a task's history row does not keep it, the event its effects write in
-    the same write does (`H.event` stamps `delegation` on a write made via the Assistant; backend/task_effects.py)."""
+    """Read the request from the audit event written by the move or hand-over's effects."""
+    # Read the first candidate even if its payload is damaged. A later write cannot supply this move's request.
     found = c.execute(
-        "SELECT detail FROM events WHERE actor=? AND target=? AND action IN ('task.close','task.update') "
-        "AND created_at>=? AND json_extract(detail,'$.via')='assistant' ORDER BY created_at, id LIMIT 1",
-        (row["actor_id"], row["subject_id"], row["created_at"]),
+        "WITH candidate AS (SELECT detail, target, created_at FROM events "
+        "WHERE actor=? AND target=? AND action IN ('task.close','task.update') AND created_at>=? "
+        "ORDER BY created_at, id LIMIT 1) "
+        "SELECT e.detail FROM candidate e WHERE NOT EXISTS (SELECT 1 FROM history_events h "
+        "WHERE h.subject_type='task' AND h.subject_id=e.target AND h.kind IN (?,?) "
+        "AND h.id<>? AND h.created_at BETWEEN ? AND e.created_at)",
+        (row["actor_id"], row["subject_id"], row["created_at"], *MOVES, row["id"], row["created_at"]),
     ).fetchone()
-    return (json.loads(found["detail"] or "{}") or {}).get("delegation") if found else None
+    if not found:
+        return None
+    try:
+        detail = json.loads(found["detail"] or "null")
+    except (ValueError, TypeError, RecursionError):
+        return None
+    if not isinstance(detail, dict) or detail.get("via") != "assistant":
+        return None
+    if row["kind"] == "reassign":
+        matches = "owner" in detail and detail["owner"] == row["new"]
+    else:
+        matches = detail.get("status") in ("open", "done", "closed")
+    return detail.get("delegation") if matches else None
 
 
 def can_see(c, auth, who, task_id):

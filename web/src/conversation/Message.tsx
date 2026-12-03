@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { lazy, Suspense, useEffect, useLayoutEffect, useState, type MouseEvent, type ReactElement, type ReactNode } from 'react';
 import { useAction } from '@/actions';
 import { meQuery, useActor } from '@/data';
+import { copyText } from '@/lib/clipboard';
 import { Avatar, type AvatarKind, type AvatarSize } from '@/kit/Avatar';
 import { Button } from '@/kit/Button';
 import { ConfirmCard } from '@/kit/ConfirmCard';
@@ -110,7 +111,7 @@ function usePictures(m: ChatMessage) {
 /** Past this many characters a message is a report: Read shows it full screen as a page. */
 const LONG = 1500;
 /** Past this many lines, as drawn, a message folds at that height, with "Read all ›" opening it full screen (R1). */
-export const FOLD_LINES = 20;
+export const FOLD_LINES = 40;
 
 /** How tall FOLD_LINES lines of the element's own text are, in px (its line height; 1.5 × its size when it says
     "normal"). */
@@ -120,13 +121,34 @@ function foldHeight(el: HTMLElement): number {
   return FOLD_LINES * (Number.isFinite(line) ? line : (parseFloat(style.fontSize) || 16) * 1.5);
 }
 
+/** The fewest characters a drawn line holds, in the narrowest column (a phone's bubble). */
+const NARROW_LINE = 24;
+/** Under this many lines counted that way, words cannot reach FOLD_LINES as drawn, headings and paragraph gaps
+    included. */
+const SURE_SHORT = 24;
+
+/** Whether the words could be drawn past FOLD_LINES lines, by their text alone: most messages are a few short lines
+    and are never measured. A picture, a table or a code block may be taller than its text says, so it is measured. */
+export function mayFold(words: string): boolean {
+  if (!words) return false;
+  if (/!\[|```|~~~|^\s*\|/m.test(words)) return true;
+  let lines = 0;
+  for (const line of words.split('\n')) {
+    lines += Math.max(1, Math.ceil(line.length / NARROW_LINE));
+    if (lines >= SURE_SHORT) return true;
+  }
+  return false;
+}
+
 /** Whether the words as drawn are past FOLD_LINES lines: measured once drawn, and again as the column's width or the
-    words change (a phone turned, a message edited, a picture loaded). */
-function useOverflow(words: string): [(el: HTMLDivElement | null) => void, boolean] {
+    words change (a phone turned, a message edited, a picture loaded). Words too short to fold (mayFold) take no ref,
+    no measuring and no observer: a chat's scroll mounts rows without a style read or a second draw each. */
+function useOverflow(words: string): [((el: HTMLDivElement | null) => void) | undefined, boolean] {
+  const can = mayFold(words);
   const [el, setEl] = useState<HTMLDivElement | null>(null);
   const [over, setOver] = useState(false);
   useLayoutEffect(() => {
-    if (!el) return;
+    if (!el || !can) return;
     const measure = () => setOver(el.scrollHeight > foldHeight(el) + 1);
     measure();
     if (typeof ResizeObserver === 'undefined') return;
@@ -135,8 +157,8 @@ function useOverflow(words: string): [(el: HTMLDivElement | null) => void, boole
     watch.observe(el);
     if (el.firstElementChild) watch.observe(el.firstElementChild);
     return () => watch.disconnect();
-  }, [el, words]);
-  return [setEl, over];
+  }, [el, words, can]);
+  return [can ? setEl : undefined, can && over];
 }
 
 /** The first web address the words name, for Open link on a long press. */
@@ -299,6 +321,27 @@ function Browsers({ m, me }: { m: ChatMessage; me: string | undefined }) {
   );
 }
 
+/** Whether a message shows its reader the live Connect Google card (`refs.shows`, `connect:google`,
+    backend/connect_cards.py): to any person who reads it but its sender, question or not, until it is deleted. The
+    card reads the reader's own Google state, so it never offers a button that does not work for them. */
+export function connectsGoogle(m: Pick<ChatMessage, 'refs' | 'deleted' | 'sender_id'>, me: string | undefined): boolean {
+  const shows: unknown = m.refs?.shows;
+  return !m.deleted && !!me?.startsWith('human:') && m.sender_id !== me && Array.isArray(shows) && shows.includes('connect:google');
+}
+
+// Loaded when first shown: the card is the library feature's, and the chat never imports a feature up front.
+const InlineGoogleConnect = lazy(() => import('@/features/library/exports').then((m) => ({ default: m.InlineGoogleConnect })));
+
+/** The Connect Google card a message shows, in place. */
+function ConnectCards({ m, me }: { m: ChatMessage; me: string | undefined }) {
+  if (!connectsGoogle(m, me)) return null;
+  return (
+    <Suspense fallback={null}>
+      <InlineGoogleConnect />
+    </Suspense>
+  );
+}
+
 const ASKED: Record<string, string> = { done: 'Done', running: 'Doing it now', failed: 'Did not work', canceled: 'Turned down', expired: 'Expired' };
 
 /** An agent asks first: the filled button names the act, "Not now" turns it down. Answered, one quiet line. */
@@ -349,9 +392,8 @@ export interface MessageProps {
 }
 
 const copy = (text: string) =>
-  void (navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject(new Error('no clipboard'))).then(
-    () => toast({ text: 'Copied' }),
-    () => toast({ text: "Couldn't copy", kind: 'failed' }),
+  void copyText(text).then((ok) =>
+    ok ? toast({ text: 'Copied' }) : toast({ text: "Couldn't copy", kind: 'failed' }),
   );
 
 /**
@@ -394,7 +436,7 @@ const ReplyAt = ({ reply }: { reply: (() => void) | null }) => (reply ? <IconBut
 
 /** Its words in a frame measured as drawn: past FOLD_LINES lines it folds at that height, with "Read all ›", which
     opens them full screen. */
-function Folded({ frame, fold, onRead, children }: { frame: (el: HTMLDivElement | null) => void; fold: boolean; onRead: () => void; children: ReactNode }) {
+function Folded({ frame, fold, onRead, children }: { frame: ((el: HTMLDivElement | null) => void) | undefined; fold: boolean; onRead: () => void; children: ReactNode }) {
   return (
     <>
       <div className={fold ? 'msg-body is-folded' : 'msg-body'} ref={frame}>
@@ -524,6 +566,7 @@ export function Message({ m, variant, me, cont, onRetry, card, below, onReply, q
                 <Shelf m={m} onPicture={pics.openAt} />
                 {aid && <Proposal aid={aid} />}
                 <Browsers m={m} me={me} />
+                <ConnectCards m={m} me={me} />
                 {m.refs?.slack && <FromSlack m={m} onRead={() => setReading(true)} />}
               </>
             )}

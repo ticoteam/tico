@@ -495,7 +495,7 @@ function DocTable({ label, name, number, groups, marked }: { label: string; name
   const kind: DocKind = number ? 'invoice' : 'bill';
   const shown = groups.filter(([, list]) => list.length > 0);
   const all = shown.flatMap(([, list]) => list);
-  const span = number ? 4 : 3;
+  const span = 4;
   const words = (d: DocRow) => (number ? d.number : String((d.account as { name?: unknown } | null)?.name ?? ''));
   const title = (g: string, d: DocRow) => (
     <>
@@ -606,7 +606,7 @@ function Payables() {
           </>
         )
       }
-      panel={open && <DocPanel kind="bill" id={open} />}
+      panel={open && <DocPanel key={open} kind="bill" id={open} />}
       more={
         // The owner or an admin sets the bills address; anyone else copies it (finance-docs.ts finDocEmailDraw).
         // The dialog sits with its menu: with no bills the page shows only its empty state.
@@ -671,7 +671,7 @@ function Receivables() {
           </>
         )
       }
-      panel={open && <DocPanel kind="invoice" id={open} />}
+      panel={open && <DocPanel key={open} kind="invoice" id={open} />}
     >
       {aging && (
         <Section name="By age">

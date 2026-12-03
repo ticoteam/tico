@@ -121,6 +121,7 @@ async fn runtime_readiness_from(
         Some(profile.map_or_else(|| process.clone(), |p| p.environment(runtime, &process)));
     let env = env.as_ref();
     let mut version = String::new();
+    let mut stamp = None;
     let (authenticated, detail) = match &exe {
         None => ("missing", "Runtime executable is not on PATH".to_string()),
         Some(path) => {
@@ -140,7 +141,15 @@ async fn runtime_readiness_from(
             quiet.extend(crate::harness_tools::env_for(runtime));
             quiet.insert("NO_COLOR".into(), "1".into());
             let p = path.to_string_lossy().to_string();
-            if let Ok((true, out, err)) = run_env(&[&p, "--version"], 5, Some(&quiet)).await {
+            // Claude Code is given T3 Code's 20 s to answer; read as no version, its turns would lose their features.
+            let wait = if runtime == "claude" {
+                crate::hosts::claude::VERSION_WAIT.as_secs()
+            } else {
+                5
+            };
+            // The file is stamped before it answers, so one replaced meanwhile is read again at the turn's start.
+            stamp = crate::hosts::version_stamp(runtime);
+            if let Ok((true, out, err)) = run_env(&[&p, "--version"], wait, Some(&quiet)).await {
                 let text = if out.trim().is_empty() { err } else { out };
                 version = text
                     .trim()
@@ -157,7 +166,7 @@ async fn runtime_readiness_from(
     // A host's per-version facts (Claude Code's features) are read here, when its version is new, so a turn starts no
     // process for them.
     if exe.is_some() {
-        crate::hosts::note_version(runtime, &version).await;
+        crate::hosts::note_version(runtime, &version, stamp).await;
     }
     // Signed in but unable to save a session (Muse Code's data folder): no turn could run, so not ready, and no
     // fallback hop picks it. `data_problem` tells it from a sign-in that could not be checked, so the Computers page
@@ -1385,13 +1394,27 @@ pub fn disk_usage(path: &Path) -> Option<(u64, u64)> {
     Some((s.f_blocks as u64 * frsize, s.f_bavail as u64 * frsize))
 }
 
-/// AGENT.md of each bot this computer hosts, once and then only when the file changes
-/// (`changed_agent_instructions`). Versions are (mtime ns, size); None for a missing file.
-#[allow(clippy::type_complexity)]
-/// The AGENT.md each inbox bot hosted here runs from, for Mail (service.py mail_agent_instructions).
+/// The most entries of each instructions map the hub takes in one heartbeat (backend/models.py).
+pub const MAIL_INSTRUCTIONS_MAX: usize = 20;
+pub const AGENT_INSTRUCTIONS_MAX: usize = 100;
+/// The bytes the Mail map may take of a heartbeat: it is sent whole on every beat, so the rest of the body keeps room.
+pub const MAIL_INSTRUCTIONS_BYTES: usize = 600_000;
+
+/// What one `"bot": "content"` entry adds to a JSON object, escaping included.
+fn entry_bytes(bot: &str, content: &str) -> usize {
+    let encoded = |s: &str| serde_json::to_vec(s).map_or(0, |b| b.len());
+    encoded(bot) + encoded(content) + 2
+}
+
+/// The AGENT.md each inbox bot hosted here runs from, for Mail (service.py mail_agent_instructions). Sent whole on
+/// every beat (the hub keeps only an inbox's), up to MAIL_INSTRUCTIONS_MAX entries and MAIL_INSTRUCTIONS_BYTES: past
+/// that the heartbeat would be refused whole, so the rest are left out and said once.
 pub fn mail_agent_instructions(config: &Config, assignments: &[Value]) -> Map<String, Value> {
+    static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let mine = config.runner_id();
     let mut result = Map::new();
+    let mut bytes = 0;
+    let mut left_out = vec![];
     for entry in assignments {
         if !crate::util::truthy(entry.get("mail_agent"))
             || mine.is_empty()
@@ -1403,36 +1426,51 @@ pub fn mail_agent_instructions(config: &Config, assignments: &[Value]) -> Map<St
         let checkout = local_path(config, &bot);
         let path = crate::instructions::path(&checkout)
             .unwrap_or_else(|| checkout.join(crate::instructions::FILE));
-        match std::fs::symlink_metadata(&path)
+        let content = match std::fs::symlink_metadata(&path)
             .ok()
             .filter(|m| m.is_file())
         {
-            None => {
-                result.insert(bot, json!(""));
-            }
+            None => String::new(),
             Some(m) if m.len() <= 100_000 => {
-                result.insert(
-                    bot,
-                    json!(String::from_utf8_lossy(
-                        &std::fs::read(&path).unwrap_or_default()
-                    )),
-                );
+                String::from_utf8_lossy(&std::fs::read(&path).unwrap_or_default()).into_owned()
             }
-            Some(_) => crate::util::log(&format!(
-                "Tico runner: {bot}: AGENTS.md is too large to show in Mail"
-            )),
+            Some(_) => {
+                crate::util::log(&format!(
+                    "Tico runner: {bot}: AGENTS.md is too large to show in Mail"
+                ));
+                continue;
+            }
+        };
+        let size = entry_bytes(&bot, &content);
+        if result.len() >= MAIL_INSTRUCTIONS_MAX || bytes + size > MAIL_INSTRUCTIONS_BYTES {
+            left_out.push(bot);
+            continue;
         }
+        bytes += size;
+        result.insert(bot, json!(content));
+    }
+    if !left_out.is_empty() && !SAID.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        crate::util::log(&format!(
+            "Tico runner: Mail instructions for {} left out of the heartbeat: more than it can carry",
+            left_out.join(", ")
+        ));
     }
     result
 }
 
+/// The AGENT.md of each bot this computer hosts that the hub has not had yet in this version: once, then only when
+/// the file changes. Versions are (mtime ns, size); None for a missing file, sent as "" to clear it. At most
+/// AGENT_INSTRUCTIONS_MAX entries and `budget` encoded bytes go in one heartbeat; the third value says some changed
+/// file is left for the next one. Only the versions returned may be marked as published, once the hub takes them.
+#[allow(clippy::type_complexity)] // the bot's file version, as `Runner::published` keeps it
 pub fn changed_agent_instructions(
     config: &Config,
     assignments: &[Value],
     published: &std::collections::HashMap<String, Option<(i128, u64)>>,
-) -> (Map<String, Value>, Vec<(String, Option<(i128, u64)>)>) {
+    budget: usize,
+) -> (Map<String, Value>, Vec<(String, Option<(i128, u64)>)>, bool) {
     let mine = config.runner_id();
-    let (mut result, mut versions) = (Map::new(), vec![]);
+    let (mut result, mut versions, mut bytes, mut more) = (Map::new(), vec![], 0, false);
     for entry in assignments {
         if mine.is_empty() || text_of(&entry["runner_id"]) != mine {
             continue;
@@ -1444,33 +1482,39 @@ pub fn changed_agent_instructions(
         let meta = std::fs::symlink_metadata(&path)
             .ok()
             .filter(|m| m.is_file());
-        let (version, content) = match meta {
-            None => (None, String::new()),
+        let version = match &meta {
+            None => None,
+            Some(m) if m.len() > 100_000 => continue,
             Some(m) => {
-                if m.len() > 100_000 {
-                    continue;
-                }
                 use std::os::unix::fs::MetadataExt;
-                let version = Some((
+                Some((
                     m.mtime() as i128 * 1_000_000_000 + m.mtime_nsec() as i128,
                     m.len(),
-                ));
-                if published.get(&bot) == Some(&version) {
-                    continue;
-                }
-                (
-                    version,
-                    String::from_utf8_lossy(&std::fs::read(&path).unwrap_or_default()).into_owned(),
-                )
+                ))
             }
         };
         if published.get(&bot) == Some(&version) {
             continue;
         }
+        if result.len() >= AGENT_INSTRUCTIONS_MAX {
+            return (result, versions, true);
+        }
+        let content = match meta {
+            None => String::new(),
+            Some(_) => {
+                String::from_utf8_lossy(&std::fs::read(&path).unwrap_or_default()).into_owned()
+            }
+        };
+        let size = entry_bytes(&bot, &content);
+        if bytes + size > budget {
+            more = true;
+            continue;
+        }
+        bytes += size;
         result.insert(bot.clone(), json!(content));
         versions.push((bot, version));
     }
-    (result, versions)
+    (result, versions, more)
 }
 
 #[cfg(test)]
@@ -1754,6 +1798,85 @@ mod tests {
         );
         assert_eq!(beta["ready"], json!(true), "{:?}", beta["problems"]);
         let _ = std::fs::remove_dir_all(config.str("projects_dir"));
+    }
+
+    /// A projects folder with an AGENTS.md of `bytes` bytes for each of `count` bots hosted on runner r1.
+    fn hosted(count: usize, bytes: usize) -> (Config, Vec<Value>) {
+        let root = std::env::temp_dir().join(format!(
+            "tico-instructions-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let mut assignments = vec![];
+        for n in 0..count {
+            let bot = format!("bot{n:03}");
+            let path = root.join(format!("bot-{bot}"));
+            std::fs::create_dir_all(&path).unwrap();
+            std::fs::write(path.join("AGENTS.md"), "#".repeat(bytes)).unwrap();
+            assignments.push(json!({"bot": bot, "runner_id": "r1", "mail_agent": true}));
+        }
+        let config = Config {
+            path: PathBuf::new(),
+            data: map(json!({"projects_dir": root.display().to_string(), "runner_id": "r1"})),
+        };
+        (config, assignments)
+    }
+
+    #[test]
+    fn a_cold_runner_sends_its_instructions_over_several_heartbeats_the_hub_can_take() {
+        let (config, assignments) = hosted(150, 10);
+        let mut published = std::collections::HashMap::new();
+        let (first, versions, more) =
+            changed_agent_instructions(&config, &assignments, &published, usize::MAX);
+        assert_eq!(
+            (first.len(), versions.len(), more),
+            (AGENT_INSTRUCTIONS_MAX, 100, true)
+        );
+        published.extend(versions);
+        let (second, versions, more) =
+            changed_agent_instructions(&config, &assignments, &published, usize::MAX);
+        assert_eq!((second.len(), more), (50, false));
+        assert!(second.keys().all(|bot| !first.contains_key(bot)));
+        published.extend(versions);
+        let (third, _, more) =
+            changed_agent_instructions(&config, &assignments, &published, usize::MAX);
+        assert!(third.is_empty() && !more);
+        // A removed file is sent once as empty, to clear it.
+        std::fs::remove_file(local_path(&config, "bot007").join("AGENTS.md")).unwrap();
+        let (cleared, _, _) =
+            changed_agent_instructions(&config, &assignments, &published, usize::MAX);
+        assert_eq!(Value::Object(cleared), json!({"bot007": ""}));
+        let _ = std::fs::remove_dir_all(config.projects_dir());
+    }
+
+    #[test]
+    fn instructions_stop_at_the_byte_budget_and_mail_at_the_hubs_limits() {
+        let (config, assignments) = hosted(30, 50_000);
+        let budget = 3 * entry_bytes("bot000", &"#".repeat(50_000));
+        let (sent, versions, more) =
+            changed_agent_instructions(&config, &assignments, &Default::default(), budget);
+        assert_eq!((sent.len(), versions.len(), more), (3, 3, true));
+        let size: usize = sent
+            .iter()
+            .map(|(k, v)| entry_bytes(k, v.as_str().unwrap()))
+            .sum();
+        assert!(size <= budget);
+        let mail = mail_agent_instructions(&config, &assignments);
+        let size: usize = mail
+            .iter()
+            .map(|(k, v)| entry_bytes(k, v.as_str().unwrap()))
+            .sum();
+        assert!(mail.len() <= MAIL_INSTRUCTIONS_MAX && size <= MAIL_INSTRUCTIONS_BYTES);
+        assert_eq!(
+            mail.len(),
+            MAIL_INSTRUCTIONS_BYTES / entry_bytes("bot000", &"#".repeat(50_000))
+        );
+        let (small, small_assignments) = hosted(25, 10);
+        assert_eq!(
+            mail_agent_instructions(&small, &small_assignments).len(),
+            MAIL_INSTRUCTIONS_MAX
+        );
+        let _ = std::fs::remove_dir_all(config.projects_dir());
+        let _ = std::fs::remove_dir_all(small.projects_dir());
     }
 
     /// A config whose projects folder holds a checkout (an AGENT.md) for each bot.
@@ -2086,6 +2209,25 @@ pub(crate) mod probe_tests {
         std::env::set_var("PATH", before);
         std::fs::remove_dir_all(root).unwrap();
         assert_eq!(seen, ["missing", "ready", "ready"]);
+    }
+
+    /// A Claude Code slow to start still has its version read, as T3 Code waits 20 s for it: read as unknown, every
+    /// turn on it would run with steering and `--effort` off.
+    #[tokio::test]
+    async fn a_claude_code_slow_to_answer_its_version_still_reports_it() {
+        let _guard = PATH_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let (_, before) = fake_runtimes(&root, "2.1.332");
+        crate::util::write_script(
+            &root.join("bin/claude"),
+            "#!/bin/sh\n[ \"$1\" = --version ] && sleep 6\necho '2.1.332 (Claude Code)'\n",
+        );
+        let sign = SignIn::new(&root);
+        let client = Client::new("http://localhost:1", "", 1, 0).unwrap();
+        let row = runtime_readiness("claude", &sign, &client, &[], None).await;
+        std::env::set_var("PATH", before);
+        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(row["version"], "2.1.332 (Claude Code)");
     }
 
     #[test]

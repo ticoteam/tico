@@ -8,6 +8,9 @@ export interface SearchState {
   q: string;
   /** Bumps on every open, so the field resets even when it was already open. */
   n: number;
+  /** Opened by a press on the title bar's search: the palette grows from it. From the keyboard (Cmd+K) or anywhere
+      else it shows at once (motion rules: no motion on keyboard actions). */
+  grow?: boolean;
 }
 
 let state: SearchState = { open: false, q: '', n: 0 };
@@ -23,6 +26,7 @@ function set(next: SearchState) {
    field takes the cursor from it when it draws, with anything typed in between, and the keyboard stays up. A desktop
    gets the same: the first letter after Cmd+K is never lost. */
 let catcher: HTMLInputElement | null = null;
+let opener: HTMLElement | null = null;
 const LET_GO_MS = 1500;
 
 function catchKeys(): void {
@@ -55,14 +59,41 @@ export function released(): void {
   if (catcher) catcher.value = '';
 }
 
-/** Opens search with the cursor in its field. From a tap, call it inside the tap's handler (iOS's keyboard). */
-export function openSearch(q = ''): void {
+/** The element that held focus before search opened (and before the catcher took it). */
+export function searchOpener(): HTMLElement | null {
+  return opener && opener.isConnected && !opener.closest('[inert]') ? opener : null;
+}
+
+/** Clears the saved opener once the dialog finishes closing. */
+export function clearSearchOpener(): void {
+  if (!state.open) opener = null;
+}
+
+/** Opens search with the cursor in its field. From a tap, call it inside the tap's handler (iOS's keyboard). `grow`:
+    a pointer pressed the title bar's search, so the palette grows from it. */
+export function openSearch(q = '', { grow = false }: { grow?: boolean } = {}): void {
+  if (typeof document !== 'undefined' && !state.open) {
+    const active = document.activeElement;
+    opener =
+      active instanceof HTMLElement && active !== catcher && active !== document.body && !active.closest('.pal')
+        ? active
+        : null;
+  }
   catchKeys();
-  set({ open: true, q, n: state.n + 1 });
+  set({ open: true, q, n: state.n + 1, grow });
 }
 
 export function closeSearch(): void {
   if (state.open) set({ ...state, open: false });
+}
+
+/** The palette could not load (offline after a release): search closes, and the cursor goes back where it was. */
+export function abandonSearch(): void {
+  const back = searchOpener();
+  closeSearch();
+  opener = null;
+  if (catcher && document.activeElement === catcher) catcher.blur();
+  back?.focus({ preventScroll: true });
 }
 
 export const searchState = (): SearchState => state;

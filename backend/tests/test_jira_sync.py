@@ -167,7 +167,8 @@ def test_a_done_issue_is_still_read_and_its_reopen_in_jira_moves_the_task_back(w
     assert w.fake.issues["ENG-7"].status_id == "s-done" and task(w)["status"] == "done"
     w.fake.issues["ENG-7"].status_id = "s-doing"  # reopened in Jira
     S.reconcile(w.store, [w.pair])
-    assert w.fake.searches[-1]["jql"] == "id in (ENG-7)"  # no status in the query: Done and Closed are read too
+    # no status in the query: Done and Closed are read too (by the issue's id, which the pair was promoted to)
+    assert w.fake.searches[-1]["jql"] == f"id in ({w.fake.id_of('ENG-7')})"
     status = field(w, "status")  # seen: Tico's reopen asks why, so the move waits on the sync's owner
     assert (status["shown"], status["hold"]["detail"]["target"]) == ("needs_you", "eng-build")
     assert resolve(w, "status", "move_as_me", why="Reopened in Jira: the fix regressed").status_code == 200
@@ -302,6 +303,29 @@ def test_only_two_way_sync_sets_a_jira_title_or_status(world):
             payload={"title": "Mine"},
             connection_id=w.tool,
         )
+
+
+def test_a_sync_write_may_name_the_issue_s_numeric_id_and_any_other_write_its_key_only(world):
+    w = world
+
+    def queue(operation, destination, payload):
+        with w.store.transaction() as c:
+            return OA.enqueue(
+                c,
+                w.store.settings,
+                actor=H.TICO_ACTOR,
+                channel="jira",
+                operation=operation,
+                destination=destination,
+                occurrence_key=f"{operation}-{destination}",
+                payload=payload,
+                connection_id=w.tool,
+            )
+
+    row, _ = queue("set_title", "10777", {"title": "Mine"})  # a pair promoted to the issue's immutable id
+    assert row["destination"] == "10777"
+    with pytest.raises(Exception, match="the issue key"):
+        queue("comment", "10777", {"body": "Shipped"})
 
 
 # ----------------------------------------------------------------------------- release close-out's canonical issue

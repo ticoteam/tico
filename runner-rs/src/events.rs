@@ -29,6 +29,10 @@ pub const READ_TIMEOUT_S: u64 = 90;
 pub const HEARTBEAT_LIVE_S: f64 = 60.0;
 /// A stream that stayed up this long before it dropped had a fresh drop: its reconnect backoff starts over.
 pub const STABLE_S: u64 = 30;
+/// The server ends a runner's stream after RUNNER_LIFETIME_SECONDS (300, backend/events.py) without a closing frame.
+/// A stream that ends sooner was cut (a proxy draining or closing it): it is a drop, backed off and recovered like a
+/// broken read, not a rollover reconnected at once.
+pub const ROLLOVER_S: u64 = 240;
 /// For this long after a stream that was up drops, while the server cannot be reached at all (a restart: the
 /// connection is refused, or the proxy in front answers 502/503/504), the stream is tried again at least every
 /// QUICK_RETRY_S instead of on the doubling backoff. The stream is then back within a couple of seconds of the server,
@@ -504,6 +508,7 @@ impl Events {
 
     /// One connection, to its end. Ok(true) when the server closed it after its lifetime.
     async fn read_once(&self, client: &Client) -> Result<bool, Failure> {
+        let began = Instant::now();
         let recovering = self.state() != Stream::Up;
         let after = self.last_id.lock().unwrap().clone();
         let query = stream_query(after.as_deref());
@@ -584,7 +589,7 @@ impl Events {
                 }
             }
         }
-        Ok(self.live())
+        ended(self.live(), began.elapsed())
     }
 
     /// A frame this runner cannot read counts as one that says nothing: a `runner` frame then asks for everything.
@@ -695,6 +700,21 @@ impl Events {
         if let Some(id) = ident.filter(|i| !i.is_empty()) {
             *self.last_id.lock().unwrap() = Some(id);
         }
+    }
+}
+
+/// How a stream's body that ended without an error counts: before `ready`, a stream that never came up (Ok(false));
+/// after it, the server's own rollover (Ok(true)) only once it lasted ROLLOVER_S, else an early end that backs off.
+fn ended(live: bool, lasted: Duration) -> Result<bool, Failure> {
+    if !live {
+        Ok(false)
+    } else if lasted >= Duration::from_secs(ROLLOVER_S) {
+        Ok(true)
+    } else {
+        Err(Failure::Broken(format!(
+            "the stream ended after {} s, before its lifetime",
+            lasted.as_secs()
+        )))
     }
 }
 
@@ -1254,6 +1274,47 @@ mod tests {
             backoff_after_drop(32.0, Duration::from_secs(STABLE_S - 1)),
             32.0
         );
+    }
+
+    #[test]
+    fn a_stream_cut_soon_after_ready_backs_off_and_only_a_full_lifetime_reconnects_at_once() {
+        assert!(matches!(ended(false, Duration::from_secs(1)), Ok(false)));
+        assert!(matches!(
+            ended(true, Duration::from_secs(1)),
+            Err(Failure::Broken(_))
+        ));
+        assert!(matches!(
+            ended(true, Duration::from_secs(ROLLOVER_S - 1)),
+            Err(Failure::Broken(_))
+        ));
+        assert!(matches!(
+            ended(true, Duration::from_secs(ROLLOVER_S)),
+            Ok(true)
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_proxy_that_closes_right_after_ready_is_a_drop_not_a_rollover() {
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = tokio::io::AsyncReadExt::read(&mut sock, &mut buf).await;
+            let body = "event: ready\ndata: {\"seq\": 7}\n\n";
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n",
+                body.len()
+            );
+            sock.write_all(head.as_bytes()).await.unwrap();
+            sock.write_all(body.as_bytes()).await.unwrap();
+        });
+        let e = Events::new();
+        let client = crate::client::Client::new(&format!("http://{at}"), "t", 5, 0).unwrap();
+        let ended = e.read_once(&client).await;
+        assert!(e.live(), "ready was read");
+        assert!(matches!(ended, Err(Failure::Broken(_))));
     }
 
     #[tokio::test]

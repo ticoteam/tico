@@ -129,7 +129,8 @@ See [Support setup](support.md#set-it-up) for the staff credential.
 
 ## Jira
 
-`backend/outbound_jira.py`. Destination: the issue key (`HM-12`); `connection_id`: the Jira connection, which must be a
+`backend/outbound_jira.py`. Destination: the issue key (`HM-12`), or for two-way sync's `set_title` and `set_status` Jira's
+numeric issue id (a sync pair is keyed on it once read); `connection_id`: the Jira connection, which must be a
 record integration (an Everyone API tool an administrator marked as holding records, on one Jira site) with a shared
 read and write key: the same rule, key lookup and deadline-bounded call as the background reads
 (backend/item_sources/jira.py). The bot (or person) queuing it must hold Read and write on the exact key a write goes with (the

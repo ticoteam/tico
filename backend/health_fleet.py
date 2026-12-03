@@ -687,9 +687,9 @@ def _waiting(
         )
     }
     assigned = {
-        r["bot"]: (r["runner_id"], r["label"], r["readiness"])
+        r["bot"]: (r["runner_id"], r["label"])
         for r in c.execute(
-            "SELECT a.bot, a.runner_id, r.label, r.readiness FROM assignments a JOIN runners_with_state r ON r.id=a.runner_id "
+            "SELECT a.bot, a.runner_id, r.label FROM assignments a JOIN runners_with_state r ON r.id=a.runner_id "
             "WHERE r.revoked_at IS NULL"
         )
     }
@@ -717,9 +717,11 @@ def _waiting(
     from . import start_places
 
     held_now, live_now = cast(Any, start_places).held_totals(c), cast(Any, start_places).live_totals(c)
+    live_runners = list(c.execute("SELECT * FROM runners_with_state WHERE revoked_at IS NULL"))
+    HE.read_cache.prime(c, HE.RUNNER_READINESS_SQL, {(str(r["id"]),): r for r in live_runners})
     full = {
         r["id"]
-        for r in c.execute("SELECT * FROM runners_with_state WHERE revoked_at IS NULL")
+        for r in live_runners
         if held_now.get(r["id"], 0) >= cast(Any, start_places).turn_limit(r)
         or live_now.get(r["id"], 0) >= cast(Any, start_places).live_limit(r)
     }
@@ -737,16 +739,12 @@ def _waiting(
         r["id"]
         for r in c.execute("SELECT id FROM runners_with_state WHERE restart_since IS NOT NULL AND revoked_at IS NULL")
     }
-    documents: dict[
-        Any, Any
-    ] = {}  # one parse per computer, and only for bots with queued work: Health is polled by every tab
 
     def report_for(slug: Any, where: Any) -> Any:
         if not where:
             return cast("dict[Any, Any]", {})
-        if where[0] not in documents:
-            documents[where[0]] = HE.readiness_document(where[2])
-        document = documents[where[0]]
+        # One read and parse per computer a snapshot, and only for bots with queued work: Health is polled by every tab.
+        document = HE.runner_document(c, where[0])
         report = (document.get("bots") or cast("dict[Any, Any]", {})).get(slug)
         if not isinstance(report, dict):
             return cast("dict[Any, Any]", {})
@@ -984,8 +982,8 @@ def _waiting(
 
 
 def _limit(c: Any, settings: Any, runner_id: Any, bot: Any, reason: Any, loads: Any = None) -> Any:
-    """{'payer': {'plan', 'until'}} when the bot waits out a plan's usage limit (its Paid by, or its own login), so its
-    row names the plan and its reset (#3967); else {}."""
+    """{'payer': ...} when the bot waits out a plan's usage limit or max_live_turns (its Paid by, or its own login),
+    so its row names the plan (and its reset, if any, #3967); else {}."""
     from . import queue_refusals
 
     if reason == "payer_wait":
@@ -994,7 +992,11 @@ def _limit(c: Any, settings: Any, runner_id: Any, bot: Any, reason: Any, loads: 
         payer = cast(Any, queue_refusals).login_limit(c, settings, runner_id, bot)
     else:
         return cast("dict[Any, Any]", {})
-    return {"payer": payer} if payer.get("plan") and payer.get("until") else {}
+    return (
+        {"payer": payer}
+        if ((payer.get("plan") or payer.get("cause")) and payer.get("until")) or payer.get("busy")
+        else {}
+    )
 
 
 def refused_queues(c: Any, settings: Any, loads: Any = None):

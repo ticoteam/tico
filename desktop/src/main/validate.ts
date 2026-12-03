@@ -34,6 +34,13 @@ export function optionalBoolArg(v: unknown): boolean | undefined {
   return v === undefined ? undefined : boolArg(v);
 }
 
+export const MAX_FIND_QUERY = 512;
+
+export function findQueryArg(v: unknown): string {
+  if (typeof v !== 'string' || v.length > MAX_FIND_QUERY) throw new BadArgument('find query');
+  return v;
+}
+
 /** A URL that must be on `origin`. */
 export function urlOnOriginArg(v: unknown, origin: string): string {
   if (typeof v !== 'string' || v.length > 4096) throw new BadArgument('url');

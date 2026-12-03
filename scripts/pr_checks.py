@@ -420,6 +420,7 @@ class DependencyMap:
         self.commands = defaultdict(set)  # literal CLI command or MCP tool name -> defining modules
         self.command_sweeps = set()
         self._tokens = None  # built on first use by tokens()
+        self._uses = {}  # built on first use by uses()
         # Every scan needs `bare` (from all files' imports) first, so the Python files are parsed twice, one tree alive
         # at a time; the build takes no longer. Holding every tree at once peaked near 2.3 GB per map, and the
         # allocator kept it: a full merge queue VM whose four test workers each built one lost its runner (Nov 8).
@@ -905,6 +906,87 @@ class DependencyMap:
         found.discard(name)
         return found
 
+    def quiet_parse(self, path):
+        """The syntax tree of a Python file, or None; unlike parse() a gone or broken file is not marked as reaching
+        everything (the name links below only add tests)."""
+        try:
+            return ast.parse((self.root / path).read_bytes()) if path.endswith(".py") else None
+        except (OSError, SyntaxError, ValueError):
+            return None
+
+    def uses(self, path):
+        """The names a Python file mentions: identifiers, attributes (`api.waking`) and the parts of dotted strings
+        (a monkeypatch target such as "backend.execution.waking")."""
+        if (found := self._uses.get(path)) is None:
+            tree = self.quiet_parse(path)
+            found = set()
+            for node in ast.walk(tree) if tree is not None else ():
+                if isinstance(node, ast.Name):
+                    found.add(node.id)
+                elif isinstance(node, ast.Attribute):
+                    found.add(node.attr)
+                elif isinstance(node, ast.alias):  # `from facade import waking as wake` uses waking
+                    found.update(node.name.split("."))
+                elif isinstance(node, ast.Constant) and isinstance(node.value, str) and len(node.value) < 200:
+                    found.update(node.value.split("."))
+            self._uses[path] = found
+        return found
+
+    def rebinds(self, hub, name):
+        """The names `hub` takes from module `name` and binds as its own, at its top level or in a class body:
+        `from .part import x`, `x = part.x` / `x = staticmethod(_part.x)` after `from . import part as _part`, or
+        `y = staticmethod(_x)` after `from .part import x as _x`."""
+        tree, found = self.quiet_parse(hub), set()
+        if tree is None:
+            return found
+        package = str(Path(hub).parent).replace("/", ".").split(".")
+        aliases = set()
+        for node in tree.body:
+            if isinstance(node, ast.Import):
+                aliases |= {a.asname for a in node.names if a.asname and self.modules.get(a.name) == name}
+            elif isinstance(node, ast.ImportFrom):
+                base = ".".join([*(package[: len(package) - node.level + 1] if node.level else []), node.module or ""])
+                base = base.strip(".")
+                for alias in node.names:
+                    if self.modules.get(f"{base}.{alias.name}".strip(".")) == name:
+                        aliases.add(alias.asname or alias.name)
+                    elif self.modules.get(base) == name:
+                        found.add(alias.asname or alias.name)
+        if not aliases and not found:
+            return found
+        symbols = set(found)  # names imported from the module itself, as bound here
+        bodies = [tree.body, *(n.body for n in tree.body if isinstance(n, ast.ClassDef))]
+        for node in (n for body in bodies for n in body):
+            if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+                taken = {
+                    n.attr
+                    for n in ast.walk(node.value)
+                    if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id in aliases
+                } | {n.id for n in ast.walk(node.value) if isinstance(n, ast.Name) and n.id in symbols}
+                if taken:
+                    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                    found |= taken | {n.id for t in targets for n in ast.walk(t) if isinstance(n, ast.Name)}
+        return found
+
+    def hub_name_users(self, name):
+        """The files that run a hub which re-exports names from `name` (rebinds) and use one of them. A module split
+        out of a hub (backend/execution.py's siblings) reaches, as if they ran it directly, the hub's users that call
+        its functions through the hub, though the map stops at the hub itself: an edit there then runs what an edit to
+        that code ran before the split, restricted to the files that name it."""
+        found = set()
+        # A hub, a package initializer or a test helper selects its own direct users already; through another hub
+        # that re-exports it (app.py's `from .store import H`) it would select most of the suite.
+        if not name.endswith(".py") or "/tests/" in name or Path(name).name == "__init__.py":
+            return found
+        if is_hub(self.run_by.get(name, ())):
+            return found
+        for hub in self.run_by.get(name, ()):
+            users = self.run_by.get(hub, ())
+            if is_test(hub) or not is_hub(users) or not (bound := self.rebinds(hub, name)):
+                continue
+            found |= {user for user in users if user != name and bound & self.uses(user)}
+        return found
+
     def path_readers(self, name):
         """The files that read a changed path or a folder that contains it."""
         users = set(self.read_by.get(name, set()))
@@ -1026,7 +1108,7 @@ CADDY_ROOTS = ("backend/caddy_assets.py", "backend/tests/test_caddy_container.py
 # listed for it, and no other test. The generic data path would instead run every module that globs *.json on an
 # unknown folder, and those reach conftest: one baseline piece selected 930 Python tests. The gates do not depend on
 # this table. The static job in .github/workflows/pr-checks.yml runs scripts/lint.sh (ruff against its baseline) and
-# scripts/check_types.sh (basedpyright against its baseline) on every pull request that is not a draft, and on every
+# scripts/check_types.sh (ty against its baseline) on every pull request that is not a draft, and on every
 # merge group. A draft skips the static job until it is marked ready. The table chooses only the tests.
 OWNED_DATA = {
     # The advisory gate's inventories and dispositions, and its pre-#4077 fixture (scripts/osv_gate.py).
@@ -1034,7 +1116,7 @@ OWNED_DATA = {
     "scripts/tests/fixtures/advisories/": ("scripts/tests/test_osv_gate.py",),
     "baselines/": (
         "scripts/tests/test_lint_baseline.py",  # scripts/lint_baseline.py: baselines/ruff
-        "scripts/tests/test_pyright_baseline.py",  # scripts/pyright_baseline.py and check_pyright_ratchet.py
+        "scripts/tests/test_ty_baseline.py",  # scripts/ty_baseline.py and check_ty_ratchet.py
         "scripts/tests/test_baseline_files.py",  # scripts/baseline_files.py: the folders the two scripts share
     ),
 }
@@ -1549,8 +1631,9 @@ def image_checks(changed, root=ROOT):
     subprocess.run([sys.executable, "-c", found.group(1)], cwd=root, check=True)
 
 
-# The Rust lint job checks its own folders, so a merge queue group starts its VM only when its change touches one
-# (scripts/rust_checks.sh lists the Rust crates). A diff that could not be read runs every job here.
+# The Rust lint, desktop and advisories jobs check their own folders, so a pull request or merge queue group starts a
+# VM only when its change touches one (scripts/rust_checks.sh lists the Rust crates; desktop/ is the Electron shell).
+# A diff that could not be read runs every job here.
 # The advisories job (scripts/osv_gate.py) scans the dependency inputs: the Python, npm and Cargo locks, both vendor
 # folders, the vendor and uv inventories and the dispositions in scripts/advisories/, and the gate, its pinned scanner and
 # its fixture. A uv pin a script changes reaches it through scripts/advisories/tools.json, which the drift gate
@@ -1563,6 +1646,7 @@ QUEUE_JOB_PATHS = {
         r"(.*/)?(requirements[^/]*\.txt|package-lock\.json|Cargo\.lock)$|templates/employee-repo/ui/vendor/"
         r"|scripts/advisories/|scripts/tests/fixtures/advisories/|scripts/osv_gate\.py$|scripts/pinned_tool\.sh$"
     ),
+    "desktop": re.compile(r"desktop/"),
 }
 
 
@@ -1581,7 +1665,8 @@ def queue_jobs(changed):
 #   level 0: a changed test file;
 #   level 1: a file that runs (imports, names) or reads a changed file directly, uses a conftest fixture that runs it,
 #            reads the whole repository (DependencyMap.everything), or a rule above picks for it directly (owned data, a
-#            changed conftest, docs readers, a gone file's namers);
+#            changed conftest, docs readers, a gone file's namers), or runs a hub that re-exports a name the changed
+#            module defines and uses that name (DependencyMap.hub_name_users: a module split out of a hub);
 #   level 2: a file that runs a level-1 file (a test helper or a shared test module included), unless that file is a
 #            hub (more than HUB_TEST_USERS tests run it directly: backend/app.py, backend/store.py), whose closure is
 #            what made every change select hundreds of tests.
@@ -1675,6 +1760,7 @@ def reach_levels(names, depth, added=None, root=ROOT, graph=None):
             # The contract test reads every route through the app's imports (a hub, not followed within a depth) and
             # no longer reads a committed spec file, so a change to a route, its declaration or the generator names it.
             first.add("backend/tests/test_openapi_v2.py")
+        first |= graph.hub_name_users(name)  # a module split out of a hub: see hub_name_users
         if Path(name).name == "conftest.py":  # rule 2: the tests below it while they are few, and its fixtures' users
             below = graph.below(name)
             fixtures = set(graph.fixtures.get(name, {}))
@@ -1744,6 +1830,7 @@ def narrow(picked, changed, event, added=None, root=ROOT, graph=None):
             users = graph.run_by.get(name, ())
             (hub_linked if is_hub(users) else linked).update(users)
             linked.update(graph.path_readers(name))
+            linked.update(t for t in graph.hub_name_users(name) if is_test(t))
             stem = Path(name).stem
             linked.update(graph.by_base.get(f"test_{stem}.py", ()))
             linked.update(graph.by_base.get(f"{stem}_test.py", ()))

@@ -7,7 +7,7 @@ export { tabTitle, useTabTitle } from './title';
 export { TrailContext, trailOf, upOf, useTrail, type TrailPart, type TrailNames } from './Trail';
 export { openRecentViews } from './Recent';
 export type { SheetProps, SheetHeadProps, SheetControls } from './Sheet';
-export { Menu } from './Menu';
+export { Menu, MateLive } from './Menu';
 export type { MenuProps, MenuNode, MenuTeam, MenuMate, MenuCompany, MenuCounts, MenuRowId, MenuTalk } from './Menu';
 export { orgTree, type OrgNode } from './orgTree';
 export { useArrangement, arrangementFor, isTeammate } from './arrangement';
@@ -15,6 +15,7 @@ export { layout, modeFor, press, forwardFor, openCount, C, SPEC, ARR, TICO_MARK 
 export type { Arrangement, ArrangementSpec, Saved, SheetId, SheetLayout, SheetState, Layout } from './layout';
 export { resetSheetSizes } from './memory';
 export { useCompanies, type Company } from './companies';
+export { TitleBar, type TitleBarProps } from './TitleBar';
 export {
   desktop,
   desktopApp,

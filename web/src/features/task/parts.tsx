@@ -1,6 +1,6 @@
 import { Link, type LinkProps } from '@tanstack/react-router';
 import type { ReactNode } from 'react';
-import { useActor } from '@/data';
+import { useActorIdentity, useWorking } from '@/data/directory';
 import { Avatar, type AvatarSize } from '@/kit/Avatar';
 import { Icon } from '@/kit/Icon';
 
@@ -11,14 +11,15 @@ export const isActor = (id: string | null | undefined): id is string => !!id && 
 
 /** A person's or an agent's face, by any id form the directory answers. */
 export function Face({ id, size = 22, decorative }: { id: string | null | undefined; size?: AvatarSize; decorative?: boolean }) {
-  const a = useActor(id);
+  const a = useActorIdentity(id);
+  const working = useWorking(id ?? '');
   if (!id) return null;
-  return <Avatar kind={a?.kind ?? (id.startsWith('bot:') ? 'agent' : 'person')} name={a?.name ?? id.slice(id.indexOf(':') + 1)} hue={a?.hue} size={size} live={a?.working} decorative={decorative} />;
+  return <Avatar kind={a?.kind ?? (id.startsWith('bot:') ? 'agent' : 'person')} name={a?.name ?? id.slice(id.indexOf(':') + 1)} hue={a?.hue} size={size} live={working} decorative={decorative} />;
 }
 
 /** A name by actor id, for text beside a face. */
 export function NameOf({ id }: { id: string | null | undefined }) {
-  const a = useActor(id);
+  const a = useActorIdentity(id);
   return <>{a?.name ?? (id ? id.slice(id.indexOf(':') + 1) : '')}</>;
 }
 
@@ -36,9 +37,24 @@ export function Mark({ met }: { met: boolean }) {
 }
 
 /** An app link built from a resolved address (the router's own types want a route id). */
-export function Go({ to, search, className, children, ...rest }: { to: string; search?: Record<string, string | number | undefined>; className?: string; children: ReactNode; title?: string; 'aria-label'?: string }) {
+export function Go({
+  to,
+  search,
+  state,
+  className,
+  children,
+  ...rest
+}: {
+  to: string;
+  search?: Record<string, string | number | undefined>;
+  state?: Record<string, unknown>;
+  className?: string;
+  children: ReactNode;
+  title?: string;
+  'aria-label'?: string;
+}) {
   return (
-    <Link to={to as LinkProps['to']} search={(search ?? {}) as never} className={className} {...rest}>
+    <Link to={to as LinkProps['to']} search={(search ?? {}) as never} state={state as never} className={className} {...rest}>
       {children}
     </Link>
   );

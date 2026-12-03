@@ -3,7 +3,7 @@
 import json
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 from . import api_routing
 from .deps import Injected, of as deps_of
@@ -1158,7 +1158,10 @@ router = api_routing.router()
         TaskDetail,
     ),
 )
-def task(request: Request, tid: str, deps: Injected):
+def task(request: Request, tid: str, deps: Injected, view: Literal["detail"] | None = None):
+    """`view=detail`: the task page's read. It leaves out what that page reads elsewhere (its comments and messages
+    come from the thread's timeline, its run from /execution) or never shows (its runs, who a comment reaches, what it
+    waits for), so a click on a task reads the task alone; the answer's shape is the same, those fields empty."""
     from .github import refresh_task_prs
 
     auth, settings, store = deps.auth, deps.settings, deps.store
@@ -1241,6 +1244,11 @@ def task(request: Request, tid: str, deps: Injected):
         for event in history:
             if isinstance(event, dict):
                 event.pop("body_sources", None)
+        cid = row["conversation_id"]
+        # Whether the task's chat is its own thread (a task filed in its owner's main chat is not): the page opens
+        # its timeline on this without reading the thread first.
+        own_thread = bool(cid) and ((H.conversation(c, cid) or {}).get("task_id") == tid)
+        slim = view == "detail"
         return {
             "task": {
                 **s.task_view(row, c, visible_sql=related_sql, who=who),
@@ -1263,20 +1271,23 @@ def task(request: Request, tid: str, deps: Injected):
             # the steps one click away) and `execution` is the run it follows while it works: the owner's,
             # or the one for a person's message, whichever bot that went to. `comment_to` is who the reader's
             # next comment reaches, so the composer says before sending when no bot will hear it.
-            "comments": s.visual_view(
+            "comments": []
+            if slim
+            else s.visual_view(
                 c, who, turn_work.annotate(c, auth, who, H.task_comments(c, tid, actor=privacy.actor(who)))
             ),
-            "execution": task_execution(c, auth, settings, who, row),
+            "execution": None if slim else task_execution(c, auth, settings, who, row),
             # Each agent on the task with its own session view (one row per agent, `session=` on the timeline).
             "sessions": task_sessions(c, auth, who, row),
-            "comment_to": comment_to(c, who, row) if can_comment else None,
-            "comment_delivery": delivery_choices(c, auth, who, row) if can_comment else None,
+            "comment_to": comment_to(c, who, row) if can_comment and not slim else None,
+            "comment_delivery": delivery_choices(c, auth, who, row) if can_comment and not slim else None,
+            "own_thread": own_thread,
             "mover": s.mover(c, request.state.identity),
             # Whether this reader may close it now: the check a close itself makes (task_calls.can_work), so the
             # approval card offers Close to whoever the server would let close it, a pipeline's manager included.
             "can_close": row["status"] == "open" and can_work(c, who.actor, row, s.mover(c, who) or None),
-            "waiting_for": task_wait(c, tid, settings),
-            "runs": task_runs(c, who, tid),
+            "waiting_for": None if slim else task_wait(c, tid, settings),
+            "runs": [] if slim else task_runs(c, who, tid),
             # The model a bot's check subtask runs on (backend/check_models.py), or null.
             "check_model": H.check_model(c, tid),
             # The task's own model (backend/task_run_models.py), or null when its runs use the bot's task model.
@@ -1288,7 +1299,11 @@ def task(request: Request, tid: str, deps: Injected):
             # The agent Tico stopped that this task is the Needs-you item for, when the reader may release it
             # (backend/bot_stops.py): the page puts its Release in place. Null on every other task.
             "stopped_agent": bot_stops.stopped_on(c, auth, s.settings_admin, who, tid),
-            **privacy.page(c, who, row["conversation_id"], task_id=tid, auth=auth),
+            **(
+                {"messages": [], "has_more": False, "next_before": None}
+                if slim
+                else privacy.page(c, who, cid, task_id=tid, auth=auth)
+            ),
         }
 
 

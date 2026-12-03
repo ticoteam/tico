@@ -12,10 +12,10 @@ import { Menu, MenuItem } from '@/kit/Menu';
 import { Popover } from '@/kit/Popover';
 import { Segmented } from '@/kit/Segmented';
 import { callCount, callFaces, callLength, callWhen, running } from './model';
-import { LiveMark, press, useInCall, useMe, useNow, useTicoMeet, Who } from './parts';
+import { LiveMark, press, useCards, useInCall, useMe, useNow, useTicoMeet, Who } from './parts';
 import { PickRow } from './PeoplePick';
 import { callQuery, threadCallsQuery, threadLiveQuery } from './queries';
-import './calls.css';
+import './threadCall.css';
 
 /** A thread with more people than this rings nobody (backend/modules/channels/calls/call_ring.py RING_MAX). */
 const RING_MAX = 8;
@@ -68,16 +68,23 @@ export function AssistantCall({ thread, bot }: { thread: string; bot: string }) 
 function JoinHere({ id }: { id: string }) {
   const { data: c } = useQuery(callQuery(id));
   const here = useInCall(id);
+  const cards = useCards();
+  // on a phone, Tico's card holds this button over the call's page: it goes down, so the call shows (already on that
+  // page, nothing else would change). A Meet opens in its own tab: the card stays.
+  const go = (action: 'calls.open' | 'calls.join') => {
+    if (cards && c?.provider !== 'google_meet') void press('shell.fold', { sheet: 'tico', folded: true });
+    void press(action, { id });
+  };
   if (here)
     return (
-      <Button className="btn-sm" icon="call" onClick={() => press('calls.open', { id })}>
+      <Button className="btn-sm" icon="call" onClick={() => go('calls.open')}>
         In call
       </Button>
     );
   const n = c ? callCount(c) : 0;
   return (
     // Disabled until the call is read: a Google Meet opens its tab in the press, a voice call asks for the microphone.
-    <Button className="btn-sm" aria-label="Join call" disabled={!c} onClick={() => press('calls.join', { id })}>
+    <Button className="btn-sm" aria-label="Join call" disabled={!c} onClick={() => go('calls.join')}>
       <LiveMark />
       Join
       {n > 0 && <span className="call-card-n">{n}</span>}

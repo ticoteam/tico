@@ -112,14 +112,21 @@ export interface Asks {
 /** A root Catch up's count names as mentioning you: `with` is the other member of a 1:1 DM, never a name. */
 export type Mention = Pick<Thread, 'id' | 'audience'> & Partial<Pick<Thread, 'kind' | 'task_id'>> & { with?: string };
 
+/** A DM Catch up's count names (`dms`) as one from a person with something you have not read: `with` is its first other
+    member, a person, never a name. */
+export interface DmAsk {
+  id: string;
+  with: string;
+}
+
 /**
  * A conversation asks you when Catch up's count names it among `mentions` (an @mention, an ask, an assignment, or a
- * person's reply to you, past your read mark), or when it is a DM from a person with something you have not read. An
- * agent's DM counts only through the mention: its unread status lines ask nothing. `catchUp` is Catch up's count (its
- * mentions are every one among its first 99 threads); `rows` the loaded list. A task's thread is the task's, not a
- * conversation's.
+ * person's reply to you, past your read mark), or among `dms`: a DM you follow (muted too) whose first other member is a
+ * person, with something you have not read. An agent's DM counts only through the mention: its unread status lines ask
+ * nothing. Both come from Catch up's count alone, so the menu never reads the ranked thread list for its Dots. A task's
+ * thread is the task's, not a conversation's.
  */
-export function asksOf(catchUp: { mentions?: readonly Mention[] } | undefined, rows: readonly Thread[], me: string | undefined): Asks {
+export function asksOf(catchUp: { mentions?: readonly Mention[]; dms?: readonly DmAsk[] } | undefined): Asks {
   const threads = new Set<string>();
   const mates = new Set<string>();
   const add = (id: string, other: string | undefined) => {
@@ -127,11 +134,7 @@ export function asksOf(catchUp: { mentions?: readonly Mention[] } | undefined, r
     if (other) mates.add(other);
   };
   for (const m of catchUp?.mentions ?? []) if (!isTaskThread(m)) add(m.id, m.audience === 'personal' ? m.with : undefined);
-  for (const t of rows) {
-    if (isTaskThread(t) || t.audience !== 'personal' || unreadOf(t) <= 0) continue;
-    const other = othersOf(t, me)[0];
-    if (other?.startsWith('human:')) add(t.id, other);
-  }
+  for (const d of catchUp?.dms ?? []) if (d.with.startsWith('human:')) add(d.id, d.with);
   return { threads, mates };
 }
 

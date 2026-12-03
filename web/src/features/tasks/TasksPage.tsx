@@ -17,7 +17,7 @@ import { useCards } from '@/kit/Popover';
 import { LatePill, Pill } from '@/kit/Pill';
 import { TaskRow } from '@/kit/Row';
 import { ValueButton } from '@/kit/ValueButton';
-import { Board, BoardColumn, List, PageMore, ReadFault, Section, type PageTab } from '@/pagekinds';
+import { Board, BoardColumn, faultHides, List, PageMore, ReadFault, Section, type PageTab } from '@/pagekinds';
 import { usePref, writePref } from '@/prefs';
 import { ArchivedSections, ShelfRows, useShelves } from './Archived';
 import { BoardLog } from './BoardLog';
@@ -88,7 +88,9 @@ interface PageProps {
 
 function OpenPage({ pipeline, p, pipes, search, view, head }: PageProps & { view: 'board' | 'list' }) {
   const filters = filtersOf(search);
-  const tasks = useSuspenseQuery(pipelineTasksQuery(pipeline, filters)).data;
+  const read = useSuspenseQuery(pipelineTasksQuery(pipeline, filters));
+  const hidden = faultHides(read);
+  const tasks = read.data;
   useBackstop(listParams(pipeline, filters));
   const me = useQuery(meQuery).data?.id;
   const needs = useNeedsYou();
@@ -101,13 +103,13 @@ function OpenPage({ pipeline, p, pipes, search, view, head }: PageProps & { view
   const [logOpen, setLogOpen] = useState(false);
   // Select: null while off; the picked task ids while on. Another pipeline starts with it off.
   const [picked, setPicked] = useState<{ pipeline: string; ids: ReadonlySet<string> } | null>(null);
-  const picking = picked?.pipeline === pipeline ? picked.ids : null;
+  const picking = !hidden && picked?.pipeline === pipeline ? picked.ids : null;
 
-  const rows = tasks.tasks;
+  const rows = hidden ? [] : tasks.tasks;
   const filtered = isFiltered(filters);
-  const cut = !!tasks.next_after;
+  const cut = !hidden && !!tasks.next_after;
   // A stage's count is the server's (under the filters, past what was read); a read without counts has only its rows.
-  const countOf = (stage: string, loaded: number) => stageCount(tasks, stage, loaded) ?? (cut ? undefined : loaded);
+  const countOf = (stage: string, loaded: number) => hidden ? undefined : stageCount(tasks, stage, loaded) ?? (cut ? undefined : loaded);
   const onNew = () => setNewIn({ stage: null });
   // search's "New task" lands here with `new=1`: the box is up, and closing it takes the word out of the address
   const navigate = useNavigate();
@@ -171,6 +173,8 @@ function OpenPage({ pipeline, p, pipes, search, view, head }: PageProps & { view
       {pills.on !== 'all' && body ? (
         // a pill is one list, whichever view All has: its rows, no section head, its count in the pill
         <List {...page} sections={<PillRows on={pills.on} body={body} filters={filters} />} />
+      ) : hidden ? (
+        <List {...page} sections={<ReadFault what="Tasks" reads={[read]} />} />
       ) : view === 'board' ? (
         <Board {...page} columns={bare || (body ? <Columns {...body} /> : null)} />
       ) : (
@@ -198,7 +202,7 @@ function ArchivedPage({ pipeline, p, search, head }: Omit<PageProps, 'pipes'>) {
   const filters: Filters = filtersOf(search);
   const shelves = useShelves(pipeline, filters);
   const edit = useAction('tasks.editPipeline');
-  const empty = !p || (Object.values(shelves).every((x) => !x.tasks.length) && !isFiltered(filters));
+  const empty = !p || (Object.values(shelves).every((read) => !faultHides(read) && !read.data.tasks.length) && !isFiltered(filters));
   const [finding, setFinding] = useState(false);
   return (
     <List
@@ -254,9 +258,10 @@ function usePills(pipeline: string, p: Pipeline | undefined, search: TasksSearch
     done: useQuery({ ...shelfCountQuery(pipeline, 'done', filters), enabled: !!p && openShelf !== 'done' }).data,
     closed: useQuery({ ...shelfCountQuery(pipeline, 'closed', filters), enabled: !!p && openShelf !== 'closed' }).data,
   };
-  const open = useQuery({ ...shelfQuery(pipeline, openShelf ?? 'done', filters), enabled: !!p && !!openShelf }).data;
+  const open = useQuery({ ...shelfQuery(pipeline, openShelf ?? 'done', filters), enabled: !!p && !!openShelf });
   // the open stage's own read (StageRows): its count is that read's, the same selection as its rows
-  const staged = useQuery({ ...stageTasksQuery(pipeline, stage?.id ?? '', filters), enabled: !!p && !!stage }).data;
+  const stageRead = useQuery({ ...stageTasksQuery(pipeline, stage?.id ?? '', filters), enabled: !!p && !!stage });
+  const staged = stageRead.data;
   if (!p) return { on: 'all' as const, tabs: undefined };
   const to = `/tasks/${encodeURIComponent(pipeline)}`;
   // the address's filters and view go with every pill
@@ -274,11 +279,11 @@ function usePills(pipeline: string, p: Pipeline | undefined, search: TasksSearch
     ...p.stages.flatMap((s, i) => {
       const here = typeof on === 'object' && 'stage' in on && on.stage.id === s.id;
       const own = here && staged ? (stageCount(staged, s.id, staged.tasks.length) ?? (staged.next_after ? undefined : staged.tasks.length)) : undefined;
-      const n = own ?? stageCounts[i] ?? loaded.get(s.id) ?? 0;
-      return n > 0 || here ? [{ label: s.name, to, search: { ...keep, stage: s.id }, on: here, count: shown(n), target: `stage:${s.id}` }] : [];
+      const n = here && faultHides(stageRead) ? undefined : own ?? stageCounts[i] ?? loaded.get(s.id) ?? 0;
+      return (n ?? 0) > 0 || here ? [{ label: s.name, to, search: { ...keep, stage: s.id }, on: here, count: shown(n), target: `stage:${s.id}` }] : [];
     }),
     ...SHELF_PILLS.flatMap(({ shelf, label, always }) => {
-      const n = openShelf === shelf ? shelfTotal(open) : probes[shelf];
+      const n = openShelf === shelf ? (faultHides(open) ? undefined : shelfTotal(open.data)) : probes[shelf];
       return always || (n ?? 0) > 0 || isOn(shelf) ? [{ label, to, search: { ...keep, pill: shelf }, on: isOn(shelf), count: shown(n), target: `tasks:${shelf}` }] : [];
     }),
   ];
@@ -682,7 +687,8 @@ function Sections({ p, rows, needs, folds, fold, more, moreStage, stageAfter, cu
   );
 }
 
-/** A task's row in the list: its mark (the Dot, or Select's box while picking), title, owner and age. */
+/** A task's row in the list: its mark (the Dot, or Select's box while picking), title, the card's pills (Late, paid
+    shots to reconcile, Blocks), owner and age. */
 function ListRow({ t, p, needs, picking, toggle }: { t: TaskItem } & Pick<BodyProps, 'p' | 'needs' | 'picking' | 'toggle'>) {
   return (
     <Movable task={t} stages={p.stages}>
@@ -696,6 +702,13 @@ function ListRow({ t, p, needs, picking, toggle }: { t: TaskItem } & Pick<BodyPr
         onClick={picker(toggle, t.id)}
         // opened from its board, as its card is
         data-list={p.id}
+        late={!!t.late}
+        pills={
+          <>
+            {t.reconcile && <Pill>{t.reconcile.line}</Pill>}
+            <Blocks t={t} />
+          </>
+        }
         avatar={<Face actor={t.owner_id} />}
         at={t.stage_since ?? t.updated_at}
       />
@@ -709,7 +722,7 @@ function StageRows({ p, needs, picking, toggle, stage, filters }: BodyProps & { 
   const cards = useCards();
   const read = useQuery(stageTasksQuery(p.id, stage.id, filters));
   if (read.isPending) return <p className="flow-shelf-state" role="status">Loading</p>;
-  if (read.isError)
+  if (faultHides(read) || !read.data)
     return (
       <p className="flow-shelf-state">
         <ReadFault what={stage.name} reads={[read]} inline />

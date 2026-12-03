@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "backend/modules/growth/growth.py": [
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 22,
+        "endColumn": 61,
+        "lineCount": 1
+      }
+    ]
+  }
+}

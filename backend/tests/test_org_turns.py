@@ -536,3 +536,89 @@ def test_a_computer_hold_does_not_let_a_turn_past_the_company_stop(api, parked_f
         c.execute("UPDATE jobs SET state='completed' WHERE attempt_id='attempt-0'")
     assert start_place()['reserved'] is True
     assert in_use() == 2
+
+
+def _two_waiters_at_the_warning(api):
+    """A computer whose two bots each have a stop-level waiter, the older one's bot paused, the company back under
+    its stop but past its warning."""
+    one_person(api)
+    machine = waiters(api, n=99, running=1)
+    other = runner(api, label='Other synthetic computer')
+    for bot in ('doc-updater', 'finance'):
+        assign(api, other, bot)
+    ready(api, other, ['doc-updater', 'finance'])
+    with api.app.state.store.transaction() as c:
+        c.execute('UPDATE runner_states SET capacity=200 WHERE runner_id=?', (other['runner_id'],))
+    for minutes, bot in ((-2, 'doc-updater'), (-1, 'finance')):
+        post(api, 'chat/' + bot, {'text': 'Synthetic waiting work'})
+        with api.app.state.store.transaction() as c:
+            c.execute(
+                "UPDATE jobs SET created_at=? WHERE bot_id=? AND state='queued'",
+                (H.shift(H.now(), minutes=minutes), bot),
+            )
+    assert post(api, 'jobs/claim', {'start_places': True}, other['token'])['waiting'] == REASON
+    with api.app.state.store.transaction() as c:
+        jobs = dict(
+            c.execute("SELECT bot_id,id FROM jobs WHERE state='queued' AND bot_id IN ('doc-updater','finance')")
+        )
+        assert {r[0] for r in c.execute('SELECT job_id FROM org_turn_waits')} >= set(jobs.values())
+        c.execute("UPDATE attempts SET state='completed' WHERE id IN ('attempt-0','attempt-1','attempt-2')")
+        c.execute("UPDATE jobs SET state='completed' WHERE attempt_id IN ('attempt-0','attempt-1','attempt-2')")
+        c.execute("UPDATE bots SET state='paused' WHERE id='doc-updater'")
+    from backend import org_turns
+
+    with api.app.state.store.transaction() as c:  # the drop under the stop is seen; the waiters stay at the warning
+        value = org_turns.observe(c, api.app.state.store.settings, detailed=False)
+        assert value['at_warning'] and not value['at_stop'], value
+    return machine, other, jobs
+
+
+def test_the_claims_write_passes_over_the_waiters_its_read_found_not_runnable(api, monkeypatch):
+    """Past the warning every claim judged each waiter job by job under the write lock, however many could not run.
+    The read snapshot judges them now: the write checks only the waiter chosen, and the oldest runnable one goes."""
+    _, other, jobs = _two_waiters_at_the_warning(api)
+    execution = api.app.state.execution
+    real, checked = execution.candidate, []
+
+    def candidate(c, *args, job_id=None, **kw):
+        if job_id is not None:
+            checked.append((job_id, bool(getattr(c, 'write_transaction', False))))
+        return real(c, *args, job_id=job_id, **kw)
+
+    monkeypatch.setattr(execution, 'candidate', candidate)
+    answer = post(api, 'jobs/claim', {'start_places': True}, other['token'])
+    assert answer['attempt'] and answer['attempt']['job_id'] == jobs['finance'], answer
+    assert (jobs['doc-updater'], False) in checked
+    assert (jobs['doc-updater'], True) not in checked, checked
+
+
+def test_a_claim_with_no_runnable_waiter_is_answered_on_the_read_connection(api, monkeypatch):
+    """Waiters that cannot run (their bots paused) and nothing else queued: the claim is answered from its read, as
+    an idle one is, instead of taking the write lock to judge every waiter again."""
+    _, other, _ = _two_waiters_at_the_warning(api)
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE bots SET state='paused' WHERE id='finance'")
+    wrote = []
+    monkeypatch.setattr(api.app.state.execution, 'claim', lambda *a, **k: wrote.append(1) or {'attempt': None})
+    assert post(api, 'jobs/claim', {'start_places': True}, other['token'])['attempt'] is None
+    assert not wrote
+
+
+def test_a_write_that_finds_more_unplanned_waiters_than_it_may_check_answers_waiting(api, monkeypatch):
+    """The write checks the waiters its read never judged, at most CLAIM_PICKS: past that the claim answers waiting
+    and the next poll plans again, instead of judging an unbounded backlog under the lock."""
+    from backend import execution
+    from backend.execution import ClaimFaults
+    from backend.models import Claim
+
+    _, other, _ = _two_waiters_at_the_warning(api)
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE bots SET state='paused' WHERE id='finance'")
+    monkeypatch.setattr(execution, 'CLAIM_PICKS', 1)
+    failed = ClaimFaults()
+    failed.waiters = {'passed': set()}  # a read that judged none of them
+    who = execution.Identity('runner:' + other['runner_id'], 'runner', runner_id=other['runner_id'])
+    with api.app.state.store.transaction() as c:
+        row = api.app.state.execution.runner(c, who)
+        assert api.app.state.execution.company_waiter(c, who, Claim(), row, failed=failed) == (None, None)
+        assert api.app.state.execution.company_waiter(c, who, Claim(), row) is None  # no plan: every waiter

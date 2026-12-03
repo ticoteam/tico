@@ -1954,7 +1954,7 @@ class SettingsAdmin:
                 asked[level]["bots"] = [
                     (H.resolve_bot(c, ref) or {}).get("id", ref) for ref in asked[level].get("bots") or []
                 ]
-        doc = BA.parse(asked, people, set(self.team_names(c)), {row["id"] for row in H.bots(c)})
+        doc = BA.parse(asked, people, set(self.team_names(c)), {row["id"] for row in H.bot_roster(c)})
         before = self.snapshot(c, bot, "access")
         if before == doc:
             raise Problem("unchanged", "That is already who has access", 409)
@@ -2444,7 +2444,7 @@ def archive_bot(c, actor, bot, successor="", revoke_agent=True):
 
 
 def _set_parent(c, actor, bot, parent, ts):
-    row = c.execute(BS.ONE_SQL, (bot,)).fetchone()
+    row = BS.one(c, bot)
     declared = _json(row["config"], {}) or {}
     declared["reports_to"] = parent
     from .report_order import arrive

@@ -63,6 +63,69 @@ const ownAsk = (it: NeedsYouItem, who: string) => it.ask?.asked_by === who || it
 let seeded = false;
 let queue = Promise.resolve();
 let noticeGen = 0;
+let resetAt = 0;
+
+/** How long a seed another tab of this browser made still counts while it goes on remembering: past it, a tab seeds
+    again (what waited while no tab was open is then remembered too). */
+const SEED_FRESH_MS = 30 * 60_000;
+const seedKey = (who: string) => 'tico.notified.seed.' + who.slice(who.indexOf(':') + 1);
+
+/** Whether a seeded tab of this browser remembered what moved lately: its memory (shared, `recall`) already holds what
+    waited, so this tab reads no list of its own. */
+function seedFresh(who: string): boolean {
+  try {
+    const at = Number(localStorage.getItem(seedKey(who)));
+    return Number.isFinite(at) && at > 0 && Date.now() - at < SEED_FRESH_MS;
+  } catch {
+    return false;
+  }
+}
+function markSeed(who: string): void {
+  try {
+    localStorage.setItem(seedKey(who), String(Date.now()));
+  } catch {
+    /* a private window: each tab seeds for itself */
+  }
+}
+
+/** The ids Flow's list holds when this tab read it (['flow'], itemIds), else undefined: read, even empty, it is the seed.
+    Kept current by the stream since, and the first `needs` event is the first change since the stream began. */
+function flowIds(): string[] | undefined {
+  const state = queryClient.getQueryState<{ itemIds?: unknown }>(['flow']);
+  if (!state || state.dataUpdatedAt < resetAt) return undefined;
+  const f = state.data;
+  return f && Array.isArray(f.itemIds) ? f.itemIds.map(String) : undefined;
+}
+
+/** `fn` once at a time across this browser's tabs (the same `needs` event reaches every tab at once), where the
+    browser can; else at once. */
+function oneTab(who: string, fn: () => Promise<NeedsYouItem[] | null>): Promise<NeedsYouItem[] | null> {
+  const locks = typeof navigator === 'undefined' ? undefined : navigator.locks;
+  return locks ? locks.request(seedKey(who), fn) : fn();
+}
+
+/**
+ * This tab's first `needs` event: what already waited is remembered, so only what moved now can notify. From Flow's
+ * list when this tab holds it, else nothing when another tab's seed is fresh, else the first page of Needs you, read
+ * by one tab at a time so the others find its seed. Answers the changed items that page holds, when it was read.
+ */
+async function seed(who: string, changed: readonly string[], g: number): Promise<NeedsYouItem[] | null> {
+  const held = flowIds();
+  if (held) {
+    remember(who, held.filter((id) => !changed.includes(id)));
+    markSeed(who);
+    return null;
+  }
+  return oneTab(who, async () => {
+    if (seedFresh(who)) return null;
+    const all = await api.get<NeedsYou>('/api/v2/needs-you?limit=200');
+    if (g !== noticeGen) return null;
+    const list = 'items' in all ? all.items : [];
+    remember(who, list.filter((it) => !changed.includes(it.id)).map((it) => it.id));
+    markSeed(who);
+    return list.filter((it) => changed.includes(it.id));
+  });
+}
 
 /** `g` is the generation the batch came in under: a reset (sign-out) since then drops it, queued or running. */
 async function onNeeds(batch: { changed?: string[] | null }[], g: number): Promise<void> {
@@ -76,16 +139,13 @@ async function onNeeds(batch: { changed?: string[] | null }[], g: number): Promi
     return;
   }
   if (g !== noticeGen) return;
-  let items: NeedsYouItem[];
+  let items: NeedsYouItem[] | null = null;
   if (!seeded) {
-    // This tab's first: what already waited is remembered, so only what moved now can notify.
-    const all = await api.get<NeedsYou>('/api/v2/needs-you?limit=200');
+    items = await seed(who, changed, g);
     if (g !== noticeGen) return;
-    const list = 'items' in all ? all.items : [];
-    remember(who, list.filter((it) => !changed.includes(it.id)).map((it) => it.id));
-    items = list.filter((it) => changed.includes(it.id));
     seeded = true;
-  } else {
+  } else markSeed(who);
+  if (!items) {
     const got = await api.get<NeedsYou>(`/api/v2/needs-you?ids=${changed.map(encodeURIComponent).join(',')}`);
     if (g !== noticeGen) return;
     items = 'items' in got ? got.items : [];
@@ -149,6 +209,7 @@ export function installNotices(): void {
 export function resetNotices(): void {
   noticeGen += 1;
   seeded = false;
+  resetAt = Date.now();
   queue = Promise.resolve();
   for (const n of rung.values()) n?.close();
   rung.clear();

@@ -1280,7 +1280,7 @@ class Onboarding:
         if not row or not company or (row["display_name"] or "").strip().lower() != company:
             return False
         c.execute("UPDATE bots SET display_name='Assistant' WHERE id=?", (slug,))
-        config = c.execute(BS.ONE_SQL, (slug,)).fetchone()
+        config = BS.one(c, slug)
         if config and config["config"]:
             try:
                 declared = json.loads(config["config"])
@@ -1855,7 +1855,7 @@ class Onboarding:
 
     @staticmethod
     def _declared(c, slug):
-        row = c.execute(BS.ONE_SQL, (slug,)).fetchone()
+        row = BS.one(c, slug)
         if not row:
             raise Problem("not_found", "Bot not found: " + str(slug), 404)
         return _json(row["config"], {}) or {}

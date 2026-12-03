@@ -139,7 +139,7 @@ def spend(item):
 def own_bots(c, auth, who):
     """The bot ids `who` may see usage for: every bot for the owner and administrators, else the
     bots they run or own."""
-    slugs = {row["id"] for row in H.bots(c)}
+    slugs = {row["id"] for row in H.bot_roster(c)}
     if auth.bot_admin(who):
         return slugs
     pid = H.actor_id(who.actor)
@@ -470,7 +470,7 @@ def _usage_bots(c, auth, who):
     allowed = own_bots(c, auth, who)
     if auth.bot_admin(who):
         return allowed
-    return allowed | (led_bots(c, who) & {row["id"] for row in H.bots(c)})
+    return allowed | (led_bots(c, who) & {row["id"] for row in H.bot_roster(c)})
 
 
 @router.get(
@@ -502,7 +502,9 @@ def limits(request: Request, deps: Injected):
         from . import groups as G
 
         led = None if admin else G.led_groups(c, who.actor)
-        allowed = own_bots(c, auth, who) | ((led_bots(c, who) & {row["id"] for row in H.bots(c)}) if led else set())
+        allowed = own_bots(c, auth, who) | (
+            (led_bots(c, who) & {row["id"] for row in H.bot_roster(c)}) if led else set()
+        )
         pools = _pool_views(c, default) if admin else _pool_views(c, default, led) if led else None
         return {
             "default": default,
@@ -725,7 +727,7 @@ def usage(
         allowed = _usage_bots(c, auth, who)
         people, configs = views.roster(c), views.entries(c, settings.github_owner)
         depts = {slug: P.team_of(slug, configs, people) or "" for slug in allowed}
-        names = {row["id"]: row["display_name"] or row["slug"] for row in H.bots(c)}
+        names = {row["id"]: row["display_name"] or row["slug"] for row in H.bot_roster(c)}
         base = {"from": shown(first), "to": shown(last), "prices_as_of": providers.PRICES_AS_OF}
         if bot:
             bot = (H.resolve_bot(c, bot) or {}).get("id", bot)

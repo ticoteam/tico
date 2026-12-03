@@ -46,7 +46,7 @@ def record_thread(self: Any, c: Any, who: Any, row: Any, thread_id: Any):
     c.execute("UPDATE attempts SET thread_id=? WHERE id=?", (thread_id, row["id"]))
     from .shared_bots import follow  # pyright: ignore[reportUnknownVariableType] - untyped module
 
-    config = cast(Any, follow)(c, row["bot_id"], json.loads(c.execute(E.BS.ONE_SQL, (row["bot_id"],)).fetchone()[0]))
+    config = cast(Any, follow)(c, row["bot_id"], json.loads(E.BS.one(c, row["bot_id"])[0]))
     runtime, model = E.providers.bot_choice(c, self.store.settings, config)
     if ran := E.task_models.handed_out(c, row["id"]):
         # Its thread is the task model's, kept under that model, never as the bot's own session.
@@ -244,9 +244,7 @@ def inputs(self: Any, c: Any, who: Any, aid: Any, *, if_idle: Any = False, voice
     origin_task = E.work_task_id(origin, E.H.conversation(c, origin["conversation_id"]))
     from .shared_bots import follow  # pyright: ignore[reportUnknownVariableType] - untyped module
 
-    followed = cast(Any, follow)(
-        c, attempt["bot_id"], json.loads(c.execute(E.BS.ONE_SQL, (attempt["bot_id"],)).fetchone()[0])
-    )
+    followed = cast(Any, follow)(c, attempt["bot_id"], json.loads(E.BS.one(c, attempt["bot_id"])[0]))
     # A task turn whose message stayed in the chat the task moved out of (H.give_task_room) also takes
     # follow-ups from the task's own room; the lane and privacy checks below apply to both.
     task_room = (

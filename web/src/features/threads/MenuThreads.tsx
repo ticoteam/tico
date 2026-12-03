@@ -1,16 +1,17 @@
-import { useInfiniteQuery, useQueries, useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useRef, useState, type ReactNode } from 'react';
+import { useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { queryClient } from '@/data';
 import { Ago } from '@/kit/Ago';
 import { Avatar } from '@/kit/Avatar';
 import { FlowMark } from '@/kit/FlowMark';
 import { Icon, type IconName } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
 import { SkeletonRows } from '@/kit/Skeleton';
-import { ReadFault } from '@/pagekinds';
-import { contactsOf, conversationsOf, isDm, isTaskThread, letterAt, letterRows, letterUnread, othersOf, rowsOf, senderName, teamOf, unreadOf, type LetterRow, type Text, type Thread } from './model';
+import { faultHides, ReadFault } from '@/pagekinds';
+import { contactsOf, conversationsOf, isDm, isTaskThread, letterAt, letterRows, letterUnread, othersOf, rowsOf, senderName, teamOf, unreadOf, type Letter, type LetterRow, type Text, type Thread } from './model';
 import { Face, press, useMe, useTitle } from './people';
-import { archivedQuery, inboxQuery, mailboxesQuery, textListQuery, threadListQuery } from './queries';
+import { archivedQuery, mailboxesQuery, mailFindQuery, textListQuery, threadListQuery } from './queries';
 
 const ACTIVE = { className: 'is-active', 'aria-current': 'page' as const };
 /* the faces beside a folded Archived */
@@ -37,30 +38,39 @@ const when = (s: string | null | undefined) => (s ? Date.parse(s) : 0);
 export function MenuThreads({ asks }: MenuThreadsProps) {
   const me = useMe();
   const list = useInfiniteQuery(threadListQuery);
-  const boxes = (useQuery(mailboxesQuery).data ?? []).filter((b) => b.connection !== 'none');
-  const inboxes = useQueries({ queries: boxes.map((b) => inboxQuery(b.address)) });
+  const mailboxes = useQuery(mailboxesQuery);
+  const boxes = ((faultHides(mailboxes) ? undefined : mailboxes.data) ?? []).filter((b) => b.connection !== 'none');
+  const inboxes = useInboxes(boxes.map((b) => b.address));
   const texts = useInfiniteQuery(textListQuery);
-  const archived = useInfiniteQuery(archivedQuery);
   const [swiped, setSwiped] = useState<string | null>(null);
   const [archOpen, setArchOpen] = useState(false);
+  // Archived is read once it is wanted: pointed at or focused (so it is often there by the click), or opened
+  const [archWanted, setArchWanted] = useState(false);
+  const archived = useInfiniteQuery({ ...archivedQuery, enabled: archWanted || archOpen });
+  const wantArchived = () => setArchWanted(true);
 
+  const hideThreads = faultHides(list);
+  const hideArchived = faultHides(archived);
   const items: Item[] = [
-    ...conversationsOf(rowsOf(list.data), me).map((t): Item => ({ kind: 'thread', key: `thread:${t.id}`, at: when(t.last_message_at), t })),
+    ...conversationsOf(rowsOf(hideThreads ? undefined : list.data), me).map((t): Item => ({ kind: 'thread', key: `thread:${t.id}`, at: when(t.last_message_at), t })),
     ...boxes.flatMap((b, i) =>
-      letterRows(inboxes[i]?.data?.messages ?? []).map(
+      letterRows(inboxes[i] ?? []).map(
         (r): Item => ({ kind: 'mail', key: `mail:${r.letter.thread_id}`, at: letterAt(r.letter)?.getTime() ?? 0, r, box: b.address, organize: b.may?.organize !== false }),
       ),
     ),
-    ...contactsOf(texts.data?.pages.flatMap((p) => p.messages ?? []) ?? []).map((t): Item => ({ kind: 'text', key: `text:${t.from ?? t.message_id}`, at: when(t.received_at), t })),
+    ...contactsOf((faultHides(texts) ? undefined : texts.data)?.pages.flatMap((p) => p.messages ?? []) ?? []).map((t): Item => ({ kind: 'text', key: `text:${t.from ?? t.message_id}`, at: when(t.received_at), t })),
   ].sort((a, b) => b.at - a.at);
-  const gone = (archived.data?.pages.flatMap((p) => p.threads ?? []) ?? []).filter((t) => !isTaskThread(t));
+  const gone = ((hideArchived ? undefined : archived.data)?.pages.flatMap((p) => p.threads ?? []) ?? []).filter((t) => !isTaskThread(t));
   const swipe = (key: string) => (on: boolean) => setSwiped(on ? key : null);
 
   return (
     <>
+      {boxes.map((b) => (
+        <InboxRead key={b.address} box={b.address} />
+      ))}
       <div className="ca-list">
         {list.isPending ? <SkeletonRows rows={3} label="Loading threads" /> : null}
-        {list.isError && !list.data ? (
+        {hideThreads ? (
           <div className="tree-row ca-more">
             <ReadFault what="Threads" reads={[list]} inline />
           </div>
@@ -74,10 +84,10 @@ export function MenuThreads({ asks }: MenuThreadsProps) {
             <TextLine key={it.key} t={it.t} />
           ),
         )}
-        {list.hasNextPage ? (
+        {list.hasNextPage && !hideThreads ? (
           <button type="button" className="tree-row ca-more" disabled={list.isFetchingNextPage} onClick={() => void list.fetchNextPage()}>
             <span className="tree-ic" />
-            <span className="tree-name">Older</span>
+            <span className="tree-name">{list.isFetchNextPageError ? 'Try again' : 'Older'}</span>
           </button>
         ) : null}
         {archOpen ? (
@@ -86,15 +96,28 @@ export function MenuThreads({ asks }: MenuThreadsProps) {
               <span className="tree-name">Archived</span>
               <Icon name="chevdown" />
             </button>
+            {archived.isPending ? <SkeletonRows rows={2} label="Loading archived threads" /> : null}
+            {hideArchived ? (
+              <div className="tree-row ca-more">
+                <ReadFault what="Archived threads" reads={[archived]} inline />
+              </div>
+            ) : null}
+            {archived.isSuccess && !gone.length ? (
+              <div className="tree-row ca-more">
+                <span className="tree-ic" />
+                <span className="tree-name">No archived threads</span>
+              </div>
+            ) : null}
             {gone.map((t) => (
               <ThreadLine key={t.id} t={t} ask={false} gone />
             ))}
           </>
         ) : null}
       </div>
-      {gone.length && !archOpen ? (
+      {/* shown before Archived is read, so nothing reads it until it is wanted; its faces once it has been */}
+      {!archOpen ? (
         <div className="ca-src">
-          <button type="button" className="grp" aria-expanded={false} onClick={() => setArchOpen(true)}>
+          <button type="button" className="grp" aria-expanded={false} onPointerEnter={wantArchived} onFocus={wantArchived} onClick={() => setArchOpen(true)}>
             <span className="tree-name">Archived</span>
             <span className="faces">
               {gone.slice(0, FACES).map((t) => (
@@ -107,6 +130,44 @@ export function MenuThreads({ asks }: MenuThreadsProps) {
       ) : null}
     </>
   );
+}
+
+/** Reads a mailbox's inbox as the Mail page does (mailFindQuery, the same query): the menu shows its first page, so
+    the menu and Mail never read it twice. Draws nothing: useInboxes reads what it holds. */
+function InboxRead({ box }: { box: string }) {
+  useInfiniteQuery(mailFindQuery(box));
+  return null;
+}
+
+type InboxPage = { messages: Letter[] } | undefined;
+
+/** The held first inbox page of each mailbox named (one per line), as a store: the same array until one changes. */
+function inboxStore(named: string) {
+  const boxes = named ? named.split('\n') : [];
+  let held: { pages: InboxPage[]; inboxes: (Letter[] | undefined)[] } | undefined;
+  return {
+    subscribe: (on: () => void) =>
+      queryClient.getQueryCache().subscribe((e) => {
+        if (e.query.queryKey[0] === 'mail' && e.query.queryKey[1] === 'list') on();
+      }),
+    read: () => {
+      const pages = boxes.map((box) => {
+        const state = queryClient.getQueryState<{ pages: InboxPage[] }>(mailFindQuery(box).queryKey);
+        return state && !faultHides({ isError: state.status === 'error', error: state.error, data: state.data }) ? state.data?.pages[0] : undefined;
+      });
+      const last = held;
+      if (last && pages.every((p, i) => p === last.pages[i])) return last.inboxes;
+      held = { pages, inboxes: pages.map((p) => p?.messages) };
+      return held.inboxes;
+    },
+  };
+}
+
+/** Each mailbox's inbox, its first page as held (InboxRead reads them). */
+function useInboxes(boxes: readonly string[]): (Letter[] | undefined)[] {
+  const named = boxes.join('\n');
+  const store = useMemo(() => inboxStore(named), [named]);
+  return useSyncExternalStore(store.subscribe, store.read);
 }
 
 /** A thread's face: who it is with (the other person in a DM, the first others in a group DM), a team's mark, or the

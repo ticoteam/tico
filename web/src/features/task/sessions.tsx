@@ -4,12 +4,12 @@ import { activityQuery, agentWords, dropRun, liveQuery, markRead, rowsOf, seedRu
 import { keys, useActor } from '@/data';
 import { useCards } from '@/kit/Popover';
 import { Row } from '@/kit/Row';
-import { type FailedRead, ReadFault, Section } from '@/pagekinds';
+import { type FailedRead, ReadFault } from '@/pagekinds';
 import { threadQuery } from '@/features/threads/exports';
 import { CHAT, tabAddress } from './model';
 import { Face } from './parts';
 import { useTaskWords } from './routing';
-import { sessionRunQuery, type SessionRun as RunSnapshot, type TaskData, type TaskSession } from './queries';
+import { ownThreadHint, sessionRunQuery, type SessionRun as RunSnapshot, type TaskData, type TaskSession } from './queries';
 
 /* Each agent on a task has its own session view on the task's one thread (its stamped messages and those that
    @mention it). Comments is the whole thread: the comments and every agent's session, one conversation, each message
@@ -18,14 +18,17 @@ import { sessionRunQuery, type SessionRun as RunSnapshot, type TaskData, type Ta
 
 /** Whether the task's conversation is its own thread (`task_id` is the task), or undefined until that is read. A task
     filed in its owner's main chat has no comments or sessions of its own: its chat is that chat. */
-export function useOwnThread(t: Pick<TaskData, 'id' | 'conversation_id'> | undefined): boolean | undefined {
+export function useOwnThread(t: Pick<TaskData, 'id' | 'conversation_id' | 'own_thread' | 'own_thread_of'> | undefined): boolean | undefined {
   return useThreadRead(t).own;
 }
 
 /** `useOwnThread`, and whether the thread's read failed (with nothing held), with a way to read it again. */
-export function useThreadRead(t: Pick<TaskData, 'id' | 'conversation_id'> | undefined) {
+export function useThreadRead(t: Pick<TaskData, 'id' | 'conversation_id' | 'own_thread' | 'own_thread_of'> | undefined) {
   const room = useQuery({ ...threadQuery(t?.conversation_id ?? ''), enabled: !!t?.conversation_id });
-  return { own: room.data ? room.data.task_id === t?.id : undefined, failed: room.isError && !room.data, room };
+  // The thread's read says whose it is. Until it lands, the task read's word for that same conversation stands in, so
+  // the chat opens its timeline beside the thread's read, not after it; a copy without that word waits for the thread.
+  const own = room.data ? room.data.task_id === t?.id : ownThreadHint(t);
+  return { own, failed: room.isError && !room.data, room };
 }
 
 /** In place of a task's chat whose thread did not read: says why. */
@@ -139,7 +142,7 @@ function sessionsOf(t: TaskData, runs: { bot: string; ended: boolean }[]): TaskS
 function SessionRow({ agent, href, unread, selected }: { agent: string; href: string; unread: boolean; selected: boolean }) {
   const name = useActor(agent)?.name ?? agentWords(agent);
   return (
-    <Row className="who" title={name} href={href} unread={unread} selected={selected} target={`task-session:${agent}`}>
+    <Row className="who dt-sess" title={name} href={href} unread={unread} selected={selected} target={`task-session:${agent}`}>
       <Face id={agent} decorative />
       <span className="row-title">{name}</span>
     </Row>
@@ -154,8 +157,9 @@ const withSession = (search: Record<string, unknown>, agent: string): string => 
   return out.toString();
 };
 
-/** Sessions: one row per agent on the task, each opening its session view in the task's chat (a phone's chat card). New
-    when it has messages past the mark the page opened with. A task filed in its owner's main chat has none. */
+/** Sessions: one per agent on the task, each opening its session view in the task's chat (a phone's chat card). New
+    when it has messages past the mark the page opened with. A task filed in its owner's main chat has none. One
+    property of Details' grid: the agents a wrapping line of pills. */
 export function Sessions({ t }: { t: TaskData }) {
   const own = useOwnThread(t);
   const thread = own ? t.conversation_id : null;
@@ -167,17 +171,20 @@ export function Sessions({ t }: { t: TaskData }) {
   if (!rows.length) return null;
   const to = tabAddress(t, cards ? CHAT : tab);
   return (
-    <Section name="Sessions" count={rows.length} target={`task-sessions:${t.id}`}>
-      {rows.map((s) => (
-        <SessionRow
-          key={s.agent}
-          agent={s.agent}
-          href={`${to}?${withSession(search, s.agent)}`}
-          unread={old !== null && (s.last_seq ?? 0) > old}
-          selected={search.session === s.agent}
-        />
-      ))}
-    </Section>
+    <section className="dt-kv is-wide dt-sessions" aria-label="Sessions" data-target={`task-sessions:${t.id}`}>
+      <span className="dt-k">Sessions</span>
+      <span className="dt-v">
+        {rows.map((s) => (
+    <SessionRow
+      key={s.agent}
+      agent={s.agent}
+      href={`${to}?${withSession(search, s.agent)}`}
+      unread={old !== null && (s.last_seq ?? 0) > old}
+      selected={search.session === s.agent}
+    />
+        ))}
+      </span>
+    </section>
   );
 }
 

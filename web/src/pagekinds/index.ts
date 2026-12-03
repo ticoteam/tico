@@ -34,3 +34,4 @@ export {
   type PageMoreProps,
 } from './_parts';
 export type { PageTab, HeadProps, PageState, StateProps, PageBaseProps, Figure } from './types';
+export { faultReason } from '@/live';

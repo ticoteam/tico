@@ -397,7 +397,7 @@ export async function startCall(withWho: readonly string[]): Promise<Call> {
   let thread: string;
   let bots = withWho.filter((a) => a.startsWith('bot:')).map((a) => a.slice(4));
   if (!withWho.length) {
-    const tico = await operation('GET /api/v2/assistant');
+    const tico = await operation('GET /api/v2/assistant/info');
     if (!tico.room_id) throw new Error('Tico is not on yet');
     thread = tico.room_id;
     bots = [tico.bot];

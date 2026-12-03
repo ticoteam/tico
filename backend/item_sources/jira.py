@@ -555,6 +555,8 @@ class JiraSync:
                 str(f["revision"]),
                 scope_key=str(f["scope_key"]),
                 aliases=(str(f["external_id"]), str(f["key"])),
+                external_id=str(f["external_id"]),  # Jira's numeric id: what the pair is promoted to
+                key=str(f["key"]),  # the key now, which a move to another project changes
             )
             for i, f in out.items()
         }

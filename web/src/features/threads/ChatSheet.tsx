@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { Conversation, MessageBones, SideHead, StatusDots, useDoneLines, type FromPage, type Session } from '@/conversation';
 import { callCard } from '@/features/calls/exports';
-import { approvalCard, ChatQuestions, useApprovalCards } from '@/features/task/exports';
+import { approvalCard, ChatApprovals, ChatQuestions, useApprovalCards } from '@/features/task/exports';
 import { dmAgentOf, isDm, othersOf, readOnlyOf, tasksAgentOf } from './model';
 import { useMe, useNameOf, useTitle } from './people';
 import { chatQuery } from './queries';
@@ -58,7 +58,14 @@ export function ChatSheet({ chat, from, starters, dm = false }: ChatSheetProps) 
       status={tasksOf && <StatusDots who={tasksOf} />}
       card={(m) => approvalCard(m) ?? callCard(m)}
       extra={done.length ? [...approvals, ...done] : approvals}
-      foot={agent && <ChatQuestions thread={t.id} agent={agent} canPost={t.me?.can_post !== false} />}
+      foot={
+        agent && (
+          <>
+            <ChatApprovals agent={agent} chat={chat} canPost={t.me?.can_post !== false} />
+            <ChatQuestions thread={t.id} agent={agent} canPost={t.me?.can_post !== false} />
+          </>
+        )
+      }
       canPost={t.me?.can_post !== false}
       readOnly={readOnlyOf(t, name)}
       // a 1:1 chat with an agent: every message reaches it, so the box has no @ list

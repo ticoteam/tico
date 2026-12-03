@@ -1,5 +1,5 @@
 import { Link, type LinkProps } from '@tanstack/react-router';
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { FillContext } from '@/kit/Button';
 import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
@@ -135,10 +135,21 @@ export interface ItemHeadProps {
 
 /** The open item's head, one bar tall, its title in one line. */
 export function ItemHead({ title, target, back, lead, status, actions, more, onRename, renaming, onRenamingChange, renameLabel = 'Name' }: ItemHeadProps) {
-  const [own, setOwn] = useState(false);
-  const editing = !!onRename && (renaming ?? own);
+  const itemKey = target ?? title;
+  const [ownFor, setOwnFor] = useState<string | null>(null);
+  const [synced, setSynced] = useState({ key: itemKey, stale: false });
+  if (synced.key !== itemKey) {
+    setSynced({ key: itemKey, stale: !!renaming });
+  } else if (synced.stale && !renaming) {
+    setSynced({ key: itemKey, stale: false });
+  }
+  useEffect(() => {
+    if (synced.stale) onRenamingChange?.(false);
+  }, [synced.stale, onRenamingChange]);
+  const own = ownFor === itemKey;
+  const editing = !!onRename && (renaming !== undefined ? renaming && !synced.stale : own);
   const setEditing = (on: boolean) => {
-    setOwn(on);
+    setOwnFor(on ? itemKey : null);
     onRenamingChange?.(on);
   };
   if (editing)
@@ -146,6 +157,7 @@ export function ItemHead({ title, target, back, lead, status, actions, more, onR
       <header className="conv-head">
         {lead}
         <EditableTitle
+          key={itemKey}
           title={title}
           label={renameLabel}
           onDone={(next) => {

@@ -52,6 +52,7 @@ import {
   setTaskModel,
   sleepQuery,
   subscriptionsQuery,
+  subscriptionsRefresh,
   supportQuery,
   syncDirectory,
   taskCapsQuery,
@@ -213,6 +214,26 @@ describe('model subscriptions by operation', () => {
   });
 });
 
+describe('a plan deadline read again', () => {
+  const usage = (ends: Record<string, string>) => ({ usage: ends }) as never;
+  const at = (iso: string) => Date.parse(iso);
+
+  it('reads past a deadline once, and one a good read already came after never polls or hides a later one', () => {
+    const plans = [usage({ quota_hold_until: '2026-12-02T10:00:00Z' }), usage({ resets_at: '2026-12-02T12:00:00Z' })];
+    // read before the hold ended: wake at its end
+    expect(subscriptionsRefresh(plans, at('2026-12-02T09:00:00Z'), at('2026-12-02T09:00:00Z'))).toBe(3_600_000);
+    // read after it ended and it is still named: only the reset is waited for
+    expect(subscriptionsRefresh(plans, at('2026-12-02T10:00:01Z'), at('2026-12-02T10:00:01Z'))).toBe(7_199_000);
+    // every deadline already read past: no timer at all
+    expect(subscriptionsRefresh(plans, at('2026-12-02T12:00:01Z'), at('2026-12-02T12:30:00Z'))).toBe(false);
+  });
+
+  it('tries a read that failed after its deadline again no faster than every 5 s', () => {
+    const plans = [usage({ capacity_until: '2026-12-02T10:00:00Z' })];
+    expect(subscriptionsRefresh(plans, at('2026-12-02T09:00:00Z'), at('2026-12-02T10:00:03Z'))).toBe(5_000);
+  });
+});
+
 describe('computers, models and agents by operation', () => {
   it('renames a computer and reads the model catalogue', async () => {
     answer = () => ({ models: [] });
@@ -231,7 +252,7 @@ describe('computers, models and agents by operation', () => {
     await setBotAccess('b/1', { see: all, read: all, write: all });
     await setTaskModel('b/1', null, 7);
     expect(urls()).toEqual([
-      'GET /api/v2/bots?include_archived=1',
+      'GET /api/v2/bots?include_archived=1&fields=id%2Cslug%2Cdisplay_name%2Cstate%2Cowner_id%2Cbot_owners',
       'GET /api/v2/bots/b%2F1/access',
       'PUT /api/v2/bots/b%2F1/access',
       'POST /api/v2/bots/b%2F1/task-model',

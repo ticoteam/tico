@@ -255,18 +255,32 @@ button.head-name:focus-visible{outline:var(--focus-ring);outline-offset:var(--fo
 /* R1: ↩ beside the time, in view on a phone and a computer alike */
 .msg-meta .msg-rpl{align-self:center;margin:calc(-1 * var(--s-1)) 0;color:var(--muted)}
 .msg-meta .msg-turn{align-self:center}
-/* a long message folds at about twenty lines; Read all opens it full screen */
-.msg-body.is-folded{max-height:20lh;overflow:hidden}
-.msg-readall{margin-top:var(--s-1);color:var(--muted);font-size:var(--t-sm)}
+/* a long message folds at about forty lines with a soft bottom fade; Read all opens it full screen */
+.msg-body.is-folded{max-height:40lh;overflow:hidden;-webkit-mask-image:linear-gradient(#000 calc(100% - 2.5lh),transparent);mask-image:linear-gradient(#000 calc(100% - 2.5lh),transparent)} /* stylelint-disable-line color-no-hex -- mask */
+.msg-readall{display:inline-flex;align-items:center;margin-top:var(--s-1);padding:0;border:0;background:none;color:var(--ink-2);font-size:var(--t-sm);font-weight:var(--w-strong);position:relative;transition:color var(--dur-fast) var(--ease)}
 .msg-readall:hover{color:var(--ink)}
+.msg-readall:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap);border-radius:var(--r-chip)}
+:where(html[data-layout="cards"]){
+  .msg-readall::before{content:"";position:absolute;inset:-10px -8px}
+}
 /* R3, R4: one muted line at the avatar edge, its own mark, no name column */
-.stream-ev{display:flex;align-items:center;gap:var(--s-2h);width:100%;min-height:24px;margin-top:var(--s-2);color:var(--muted);font-size:var(--t-sm);text-align:left}
-.stream-ev-ico{flex:none;width:22px;text-align:center;color:var(--faint)}
-.stream-ev-text{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.stream-ev{display:flex;align-items:center;gap:var(--s-2h);width:100%;min-height:24px;margin-top:var(--s-2);padding:0;border:0;background:none;color:var(--muted);font-size:var(--t-sm);text-align:left}
+.stream-ev-ico{flex:none;display:grid;place-items:center;width:22px;color:var(--faint)}
+.stream-ev-ico>.ico{width:12px;height:12px;transition:transform var(--dur) var(--ease)}
+.stream-ev[aria-expanded="true"]>.stream-ev-ico>.ico{transform:rotate(90deg)}
+/* who, what and when stand apart by the gap, never a middle dot; what happened gives way first, the time stays */
+.stream-ev-text{display:flex;align-items:baseline;gap:var(--s-1h);min-width:0;white-space:nowrap}
+.stream-ev-text>*{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.stream-ev-text>.stream-ev-what{flex:0 1 auto}
+.stream-ev-text>b{flex:0 2 auto}
+.stream-ev-text>.stream-ev-at{flex:none;color:var(--faint)}
+.stream-ev-text>.stream-ev-via{flex:none;color:var(--faint)}
+.stream-ev-text>.stream-ev-to{flex:none;align-self:center;width:12px;height:12px;color:var(--faint)}
 .stream-ev-text b{font-weight:var(--w-strong);color:var(--ink-2)}
 .stream-ev-text a{color:inherit;text-decoration:underline;text-underline-offset:2px}
 button.stream-ev:hover .stream-ev-text{color:var(--ink)}
-.stream-ev-items{display:grid;gap:var(--s-1);margin:var(--s-1) 0 0;padding-left:calc(22px + var(--s-2h));color:var(--muted);font-size:var(--t-sm);list-style:none}
+/* a bundle's rows on a rule of their own under its text, as a feed's rows (feedLines.css .feed-rows) */
+.stream-ev-items{display:grid;gap:var(--s-1);margin:var(--s-1) 0 0 calc(22px + var(--s-2h));padding-left:var(--s-2h);border-left:2px solid var(--line);color:var(--muted);font-size:var(--t-sm);list-style:none}
 .stream-ev-items li{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .stream-ev-items a{color:inherit;text-decoration:underline;text-underline-offset:2px}
 /* R2: its answers under the asking message, a row of its own, and the foot's way to one out of view */
@@ -277,7 +291,10 @@ button.stream-ev:hover .stream-ev-text{color:var(--ink)}
 .chat-ask{padding-top:var(--s-3)}
 .ask-under{padding-left:calc(22px + 10px)}
 .ask-under .ask-choices{margin-top:var(--s-1h)}
-.your-turn{align-self:center;padding:var(--s-1) var(--s-3);border-radius:var(--r-ctl);background:var(--well);color:var(--ink);font-size:var(--t-sm);font-weight:var(--w-strong)}
+.your-turn{align-self:center;display:inline-flex;align-items:center;gap:var(--s-1h);padding:var(--s-1) var(--s-3);border:0;border-radius:var(--r-ctl);background:var(--well);color:var(--ink);font-size:var(--t-sm);font-weight:var(--w-strong)}
+.your-turn>span[aria-hidden]{display:inline-flex}
+.your-turn-n{color:var(--muted);font-weight:var(--w-text);font-variant-numeric:tabular-nums}
+.your-turn>.ico{width:12px;height:12px;color:var(--muted)}
 /* the row a jump or a deep link landed on, lit for a moment */
 .vl-item.is-lit{border-radius:var(--r-ctl);animation:lit 2.4s var(--ease)}
 @keyframes lit{from{background:var(--well-2)}to{background:transparent}}

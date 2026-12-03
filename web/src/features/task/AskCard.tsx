@@ -33,30 +33,41 @@ export interface AskCardProps {
   target?: string;
   /** Every word shown, never cut short: a request, whose name and level say what Grant gives. */
   whole?: boolean;
+  /** Under what it decides, which names it already (a computer's preview): no head line, its buttons' row alone, whose
+      `actions` carry what it still says. */
+  slim?: boolean;
+  /** What it is about is open beside it (a computer's preview): drawn flat in place, its `end` saying so. */
+  current?: boolean;
+  /** Under a row whose title already asks it (a ❓ in For you): no head line, so neither the ask nor who asks shows
+      twice; the frame, body and buttons stay. `note`, if any, goes in the buttons' row. */
+  headless?: boolean;
   children?: ReactNode;
 }
 
-export function AskCard({ name, note, who, pill, end, asked, asking, actions, error, href, label = 'The decision', target, whole, children }: AskCardProps) {
-  const className = ['answer askcard', asked && 'is-asked', asking && 'is-asking', href && 'is-link', whole && 'is-whole'].filter(Boolean).join(' ');
+export function AskCard({ name, note, who, pill, end, asked, asking, actions, error, href, label = 'The decision', target, whole, slim, current, headless, children }: AskCardProps) {
+  const row = !!slim && !!actions;
+  const className = ['answer askcard', asked && 'is-asked', asking && 'is-asking', href && 'is-link', whole && 'is-whole', row && 'is-slim', current && 'is-current', headless && 'is-headless'].filter(Boolean).join(' ');
   // On a computer what answering does sits at the left of the buttons' row while that row ends the card, and goes while
   // "What should change?" is open; on a phone, or with no row, it stays in the top line.
   const cards = useCards();
-  const where = !note || (asking && !cards) ? null : !cards && !asked && actions && !error ? 'row' : 'top';
+  const where = !note || (asking && !cards) ? null : headless || (!cards && !asked && actions && !error) ? 'row' : 'top';
   const noted = <span className="askcard-note">{note}</span>;
   const inner = (
     <>
-      <div className="askcard-top">
-        {asked ? <i className="hollow" /> : <FlowMark />}
-        <b className="an-name">{name}</b>
-        {where === 'top' && noted}
-        <span className="grow" />
-        {pill}
-        {end ?? <Face id={who} />}
-      </div>
+      {!row && !headless && (
+        <div className="askcard-top">
+          {asked ? <i className="hollow" /> : <FlowMark />}
+          <b className="an-name">{name}</b>
+          {where === 'top' && noted}
+          <span className="grow" />
+          {pill}
+          {end ?? <Face id={who} />}
+        </div>
+      )}
       {children}
       {actions && (
         <div className="an-row">
-          {where === 'row' && noted}
+          {!row && where === 'row' && noted}
           {actions}
         </div>
       )}

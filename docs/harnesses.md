@@ -70,7 +70,10 @@ in as an external agent. `runner-rs/src/hosts/musecode.rs` runs `muse exec --jso
 file (the CLI takes no prompt on stdin) and `--session-id <uuid>`: Tico makes the id, the first run creates the
 session and every later run with the same id continues it, so a restart resumes it. The hub and a bot's remote MCP
 servers are set for that run only (`-c mcp_servers.<name>=...`), with secrets left as `${VAR}` in the run's
-environment. Every run sets `MUSE_NO_AUTO_UPDATE=1` so the launcher does not update itself; the runner updates it.
+environment. Muse's default for such a server is required: one that cannot start ends the run. So on Muse Code 1.4.25
+or later (the version the readiness check last read; a check that reads nothing turns it off again) the hub is `"mode": "optional"`, as T3 Code marks its own server,
+and a hub server that cannot start leaves the run without Tico's tools instead of failing it; an older release refuses
+the key, so it keeps the default. Every run sets `MUSE_NO_AUTO_UPDATE=1` so the launcher does not update itself; the runner updates it.
 Muse also loads every MCP server in its own `settings.json` and refuses to switch those off per run, so bot runs
 never use the operator's `~/.config/muse`: they run with `XDG_CONFIG_HOME` set to a Muse folder of Tico's own (a
 subscription profile's `musecode/`, else the runner's host state), and any servers in it are removed before each
@@ -172,6 +175,30 @@ cut back to the stopped prompt, a tool result or a tool call, Claude Code sends 
 message. Unlike T3 Code, a turn never gets `CLAUDE_CODE_RESUME_INTERRUPTED_TURN` or `CLAUDE_CODE_RESUME_REASON` (they
 are removed from what it inherits): Claude would re-run the cut-off turn by itself before the new message, and the
 runner would take that answer for the new message's.
+
+A Claude turn follows T3 Code's Claude adapter (github.com/pingdotgg/t3code, read at b3b67b31860d on 28 Nov 2026) in
+these small things, and differs on purpose in one:
+- **Session name.** A new or forked session is started with `--name "Tico <bot>"` on a Claude Code that has the flag
+  (2.1.76 and later, read from its own version line), so Claude Code never makes its own request to title the
+  session. T3 Code passes the thread's title for the same reason. Tico passes the bot's name, not the task's title,
+  because a command line can be read by any user on the computer and a task title can be private. A resumed session
+  keeps the name it has. Started the way Tico starts it (`claude -p`, no Agent SDK), Claude Code 2.1.332 made no title
+  request either way when checked against a stand-in API; that rests on a switch Anthropic can change, so the name is
+  passed anyway. The flags gated by version (`--name`, `--effort`, `--thinking-display`, steering) are read once per
+  file: a Claude Code updated or rolled back at the same path is a different file (path, inode, size and times), so
+  its version is read again before the next turn rather than taken from the last probe.
+- **Version check.** `claude --version` gets 20 seconds to answer, in the readiness probe and at a turn's first start
+  (`VERSION_WAIT` in `hosts/claude.rs`), as T3 Code gives it. A slow start read as no version would turn steering,
+  `--effort` and `--name` off.
+- **MCP tool-call limit.** The `tico` server in `--mcp-config` has a `timeout` of 65 minutes, as T3 Code gives its own
+  server. For this stdio server that does two things on Claude Code 2.1.332: a quiet call (no answer, no progress) may
+  wait 65 minutes instead of the 30-minute idle limit, and any call is cut at 65 minutes instead of the default
+  wall-clock limit of about 28 hours. A bot's declared servers and the repository's `.mcp.json` keep their own.
+- **Kept on purpose: another model or effort starts Claude again.** T3 Code changes them on the running query
+  (`setModel`, `applyFlagSettings`). Tico stops the kept process and starts Claude with `--resume`, so the
+  conversation is kept and only the start is lost. A bot's model and effort rarely change between two turns of one
+  thread, and the keeper's one rule (start the same way or start again, `fingerprint`) stays whole; a live change would
+  also need the case T3 Code handles where a failed change leaves the process on an unknown model.
 
 **Compact at** applies to a pi turn: the turn's `settings.json` (in the same agent folder) sets pi's
 `compaction.reserveTokens` to the model's context window less the bot's Compact at (`reserve_tokens` in `hosts/pi.rs`,

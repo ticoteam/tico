@@ -351,6 +351,8 @@ export interface Model {
   efforts?: string[];
   default_effort?: string;
   deprecated?: boolean;
+  /** A Codex model's oldest Codex (backend/providers.py MODEL_CATALOG): an older one cannot run it. */
+  codex_min_version?: string;
 }
 export interface Harness {
   id: string;
@@ -508,6 +510,8 @@ export interface Runtime {
   /** 'ready' signed in, 'rejected' its login expired, 'missing' signed out. */
   authenticated?: string;
   account?: { email?: string } | null;
+  /** Its CLI's version line, as `--version` printed it ("codex-cli 0.172.0"). */
+  version?: string;
   weekly?: { used_percent?: number; resets_at?: string } | null;
 }
 
@@ -564,12 +568,21 @@ const readTasks = (query: TaskQuery, signal: AbortSignal) => operation('GET /api
  */
 async function allPages(params: TaskQuery, signal: AbortSignal): Promise<OwnTasks> {
   const first = await readTasks(params, signal);
-  let tasks = first.tasks;
+  // One list and one set of ids for every page: each page adds its own rows, never copying the ones before.
+  const tasks: OwnTasks['tasks'] = [];
+  const seen = new Set<string>();
+  const append = (rows: OwnTasks['tasks']) => {
+    for (const t of rows) {
+      if (seen.has(t.id)) continue;
+      seen.add(t.id);
+      tasks.push(t);
+    }
+  };
+  append(first.tasks);
   let after = first.next_after;
   for (let read = 1; after && read < PAGES; read++) {
     const page = await readTasks({ ...params, after }, signal);
-    const seen = new Set(tasks.map((t) => t.id));
-    tasks = [...tasks, ...page.tasks.filter((t) => !seen.has(t.id))];
+    append(page.tasks);
     after = page.next_after;
   }
   return { ...first, tasks, next_after: null };

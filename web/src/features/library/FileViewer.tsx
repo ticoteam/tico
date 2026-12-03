@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { useSyncExternalStore } from 'react';
+import { useCallback, useSyncExternalStore } from 'react';
 import { Empty } from '@/kit/Empty';
 import { Icon } from '@/kit/Icon';
 import { Link } from '@/kit/Link';
@@ -122,6 +122,42 @@ export function FileGet({ url, link }: { url: string; link: string }) {
   );
 }
 
+/** Each held Blob's address while a viewer shows it: made by the first viewer, let go once the last lets go (a viewer
+    that lets go and takes it again in one go, as React's development checks do, keeps it). */
+const blobUrls = new Map<Blob, { url: string; users: number }>();
+
+const takeBlobUrl = (blob: Blob) => {
+  const held = blobUrls.get(blob) ?? { url: URL.createObjectURL(blob), users: 0 };
+  held.users += 1;
+  blobUrls.set(blob, held);
+};
+
+const giveBlobUrl = (blob: Blob) => {
+  const held = blobUrls.get(blob);
+  if (!held) return;
+  held.users -= 1;
+  queueMicrotask(() => {
+    if (held.users > 0 || blobUrls.get(blob) !== held) return;
+    blobUrls.delete(blob);
+    URL.revokeObjectURL(held.url);
+  });
+};
+
+/** An address for `blob` while this viewer shows it: two viewers of one file share it, closing one leaves the other
+    showing, and it goes with the last, so no preview's bytes outlive every viewer that showed them. */
+export function useBlobUrl(blob: Blob | null | undefined): string | undefined {
+  const hold = useCallback(
+    (changed: () => void) => {
+      if (!blob) return () => {};
+      takeBlobUrl(blob);
+      changed();
+      return () => giveBlobUrl(blob);
+    },
+    [blob],
+  );
+  return useSyncExternalStore(hold, () => (blob ? blobUrls.get(blob)?.url : undefined));
+}
+
 /** One file's face, by its type, else its name. */
 export function Preview({ id = '', version = 0, mime, kind, title, url, name, size: bytes, link, held = false, streams = false, signable = false, poster }: PreviewProps) {
   const view = viewOf(mime, kind, name ?? title);
@@ -130,6 +166,7 @@ export function Preview({ id = '', version = 0, mime, kind, title, url, name, si
   const reads = held && !(streams && STREAMS.has(view));
   const words = useQuery({ ...fileTextQuery(id, version), enabled: !link && !held && asText });
   const kept = useQuery({ ...heldFileQuery(url, HELD_TYPE[view] ?? mime, asText), enabled: !link && reads && shows });
+  const keptSrc = useBlobUrl(kept.data?.blob);
   if (link) {
     const g = googlePreview(link);
     // Google draws its own file, signed in as the viewer; Tico passes it nothing but the address.
@@ -148,7 +185,7 @@ export function Preview({ id = '', version = 0, mime, kind, title, url, name, si
   if (!shows) return <Unshown name={name || title} bytes={bytes} url={url} office={view === 'office' && !held} />;
   const read = reads ? kept : words;
   if (read.isError) return <ReadFault what="This file" reads={[read]} />;
-  const src = reads ? kept.data?.src : url;
+  const src = reads ? keptSrc : url;
   if (asText) {
     const text = held ? kept.data?.text : words.data;
     return text === undefined ? null : <TextPreview text={text} view={view} title={title} url={url} />;

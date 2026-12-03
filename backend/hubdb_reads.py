@@ -24,6 +24,8 @@ __all__ = [
     "bot",
     "resolve_bot",
     "rename_bot",
+    "archived_bots",
+    "bot_roster",
     "bots",
     "HUMAN_ACCOUNT_COLUMNS",
     "human",
@@ -117,23 +119,36 @@ def rename_bot(conn: Any, bot_id: Any, new_slug: Any):
 
 
 def bots(conn: Any, state: Any = None):
+    """Every bot, or those in `state`, ordered by slug: each a dict of the caller's own. Every bot's row is shared
+    between requests until a bot changes (row_clock.bots), and a state is picked from it."""
     H = _H()
-    sql, args = "SELECT * FROM bots", cast("list[Any]", [])
-    where: list[Any] = []
-    if state:
-        where.append("state=?")
-        args.append(state)
-    if where:
-        sql += " WHERE " + " AND ".join(where)
     from .read_cache import cache, prime, rows  # pyright: ignore[reportUnknownVariableType]
+    from .row_clock import BOTS
 
-    found = cast(Any, rows)(conn, sql + " ORDER BY slug", args)
+    found = cast(Any, rows)(conn, BOTS)
     values = cast(Any, cache)(conn)
-    if not state and values is not None and ("bots primed",) not in values:
+    if values is not None and ("bots primed",) not in values:
         # Every bot, once a snapshot: each bot() lookup that follows reads none.
         cast(Any, prime)(conn, H.BOT_SQL, {(row["id"],): row for row in found})
         values[("bots primed",)] = True
+    return [dict(row) for row in found if not state or row["state"] == state]
+
+
+def bot_roster(conn: Any) -> list[dict[str, Any]]:
+    """Every bot as H.bots gives it but without `last_turn_at`, for a caller that reads none of it: shared between
+    requests until a bot is added, removed, renamed or changes state (roster_clock), which a finished turn is not."""
+    from . import roster_clock
+
+    # The columns roster_clock counts: all but `last_turn_at`, which every finished turn writes.
+    sql = f"SELECT {','.join(roster_clock.BOTS_CLOCKED)} FROM bots ORDER BY slug"
+    found = roster_clock.shared(conn, ("bot_roster",), lambda: tuple(conn.execute(sql)))
     return [dict(row) for row in found]
+
+
+def archived_bots(conn: Any) -> frozenset[str]:
+    """The archived bots' ids, picked from H.bots' shared rows: a page that asks reads every bot's row anyway (and its
+    bot() lookups come from them), so its own read of the archived ones was one statement more."""
+    return frozenset(bot["id"] for bot in bots(conn, state="archived"))
 
 
 # The Tico account a person signed in with (backend/oidc.py `person`): matched by the sign-in only, never sent out.
@@ -598,6 +613,7 @@ def tasks(
     keys_only: Any = False,
     per_stage: Any = False,
     per_stage_limit: int | None = None,
+    leave_out: Any = (),
 ):
     """Tasks, newest work first. `visible` is a WHERE fragment over the task's own columns (from
     `Auth.task_sql`), so a caller's page and its `offset` are cut in the query. `updated_since` is a stored timestamp.
@@ -610,9 +626,12 @@ def tasks(
     `keys_only` answers every match's (id, title, number, status) in order instead (the first `limit`), for a filter
     worked out in Python.
     `per_stage` answers {stage_id: count} of every match instead (None for tasks in no stage), in one grouped read
-    that loads no row: the same selection whatever the page, its order or its keyset start."""
+    that loads no row: the same selection whatever the page, its order or its keyset start.
+    `leave_out` names columns the rows are read without (a list's `body` and `checkpoint`, up to pages of text each,
+    which it never shows): such rows serve this snapshot's slim one-task reads only (waiting_on.SLIM_TASK_SQL)."""
     H = _H()
     sql, args, where = "SELECT * FROM tasks", cast("list[Any]", []), cast("list[Any]", [])
+    columns = _task_columns(conn, leave_out)
     for fragment, values in match:
         where.append("(" + fragment + ")")
         args += list(values)
@@ -718,8 +737,10 @@ def tasks(
         ]
         stage_by_id: dict[Any, Any] = {}
         for part in H.chunks(ids):
-            read = conn.execute(f"SELECT * FROM {H.TASKS} tasks WHERE id IN ({','.join('?' * len(part))})", part)
-            stage_by_id.update((row["id"], row) for row in H._kept_task_rows(conn, read.fetchall()))
+            read = conn.execute(
+                f"SELECT {columns} FROM {H.TASKS} tasks WHERE id IN ({','.join('?' * len(part))})", part
+            )
+            stage_by_id.update((row["id"], row) for row in H._kept_task_rows(conn, read.fetchall(), columns != "*"))
         rows = [stage_by_id[ident] for ident in ids if ident in stage_by_id]
         H.hydrate_task_tags(conn, rows)
         return rows
@@ -735,33 +756,49 @@ def tasks(
         ]
         by_id: dict[Any, Any] = {}
         for part in H.chunks(ids):
-            read = conn.execute(f"SELECT * FROM {H.TASKS} tasks WHERE id IN ({','.join('?' * len(part))})", part)
-            by_id.update((row["id"], row) for row in H._kept_task_rows(conn, read.fetchall()))
+            read = conn.execute(
+                f"SELECT {columns} FROM {H.TASKS} tasks WHERE id IN ({','.join('?' * len(part))})", part
+            )
+            by_id.update((row["id"], row) for row in H._kept_task_rows(conn, read.fetchall(), columns != "*"))
         rows = [by_id[ident] for ident in ids if ident in by_id]
     else:
         read = conn.execute(
-            f"SELECT * FROM {H.TASKS} tasks"
+            f"SELECT {columns} FROM {H.TASKS} tasks"
             + sql[len("SELECT * FROM tasks") :]
             + f" ORDER BY {ordering} LIMIT ? OFFSET ?",
             page,
         )
-        rows = H._kept_task_rows(conn, read.fetchall())
+        rows = H._kept_task_rows(conn, read.fetchall(), columns != "*")
     H.hydrate_task_tags(conn, rows)
     return rows
 
 
-def _kept_task_rows(conn: Any, found: Any):
-    """`found` (full task rows) as dicts, kept for this snapshot's one-task reads of them: a list page's turn and late
+def _task_columns(conn: Any, leave_out: Any) -> str:
+    """The select list of a task row without the columns `leave_out` names: `*` when it names none."""
+    if not leave_out:
+        return "*"
+    left = set(leave_out)
+    return ",".join(f'"{row[1]}"' for row in conn.execute("PRAGMA table_info(tasks)") if row[1] not in left)
+
+
+def _kept_task_rows(conn: Any, found: Any, partial: bool = False):
+    """`found` (task rows) as dicts, kept for this snapshot's one-task reads of them: a list page's turn and late
     columns read each listed task again (waiting_on.prime, one statement for the page), which on TIDY re-read the 500
-    rows just read, 0.7-1.3 s of a busy server's /api/v2/tasks (Nov 19)."""
+    rows just read, 0.7-1.3 s of a busy server's /api/v2/tasks (Nov 19). A `partial` row (read without some columns)
+    answers only the slim read, never a `SELECT *` one, whose callers may read any column."""
     H = _H()
     from .read_cache import cache, prime
 
     if cast(Any, cache)(conn) is not None:
         # A row with no id answers no one-task read (`id=?` never matches NULL).
         kept = {(row["id"],): row for row in found if row["id"] is not None}
-        for statement in H._TASK_ROW_READS:
-            cast(Any, prime)(conn, statement, kept)
+        if partial:
+            from .waiting_on import SLIM_TASK_SQL
+
+            cast(Any, prime)(conn, SLIM_TASK_SQL, kept)
+        else:
+            for statement in H._TASK_ROW_READS:
+                cast(Any, prime)(conn, statement, kept)
     return [dict(row) for row in found]
 
 

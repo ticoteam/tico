@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 
-from backend import market as M
+from backend.modules.market import market as M
 from backend.store import H
 from backend.tests.helpers.api import get, headers, post, runner, setup_attempt  # noqa: F401
 from backend import bot_settings as BS

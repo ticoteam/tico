@@ -621,6 +621,9 @@ def auto_reconcile(self: Any, c: Any, *, attempt_id: Any = None):
     if attempt_id is None:
         E.compute_pool.expire_guests(c, cutoff)
     decided, limit_said = cast("list[Any]", []), cast("dict[Any, Any]", {})
+    # Each attempt's tool events, decoded once for the pass (retry_facts): deliveries folded into one attempt share it,
+    # and the pass is one write, so they cannot change under it.
+    tools = cast("dict[Any, Any]", {})
     task_sql = E.queued_task_sql()
     # Judged while the bot works on anything else (an always-busy bot never had a free lane, so its stopped runs and
     # the work fenced behind them waited forever, Dev 488); it waits only for a live run that may be doing the same
@@ -668,7 +671,7 @@ def auto_reconcile(self: Any, c: Any, *, attempt_id: Any = None):
                 if not row['pending_decision'] and E.cut_by_update(c, row['attempt_id']):
                     # Tico's own choice for an update cut, saved now so nobody is asked meanwhile; once the lane
                     # frees, the sweep judges the run again rather than applying it blindly.
-                    facts = E.retry_facts(c, row, row['started_at'], row['finished_at'])
+                    facts = E.retry_facts(c, row, row['started_at'], row['finished_at'], tools)
                     if facts['update']:
                         decided.append(
                             self._decide(
@@ -720,7 +723,7 @@ def auto_reconcile(self: Any, c: Any, *, attempt_id: Any = None):
                 ).fetchone()
             )
             calls, acted, safe = cast("list[Any]", []), cast("list[Any]", []), False
-            facts = E.retry_facts(c, row, row['started_at'], row['finished_at'])
+            facts = E.retry_facts(c, row, row['started_at'], row['finished_at'], tools)
             if not held or facts['restart'] or facts['lease_lost'] or facts['timeout']:
                 calls, acted, safe = facts['calls'], facts['acted'], facts['safe']
             started = facts['starts']

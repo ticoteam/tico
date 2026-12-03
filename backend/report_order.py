@@ -58,7 +58,7 @@ def _store(c, doc):
 def _chart(c):
     from . import views
 
-    archived = {row["id"] for row in H.bots(c) if row.get("state") == "archived"}
+    archived = H.archived_bots(c)
     return views.roster(c), views.entries(c), archived
 
 
@@ -115,7 +115,7 @@ def rank(c):
     the rest by `fallback`. Keys are `bot:<id>` or `human:<id>`."""
     places = placed(c)
     roster, configs, _ = _chart(c)
-    names = {r["id"]: r["display_name"] or r["slug"] for r in H.bots(c)}
+    names = {r["id"]: r["display_name"] or r["slug"] for r in H.bot_roster(c)}
 
     def key(report, manager):
         at = places.get(report)

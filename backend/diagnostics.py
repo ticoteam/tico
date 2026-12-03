@@ -439,7 +439,7 @@ def _lines(lines, keep):
 
 def bot_label(c, slug):
     """The label a bundle built now gives the bot with id `slug` (`bot-N`, as `Redactor` numbers the bots, by slug), or None."""
-    ids = [b["id"] for b in sorted(H.bots(c), key=lambda b: b["slug"])]
+    ids = [b["id"] for b in sorted(H.bot_roster(c), key=lambda b: b["slug"])]
     return "bot-%d" % (ids.index(slug) + 1) if slug in ids else None
 
 
@@ -552,7 +552,7 @@ def build(store, settings, auth, who, census, github=None, config=None, performa
     with store.read() as c:
         people = roster(c)
         bot_rows = [
-            (b["slug"], [b.get("display_name"), b["id"]]) for b in H.bots(c)
+            (b["slug"], [b.get("display_name"), b["id"]]) for b in H.bot_roster(c)
         ]  # the id: `bot:<id>` in the bundle
         humans = [
             ((p or {}).get("id") or "", [(p or {}).get("name"), (p or {}).get("email")])
@@ -563,7 +563,7 @@ def build(store, settings, auth, who, census, github=None, config=None, performa
         checks = health.view(c, who, settings, auth, github, config)["checks"]
         online_ids = {r["id"] for r in runner_online.online_rows(c)}
         runners = _runner_rows(c, runner_versions.load(c), online_ids)
-        bots_total = sum(1 for b in H.bots(c) if b.get("state") != "archived")
+        bots_total = sum(1 for b in H.bot_roster(c) if b.get("state") != "archived")
         routines = c.execute("SELECT count(*) FROM schedules").fetchone()[0]
         migration = c.execute("SELECT max(version) FROM schema_migrations").fetchone()[0]
         backup = replication.status()

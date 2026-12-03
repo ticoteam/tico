@@ -93,6 +93,7 @@ __all__ = [
     "human_roles",
     "task_create",
     "title_key",
+    "find_similar",
     "_same_title",
     "AUTOMATION_TURN",
     "_reuse_occurrence",
@@ -1853,6 +1854,9 @@ def task_create(
             title,
             keep=same,
         )
+        if dup is None and same is None and H.is_human(target) and H.is_bot(actor) and actor != H.TICO_ACTOR:
+            # A bot acting as itself does not file a person the same thing twice, whoever asked for the first one.
+            dup = None if H.VIA.get() else H.find_similar(conn, target, title, actor)
     if (
         dup
         and H.task_private_readable(conn, H.running_as(conn, actor), H.task(conn, dup["id"]))
@@ -1863,7 +1867,11 @@ def task_create(
             if H.VIA.get() and H.task_private(conn, H.task(conn, dup["id"]))
             else f"{dup['id']} already asks {H.actor_name(conn, target)} for this"
         )
-        H.refuse(conn, actor, "duplicate", detail)
+        H.refuse(conn, actor, "duplicate", detail + ": add to that task instead of opening another")
+    if H.is_human(target):
+        from . import run_asks
+
+        run_asks.check(conn, actor, target)
     if number is not None:
         if not (actor == H.TICO_ACTOR or mover or mover is None and H.can_move(conn, actor)):
             H.refuse(
@@ -2123,11 +2131,31 @@ def task_create(
     return {**made, **extra} if extra else made
 
 
+_PUNCTUATION = re.compile(r"[^\w\s]+")
+
+
 def title_key(title: Any):
-    """What two task titles are compared by, for a duplicate: case-folded, trimmed, inner spaces collapsed. The
+    """What two task titles are compared by, for a duplicate: case-folded, punctuation read as a space, trimmed, inner
+    spaces collapsed, so "Connect Google!" and "connect google" are one ask while "v1.2" and "v12" stay two. The
     create and rename refusals, the General Manager's duplicates and the stale review's twin all use it; the stored
     title stays as typed. In Python, since SQLite's lower() folds ASCII only."""
-    return " ".join(str(title or "").split()).casefold()
+    return " ".join(_PUNCTUATION.sub(" ", str(title or "")).split()).casefold()
+
+
+def find_similar(conn: Any, owner: Any, title: Any, reader: Any):
+    """An open task `owner` already has under `title` (by title_key), from any requester and under any parent, that
+    `reader` may read; None when there is none. A bot filing work for a person meets it before a second copy lands in
+    that person's Tasks: whoever asked first, it is one thing for them to do."""
+    H = _H()
+    sql = f"SELECT id,title FROM tasks WHERE owner_id=? AND status IN ({','.join('?' * len(H.ACTIVE_STATUSES))})"
+    who = H.running_as(conn, reader)
+    return H._same_title(
+        conn,
+        sql + " ORDER BY created_at,id",
+        (owner, *H.ACTIVE_STATUSES),
+        title,
+        keep=lambda c, task_id: H.task_private_readable(c, who, H.task(c, task_id)),
+    )
 
 
 def _same_title(conn: Any, sql: Any, args: Any, title: Any, keep: Any = None):

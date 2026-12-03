@@ -1,12 +1,14 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { onJump, ticoRoomQuery } from '@/conversation';
+import { onJump, ticoRoomQuery, waitsQuery } from '@/conversation';
 import { queryClient } from '@/data';
 import { startLive, stopLive } from '@/live';
 import { FakeEventSource, opening } from '@/live/fake-stream';
+import { SheetContext, type SheetControls } from '@/shell/Sheet';
+import { dot } from '@/tico/dot';
 import { PhoneCards } from '@/shell/phone';
 import { closeSearch, searchState } from '@/search/state';
 import { dotsFor, MAX_DOTS } from './AskStrip';
@@ -15,9 +17,13 @@ import { INTROS, play } from './intros';
 import { ticoPowerQuery } from './queries';
 import { TicoSheet } from './TicoSheet';
 
+/** The last show()'s query client. */
+let shown: QueryClient;
+
 async function show(tree: () => ReactNode, read = false, room: string | null = null) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
-  // `read`: the power and the room come from the server (GET /api/v2/assistant), not the cache
+  shown = client;
+  // `read`: the power and the room come from the server (GET /api/v2/assistant/info), not the cache
   if (!read) {
     client.setQueryData(ticoPowerQuery.queryKey, { available: true, bot: 'assistant', can_turn_on: false, state: 'active' });
     client.setQueryData(ticoRoomQuery.queryKey, room);
@@ -57,7 +63,7 @@ describe("Tico's head", () => {
 
   /* What the server answers: an open task Ana asked for with nothing asked of her, `asks` For you items on tasks, then
      a Confirm card with no task (`card`), an empty feed and an empty chat. */
-  function serve(asks: number, card = true, more: object[] = []) {
+  function serve(asks: number, card = true, more: object[] = [], seen: string[] = []) {
     const items = [
       ...Array.from({ length: asks }, (_, i) => ({
         id: `v1:r${i}`,
@@ -73,6 +79,7 @@ describe("Tico's head", () => {
     ];
     vi.stubGlobal('fetch', async (url: string) => {
       const u = new URL(String(url), 'http://x');
+      seen.push(u.pathname);
       const body =
         u.pathname === '/api/v2/tasks'
           ? { tasks: u.searchParams.get('status') === 'open' ? [{ id: 'k1', number: 1, title: 'Fix the login bug', status: 'open', owner_id: 'bot:qa', requester_id: 'human:ana', updated_at: new Date().toISOString() }] : [], next_after: null }
@@ -109,6 +116,53 @@ describe("Tico's head", () => {
     expect(rows.map((r) => r.getAttribute('href'))).toEqual(['/task/100', '/task/101', null]);
     fireEvent.pointerDown(document.body);
     expect(page.querySelector('.as-drop')).toBeNull();
+  });
+
+  it('folded, reads neither its feed nor the asks for its strip; open, it reads both', async () => {
+    const read: string[] = [];
+    serve(1, true, [], read);
+    const at = (state: 'open' | 'fold') => ({ id: 'tico' as const, state, peek: false, folded: state === 'fold', canFold: true, toggleFold: () => {}, tucked: [] });
+    const folded = await show(() => <SheetContext value={at('fold')}><TicoSheet /></SheetContext>, false, 'room1');
+    await act(async () => {});
+    expect(read.filter((p) => p.endsWith('/timeline'))).toEqual([]);
+    expect(read).not.toContain('/api/v2/assistant/feed');
+    expect(read).not.toContain('/api/v2/needs-you');
+    expect(folded.querySelector('.head-status button.as')).toBeNull();
+    cleanup();
+    const open = await show(() => <SheetContext value={at('open')}><TicoSheet /></SheetContext>, false, 'room1');
+    await waitFor(() => expect(open.querySelector('.tico-head > .head-status button.as')).toBeTruthy());
+    expect(read).toContain('/api/v2/assistant/feed');
+    expect(read).toContain('/api/v2/needs-you');
+    expect(read.some((p) => p.endsWith('/timeline'))).toBe(true);
+  });
+
+  it('folded, still turns the Dot on while Tico runs; its chat is read at the first open and stays drawn folded again', async () => {
+    const read: string[] = [];
+    serve(0, false, [], read);
+    const set = vi.spyOn(dot, 'set');
+    onTestFinished(() => set.mockRestore());
+    let fold: (state: SheetControls['state']) => void = () => {};
+    function Framed() {
+      const [state, setState] = useState<SheetControls['state']>('fold');
+      fold = setState;
+      return (
+        <SheetContext value={{ id: 'tico', state, peek: false, folded: state === 'fold', canFold: true, toggleFold: () => {}, tucked: [] }}>
+          <TicoSheet />
+        </SheetContext>
+      );
+    }
+    const page = await show(() => <Framed />, false, 'room1');
+    // Tico's status row in its room: working on a step
+    act(() => void shown.setQueryData(waitsQuery('room1').queryKey, { bots: [{ actor: 'bot:assistant', name: 'Tico', state: 'working', detail: 'Reading Finance', message_id: 'm1', run_id: 'r1', since: '2026-10-20T00:00:00Z' }] }));
+    await waitFor(() => expect(set).toHaveBeenCalledWith('work'));
+    expect(read.filter((p) => p.endsWith('/timeline'))).toEqual([]);
+    act(() => fold('open'));
+    await waitFor(() => expect(read.filter((p) => p.endsWith('/timeline'))).toHaveLength(1));
+    await screen.findByLabelText('Message Tico');
+    act(() => fold('fold'));
+    // folded again, the chat stays (its place and its box) and reads nothing more
+    expect(page.querySelector('[aria-label="Message Tico"]')).toBeTruthy();
+    expect(read.filter((p) => p.endsWith('/timeline'))).toHaveLength(1);
   });
 
   it('shows at most eight dots and the rest as +N in the same button, and no strip with nothing waiting', async () => {
@@ -250,11 +304,11 @@ describe("Tico's sheet when its read fails", () => {
   });
 
   const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
-  /** GET /api/v2/assistant fails as a restart does until `back` is set, then answers `info`. */
+  /** GET /api/v2/assistant/info fails as a restart does until `back` is set, then answers `info`. */
   function assistant(info: object) {
     const server: { back: boolean; asked: number; held: Promise<void> | null } = { back: false, asked: 0, held: null };
     vi.stubGlobal('fetch', async (url: string) => {
-      if (String(url) !== '/api/v2/assistant') return json(404, { error: { code: 'not_found', detail: 'No.' } });
+      if (String(url) !== '/api/v2/assistant/info') return json(404, { error: { code: 'not_found', detail: 'No.' } });
       server.asked++;
       await server.held;
       return server.back
@@ -301,7 +355,7 @@ describe("Tico's sheet when its read fails", () => {
   it('a stopped company is not read again by itself: Try again reads it', async () => {
     let asked = 0;
     vi.stubGlobal('fetch', async (url: string) => {
-      if (String(url) !== '/api/v2/assistant') return json(404, { error: { code: 'not_found', detail: 'No.' } });
+      if (String(url) !== '/api/v2/assistant/info') return json(404, { error: { code: 'not_found', detail: 'No.' } });
       asked++;
       return json(503, { error: { code: 'stopped', detail: 'Stopped.' } });
     });

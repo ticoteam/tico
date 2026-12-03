@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "runner_support/release_update.py": [
+      {
+        "rule": "no-matching-overload",
+        "startColumn": 19,
+        "endColumn": 41,
+        "lineCount": 1
+      }
+    ]
+  }
+}

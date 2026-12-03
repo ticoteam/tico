@@ -2,7 +2,7 @@ import { keepPreviousData, queryOptions, type QueryKey } from '@tanstack/react-q
 import { answered, ApiError, api, operation, toError, type OperationAnswer, type OperationInput } from '@/api/client';
 import type { HistoryEvent } from './Delegated';
 import type { PagePublished, PageShown, TaskDetail, TaskDetailChild, TaskLinkView, TaskRequirement, TaskResult } from '@/api/schema';
-import { asksGone, keys, meQuery, queryClient, quietRoot, write } from '@/data';
+import { asksGone, keys, meQuery, queryClient, quietRoot, readLanded, readStarts, write } from '@/data';
 import { newId } from '@/lib/ids';
 import { timelineQuery } from '@/conversation';
 import { flowQuery, flowSnoozedAsksQuery, leaveNeedsYou, pipelinesQuery, settleNeedsYou } from '@/features/tasks/routing';
@@ -12,7 +12,8 @@ import type { TaskFileResult, TaskFileView } from '@/api/schema';
    and pages it shows (under the detail key, re-read when the stream says its files changed), the stages it can move
    to. Every change is a write shown first. */
 
-quietRoot('flow');
+// Flow's root is registered by features/tasks (its reads never read again just for a page opening): registering it
+// here too, after that module, would put its minute back.
 quietRoot('pipelines');
 
 const enc = encodeURIComponent;
@@ -41,6 +42,11 @@ export type TaskData = TaskDetail['task'] & {
   note?: string | null;
   /** Its history as the task read gives it (Details draws the OKs given via the person's Assistant from it). */
   events?: HistoryEvent[];
+  /** Whether its chat is its own thread (else its owner's main chat): the chat opens on it without reading the
+      thread first. Undefined on a copy made before the read said. */
+  own_thread?: boolean;
+  /** The conversation `own_thread` was said of: the read's own. A copy whose conversation moved since holds no word. */
+  own_thread_of?: string | null;
 };
 
 /** An agent on the task with its session view; `last_seq`, the newest message that view shows (null before one). */
@@ -62,14 +68,27 @@ function flat(d: TaskDetail): TaskData {
     can_close: d.can_close ?? false,
     stopped_agent: d.stopped_agent ?? null,
     events: d.events ?? [],
+    own_thread: d.own_thread,
+    own_thread_of: d.task.conversation_id ?? null,
   };
 }
+
+/** The task read's word on whether its conversation is its own thread, while it still names the conversation that
+    word was said of; undefined otherwise (a copy made before the read said, or a task moved to another room since).
+    A hint until the thread's own read lands, which then says. */
+export const ownThreadHint = (t: Pick<TaskData, 'conversation_id' | 'own_thread' | 'own_thread_of'> | undefined): boolean | undefined =>
+  t?.conversation_id && typeof t.own_thread === 'boolean' && t.own_thread_of === t.conversation_id ? t.own_thread : undefined;
 
 /** What a person types in the address: a task's number (412) or its id. The server reads `#412` as a number. */
 export const refOf = (param: string): string => (/^\d+$/.test(param) ? `#${param}` : param);
 
+/** `view: 'detail'`: the task alone. Its chat reads the thread's timeline and its run /execution, so the comments,
+    messages and runs the full read adds would be read only to be dropped here. */
 async function readTask(ref: string, signal?: AbortSignal): Promise<TaskData> {
-  return flat(await operation('GET /api/v2/tasks/{tid}', { path: { tid: ref } }, { signal }));
+  const n = readStarts();
+  const t = flat(await operation('GET /api/v2/tasks/{tid}', { path: { tid: ref }, query: { view: 'detail' } }, { signal }));
+  readLanded(t.id, n, ref);
+  return t;
 }
 
 /** The address's task to its id. Reading it fills the detail too, so the page draws from one read. */
@@ -118,11 +137,21 @@ export const sessionRunQuery = (task: string, agent: string) =>
       (await api.get<{ execution: SessionRun | null }>(`${taskPath(task)}/execution?agent=${enc(agent)}`, { signal })).execution,
   });
 
-/** The task's files, pages first (GET /api/v2/tasks/{tid}/files). */
+/** The task's files, pages first, each at its current version alone (GET /api/v2/tasks/{tid}/files?versions=latest):
+    what a task's tabs, Details and cards read. A file's earlier versions are `taskFileVersionsQuery`'s. */
 export const taskFilesQuery = (id: string) =>
   queryOptions({
     queryKey: [...keys.tasks.detail(id), 'files'] as const,
-    queryFn: async ({ signal }) => (await operation('GET /api/v2/tasks/{tid}/files', { path: { tid: id }, query: { all: true } }, { signal })).files,
+    queryFn: async ({ signal }) => (await operation('GET /api/v2/tasks/{tid}/files', { path: { tid: id }, query: { all: true, versions: 'latest' } }, { signal })).files,
+  });
+
+/** One of the task's files with its versions (GET /api/v2/tasks/{tid}/files?file=): an open file's version list. Under
+    the files key, so whatever re-reads the task's files re-reads this too. Undefined when the task no longer holds it. */
+export const taskFileVersionsQuery = (id: string, file: string) =>
+  queryOptions({
+    queryKey: [...keys.tasks.detail(id), 'files', 'versions', file] as const,
+    queryFn: async ({ signal }) =>
+      (await operation('GET /api/v2/tasks/{tid}/files', { path: { tid: id }, query: { all: true, file } }, { signal })).files.find((f) => f.id === file) ?? null,
   });
 
 /** One version of a file's name, size and type, without its bytes (GET /api/v2/files/{fid}/meta?v=<n>): a version
@@ -797,7 +826,7 @@ export interface Letter {
     person's own read of that mailbox and a live mail connection: without either it is simply not shown. */
 export const answeredQuery = (task: string, send: string, mailbox: string, id: string) =>
   queryOptions({
-    queryKey: [...keys.tasks.detail(task), 'email', send, 'answers', id] as const,
+    queryKey: [...keys.tasks.detail(task), 'email', send, 'answers', mailbox, id] as const,
     queryFn: ({ signal }) => api.get<Letter>(`/api/v2/mail/messages/${enc(id)}?mailbox=${enc(mailbox)}`, { signal }),
     enabled: !!id && !!mailbox,
     retry: false,
@@ -806,6 +835,22 @@ export const answeredQuery = (task: string, send: string, mailbox: string, id: s
 
 /** Where one of its frozen files downloads from (GET /api/v2/email/sends/{sid}/attachments/{part}). */
 export const emailFileUrl = (send: string, part: number) => `/api/v2/email/sends/${enc(send)}/attachments/${part}`;
+
+/** Cancel a queued email before dispatch (POST /api/v2/email/sends/{sid}/cancel): withdraws its approval and leaves Needs you. */
+export async function cancelEmailSend(task: string, requirement: string, send: string) {
+  const undo = leaveNeedsYou(task, requirement);
+  try {
+    const r = await operation('POST /api/v2/email/sends/{sid}/cancel', { path: { sid: send } }, { idempotencyKey: newId() });
+    queryClient.setQueryData(sendStateQuery(send).queryKey, withHeld(r));
+    settleNeedsYou({ task, wait: requirement });
+    void queryClient.invalidateQueries({ queryKey: keys.tasks.detail(task) });
+    return r;
+  } catch (e) {
+    undo();
+    settleNeedsYou();
+    throw e;
+  }
+}
 
 /* ---------------------------------------------------------------- a Word file, read to draw it */
 

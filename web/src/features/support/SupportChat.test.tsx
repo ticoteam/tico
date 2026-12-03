@@ -2,7 +2,7 @@ import { notifyManager, QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ActionsRoot, actionsCatalog } from '@/actions';
+import { ActionsRoot, actionsCatalog, loadAllActions } from '@/actions';
 import { run } from '@/actions/run';
 import { queryClient } from '@/data';
 import { Diagnostics } from './Diagnostics';
@@ -230,7 +230,7 @@ describe('Tico support starters @s3597', () => {
 
 describe('Tico support actions', () => {
   it('Tico may write to support but never send diagnostics or delete the history', async () => {
-    const ids = actionsCatalog().map((a) => a.id);
+    const ids = actionsCatalog(await loadAllActions()).map((a) => a.id);
     expect(ids).toEqual(expect.arrayContaining(['support.open', 'support.send', 'support.newTicket', 'support.markRead']));
     expect(ids).not.toContain('support.sendDiagnostics');
     expect(ids).not.toContain('support.deleteHistory');

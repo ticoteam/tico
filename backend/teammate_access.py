@@ -282,7 +282,7 @@ class _Context:
         self.c, self.viewer, self.auth = c, viewer, auth
         self.roster = views.roster(c, shared=True)
         self.entries = views.entries(c, shared=True)
-        self.archived = {r["id"] for r in H.bots(c) if r.get("state") == "archived"}
+        self.archived = H.archived_bots(c)
         self.parents = {slug: str(e.get("reports_to") or "") for slug, e in self.entries.items()}
         self.actor = str(getattr(viewer, "actor", "") or "")
         self.me = H.actor_id(self.actor)
@@ -350,7 +350,7 @@ def parse_audience(c, value):
     roster = views.roster(c, shared=True)
     people = {p["id"] for p in roster.get("people") or []} | {h["id"] for h in H.humans(c)}
     groups = set(roster.get("org_groups") or {})
-    bots = {r["id"] for r in H.bots(c)}
+    bots = {r["id"] for r in H.bot_roster(c)}
     return A.parse({level: value for level in AUDIENCE_LEVELS}, people, groups, bots)["read"]
 
 
@@ -617,7 +617,7 @@ def group_member_actors(c, group_id, roster=None, entries=None):
     below = P.group_and_below(group_id, roster)
     if not below:
         return set()
-    archived = {r["id"] for r in H.bots(c) if r.get("state") == "archived"}
+    archived = H.archived_bots(c)
     out = {"human:" + p["id"] for p in P.visible_people(roster) if p.get("team") in below}
     out |= {"bot:" + slug for slug in entries if slug not in archived and P.team_of(slug, entries, roster) in below}
     return out
@@ -629,7 +629,7 @@ def all_actors(c, roster=None, entries=None):
 
     roster = roster or views.roster(c, shared=True)
     entries = entries if entries is not None else views.entries(c, shared=True)
-    archived = {r["id"] for r in H.bots(c) if r.get("state") == "archived"}
+    archived = H.archived_bots(c)
     return {"human:" + p["id"] for p in roster.get("people") or []} | {
         "bot:" + slug for slug in entries if slug not in archived
     }
@@ -731,7 +731,7 @@ def save(c, who, target, body, auth=None, via=None):
     roster = views.roster(c, shared=True)
     people = {p["id"] for p in roster.get("people") or []} | {h["id"] for h in H.humans(c)}
     groups = set(roster.get("org_groups") or {})
-    bots = {r["id"] for r in H.bots(c)}
+    bots = {r["id"] for r in H.bot_roster(c)}
     doc = A.parse({level: body.get(level) for level in AUDIENCE_LEVELS}, people, groups, bots)
     before = _complete(row["access"] if row else None, kind, ident)
     if before == doc:
@@ -909,7 +909,7 @@ def redact_bots(c, viewer, rows, auth=None):
     from . import views
 
     roster, entries = views.roster(c, shared=True), views.entries(c, shared=True)
-    archived = {row["id"] for row in H.bots(c) if row.get("state") == "archived"}
+    archived = H.archived_bots(c)
     chart = P.org_view(roster, entries, archived, bare_people=True)
     view = redact_chart(
         {

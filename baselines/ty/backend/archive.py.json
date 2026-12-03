@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "backend/archive.py": [
+      {
+        "rule": "missing-union-attribute",
+        "startColumn": 14,
+        "endColumn": 43,
+        "lineCount": 1
+      }
+    ]
+  }
+}

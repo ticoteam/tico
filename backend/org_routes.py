@@ -79,12 +79,64 @@ ACTIVITY = (
 )
 
 
+# What a bot's row reads from its declared config: GET /api/v2/bots?fields= naming none of these skips that work.
+PROFILE = (
+    "model",
+    "runtime",
+    "host",
+    "effort",
+    "session",
+    "fallback",
+    "description",
+    "harness",
+    "reports_to",
+    "repo",
+    "repo_url",
+    "folder",
+    "bot_contact",
+    "private_tasks_default",
+    "template",
+    "template_version",
+    "update_subscriptions",
+    "shared",
+    "shared_from",
+    "temp",
+    "compact_at",
+    "output_style",
+    "verbosity",
+    "task_model",
+    "turns_at_once",
+    "task_model_warning",
+    "manages_reports",
+    "wake",
+    "profile",
+    "thread_mode",
+)
+
+
 def _bot_view(
-    auth, settings, settings_admin, c, bot, level, access, registry_roster, registry_entries, who, rows, activity=True
+    auth,
+    settings,
+    settings_admin,
+    c,
+    bot,
+    level,
+    access,
+    registry_roster,
+    registry_entries,
+    who,
+    rows,
+    activity=True,
+    wanted=None,
 ):
     """One bot as the bot list and the bot detail show it: everything for a caller who may read
     it, only its profile for one who may only see it. `rows` (backend/bot_rows.py) holds what
-    was read for every bot in the answer. Without `activity`, the row stops before its ACTIVITY."""
+    was read for every bot in the answer. Without `activity`, the row stops before its ACTIVITY.
+    `wanted`: the only fields the answer keeps (None for all), so the rest is never worked out."""
+
+    def needs(*names):
+        return wanted is None or any(name in wanted for name in names)
+
     row = dict(bot)
     # runtime, model and host are the bot's declaration (bot_settings); a bot with no declaration has none of them.
     # Tico is the only host there is, so a bot that declares none is a Tico bot.
@@ -103,7 +155,7 @@ def _bot_view(
     if row["stage"] == lifecycle.ONBOARDING:
         row["can_complete_onboarding"] = lifecycle.may_complete(auth, c, who, bot["id"])
         row["onboarding_ready"] = lifecycle.ready_of(config["config"]) if config else None
-    if config:
+    if config and needs(*PROFILE):
         repo = config["repo"] or ("emp-" + bot["slug"])
         from .shared_bots import follow
 
@@ -161,14 +213,16 @@ def _bot_view(
                 "thread_mode": config["thread_mode"] or rooms.thread_mode(c, bot["id"], config),
             }
         )
-    configured = json.loads(config["owner_ids"]) if config and config["owner_ids"] else None
-    owner_rows = (
-        [rows.human(owner) for owner in configured]
-        if configured is not None
-        else P.primary_users(bot["id"], registry_roster, registry_entries)
-    )
-    row["owners"] = [P.brief(owner) for owner in owner_rows if owner]
-    row["bot_owners"] = settings_admin.owner_rows(c, bot["id"], config, registry_roster) if config else []
+    if needs("owners"):
+        configured = json.loads(config["owner_ids"]) if config and config["owner_ids"] else None
+        owner_rows = (
+            [rows.human(owner) for owner in configured]
+            if configured is not None
+            else P.primary_users(bot["id"], registry_roster, registry_entries())
+        )
+        row["owners"] = [P.brief(owner) for owner in owner_rows if owner]
+    if needs("bot_owners"):
+        row["bot_owners"] = settings_admin.owner_rows(c, bot["id"], config, registry_roster) if config else []
     if (
         row.get("reports_to")
         and not str(row["reports_to"]).startswith("human:")
@@ -247,7 +301,15 @@ def bots(
 
     with store.read() as c:
         privacy.snapshot(c)
-        registry_roster, registry_entries = views.roster(c), views.entries(c, settings.github_owner)
+        registry_roster = views.roster(c)
+        # Every bot's config, read only for a row whose owners come from it (a bot with no owner_ids of its own).
+        entries_read = []
+
+        def registry_entries():
+            if not entries_read:
+                entries_read.append(views.entries(c, settings.github_owner))
+            return entries_read[0]
+
         access = auth.bot_accesses(c, who)
         shown = []
         for bot in H.bots(c):
@@ -281,6 +343,7 @@ def bots(
                 who,
                 rows,
                 activity,
+                set(wanted) if wanted else None,
             )
             if activity and rows.wants("goal_active"):
                 row["goal_active"] = readable_active(c, auth, who, bot["id"], rows.goals.get(bot["id"], []))
@@ -397,7 +460,7 @@ def bot_detail(request: Request, deps: Injected, bot: str):
             level,
             access,
             views.roster(c),
-            views.entries(c, settings.github_owner),
+            lambda: views.entries(c, settings.github_owner),
             who,
             BotRows(c, who, [bot], {bot} if level["read"] else set()),
         )
@@ -453,7 +516,7 @@ def org(request: Request, deps: Injected, person: str | None = None, team: str |
     with store.read() as c:
         access = auth.bot_accesses(c, who)
         roster, configs = views.roster(c), views.entries(c)
-        archived = {row["id"] for row in H.bots(c) if row.get("state") == "archived"}
+        archived = H.archived_bots(c)
         # The Strategy Owner heads the chart: bots move on the chart only; each keeps the `reports_to` it has
         # (backend/strategy_bot.py). A person who hid the Strategy Owner from their chart gets it without the Strategy
         # Bot, nothing moved under it.

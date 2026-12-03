@@ -9,11 +9,11 @@ team reads every pipeline record, a private one too: its tasks are private (back
 import re
 from typing import Any, cast
 
-from fastapi import Request
+from fastapi import Request, Response
 
 from . import api_routing
 from . import models as M
-from . import pipeline_settings
+from . import pipeline_settings, task_engine, task_reads
 from .store import Problem
 from .api_contract import api_v2, ref
 from .deps import Injected
@@ -25,16 +25,20 @@ NEW_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 RESERVED = frozenset({"overview", "setup", "decisions", "review", "tasks", "new", "log", "retire"})
 
 
-def record(c: Any, who: Any, pipeline_id: str) -> dict[str, Any]:
+def record(c: Any, who: Any, pipeline_id: str, admin: bool | None = None) -> dict[str, Any]:
+    """The pipeline's settings record and what the caller may do with it. `admin` is
+    `pipeline_settings.company_admin` of the caller, when a list has it already."""
     found = pipeline_settings.read(c, pipeline_id)
     if not found:
         raise Problem("not_found", "No such pipeline", 404)
-    row = c.execute("SELECT * FROM pipelines WHERE id=?", (pipeline_id,)).fetchone()
+    if admin is None:
+        admin = pipeline_settings.company_admin(c, who.actor)
+    row = task_engine.pipeline(c, pipeline_id)
     return {
         **found,
-        "may_change": pipeline_settings.may_change(c, who.actor, dict(row)),
+        "may_change": pipeline_settings.may_change(c, who.actor, row, admin),
         # Who owns a board is the company's owner's and Admins' to choose (pipeline_settings.OWNER_ADMINS_ONLY).
-        "may_choose_owner": pipeline_settings.company_admin(c, who.actor),
+        "may_choose_owner": admin,
     }
 
 
@@ -45,15 +49,24 @@ router = api_routing.router()
     "/api/v2/pipelines",
     **api_v2("Pipelines", "listPipelines", "Every pipeline, each as its settings record", "PipelineSettingsList"),
 )
-def pipelines(request: Request, deps: Injected):
+def pipelines(request: Request, response: Response, deps: Injected):
     """Every pipeline, in the order they were made, each as its settings record."""
     auth: Any = deps.auth
     store: Any = deps.store
     who: Any = request.state.identity
     auth.domain(who)
-    with store.read() as c:
-        ids = [r[0] for r in c.execute("SELECT id FROM pipelines ORDER BY created_at, id")]
-        return {"pipelines": [record(c, who, pid) for pid in ids]}
+    # One snapshot: every pipeline's rows, stages and requirements read together (pipeline_settings.prime), and the
+    # caller's Admin standing once for the list.
+    with store.read_transaction() as c:
+        ids = [str(r[0]) for r in c.execute("SELECT id FROM pipelines ORDER BY created_at, id")]
+        pipeline_settings.prime(c, ids)
+        admin = pipeline_settings.company_admin(c, who.actor)
+        answer = {"pipelines": [record(c, who, pid, admin) for pid in ids]}
+    tag = task_reads.etag("pipelines", who.actor, answer)
+    if task_reads.fresh(request, tag):
+        return task_reads.not_modified(tag)
+    response.headers["ETag"] = tag
+    return answer
 
 
 @router.get(

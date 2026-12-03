@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Link, useRouter } from '@tanstack/react-router';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { CalendarOccurrence } from '@/api/schema';
+import { copyText } from '@/lib/clipboard';
 import { useActor, useActors } from '@/data';
 import { useFollow } from '@/live/follow';
 import { Avatar } from '@/kit/Avatar';
@@ -155,29 +156,27 @@ export function EventPanel({
         </RailSec>
       )}
       {booked ? <EventDialog open={editing} onOpenChange={setEditing} call={booked} /> : <EventDialog open={editing} onOpenChange={setEditing} event={o} />}
-      {booked && (
-        <Dialog
-          open={removing}
-          onOpenChange={setRemoving}
-          alert
-          title={`Cancel ${o.title}?`}
-          description="Everyone invited is told."
-          actions={
-            <>
-              <Button onClick={() => setRemoving(false)}>Keep it</Button>
-              <Button
-                variant="primary"
-                onClick={() => {
-                  setRemoving(false);
-                  void press('calls.cancel', { id: booked.id });
-                }}
-              >
-                Cancel call
-              </Button>
-            </>
-          }
-        />
-      )}
+      <Dialog
+        open={Boolean(booked) && removing}
+        onOpenChange={setRemoving}
+        alert
+        title={`Cancel ${o.title}?`}
+        description="Everyone invited is told."
+        actions={
+          <>
+            <Button onClick={() => setRemoving(false)}>Keep it</Button>
+            <Button
+              variant="primary"
+              onClick={() => {
+                setRemoving(false);
+                if (booked) void press('calls.cancel', { id: booked.id });
+              }}
+            >
+              Cancel call
+            </Button>
+          </>
+        }
+      />
       <Dialog
         open={removing && !booked}
         onOpenChange={setRemoving}
@@ -345,28 +344,26 @@ export function MeetingPanel({ id, onClose }: { id: string; onClose: () => void 
           )}
         </>
       )}
-      {mm && (
-        <Dialog
-          open={deleting}
-          onOpenChange={setDeleting}
-          alert
-          title={`Delete ${mm.title}?`}
-          actions={
-            <>
-              <Button onClick={() => setDeleting(false)}>Cancel</Button>
-              <Button
-                variant="primary"
-                onClick={() => {
-                  setDeleting(false);
-                  void press('calls.deleteMeeting', { meeting: id });
-                }}
-              >
-                Delete
-              </Button>
-            </>
-          }
-        />
-      )}
+      <Dialog
+        open={Boolean(mm) && deleting}
+        onOpenChange={setDeleting}
+        alert
+        title={mm ? `Delete ${mm.title}?` : ''}
+        actions={
+          <>
+            <Button onClick={() => setDeleting(false)}>Cancel</Button>
+            <Button
+              variant="primary"
+              onClick={() => {
+                setDeleting(false);
+                void press('calls.deleteMeeting', { meeting: id });
+              }}
+            >
+              Delete
+            </Button>
+          </>
+        }
+      />
     </SidePanel>
   );
 }
@@ -380,9 +377,8 @@ function MeetingMenu({ m, canSend, onDelete }: { m: MeetingMore; canSend: boolea
   const sent = m.sent?.bot;
   const copy = () => {
     const { publicHref } = router.buildLocation({ to: '/calendar', search: { view: 'list', panel: `meeting:${m.id}` } });
-    void navigator.clipboard?.writeText(new URL(publicHref, location.origin).href).then(
-      () => toast({ text: 'Link copied' }),
-      () => toast({ text: "Couldn't copy", kind: 'failed' }),
+    void copyText(new URL(publicHref, location.origin).href).then((ok) =>
+      ok ? toast({ text: 'Link copied' }) : toast({ text: "Couldn't copy", kind: 'failed' }),
     );
   };
   return (
@@ -508,9 +504,8 @@ function Said({ rows, what }: { rows: readonly Line[]; what: 'transcript' | 'cha
     box.current?.querySelector('mark.is-on')?.scrollIntoView?.({ block: 'center' });
   }, [now, needle]);
   const copy = () =>
-    void navigator.clipboard?.writeText(named.map((r) => `${r.who ? `${r.who}${r.time ? ` [${r.time}]` : ''}: ` : ''}${r.text}`).join('\n')).then(
-      () => toast({ text: 'Copied' }),
-      () => toast({ text: "Couldn't copy", kind: 'failed' }),
+    void copyText(named.map((r) => `${r.who ? `${r.who}${r.time ? ` [${r.time}]` : ''}: ` : ''}${r.text}`).join('\n')).then((ok) =>
+      ok ? toast({ text: 'Copied' }) : toast({ text: "Couldn't copy", kind: 'failed' }),
     );
   // Each row's words with its hits marked; the hits are counted across rows so Enter steps through them all.
   const bodies: ReactNode[] = [];

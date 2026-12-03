@@ -20,13 +20,50 @@ interface Draft {
 /** A draft per person and conversation (architecture.md 4, drafts): `tico-next:draft.v1:<person>:<conversation>`. */
 const draftKey = (who: string, id: string) => `draft.v1:${who}:${id}`;
 
+// Typed words wait here a moment before they are stored: each store is a synchronous localStorage write and wakes
+// every preference's readers, once per key press. A read sees them at once; they are stored when typing pauses, and at
+// once on a send or a clear, when the box goes, and when the page hides or leaves.
+const DRAFT_SETTLE_MS = 300;
+const typed = new Map<string, string>();
+let settle: ReturnType<typeof setTimeout> | undefined;
+
+const storeDraft = (key: string, text: string) => writePref<Draft | null>(key, text ? { text, at: Date.now() } : null);
+
 export function readDraft(who: string, id: string): string {
+  const waiting = typed.get(draftKey(who, id));
+  if (waiting !== undefined) return waiting;
   const d = readPref<Draft | null>(draftKey(who, id), null);
   return d && typeof d.text === 'string' && Date.now() - d.at < DRAFT_KEEP_MS ? d.text : '';
 }
 
+/** Store a draft now (a clear, a failed send's words put back). */
 export function writeDraft(who: string, id: string, text: string): void {
-  writePref<Draft | null>(draftKey(who, id), text ? { text, at: Date.now() } : null);
+  const key = draftKey(who, id);
+  typed.delete(key);
+  storeDraft(key, text);
+}
+
+/** Store a draft once typing pauses; readDraft answers it meanwhile. */
+export function typeDraft(who: string, id: string, text: string): void {
+  typed.set(draftKey(who, id), text);
+  clearTimeout(settle);
+  settle = setTimeout(flushDrafts, DRAFT_SETTLE_MS);
+}
+
+/** Store every draft still waiting. */
+export function flushDrafts(): void {
+  clearTimeout(settle);
+  settle = undefined;
+  const waiting = [...typed];
+  typed.clear();
+  for (const [key, text] of waiting) storeDraft(key, text);
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('pagehide', flushDrafts);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flushDrafts();
+  });
 }
 
 /** The server's caps on a message's files (backend/media.py): ten, each at most 10 MB. */
@@ -131,6 +168,8 @@ export function Composer({ id, me, to, onSend, fill, label: own, attach = true, 
     if (slot && box.current && document.activeElement === box.current) setOfflineSlot('typing', slot);
     return () => setOfflineSlot('typing', null, slot);
   }, []);
+  // the box going stores what it was typing
+  useEffect(() => flushDrafts, []);
   const picker = useRef<HTMLInputElement>(null);
   const [shownFor, setShownFor] = useState(`${me}:${id}`);
   const [filled, setFilled] = useState(fill);
@@ -202,6 +241,8 @@ export function Composer({ id, me, to, onSend, fill, label: own, attach = true, 
 
   const send = () => {
     if (!ready || sending) return;
+    // the words as sent are stored before anything else, so a send the page leaves during keeps them
+    flushDrafts();
     const clear = () => {
       setText('');
       setFiles([]);
@@ -229,7 +270,7 @@ export function Composer({ id, me, to, onSend, fill, label: own, attach = true, 
     setText(next);
     onText?.(next);
     setEntered(true);
-    writeDraft(me, id, next);
+    typeDraft(me, id, next);
     setCaret(at);
     setActive(0);
     if (shut !== null && (at === null || mentionAt(next, at)?.start !== shut)) setShut(null);
