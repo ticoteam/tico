@@ -293,17 +293,19 @@ def reset_from_text(text, hit):
     stamped = (
         _WINDOW_RE.search(text) or _QUOTA_STAMP_RE.search(text) or (limited and _RUNNER_RESET_RE.search(text)) or None
     )
-    if stamped and hit and (at := H.parse_ts(stamped[1])):
-        return at  # one that does not parse falls through to the delay
-    # The quota's own delay first, then a retry's; one of no time or too far off gives way to the next.
+    at = H.parse_ts(stamped[1]) if stamped and hit else None  # one that does not parse falls through to the delay
+    if at and hit < at <= hit + timedelta(seconds=LIMIT_RESET_MAX):
+        return at
+    # The quota's own delay first, then a retry's; one of no time or too far off gives way to the next, and any usable
+    # one to a stamp already past or too far off.
     delays = [_QUOTA_DELAY_RE, *(_RETRY_DELAY_RES if limited else ())]
     found = [delay for pattern in delays if (delay := pattern.search(text))]
-    if found and hit:
-        for delay in found:
-            seconds = sum(float(n) * _GO_SECONDS[unit] for n, unit in _GO_PART_RE.findall(delay[1]))
-            if 0 < seconds <= LIMIT_RESET_MAX:
-                return hit + timedelta(seconds=seconds)
-        return None
+    for delay in found if hit else ():
+        seconds = sum(float(n) * _GO_SECONDS[unit] for n, unit in _GO_PART_RE.findall(delay[1]))
+        if 0 < seconds <= LIMIT_RESET_MAX:
+            return hit + timedelta(seconds=seconds)
+    if at or found:
+        return at  # a stamp out of reach is still the notice's reset: believable() turns it away
     match = _RESET_RE.search(text or "")
     if not match or not hit:
         return None

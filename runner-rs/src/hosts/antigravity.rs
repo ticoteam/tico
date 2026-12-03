@@ -656,8 +656,11 @@ fn reset_at(text: &str, now: f64) -> Option<String> {
     if let Some(c) = stamp.captures(text) {
         let named = &c[1];
         let epoch = crate::util::parse_iso(named);
-        // A stamp shaped right that names no real time (month 13) does not read back the same: the delay decides.
-        if epoch > 0.0 && iso(epoch.floor()).as_deref().map(|t| &t[..19]) == Some(&named[..19]) {
+        // A stamp shaped right that names no real time (month 13) does not read back the same, and one already past
+        // or further off than any plan's period is of no use: the delay decides.
+        let real = iso(epoch.floor()).as_deref().map(|t| &t[..19]) == Some(&named[..19]);
+        let ahead = epoch - now;
+        if epoch > 0.0 && real && ahead > 0.0 && ahead <= RESET_MAX_S {
             return iso(epoch);
         }
     }
@@ -4794,12 +4797,17 @@ for line in sys.stdin:
                     .expect("the turn fails")
             }
         };
-        let details = "Error 429, Message: Quota exhausted., Status: RESOURCE_EXHAUSTED, Details: [map[metadata:map[quotaResetDelay:3600s quotaResetTimeStamp:2026-11-09T01:05:00Z] reason:QUOTA_EXHAUSTED]]";
-        let failed = turn(vec![("STEP", "17".into()), ("STEP_TEXT", details.into())]).await;
+        // A stamp two hours from now (one already past gives way to the delay, below).
+        let stamp = crate::util::iso(&json!((crate::util::epoch_s() + 7200.0).floor()))
+            .as_str()
+            .unwrap()
+            .replace("+00:00", "Z");
+        let details = format!("Error 429, Message: Quota exhausted., Status: RESOURCE_EXHAUSTED, Details: [map[metadata:map[quotaResetDelay:3600s quotaResetTimeStamp:{stamp}] reason:QUOTA_EXHAUSTED]]");
+        let failed = turn(vec![("STEP", "17".into()), ("STEP_TEXT", details)]).await;
         assert_eq!(
             (failed["error"].as_str(), failed["limit"].as_bool()),
             (
-                Some(format!("{QUOTA}; it resets at 2026-11-09T01:05:00Z").as_str()),
+                Some(format!("{QUOTA}; it resets at {stamp}").as_str()),
                 Some(true)
             )
         );
@@ -4846,6 +4854,20 @@ for line in sys.stdin:
         let at = crate::util::parse_iso(at);
         assert!(
             at >= (before + 30.0).floor() && at <= after + 31.0,
+            "{error}"
+        );
+        // A stamp already past gives way to the quota's delay.
+        let past = "Details: [map[metadata:map[quotaResetDelay:3600s quotaResetTimeStamp:2020-01-01T00:00:00Z]] reason:QUOTA_EXHAUSTED]";
+        let before = crate::util::epoch_s();
+        let failed = turn(vec![("STEP", "17".into()), ("STEP_TEXT", past.into())]).await;
+        let after = crate::util::epoch_s();
+        let error = failed["error"].as_str().unwrap();
+        let at = error
+            .strip_prefix(&format!("{QUOTA}; it resets at "))
+            .unwrap_or_else(|| panic!("{error}"));
+        let at = crate::util::parse_iso(at);
+        assert!(
+            at >= (before + 3600.0).floor() && at <= after + 3601.0,
             "{error}"
         );
         // A quota delay of no time gives way to the retry's.

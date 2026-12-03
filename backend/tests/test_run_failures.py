@@ -425,4 +425,4 @@ def test_a_reset_hint_in_an_ordinary_error_holds_no_login_but_an_antigravity_quo
     fail(api, machine, claim(api, machine), rate)
     with api.app.state.store.read() as c:
         hold = login_holds.get(c, machine["runner_id"], "", "fake")
-        assert hold and hold["until"] >= "2026-10-24T12:01:30", hold
+        assert hold and hold["until"].startswith("2026-10-24T12:01:30"), hold
