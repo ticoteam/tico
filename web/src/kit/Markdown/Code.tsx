@@ -1,14 +1,15 @@
-import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { use, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { IconButton } from '@/kit/IconButton';
 import { toast } from '@/kit/Toast';
-import { Viewer } from '@/kit/Viewer';
+import { InViewer, Viewer } from '@/kit/Viewer';
 import { copyText } from '@/lib/clipboard';
 import { parseDiff } from './diff';
 import type { Piece } from './highlight';
 
-/* A chat's code blocks: plain text first, coloured once the message has settled and the block has come into view
-   (live text never colours, so a streaming reply is not coloured again on each word). Each carries its language, Copy,
-   Wrap and Expand to the full-screen layer. A ```diff block is a unified diff in the app's greys. Never cut. */
+/* Code blocks, a chat's and a doc's: plain text first, coloured once the message has settled and the block has come
+   into view (live text never colours, so a streaming reply is not coloured again on each word). Each carries its
+   language, Copy, Wrap and Expand to the full-screen layer (not inside one already). A ```diff block is a unified diff
+   in the app's greys. Never cut. */
 
 /** True from the first time the element comes near the screen, while `on`. */
 export function useSeen(ref: RefObject<Element | null>, on: boolean) {
@@ -68,12 +69,15 @@ interface FrameProps {
   body: (wrap: boolean, full: boolean) => ReactNode;
   className?: string;
   boxRef?: RefObject<HTMLDivElement | null>;
+  /** Wraps from the start, whatever the screen. */
+  wrap?: boolean;
 }
 
 /** The well a block sits in: its language and tools in a slim head, the body under it. */
-function Frame({ label, text, body, className, boxRef }: FrameProps) {
-  const [wrap, setWrap] = useState(wrapsFirst);
+function Frame({ label, text, body, className, boxRef, wrap: wrapFirst }: FrameProps) {
+  const [wrap, setWrap] = useState(() => wrapFirst ?? wrapsFirst());
   const [open, setOpen] = useState(false);
+  const inLayer = use(InViewer);
   const tools = (
     <>
       <IconButton icon="wrap" label="Wrap" size="sm" quiet on={wrap} onClick={() => setWrap((w) => !w)} />
@@ -86,7 +90,7 @@ function Frame({ label, text, body, className, boxRef }: FrameProps) {
         <span className="md-lang">{label}</span>
         <span className="md-tools">
           {tools}
-          <IconButton icon="expand" label="Expand" size="sm" quiet onClick={() => setOpen(true)} />
+          {!inLayer && <IconButton icon="expand" label="Expand" size="sm" quiet onClick={() => setOpen(true)} />}
         </span>
       </div>
       {body(wrap, false)}
@@ -101,8 +105,18 @@ function Frame({ label, text, body, className, boxRef }: FrameProps) {
 
 const wrapClass = (wrap: boolean) => (wrap ? 'is-wrap' : 'is-nowrap');
 
-/** A fenced code block: `settled` once the message is whole. */
-export function ChatCode({ text, lang = '', settled = true, boxRef }: { text: string; lang?: string; settled?: boolean; boxRef?: RefObject<HTMLDivElement | null> }) {
+interface ChatCodeProps {
+  text: string;
+  lang?: string;
+  /** The message is whole: the block may colour. */
+  settled?: boolean;
+  boxRef?: RefObject<HTMLDivElement | null>;
+  /** Wraps from the start (written text in a doc); otherwise a phone wraps and a desktop scrolls sideways. */
+  wrap?: boolean;
+}
+
+/** A fenced code block. */
+export function ChatCode({ text, lang = '', settled = true, boxRef, wrap }: ChatCodeProps) {
   const own = useRef<HTMLDivElement>(null);
   const ref = boxRef ?? own;
   const seen = useSeen(ref, settled && !!lang);
@@ -112,6 +126,7 @@ export function ChatCode({ text, lang = '', settled = true, boxRef }: { text: st
       label={lang}
       text={text}
       boxRef={ref}
+      wrap={wrap}
       body={(wrap) => (
         <pre className={wrapClass(wrap)}>
           <code>{lines ? <Pieces lines={lines} /> : text}</code>

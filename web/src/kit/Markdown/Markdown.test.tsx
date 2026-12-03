@@ -1,5 +1,6 @@
-import { cleanup, render } from '@testing-library/react';
+import { cleanup, render, within } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
+import { InViewer } from '@/kit/Viewer';
 import { headings, Markdown } from './Markdown';
 
 afterEach(cleanup);
@@ -125,6 +126,27 @@ describe('Markdown', () => {
     const el = draw('~~~ts\nconst a = 1 < 2 && **b**;\n\n// <b>x</b>\n~~~');
     expect(el.querySelector('pre code')?.textContent).toBe('const a = 1 < 2 && **b**;\n\n// <b>x</b>');
     expect(el.querySelector('b')).toBeNull();
+  });
+
+  it('sets a doc\'s fenced code in the well a chat uses, wherever it is drawn, and wraps one with no language first', () => {
+    // a page-scoped rule styled the old bare <pre>, so a doc shown in a layer outside that page ran past its sheet
+    const el = draw('Template:\n\n```\nHi {name}, a long line of written text\n```\n\n```ts\nconst a = 1;\n```');
+    const [prose, code] = [...el.querySelectorAll('.md-code')];
+    expect(prose?.querySelector('pre.is-wrap code')?.textContent).toBe('Hi {name}, a long line of written text');
+    expect(code?.querySelector('pre.is-nowrap code')?.textContent).toBe('const a = 1;');
+    expect(code?.querySelector('.md-lang')?.textContent).toBe('ts');
+    for (const name of ['Copy', 'Wrap', 'Expand']) expect(within(code as HTMLElement).getByRole('button', { name })).toBeTruthy();
+  });
+
+  it('offers no Expand on a code block already in the full-screen layer', () => {
+    const el = render(
+      <InViewer value>
+        <Markdown text={'```\nsome text\n```'} />
+      </InViewer>,
+    ).container;
+    const block = el.querySelector('.md-code') as HTMLElement;
+    expect(within(block).getByRole('button', { name: 'Copy' })).toBeTruthy();
+    expect(within(block).queryByRole('button', { name: 'Expand' })).toBeNull();
   });
 
   it('draws strikethrough, escapes and bare web addresses', () => {

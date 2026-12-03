@@ -12,8 +12,9 @@ import './Markdown.css';
    reads the text (GFM) and this file draws its tokens as React elements, never as HTML, so raw HTML in the text shows
    as text. Links keep to safe addresses; anything else shows as its words. Images only from the app's own /api/: a
    picture from anywhere else would call that server the moment the text is drawn (a way to leak what a message
-   holds), so it shows as a link to press. Never cut: a message shows in full. A chat also draws code coloured, diffs,
-   Mermaid diagrams and `$$` formulas once its message has settled (Code.tsx, Figures.tsx). */
+   holds), so it shows as a link to press. Never cut: a message shows in full. Every fenced block sits in the same well
+   (Code.tsx), wherever the text is drawn: a page, a library sheet or a full-screen layer. A chat also draws diffs,
+   Mermaid diagrams and `$$` formulas once its message has settled (Figures.tsx). */
 
 const SAFE_URL = /^(https?:|mailto:|\/|#)/i;
 const SAFE_SRC = /^\/api\//i;
@@ -142,6 +143,9 @@ function inline(tokens: Token[] | undefined, k: string, c: Ctx): ReactNode[] {
   });
 }
 
+/** The language a fence names (`ts` of ```ts title), lower case; '' when it names none. */
+const codeLang = (t: Tokens.Code) => (t.lang ?? '').trim().split(/\s+/)[0]!.toLowerCase();
+
 function blocks(tokens: Token[], k: string, c: Ctx, tail?: ReactNode): ReactNode[] {
   const read = c.compact ? undefined : 't-read';
   return (tokens as MarkedToken[]).map((t, i) => {
@@ -175,13 +179,12 @@ function blocks(tokens: Token[], k: string, c: Ctx, tail?: ReactNode): ReactNode
           </h3>
         );
       }
-      case 'code':
+      case 'code': {
         if (c.compact) return fence(t, key, c);
-        return (
-          <pre key={key} className="read-code">
-            <code>{t.text}</code>
-          </pre>
-        );
+        // a doc's or a skill's block without a language is mostly written text (a template, a prompt): it wraps first
+        const lang = codeLang(t);
+        return <ChatCode key={key} text={t.text} lang={lang} settled={c.settled} wrap={!lang || undefined} />;
+      }
       case 'hr':
         return <hr key={key} className="md-rule" />;
       case 'blockquote':
@@ -237,7 +240,7 @@ function blocks(tokens: Token[], k: string, c: Ctx, tail?: ReactNode): ReactNode
 
 /** A fenced block in a chat, by the language its fence names. */
 function fence(t: Tokens.Code, key: string, c: Ctx) {
-  const lang = (t.lang ?? '').trim().split(/\s+/)[0]!.toLowerCase();
+  const lang = codeLang(t);
   if (lang === 'diff' || lang === 'patch') return <ChatDiff key={key} text={t.text} />;
   if (lang === 'math') return <ChatMath key={key} text={t.text} settled={c.settled} />;
   if (lang === 'mermaid' && c.settled) return <ChatDiagram key={key} text={t.text} />;
