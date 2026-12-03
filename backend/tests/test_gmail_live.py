@@ -123,6 +123,55 @@ def test_an_empty_gmail_page_is_a_success(monkeypatch, minted):
     assert G.list(None, BOX) == {"messages": [], "next_cursor": None, "q": ""}
 
 
+def _gmail_answers(monkeypatch, body):
+    """Gmail over HTTP answering every call 200 with `body`; the requests it saw, in order."""
+    monkeypatch.setenv("TICO_GOOGLE_MCP", "off")
+    seen = []
+
+    def answer(request):
+        seen.append(request)
+        return httpx.Response(200, content=body)
+
+    monkeypatch.setattr(outbound_http, "TRANSPORT", httpx.MockTransport(answer))
+    return seen
+
+
+@pytest.mark.parametrize("body", [b"", b"\n"])
+def test_a_search_that_finds_nothing_is_an_empty_answer_not_a_gmail_failure(monkeypatch, minted, body):
+    # Gmail answers a search with no match, read through a `fields` mask, with a 200 and no body: every list read and
+    # the automation sweep's find treat it as no messages, where it was a 502 "Gmail did not answer".
+    from backend import automation_actions
+
+    seen = _gmail_answers(monkeypatch, body)
+    assert G.list(None, BOX, q="from:nobody@acme.example") == {
+        "messages": [],
+        "next_cursor": None,
+        "q": "from:nobody@acme.example",
+    }
+    assert G.all_ids(None, BOX, "in:inbox") == []
+    assert G.first(None, BOX, "in:inbox") is None
+    assert G.message_ids(None, BOX, "in:inbox") == []
+    query = "in:inbox -label:Tico/Briefed -label:Tico/Routed"
+    for cursor in (("", ""), ("2026-12-01T00:00:00.000000Z", "m9")):
+        assert automation_actions._find_mail(None, query, 20, cursor, [BOX], set()) == []
+    sweep_q = [r.url.params["q"] for r in seen[-2:]]
+    assert sweep_q == [query, query + " after:1796083199"]
+    assert all("resultSizeEstimate" in r.url.params["fields"] for r in seen)
+
+
+def test_an_empty_success_still_refuses_a_message_or_thread_read(monkeypatch, minted):
+    # A message or a thread always has an id or messages: an empty 200 there is incomplete, never an empty result.
+    _gmail_answers(monkeypatch, b"")
+    with pytest.raises(Problem, match="incomplete message"):
+        G.message(None, BOX, "m1")
+    with pytest.raises(Problem, match="incomplete thread"):
+        G.thread(None, BOX, "t1")
+    with pytest.raises(Problem, match="incomplete message"):
+        G.metadata(None, BOX, ["m1"])
+    with pytest.raises(Problem, match="incomplete thread"):
+        G.thread_message_ids(None, BOX, ["t1"])
+
+
 def test_batch_modify_chunks_and_uses_only_the_write_scope(gmail_http, minted):
     ids = ["m" + str(n) for n in range(2001)]
     G.organize(None, BOX, ids, add=("STARRED",), remove=("UNREAD",))
@@ -168,8 +217,7 @@ def test_ids_resolve_all_pages_before_a_bounded_change_without_reading_content(g
     assert G.message_ids(None, BOX, "in:inbox", limit=100) == ["m2", "m1"]
     assert len(gmail_http["calls"]) == 3
     assert all(
-        path.endswith("/messages") and query["fields"] == ["messages(id),nextPageToken"]
-        for path, query, _ in gmail_http["calls"]
+        path.endswith("/messages") and query["fields"] == [G.LIST_PAGE_FIELDS] for path, query, _ in gmail_http["calls"]
     )
     assert gmail_http["calls"][-1][1]["maxResults"] == ["99"]
 

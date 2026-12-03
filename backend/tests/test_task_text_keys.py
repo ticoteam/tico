@@ -482,6 +482,14 @@ def test_masking_changes_only_the_key_and_keeps_every_other_character_as_written
     assert text == "use " + K.MARK + " now"
 
 
+def test_a_gmail_link_s_account_selector_is_kept_and_real_auth_values_are_masked():
+    # `authuser` picks the Gmail account a link opens in, an address and never a secret: a digest's links stay whole.
+    link = "https://mail.google.com/mail/?authuser=cara@acme.example#inbox/FMfcgzQXJWDsKmpzVbSwlNvBnRqZLxTh"
+    assert K.masked("Open " + link) == ("Open " + link, [])
+    for name in ("access_token", "auth_token", "auth", "authuser_token"):
+        assert K.masked(f"{name}=Zq8xK2mP9vL4nR7tW3yB") == (name + "=" + K.MARK, ["key_value"])
+
+
 def test_masking_keeps_korean_written_as_separate_jamo_and_the_punctuation_around_it():
     # Conjoining jamo compose across characters that are not combining marks (U+1100 U+1161 -> U+AC00); macOS
     # writes Korean file names this way. They and an ellipsis next to them stay as written; only the key changes.
