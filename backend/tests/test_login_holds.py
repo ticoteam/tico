@@ -31,12 +31,40 @@ def test_a_reset_in_words_is_honored_and_a_past_or_unreadable_one_falls_back_to_
     assert login_holds.reset_from_text(agy.format("1h13.5s", "soon"), hit) == datetime(
         2026, 10, 19, 2, 47, 0, 500000, tzinfo=timezone.utc
     )
+    # A stamp already past, or further off than any plan's period, gives way to a usable delay.
+    assert login_holds.reset_from_text(agy.format("1h13.5s", "2026-10-19T01:00:00Z"), hit) == datetime(
+        2026, 10, 19, 2, 47, 0, 500000, tzinfo=timezone.utc
+    )
+    assert login_holds.reset_from_text(agy.format("1h13.5s", "2026-12-19T01:00:00Z"), hit) == datetime(
+        2026, 10, 19, 2, 47, 0, 500000, tzinfo=timezone.utc
+    )
     # A stamp shaped right that names no real time falls through to the delay.
     assert login_holds.reset_from_text(agy.format("1h13.5s", "2026-13-45T99:00:00Z"), hit) == datetime(
         2026, 10, 19, 2, 47, 0, 500000, tzinfo=timezone.utc
     )
     assert login_holds.reset_from_text(agy.format("999999999h", "soon"), hit) is None
     assert login_holds.reset_from_text(agy.format("later", "soon"), hit) is None
+    # A rate limit's google.rpc.RetryInfo, and Antigravity 1.5's "Resets in" in its message, are delays too, beside
+    # Google's quota or rate-limit status only; the quota's own delay wins over a retry's, unless it is unusable.
+    rate = "Error 429, Message: Too many requests., Status: RESOURCE_EXHAUSTED, Details: [map[retryDelay:30s]]"
+    assert login_holds.reset_from_text(rate, hit) == datetime(2026, 10, 19, 1, 47, 17, tzinfo=timezone.utc)
+    assert login_holds.reset_from_text(
+        "RESOURCE_EXHAUSTED (code 429): You have exhausted your capacity. Resets in 4m42s.", hit
+    ) == datetime(2026, 10, 19, 1, 51, 29, tzinfo=timezone.utc)
+    assert login_holds.reset_from_text(f"{rate} map[quotaResetDelay:1h]", hit) == datetime(
+        2026, 10, 19, 2, 46, 47, tzinfo=timezone.utc
+    )
+    assert login_holds.reset_from_text(f"{rate} map[quotaResetDelay:0s]", hit) == datetime(
+        2026, 10, 19, 1, 47, 17, tzinfo=timezone.utc
+    )
+    assert login_holds.reset_from_text("Error 503, Status: UNAVAILABLE, Details: [map[retryDelay:30s]]", hit) is None
+    # The reset the runner worked out and wrote into the quota failure (runner-rs hosts/antigravity.rs); the same words
+    # with no quota or rate limit beside them name none.
+    runner_said = "Antigravity usage limit: you have reached your Antigravity quota for this period (QUOTA_EXHAUSTED)"
+    assert login_holds.reset_from_text(f"{runner_said}; it resets at 2026-10-19T03:05:00Z", hit) == datetime(
+        2026, 10, 19, 3, 5, tzinfo=timezone.utc
+    )
+    assert login_holds.reset_from_text("Maintenance; it resets at 2026-10-19T03:05:00Z", hit) is None
     # Never a hold of no time, and a weekly reset days away is kept as it is.
     assert login_holds.believable("2026-10-19T01:00:00Z", hit) is None
     assert login_holds.believable("2026-10-23T09:00:00Z", hit)

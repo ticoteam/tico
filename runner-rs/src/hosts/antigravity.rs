@@ -60,6 +60,8 @@ const QUOTA: &str =
 /// is read: the error leads, a Go stack trace follows.
 const ERROR_STEP: i64 = 17;
 const ERROR_PAYLOAD: i64 = 16_384;
+/// The furthest reset an error step's delay is taken for (backend/login_holds.py LIMIT_RESET_MAX, a weekly window).
+const RESET_MAX_S: f64 = 8.0 * 86_400.0;
 /// What agy prints in place of a protocol line when it would have a person open a sign-in link.
 const AUTH_LINK: &str = "Open the following link to authenticate the ACP server: ";
 // A test's stuck fake waits out the grace; a second is as good a proof as five.
@@ -625,10 +627,91 @@ fn step_error(log: &Path, before: i64) -> Option<String> {
     })
 }
 
-/// A failure from what an error step says (T3 Code's turnFailure): the quota, else a conversation the model will no
-/// longer take (BROKEN), else a Google account to verify (with its link, scrubbed of known secrets only), else the model
-/// API's own message and status, else that there was an error. Scrubbed of credentials and bounded.
-fn step_failure(text: &str, scrub: &crate::redact::Redactor) -> Failure {
+/// The reset an error step names (T3 Code's resetAtFrom), as `2026-11-09T01:05:00Z`: its quotaResetTimeStamp when that
+/// is a real time, else the first delay of quotaResetDelay, retryDelay (a plain rate limit's google.rpc.RetryInfo) and
+/// Antigravity 1.5's "Resets in 4m42s" in the message, from `now` (epoch seconds). None when it names none.
+fn reset_at(text: &str, now: f64) -> Option<String> {
+    use regex::Regex;
+    use std::sync::OnceLock;
+    static R: OnceLock<[Regex; 5]> = OnceLock::new();
+    let [stamp, quota_delay, retry_delay, resets_in, part] = R.get_or_init(|| {
+        let duration = r"((?:\d{1,9}(?:\.\d{1,9})?(?:ns|us|µs|μs|ms|h|m|s)){1,6})";
+        [
+            Regex::new(
+                r"\bquotaResetTimeStamp:(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z)",
+            )
+            .unwrap(),
+            // regex has no look-ahead: the duration's end is checked below.
+            Regex::new(&format!(r"\bquotaResetDelay:{duration}")).unwrap(),
+            Regex::new(&format!(r"\bretryDelay:{duration}")).unwrap(),
+            Regex::new(&format!(r"\bResets in {duration}")).unwrap(),
+            Regex::new(r"(\d{1,9}(?:\.\d{1,9})?)(ns|us|µs|μs|ms|h|m|s)").unwrap(),
+        ]
+    });
+    let iso = |epoch: f64| {
+        crate::util::iso(&json!(epoch.ceil()))
+            .as_str()
+            .map(|t| t.replace("+00:00", "Z"))
+    };
+    if let Some(c) = stamp.captures(text) {
+        let named = &c[1];
+        let epoch = crate::util::parse_iso(named);
+        // A stamp shaped right that names no real time (month 13) does not read back the same, and one already past
+        // or further off than any plan's period is of no use: the delay decides.
+        let real = iso(epoch.floor()).as_deref().map(|t| &t[..19]) == Some(&named[..19]);
+        let ahead = epoch - now;
+        if epoch > 0.0 && real && ahead > 0.0 && ahead <= RESET_MAX_S {
+            return iso(epoch);
+        }
+    }
+    let seconds = |delay: &str| -> f64 {
+        part.captures_iter(delay)
+            .map(|c| {
+                let unit = match &c[2] {
+                    "ns" => 1e-9,
+                    "us" | "µs" | "μs" => 1e-6,
+                    "ms" => 1e-3,
+                    "s" => 1.0,
+                    "m" => 60.0,
+                    _ => 3600.0,
+                };
+                c[1].parse::<f64>().unwrap_or(0.0) * unit
+            })
+            .sum()
+    };
+    // The first delay that is usable: never one of no time, nor one past any plan's period (the server's hold falls
+    // back to its backoff when none is), so a quota delay of 0s gives way to a retry's.
+    [quota_delay, retry_delay, resets_in]
+        .into_iter()
+        .filter_map(|r| {
+            let c = r.captures(text)?;
+            let m = c.get(1).unwrap();
+            let mut next = text[m.end()..].chars();
+            let ended = match next.next() {
+                None => true,
+                Some('.') => !next.next().is_some_and(|d| d.is_ascii_digit()),
+                Some(ch) => !(ch.is_alphanumeric() || ch == '_'),
+            };
+            ended.then(|| seconds(m.as_str()))
+        })
+        .find(|s| *s > 0.0 && *s <= RESET_MAX_S)
+        .and_then(|s| iso(now + s))
+}
+
+/// The quota failure, with the reset it names when there is one: the server holds the login until then
+/// (backend/login_holds.py `reset_from_text`).
+fn quota_failure(reset: Option<String>) -> String {
+    match reset {
+        Some(at) => format!("{QUOTA}; it resets at {at}"),
+        None => QUOTA.into(),
+    }
+}
+
+/// A failure from what an error step says (T3 Code's turnFailure): the quota (any step of a typed `refusal`), else a
+/// conversation the model will no longer take (BROKEN), else a Google account to verify (with its link, scrubbed of
+/// known secrets only), else the model API's own message and status, else that there was an error. A quota or a rate
+/// limit keeps the reset it names (`reset_at`, from `now`). Scrubbed of credentials and bounded.
+fn step_failure(text: &str, refused: bool, now: f64, scrub: &crate::redact::Redactor) -> Failure {
     use regex::Regex;
     use std::sync::OnceLock;
     static R: OnceLock<[Regex; 4]> = OnceLock::new();
@@ -645,8 +728,8 @@ fn step_failure(text: &str, scrub: &crate::redact::Redactor) -> Failure {
             Regex::new(r"(?:^|[^A-Z_])([A-Z_]+) \(code (\d{3})\): ([^\x00-\x1f\x7f]+)").unwrap(),
         ]
     });
-    if quota.is_match(text) {
-        return QUOTA.into();
+    if refused || quota.is_match(text) {
+        return quota_failure(reset_at(text, now)).into();
     }
     if broken.is_match(text) {
         return BROKEN.into();
@@ -668,11 +751,15 @@ fn step_failure(text: &str, scrub: &crate::redact::Redactor) -> Failure {
             .take(most)
             .collect()
     };
-    format!(
+    let said = format!(
         "Antigravity stopped this turn: HTTP {code} {}: {}",
         bounded(&name, KEPT_CHARS),
         bounded(&message, ERROR_CHARS)
-    )
+    );
+    match reset_at(text, now).filter(|_| code == "429" || name == "RESOURCE_EXHAUSTED") {
+        Some(at) => format!("{said}; it resets at {at}"),
+        None => said,
+    }
     .into()
 }
 
@@ -2536,22 +2623,27 @@ impl AntigravityHost {
         }
         // An end_turn whose last step records an error: the model API failed and agy streamed that as its answer. A
         // prompt agy went silent on is read the same way: its log may say why (T3 Code's outcome check on retiring it).
+        // A typed refusal (the quota) reads it too, for the reset it names.
         let failure = match (&answer, native, before) {
             (Answer::Ok(result), Some(log), Some(before))
-                if stopped(result["stopReason"].as_str().unwrap_or_default()).is_none() =>
+                if result["stopReason"] == "refusal"
+                    || stopped(result["stopReason"].as_str().unwrap_or_default()).is_none() =>
             {
+                let refused = result["stopReason"] == "refusal";
+                let now = crate::util::epoch_s();
                 tokio::task::spawn_blocking(move || step_error(&log, before))
                     .await
                     .ok()
                     .flatten()
-                    .map(|text| step_failure(&text, c.scrub))
+                    .map(|text| step_failure(&text, refused, now, c.scrub))
             }
             (Answer::Late, Some(log), Some(before)) => {
+                let now = crate::util::epoch_s();
                 tokio::task::spawn_blocking(move || step_error(&log, before))
                     .await
                     .ok()
                     .flatten()
-                    .map(|text| step_failure(&text, c.scrub))
+                    .map(|text| step_failure(&text, false, now, c.scrub))
             }
             _ => None,
         };
@@ -3086,7 +3178,11 @@ impl AntigravityHost {
             ));
         }
         let stop = result["stopReason"].as_str().unwrap_or("end_turn");
-        let failure = stopped(stop).map(Failure::from).or(failure);
+        // A refusal's failure from the session log is the quota with its reset; any other stop says why it stopped.
+        let failure = match (stop, failure) {
+            ("refusal", Some(f)) => Some(f),
+            (_, f) => stopped(stop).map(Failure::from).or(f),
+        };
         if let Some(failure) = failure {
             return self.fail(tid, turn, &failure.text, failure.verify.as_deref(), stderr);
         }
@@ -3119,7 +3215,7 @@ impl AntigravityHost {
     /// since the error's words are cut and scrubbed of long runs on their way to the server.
     fn fail(&self, tid: &str, turn: &str, error: &str, verify: Option<&str>, stderr: &str) {
         // The quota (a typed refusal, or the session log's QUOTA_EXHAUSTED) is a usage limit whatever stderr says.
-        let quota = error == QUOTA;
+        let quota = error.starts_with(QUOTA);
         let said = stderr.trim();
         let error = if said.is_empty() {
             error.to_string()
@@ -4683,6 +4779,120 @@ for line in sys.stdin:
         assert!(!host.restored(&thread));
         assert!(!rig.read(".calls").contains("session/new"));
         host.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_quota_failure_keeps_the_reset_agy_named() {
+        // T3 Code's resetAtFrom: the stamp wins, else a delay (quotaResetDelay, retryDelay, "Resets in") from now.
+        let rig = Rig::new();
+        let turn = |vars: Vec<(&'static str, String)>| {
+            let s = rig.settings(&vars);
+            let (host, mut rx) = rig.host();
+            async move {
+                let thread = host.start_thread(&s);
+                host.start_turn(&thread, "hi", None).await.unwrap();
+                let events = turn_events(&mut rx).await;
+                host.stop().await;
+                events
+                    .into_iter()
+                    .find(|e| e["kind"] == "turn_failed")
+                    .expect("the turn fails")
+            }
+        };
+        // A stamp two hours from now (one already past gives way to the delay, below).
+        let stamp = crate::util::iso(&json!((crate::util::epoch_s() + 7200.0).floor()))
+            .as_str()
+            .unwrap()
+            .replace("+00:00", "Z");
+        let details = format!("Error 429, Message: Quota exhausted., Status: RESOURCE_EXHAUSTED, Details: [map[metadata:map[quotaResetDelay:3600s quotaResetTimeStamp:{stamp}] reason:QUOTA_EXHAUSTED]]");
+        let failed = turn(vec![("STEP", "17".into()), ("STEP_TEXT", details)]).await;
+        assert_eq!(
+            (failed["error"].as_str(), failed["limit"].as_bool()),
+            (
+                Some(format!("{QUOTA}; it resets at {stamp}").as_str()),
+                Some(true)
+            )
+        );
+        // Antigravity 1.5 names the reset only in its message; a typed refusal reads the session log for it too.
+        let refusal = rig.dir.join("refusal.jsonl");
+        std::fs::write(
+            &refusal,
+            "{\"jsonrpc\": \"2.0\", \"id\": @ID@, \"result\": {\"stopReason\": \"refusal\"}}\n",
+        )
+        .unwrap();
+        let resets_in = "RESOURCE_EXHAUSTED (code 429): You have exhausted your capacity on this model. Resets in 4m42s.";
+        let before = crate::util::epoch_s();
+        let failed = turn(vec![
+            ("STEP", "17".into()),
+            ("STEP_TEXT", resets_in.into()),
+            ("FIXTURE", refusal.display().to_string()),
+        ])
+        .await;
+        let after = crate::util::epoch_s();
+        let error = failed["error"].as_str().unwrap();
+        let at = error
+            .strip_prefix(&format!("{QUOTA}; it resets at "))
+            .unwrap_or_else(|| panic!("{error}"));
+        let at = crate::util::parse_iso(at);
+        assert!(
+            at >= (before + 282.0).floor() && at <= after + 283.0,
+            "{error}"
+        );
+        assert_eq!(failed["limit"], true);
+        // A plain rate limit carries google.rpc.RetryInfo instead: its delay is the reset, and a stamp that names no
+        // real time falls back to it.
+        let retry = "Error 429, Message: Too many requests., Status: RESOURCE_EXHAUSTED, Details: [map[@type:type.googleapis.com/google.rpc.RetryInfo retryDelay:30s] map[metadata:map[quotaResetTimeStamp:2026-13-45T99:00:00Z]]]";
+        let before = crate::util::epoch_s();
+        let failed = turn(vec![("STEP", "17".into()), ("STEP_TEXT", retry.into())]).await;
+        let after = crate::util::epoch_s();
+        let error = failed["error"].as_str().unwrap();
+        let (said, at) = error
+            .split_once("; it resets at ")
+            .unwrap_or_else(|| panic!("{error}"));
+        assert_eq!(
+            said,
+            "Antigravity stopped this turn: HTTP 429 RESOURCE_EXHAUSTED: Too many requests."
+        );
+        let at = crate::util::parse_iso(at);
+        assert!(
+            at >= (before + 30.0).floor() && at <= after + 31.0,
+            "{error}"
+        );
+        // A stamp already past gives way to the quota's delay.
+        let past = "Details: [map[metadata:map[quotaResetDelay:3600s quotaResetTimeStamp:2020-01-01T00:00:00Z]] reason:QUOTA_EXHAUSTED]";
+        let before = crate::util::epoch_s();
+        let failed = turn(vec![("STEP", "17".into()), ("STEP_TEXT", past.into())]).await;
+        let after = crate::util::epoch_s();
+        let error = failed["error"].as_str().unwrap();
+        let at = error
+            .strip_prefix(&format!("{QUOTA}; it resets at "))
+            .unwrap_or_else(|| panic!("{error}"));
+        let at = crate::util::parse_iso(at);
+        assert!(
+            at >= (before + 3600.0).floor() && at <= after + 3601.0,
+            "{error}"
+        );
+        // A quota delay of no time gives way to the retry's.
+        let zero = "Details: [map[metadata:map[quotaResetDelay:0s]] map[retryDelay:60s] reason:QUOTA_EXHAUSTED]";
+        let before = crate::util::epoch_s();
+        let failed = turn(vec![("STEP", "17".into()), ("STEP_TEXT", zero.into())]).await;
+        let after = crate::util::epoch_s();
+        let error = failed["error"].as_str().unwrap();
+        let at = error
+            .strip_prefix(&format!("{QUOTA}; it resets at "))
+            .unwrap_or_else(|| panic!("{error}"));
+        let at = crate::util::parse_iso(at);
+        assert!(
+            at >= (before + 60.0).floor() && at <= after + 61.0,
+            "{error}"
+        );
+        // No reset named: the quota as it was.
+        let failed = turn(vec![
+            ("STEP", "17".into()),
+            ("STEP_TEXT", "Details: [reason:QUOTA_EXHAUSTED]".into()),
+        ])
+        .await;
+        assert_eq!(failed["error"].as_str(), Some(QUOTA));
     }
 
     #[tokio::test]
