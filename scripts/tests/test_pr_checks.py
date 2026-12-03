@@ -3036,6 +3036,69 @@ def test_the_budget_keeps_a_specific_dependency_ahead_of_a_broad_read(tmp_path, 
     assert kept == [linked] and left == [broad]
 
 
+def test_an_edit_behind_a_hub_runs_the_hubs_tests_that_use_a_name_it_defines(tmp_path, monkeypatch):
+    # M-2a/M-2b split execution.py (68 direct tests, a hub) into modules it binds names from. The map stops at a hub, so
+    # an edit to execution_machines.py selected none of the tests that call its functions through execution.py.
+    smoke_tree(tmp_path)
+    monkeypatch.setattr(checks, "HUB_TEST_USERS", 1)
+    source(tmp_path, "backend/__init__.py", "")
+    source(tmp_path, "backend/split_part.py", "def waking(): pass\ndef sleeping(): pass\n")
+    source(tmp_path, "backend/other_part.py", "def unrelated(): pass\n")
+    source(
+        tmp_path,
+        "backend/facade.py",
+        "from backend import split_part as _part, other_part\n"
+        "from backend.split_part import sleeping as _sleeping\n"
+        "waking = _part.waking\n"
+        "class Api:\n    waking = staticmethod(_part.waking)\n    renamed = staticmethod(_sleeping)\n",
+    )
+    calls = "backend/tests/test_calls_it.py"
+    aliased = "backend/tests/test_imports_it_aliased.py"
+    renamed = "backend/tests/test_calls_the_renamed.py"
+    patches = "backend/tests/test_patches_it.py"
+    neither = "backend/tests/test_neither.py"
+    source(tmp_path, calls, "from backend import facade\ndef test_x(): facade.Api().waking()\n")
+    source(tmp_path, aliased, "from backend.facade import waking as wake\ndef test_x(): wake()\n")
+    # A direct import the facade rebinds in a class body under another name.
+    source(tmp_path, renamed, "from backend import facade\ndef test_x(): facade.Api.renamed()\n")
+    # A monkeypatch target names the facade's re-export, not the split module (the module scanner links that itself).
+    source(tmp_path, patches, "from backend import facade\ndef test_x(m): m.setattr('backend.facade.Api.renamed', 1)\n")
+    source(tmp_path, neither, "from backend import facade\ndef test_x(): facade.Api()\n")
+    graph = checks.DependencyMap(tmp_path)
+
+    def selected(path, event):
+        picked = checks.selection([path], event, root=tmp_path, graph=graph)
+        return checks.narrow(picked, [path], event, root=tmp_path, graph=graph)
+
+    for event in checks.NARROW:
+        plan = selected("backend/split_part.py", event)
+        assert {calls, aliased, renamed, patches} <= set(plan["python"]), event
+        assert neither not in plan["python"], event
+        assert plan["narrow"]["tier"][calls] < plan["narrow"]["tier"].get(neither, 99), event
+        # A module none of whose names a test uses adds no test through the hub.
+        assert not {calls, aliased, renamed, patches, neither} & set(
+            selected("backend/other_part.py", event)["python"]
+        ), event
+
+
+@pytest.mark.parametrize(
+    ("changed", "tests"),
+    [
+        ("backend/execution_machines.py", {"test_cloud_machines.py", "test_manage_enrollment.py"}),
+        ("backend/execution_inputs.py", {"test_inputs.py"}),
+    ],
+)
+def test_an_edit_to_an_execution_split_module_runs_the_tests_that_use_its_functions(changed, tests, repo_map):
+    # Before task 5017 an edit to either module reached only the repository-wide tests in both plans. Heartbeat runs
+    # execution_machines' heartbeat through heartbeat.py, two levels out: the queue runs it, as for an edit to
+    # execution.py itself.
+    for event in checks.NARROW:
+        plan = {Path(t).name for t in light_plan([changed], event, repo_map, added=[])["python"]}
+        assert tests <= plan, (event, tests - plan)
+    if changed == "backend/execution_machines.py":
+        assert "backend/tests/test_heartbeat.py" in light_plan([changed], "merge_group", repo_map, added=[])["python"]
+
+
 def test_the_queue_reaches_a_third_hop_only_for_the_named_hub_and_input(tmp_path, monkeypatch):
     smoke_tree(tmp_path)
     monkeypatch.setattr(checks, "HUB_TEST_USERS", 0)
