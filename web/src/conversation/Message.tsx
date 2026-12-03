@@ -39,12 +39,16 @@ export interface Who {
   hue: number;
 }
 
-/** A teammate's avatar, or Tico's face: the Dot in its `.av-dot` frame (parts-kit.js av()), drawn still here. */
-export function Face({ who, size, live }: { who: Who; size: AvatarSize; live?: boolean }) {
-  if (who.kind !== 'tico') return <Avatar kind={who.kind} name={who.name} hue={who.hue} size={size} live={live} />;
+/** A teammate's avatar, or Tico's face: the Dot in its `.av-dot` frame (parts-kit.js av()), drawn still here.
+    `decorative` beside the name already (a message's line of who and when): a screen reader hears the name once. */
+export function Face({ who, size, live, decorative }: { who: Who; size: AvatarSize; live?: boolean; decorative?: boolean }) {
+  if (who.kind !== 'tico') return <Avatar kind={who.kind} name={who.name} hue={who.hue} size={size} live={live} decorative={decorative} />;
   const d = Math.round(size * 0.86);
-  return <Avatar kind="agent" name={who.name} size={size} live={live} dot={live ? <Dot size={d} state="rest" /> : <Dot size={d} still />} />;
+  return <Avatar kind="agent" name={who.name} size={size} live={live} decorative={decorative} dot={live ? <Dot size={d} state="rest" /> : <Dot size={d} still />} />;
 }
+
+/** The face in a message's line of who and when, before the name: the words start at the chat's own edge. */
+const META_FACE = 16;
 
 const hueOf = (s: string) => {
   let h = 0;
@@ -256,9 +260,9 @@ function SlackThread({ place, m, onClose }: { place: SlackPlace; m: ChatMessage;
         <div className="st-list">
           {lines.map((l) => (
             <div key={l.event_id} className="msg">
-              <Avatar kind="person" name={l.author || 'Slack'} size={22} />
               <div className="msg-main">
                 <div className="msg-meta">
+                  <Avatar kind="person" name={l.author || 'Slack'} size={META_FACE} decorative />
                   <b>{l.author || 'Slack'}</b>
                   <time>{slackTime(l.ts)}</time>
                 </div>
@@ -539,11 +543,11 @@ export function Message({ m, variant, me, cont, onRetry, card, below, onReply, q
       <Held text={words} reply={reply} read={read}>
         <div className={['msg', cont && 'is-cont', turn && 'is-turn'].filter(Boolean).join(' ')} data-target={`message:${m.id}`}>
           <Acts reply={acts} read={read} />
-          {cont ? <span className="av-gap av-22" /> : <Face who={who} size={22} />}
           <div className="msg-main" onClick={pics.onClick}>
             {!cont && (
               <div className="msg-meta">
                 {turn && <FlowMark size={8} className="msg-turn" label="Your turn" />}
+                <Face who={who} size={META_FACE} decorative />
                 <b>{who.name}</b>
                 <time dateTime={m.created_at}>{clock(m.created_at)}</time>
                 {inline && <ReplyAt reply={reply} />}
@@ -619,9 +623,9 @@ function Live({ r, variant, text }: { r: LiveRun; variant: Variant; text: string
   return (
     <>
       <div className={['msg', 'is-live'].filter(Boolean).join(' ')} aria-hidden="true">
-        <Face who={who} size={22} live />
         <div className="msg-main">
           <div className="msg-meta">
+            <Face who={who} size={META_FACE} live decorative />
             <b>{who.name}</b>
           </div>
           {text ? <Markdown text={text} compact streaming tail={r.ended ? null : dots} /> : <p>{doing}{dots}</p>}

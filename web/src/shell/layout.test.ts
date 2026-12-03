@@ -18,13 +18,14 @@ const ARRS: [string, ArrangementSpec][] = [
 ];
 
 // left to right: an open sheet's width, or its edge. With the stretching sheet under, the open sheets share the window.
-// Tico and the menu both tucked share one bar (J1c): two edges, one edge's width.
+// Tico and the menu both tucked share one bar (J1c): two edges, one edge's width. Tico opens at 450 where there is room
+// and gives width back down to 300 before anything tucks (1080 on a page: 320, the page at its floor).
 const TABLE: Record<string, Record<number, string>> = {
-  page: { 2560: '300, 248, 1980', 1440: '300, 248, 860', 1280: '300, 248, 700', 1080: '300, 248, 500', 1024: 'edge, 248, 708', 840: 'edge, 248, 524', 800: 'edge, edge, 740', 760: 'cards' },
-  chat: { 2560: '300, 248, 320, 1652', 1440: '300, 248, 320, 532', 1360: '443, 366, 475, edge', 1080: '347, 286, 371, edge', 1024: '499, 413, edge, edge', 840: '398, 330, edge, edge', 800: '652, edge, edge, edge', 760: 'cards' },
-  'chat + panel': { 2560: '300, 248, 320, 1300, 344', 1440: '300, 248, 320, 488, edge', 1280: '400, 331, 429, edge, edge', 1024: '475, 393, edge, edge, edge' },
-  'panel only': { 1728: '300, 248, 796, 344', 1440: '300, 248, 508, 344', 1280: '300, 248, 656, edge', 1024: 'edge, 248, 664, edge' },
-  agent: { 1920: '300, 248, 972, 360', 1440: '300, 248, 492, 360', 1360: 'edge, 248, 676, 360', 1100: 'edge, edge, 672, 360', 800: 'edge, edge, edge, 696' },
+  page: { 2560: '450, 248, 1830', 1440: '450, 248, 710', 1280: '450, 248, 550', 1080: '320, 248, 480', 1024: 'edge, 248, 708', 840: 'edge, 248, 524', 800: 'edge, edge, 740', 760: 'cards' },
+  chat: { 2560: '450, 248, 320, 1502', 1440: '352, 248, 320, 480', 1360: '443, 366, 475, edge', 1080: '347, 286, 371, edge', 1024: '499, 413, edge, edge', 840: '398, 330, edge, edge', 800: '652, edge, edge, edge', 760: 'cards' },
+  'chat + panel': { 2560: '450, 248, 320, 1150, 344', 1440: '300, 248, 320, 488, edge', 1280: '400, 331, 429, edge, edge', 1024: '475, 393, edge, edge, edge' },
+  'panel only': { 1728: '450, 248, 646, 344', 1440: '328, 248, 480, 344', 1280: '300, 248, 656, edge', 1024: 'edge, 248, 664, edge' },
+  agent: { 1920: '450, 248, 822, 360', 1440: '312, 248, 480, 360', 1360: 'edge, 248, 676, 360', 1100: 'edge, edge, 672, 360', 800: 'edge, edge, edge, 696' },
   call: { 1920: 'edge, edge, 1468, 384', 1024: 'edge, edge, 572, 384', 900: 'edge, edge, 796, edge' },
 };
 
@@ -135,7 +136,7 @@ describe('layout', () => {
     // only one tucked: each is its own bar in its place
     expect(sheet(layout(1024, 'page', {}), 'menu').merged).toBeUndefined();
     const menuOnly = layout(1920, 'page', { fold: { menu: true } });
-    expect(sheet(menuOnly, 'menu')).toMatchObject({ state: 'fold', x: C.MARGIN + 300 });
+    expect(sheet(menuOnly, 'menu')).toMatchObject({ state: 'fold', x: C.MARGIN + 450 });
     expect(sheet(menuOnly, 'menu').merged).toBeUndefined();
   });
 
@@ -182,8 +183,15 @@ describe('layout', () => {
     expect(sheet(layout(1920, 'call', { call: { fold: { menu: false } } }), 'menu').state).toBe('open');
   });
 
+  it("gives Tico's width back down to 300 before it tucks, and keeps a narrower width the person chose", () => {
+    expect(sheet(layout(1080, 'page', {}), 'tico')).toMatchObject({ state: 'open', width: 320, reduced: true });
+    expect(sheet(layout(1080, 'page', { tico: 600 }), 'tico')).toMatchObject({ state: 'open', width: 320 });
+    expect(sheet(layout(1080, 'page', { tico: 280 }), 'tico')).toMatchObject({ state: 'open', width: 280 });
+    expect(sheet(layout(1080, 'page', { tico: 280 }), 'tico').reduced).toBeUndefined();
+  });
+
   it('pulls saved widths inside the floor and ceiling', () => {
-    expect(sheet(layout(1920, 'page', { tico: 9999 }), 'tico').width).toBe(480);
+    expect(sheet(layout(1920, 'page', { tico: 9999 }), 'tico').width).toBe(680);
     expect(sheet(layout(1920, 'page', { tico: 1 }), 'tico').width).toBe(260);
   });
 

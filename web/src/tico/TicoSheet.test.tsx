@@ -10,7 +10,7 @@ import { FakeEventSource, opening } from '@/live/fake-stream';
 import { SheetContext, type SheetControls } from '@/shell/Sheet';
 import { dot } from '@/tico/dot';
 import { PhoneCards } from '@/shell/phone';
-import { closeSearch, searchState } from '@/search/state';
+import { closeSearch } from '@/search/state';
 import { dotsFor, MAX_DOTS } from './AskStrip';
 import { resetIntros } from './Intro';
 import { INTROS, play } from './intros';
@@ -290,13 +290,11 @@ describe("Tico's head", () => {
     expect(page.querySelector('.chat-foot')?.textContent).not.toContain(INTROS.rules!.line);
   });
 
-  it('has search beside Tico: one click opens it, the cursor already in a field @s1190', async () => {
+  it("has no search in Tico's head: search is the title bar's (⌘K) and the phone's bar's @s1190", async () => {
     const page = await show(() => <TicoSheet />);
     const head = page.querySelector<HTMLElement>('.tico-head')!;
-    fireEvent.click(within(head).getByRole('button', { name: 'Search' }));
-    expect(searchState().open).toBe(true);
-    // the field that holds the cursor until the palette's own draws (search/state.ts)
-    expect(document.activeElement?.tagName).toBe('INPUT');
+    expect(head).toBeTruthy();
+    expect(within(head).queryByRole('button', { name: 'Search' })).toBeNull();
   });
 });
 

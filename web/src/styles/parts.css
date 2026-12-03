@@ -200,7 +200,6 @@ a.head-sub:hover{color:var(--ink-2)}
 .chat-body>:first-child{margin-top:auto}
 .msg{display:flex;gap:10px;padding-top:14px}
 .msg.is-cont{padding-top:6px}
-.msg.is-big{gap:12px}
 .msg-main{flex:1;min-width:0}
 .msg-meta{display:flex;align-items:baseline;gap:8px;margin-bottom:1px}
 .msg-meta b{font-weight:var(--w-strong);min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}

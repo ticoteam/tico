@@ -10,10 +10,8 @@ import { AssistantCall } from '@/features/calls/exports';
 import { useSetupOwed, useSetupTranscript, wentLive } from '@/features/start/routing';
 import { Button } from '@/kit/Button';
 import { Fault } from '@/kit/Fault';
-import { IconButton } from '@/kit/IconButton';
 import { passing, useReadFault } from '@/live';
 // the open/close state alone, not the dialog: Tico's sheet only opens it
-import { openSearch } from '@/search/state';
 import { Sheet, SheetHead, TICO_MARK, fromPage, pageAt, useSheet } from '@/shell';
 import { usePhoneCards } from '@/shell/phone';
 import { Dot } from '@/tico/dot';
@@ -27,8 +25,8 @@ const SetupChat = lazy(() => import('@/features/start/exports').then((m) => ({ d
 type TicoChatModule = typeof TicoChatModuleNS;
 let loadedChatModule: TicoChatModule | null = null;
 
-/* Tico's sheet (system/shell.js ticoPane): the head with the Dot and search (talking to Tico or searching: both start
-   here, on the phone's bar too), then Tico's own chat and its composer. The Dot follows Tico's runs in the room
+/* Tico's sheet (system/shell.js ticoPane): the head with the Dot (search is the title bar's, ⌘K, and the phone's bar's),
+   then Tico's own chat and its composer. The Dot follows Tico's runs in the room
    (Conversation sets it; TicoDot until the chat first opens). Tucked, the frame draws its edge with the Dot. While
    Tico is off, the sheet shows that in place of the chat, and the Dot is grey and hollow. Over its box, what to ask
    Tico about the open page (Chips). In the head, an amber dot for each thing that waits on the person, one button that
@@ -122,7 +120,6 @@ export function TicoSheet() {
         }
       >
         {!owed && power?.available !== false && power?.bot && room.data && <AssistantCall thread={room.data} bot={power.bot} />}
-        <IconButton icon="search" label="Search" onClick={() => openSearch()} />
       </SheetHead>
       {owed ? (
         <Suspense fallback={<MessageBones label="Loading setup" />}>

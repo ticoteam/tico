@@ -9,7 +9,7 @@ import { toast } from '@/kit/Toast';
 import type * as Live from '@/live';
 import type * as ToastModule from '@/kit/Toast';
 import { Conversation } from './Conversation';
-import { connectsGoogle, mayFold } from './Message';
+import { connectsGoogle, LiveRow, mayFold } from './Message';
 import { timelineKey } from './queries';
 import type { ChatMessage, Variant } from './types';
 
@@ -270,6 +270,35 @@ describe('Who said it, when the message names no one', () => {
     show([msg(1, BOT, 'The letter is queued')]);
     expect(await screen.findByText('Agent')).toBeTruthy();
     expect(screen.queryByText(/01a1d25e/)).toBeNull();
+  });
+});
+
+describe("Who said it: a small face in the name's line, in every chat", () => {
+  it("draws the face before the name, with no column of faces beside the words, a run's later messages too", async () => {
+    serve();
+    show([msg(1, ANA, 'Shipping Friday'), msg(2, ANA, 'And the notes')]);
+    const first = (await screen.findByText('Shipping Friday')).closest('.msg') as HTMLElement;
+    const face = first.querySelector('.msg-meta')!.firstElementChild!;
+    expect(face.classList.contains('av-16')).toBe(true);
+    // beside the name already: a screen reader hears the name once
+    expect(face.getAttribute('aria-hidden')).toBe('true');
+    expect(face.nextElementSibling?.textContent).toBe('Ana Lima');
+    expect(first.querySelector(':scope > :is(.av, .av-dot, .av-gap)')).toBeNull();
+    const next = screen.getByText('And the notes').closest('.msg') as HTMLElement;
+    expect(next.classList.contains('is-cont')).toBe(true);
+    expect(next.querySelector('.av, .av-dot, .av-gap')).toBeNull();
+  });
+
+  it('draws a reply being written the same way: its working face in the line with its name', () => {
+    queryClient.setQueryData(keys.directory(), { actors: [{ id: 'bot:qa', kind: 'agent', name: 'QA' }], byId: { 'bot:qa': { id: 'bot:qa', kind: 'agent', name: 'QA' } } });
+    const { container } = render(
+      <QueryClientProvider client={queryClient}>
+        <LiveRow r={{ run: 'r1', bot: 'bot:qa', parts: [], typing: null, doing: 'work', ended: false }} variant="side" text="" />
+      </QueryClientProvider>,
+    );
+    const row = container.querySelector('.msg.is-live') as HTMLElement;
+    expect(row.querySelector(':scope > .msg-main > .msg-meta > .av-16.is-live + b')?.textContent).toBe('QA');
+    expect(row.querySelector(':scope > .av')).toBeNull();
   });
 });
 

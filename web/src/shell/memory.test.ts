@@ -37,7 +37,7 @@ describe('sheet memory', () => {
     expect(renderHook(() => useSheetMemory()).result.current[0]).toEqual({ v: 1 });
     localStorage.setItem(KEY, JSON.stringify({ v: 1, tico: 9999, page: { w: { menu: 'wide' } } }));
     const saved = renderHook(() => useSheetMemory()).result.current[0];
-    expect(width(layout(1920, 'page', saved), 'tico')).toBe(480);
+    expect(width(layout(1920, 'page', saved), 'tico')).toBe(680);
     expect(width(layout(1920, 'page', saved), 'menu')).toBe(248);
 
     const newer = JSON.stringify({ v: 2, tico: 400 });

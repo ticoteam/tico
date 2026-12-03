@@ -71,6 +71,7 @@ export interface SheetLayout {
   /* fixed sheets only */
   wanted?: number;
   def?: number;
+  give?: number;
   min?: number;
   max?: number;
   canFold?: boolean;
@@ -106,9 +107,12 @@ interface Spec {
   max: number;
   /* it can be tucked by hand (its fold control, a shortcut) */
   fold?: true;
+  /* short of room it gives width back down to this before anything tucks (its default when left out); a width the
+     person made narrower is kept */
+  give?: number;
 }
 export const SPEC = {
-  tico: { def: 300, min: 260, max: 480, fold: true },
+  tico: { def: 450, min: 260, max: 680, fold: true, give: 300 },
   menu: { def: 248, min: 220, max: 320, fold: true },
   chat: { def: 320, min: 280, max: 520 },
   widgets: { def: 360, min: 300, max: 480, fold: true },
@@ -164,7 +168,7 @@ export function layout(width: number, arrangement: ArrangementSpec, saved: Saved
     const sp = specOf(a.name, id);
     const want = widthOf(saved, a.name, id);
     const w = clamp(want == null ? sp.def : want, sp.min, sp.max);
-    S[id] = { id, state: 'open', why: '', width: w, z, wanted: w, def: sp.def, min: sp.min, max: sp.max, canFold: !!sp.fold || (id === 'chat' && !!bar) };
+    S[id] = { id, state: 'open', why: '', width: w, z, wanted: w, def: sp.def, give: sp.give ?? sp.def, min: sp.min, max: sp.max, canFold: !!sp.fold || (id === 'chat' && !!bar) };
   });
   const fixed = ids.filter(id => id !== A.stretch);
   const F = forward && S[forward] ? forward : null;
@@ -201,7 +205,8 @@ export function layout(width: number, arrangement: ArrangementSpec, saved: Saved
     if (fi > 0) acting.push(`${F} opened: the sheets above it collapsed`);
   }
 
-  // 3. no room: sheets made wider than their default give the extra back, right to left; then the right sheet slides
+  // 3. no room: sheets wider than what they give back to (their default, or Tico's narrower `give`) give the extra
+  // back, right to left; then the right sheet slides
   // under its left neighbour, one at a time, until no more are open than the window keeps and the stretching sheet,
   // open, keeps its floor (open sheets alone, they fit)
   const short = () => (open(A.stretch) ? room() < C.FLOOR : room() < 0);
@@ -211,8 +216,8 @@ export function layout(width: number, arrangement: ArrangementSpec, saved: Saved
     for (const id of fixed.slice().reverse()) {
       const s = S[id];
       const need = C.FLOOR - room();
-      if (need > 0 && open(id) && s.width > (s.def ?? 0)) {
-        s.width = Math.max(s.def ?? 0, s.width - need);
+      if (need > 0 && open(id) && s.width > (s.give ?? 0)) {
+        s.width = Math.max(s.give ?? 0, s.width - need);
         s.reduced = true;
         acting.push(`${id} at ${s.width}, saved ${s.wanted}: no room`);
       }
