@@ -1,5 +1,4 @@
 import type { IconName } from '@/kit/Icon';
-import { linksIn } from '@/kit/Markdown';
 import { newAddressFor } from '@/oldAddress/map';
 
 /* What an address in a message points at, read from the address alone (thread-content.html, "What is in a thread"):
@@ -149,14 +148,4 @@ export function taskRefOf(href: string, origin: string): string | null {
   // the pipeline's editor (`/tasks/<pipeline>/edit`) is no task
   if (kind === 'tasks' && b === 'edit') return null;
   return decoded(kind === 'tasks' ? b : a) || null;
-}
-
-/** The app's tasks a message's text links to, read from the links its Markdown draws, each once (taskRefOf). */
-export function tasksIn(text: string, origin: string): string[] {
-  const out = new Set<string>();
-  for (const href of linksIn(withFileRefs(text), true)) {
-    const key = taskRefOf(href, origin);
-    if (key) out.add(key);
-  }
-  return [...out.values()];
 }
