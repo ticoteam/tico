@@ -81,8 +81,9 @@ describe('YourTurn', () => {
     await show();
     const list = await screen.findByRole('list', { name: 'Your turn' });
     expect(within(list).getAllByRole('listitem')).toHaveLength(3);
-    fireEvent.click(screen.getByRole('button', { name: '5 more' }));
-    expect(foldSheet).toHaveBeenCalledWith('tico', false);
+    // Enter or Space clicks with no count: the press reaches the frame, which snaps a keyboard fold
+    fireEvent.click(screen.getByRole('button', { name: '5 more' }), { detail: 0 });
+    expect(foldSheet).toHaveBeenCalledWith('tico', false, expect.objectContaining({ detail: 0 }));
   });
 
   it('opens Tico on a question waiting in its own chat, at its message', async () => {
@@ -93,8 +94,8 @@ describe('YourTurn', () => {
       taskless: [{ id: 'q1', kind: 'question', line: 'Which plan?', from_id: 'bot:qa', since: '', conversation_id: 'room', message_id: 'm1' }],
     });
     await show();
-    fireEvent.click(await screen.findByRole('button', { name: 'Which plan?' }));
-    expect(foldSheet).toHaveBeenCalledWith('tico', false);
+    fireEvent.click(await screen.findByRole('button', { name: 'Which plan?' }), { detail: 1 });
+    expect(foldSheet).toHaveBeenCalledWith('tico', false, expect.objectContaining({ detail: 1 }));
     expect(jumpTo).toHaveBeenCalledWith('room', 'm1');
   });
 

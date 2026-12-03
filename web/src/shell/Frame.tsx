@@ -93,10 +93,11 @@ const EDGE_ICON = { chat: 'message', page: 'file', panel: 'panel', widgets: 'fil
 const NAME: Record<SheetId, string> = { tico: 'Tico', menu: 'the menu', chat: 'the chat', page: 'the page', panel: 'the panel', widgets: 'widgets', stage: 'the call', side: "the call's chat" };
 
 /* The mounted frame's hand fold, for the `shell.fold` action: fold (true) or open (false) a sheet; undefined flips it. */
-let foldHand: ((id: SheetId, folded?: boolean) => void) | null = null;
-export function foldSheet(id: string, folded?: boolean): void {
+let foldHand: ((id: SheetId, folded?: boolean, via?: Via) => void) | null = null;
+/* `e`: the press that asked for it, if any: one from the keyboard (Enter or Space) snaps */
+export function foldSheet(id: string, folded?: boolean, e?: { detail?: number }): void {
   if (!foldHand) throw new Error('the sheets are not drawn yet');
-  foldHand(id as SheetId, folded);
+  foldHand(id as SheetId, folded, e ? viaOf(e) : undefined);
 }
 
 export function Frame(p: FrameProps) {
@@ -327,16 +328,16 @@ function Drawn(p: FrameProps & { arr: Arrangement; win: ReturnType<typeof useWin
       e.preventDefault();
     }
   });
-  const onFold = useEffectEvent((id: SheetId, folded?: boolean) => {
+  const onFold = useEffectEvent((id: SheetId, folded?: boolean, via?: Via) => {
     // the phone's cards, as drawn (the sheets may be laid out behind them): Tico's card comes up or goes down instead
     if (cards) return foldPhoneCard(id, folded);
     const cur = find(id);
     if (!cur) return;
     const shut = cur.state !== 'open';
-    if (folded === undefined || folded !== shut) onPress(id);
+    if (folded === undefined || folded !== shut) onPress(id, via);
   });
   useEffect(() => {
-    foldHand = (id, folded) => onFold(id, folded);
+    foldHand = (id, folded, via) => onFold(id, folded, via);
     return () => {
       foldHand = null;
     };

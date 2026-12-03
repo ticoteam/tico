@@ -7,8 +7,9 @@
 .shell-search>kbd{flex:none;font:inherit;font-size:var(--t-xs);color:var(--faint)}
 .shell-search:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap)}
 
-.shell-title-end{justify-self:end;display:flex;align-items:center;gap:var(--s-2);min-width:0}
-.shell-cos{display:flex;align-items:center;gap:var(--s-1h);min-width:0}
+.shell-title-end{justify-self:end;display:flex;align-items:center;gap:var(--s-2);min-width:0;max-width:100%}
+.shell-cos{display:flex;align-items:center;gap:var(--s-1h);min-width:0;overflow-x:auto;scrollbar-width:none;padding-block:var(--s-1)}
+.shell-cos::-webkit-scrollbar{display:none}
 .shell-cos>.co-mark{flex:none;width:22px;height:22px;font-size:var(--t-micro);border-radius:var(--r-chip)}
 .shell-cos>.co-mark.is-here{background:var(--ink);color:var(--raised)}
 /* another company: quiet until pressed; this one: ink, as the pick marks it */

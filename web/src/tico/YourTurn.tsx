@@ -20,9 +20,9 @@ import './yourTurn.css';
 
 export const MAX_FACES = 3;
 
-const openTico = () => {
+const openTico = (e?: { detail?: number }) => {
   try {
-    foldSheet('tico', false);
+    foldSheet('tico', false, e);
   } catch {
     // no sheets drawn
   }
@@ -40,8 +40,8 @@ function Face({ line }: { line: AskLine }) {
     </>
   );
   // an item waiting in Tico's own chat: Tico opens on it
-  const go = () => {
-    openTico();
+  const go = (e: { detail?: number }) => {
+    openTico(e);
     openAsk(line);
   };
   return (
@@ -78,7 +78,7 @@ export function YourTurn() {
         ))}
       </ul>
       {more > 0 ? (
-        <button type="button" className="yt-more" aria-label={`${more} more`} title={`${more} more`} onClick={openTico}>
+        <button type="button" className="yt-more" aria-label={`${more} more`} title={`${more} more`} onClick={(e) => openTico(e)}>
           +{more}
         </button>
       ) : null}
