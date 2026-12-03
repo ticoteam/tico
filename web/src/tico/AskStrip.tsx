@@ -31,6 +31,8 @@ const MORE_PX = 32;
 export interface AskLine {
   key: string;
   line: string;
+  /** The task's title, or what an ask with no task is about: what Tico's bar names it by (YourTurn.tsx). */
+  title?: string;
   who: string | null;
   since: string;
   href: string | null;
@@ -44,10 +46,10 @@ export function askLines(flow: Flow, room?: string | null): AskLine[] {
     if (row.request) {
       const it = row.request;
       // an ask with no task opens its sheet over For you (`?ask=`, features/tasks/AskSheet.tsx)
-      return { key: row.key, line: it.line || it.about || 'An ask', who: it.from_id ?? null, since: it.since ?? '', href: `/tasks?ask=${encodeURIComponent(it.id)}` };
+      return { key: row.key, line: it.line || it.about || 'An ask', ...(it.about ? { title: it.about } : {}), who: it.from_id ?? null, since: it.since ?? '', href: `/tasks?ask=${encodeURIComponent(it.id)}` };
     }
     const t = row.task;
-    return { key: row.key, line: questionLine(row.entry.line) || t.title, who: t.owner_id, since: t.since, href: `/task/${t.number ?? encodeURIComponent(t.id)}` };
+    return { key: row.key, line: questionLine(row.entry.line) || t.title, title: t.title, who: t.owner_id, since: t.since, href: `/task/${t.number ?? encodeURIComponent(t.id)}` };
   });
   for (const it of flow.taskless ?? []) {
     const base = { key: it.id, line: questionLine(it.line) || 'An ask', who: it.from_id ?? null, since: it.since ?? '' };

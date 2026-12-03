@@ -1,0 +1,14 @@
+/* What waits on you on Tico's bar (YourTurn.tsx): a column of faces under the Dot, each with the amber mark on its top
+   right corner, and "+N" under them. */
+.yt{display:flex;flex-direction:column;align-items:center;gap:var(--s-1);margin:0;padding:0;list-style:none}
+.yt-face{position:relative;display:grid;place-items:center;width:var(--ctl);height:var(--ctl);padding:0;border:0;border-radius:var(--r-ctl);background:none;color:inherit;text-decoration:none;cursor:pointer;
+  transition:background var(--dur-fast) var(--ease),scale var(--dur-fast) var(--ease)}
+.yt-face:focus-visible,.yt-more:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
+.yt-face>.yt-mark{position:absolute;top:var(--s-0);right:var(--s-0);box-shadow:0 0 0 2px var(--surface-tico);border-radius:50%}
+.yt-more{min-width:var(--ctl);height:var(--ctl-sm);padding:0;border:0;border-radius:var(--r-ctl);background:none;color:var(--muted);font-size:var(--t-xs);font-weight:var(--w-strong);font-variant-numeric:tabular-nums;cursor:pointer;
+  transition:background var(--dur-fast) var(--ease),color var(--dur-fast) var(--ease),scale var(--dur-fast) var(--ease)}
+.yt-face:active,.yt-more:active{scale:var(--press)}
+@media (hover:hover) and (pointer:fine){
+  .yt-face:hover{background:var(--nav-hover)}
+  .yt-more:hover{background:var(--nav-hover);color:var(--ink)}
+}
