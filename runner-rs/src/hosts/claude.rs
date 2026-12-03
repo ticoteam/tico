@@ -3819,6 +3819,15 @@ pub(crate) fn rate_limit_windows(info: &Value) -> Vec<Value> {
         v.as_f64()
             .filter(|u| v.is_number() && u.is_finite() && (0.0..=1.0).contains(u))
     };
+    // Two decimals for the bar, but never 100 below full: 100 reads as spent (profiles::limit_reset).
+    let percent = |u: f64| {
+        let p = (u * 10000.0).round() / 100.0;
+        if u < 1.0 {
+            p.min(99.99)
+        } else {
+            p
+        }
+    };
     let own = fraction(&info["utilization"]).filter(|_| minutes(named).is_some());
     let mut out = vec![];
     let mut covered = false;
@@ -3833,12 +3842,14 @@ pub(crate) fn rate_limit_windows(info: &Value) -> Vec<Value> {
             &window["resetsAt"]
         };
         covered |= name == named;
-        out.push(json!({"used_percent": used.map(|u| (u * 10000.0).round() / 100.0), "window_minutes": mins,
-                        "resets_at": iso(reset), "status": status(name, &window["status"])}));
+        out.push(
+            json!({"used_percent": used.map(percent), "window_minutes": mins,
+                        "resets_at": iso(reset), "status": status(name, &window["status"])}),
+        );
     }
     if !covered {
         let window = minutes(named).map_or(Value::Null, |m| json!(m));
-        let used = own.map(|u| (u * 10000.0).round() / 100.0);
+        let used = own.map(percent);
         out.push(json!({"used_percent": used, "window_minutes": window, "resets_at": iso(&info["resetsAt"]),
                         "status": info.get("status").cloned().unwrap_or(Value::Null)}));
     }
@@ -6868,6 +6879,32 @@ cat >/dev/null"#;
         assert_eq!(
             crate::subscription_refresh::plan_week(line.as_bytes())["plan"]["used_percent"],
             42.0
+        );
+    }
+
+    #[test]
+    fn a_window_just_short_of_full_is_never_read_as_spent() {
+        // 0.99996 rounded to two decimals is 100.00: the runner would read the five-hour window as spent and, after a
+        // quota failure on the week, hold the login until the later five-hour reset instead of the week's own.
+        let now = crate::util::epoch_s();
+        let (soon, later) = (now + 3600.0, now + 4.0 * 3600.0);
+        let info = json!({"status": "rejected", "rateLimitType": "seven_day", "utilization": 1.0, "resetsAt": soon,
+                          "unifiedWindows": {"five_hour": {"utilization": 0.99996, "resetsAt": later, "status": "allowed"},
+                                             "seven_day": {"utilization": 1.0, "resetsAt": soon}}});
+        let fallback = json!({"status": "allowed", "rateLimitType": "five_hour", "utilization": 0.99996, "resetsAt": later});
+        let got = rate_limit_windows(&info);
+        let used = |w: &Value| w["used_percent"].as_f64().unwrap();
+        assert!(used(&got[0]) < 100.0 && used(&got[0]) > 99.9, "{got:?}");
+        assert_eq!(used(&got[1]), 100.0);
+        assert!(used(&rate_limit_windows(&fallback)[0]) < 100.0);
+        let week_reset = got[1]["resets_at"].clone();
+        let profile = "near-full-test";
+        for w in got {
+            crate::profiles::remember_weekly(profile, "claude", &w);
+        }
+        assert_eq!(
+            crate::profiles::limit_reset(profile, "claude", now).map(|at| json!(at)),
+            Some(week_reset)
         );
     }
 
