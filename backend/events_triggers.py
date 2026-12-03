@@ -848,8 +848,9 @@ TRIGGERS: list[Trigger] = [
         "UPDATE",
         "tasks",
         _changed("title", "private", "readers", "owner_id", "requester_id", "assignee_id"),
-        "INSERT INTO changes(topic,kind,subject_id,bot,created_at) "
-        f"SELECT 'bots','status',bot,bot,{_NOW} FROM bot_status WHERE task_id=NEW.id AND state='running';",
+        "INSERT INTO changes(topic,kind,subject_id,bot,ref,created_at) "
+        f"SELECT 'bots','work_task',bot,bot,json_array(NEW.id,{_WAS}),{_NOW} "
+        "FROM bot_status WHERE task_id=NEW.id AND state='running';",
     ),
     ("changes_bot_status_insert", "INSERT", "bot_status", None, _row("bots", "status", "NEW.bot", bot="NEW.bot")),
     (

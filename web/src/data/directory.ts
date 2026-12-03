@@ -316,13 +316,13 @@ export function useActors(): Actor[] {
   return data ?? NONE;
 }
 
-/** The directory without what changes on every agent's turn (`working`, `status`): what the org chart is built from. */
+/** The directory's people, agents and teams, without live status: what the org chart is built from. */
 export type DirectoryShape = Pick<Directory, 'actors' | 'teams'>;
 
 // Module-level, so the query keeps its answer between draws, and structurally shared, so a status line's change
 // (withStatus) answers the same object and nothing built from it is built again.
 const shapeOf = (d: Directory): DirectoryShape => ({
-  actors: d.actors.map(({ working: _working, status: _status, ...still }) => still),
+  actors: d.actors.map(({ working: _working, status: _status, workingOn: _workingOn, waiting: _waiting, ...still }) => still),
   teams: d.teams,
 });
 

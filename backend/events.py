@@ -1634,6 +1634,35 @@ def run_step(c, auth, who, run_id, seq):
     return _step_output(event, False, shown)
 
 
+def _readable_work_changes(view, rows):
+    """Send task edits only to readers who can see the work now or need to clear a title they could see before."""
+    from . import task_reads
+
+    before = {}
+    task_ids = {}
+    for row in rows:
+        if row["kind"] == "work_task" and view.bot_readable(row["subject_id"]):
+            task_id, was = H._json(row["ref"], [None, None])
+            task_ids[row["seq"]] = task_id
+            before.setdefault(task_id, was)
+    if not before:
+        return set()
+    H.prime_tasks(view.c, before, with_tags=False)
+    visible_sql = None
+    readable = set()
+    for task_id, was in before.items():
+        try:
+            view.auth.task(view.c, view.who, task_id, tags=False)
+        except Problem:
+            if visible_sql is None:
+                visible_sql = view.auth.task_sql(view.c, view.who)
+            if task_reads._could_read(view.c, visible_sql, task_id, json.dumps(was)):
+                readable.add(task_id)
+        else:
+            readable.add(task_id)
+    return {seq for seq, task_id in task_ids.items() if task_id in readable}
+
+
 def _bots(view, rows):
     last, sidebar = {}, set()
     queue_rows = [row for row in rows if row["kind"] == "queue" and view.bot_readable(row["subject_id"])]
@@ -1645,8 +1674,11 @@ def _bots(view, rows):
     readable_queue = (
         {m["id"] for m in view.privacy.readable_messages(view.c, view.principal, queue)} if queue else set()
     )
+    readable_work = _readable_work_changes(view, rows)
     for row in rows:
         if row["kind"] == "queue" and row["ref"] not in readable_queue:
+            continue
+        if row["kind"] == "work_task" and row["seq"] not in readable_work:
             continue
         last[row["subject_id"]] = row
         if row["kind"] == "sidebar":
