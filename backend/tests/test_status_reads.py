@@ -536,3 +536,35 @@ def test_main_chat_work_is_readable_in_the_status_read_and_live_updates(api):
         changes, _, _, _ = events.read(c, auth, store.settings.test_identities["cara-test"], cursor, topics=("bots",))
     line = changes[-1][2]["status"]
     assert line["state"] == "idle" and "working_on" not in line and "waiting" not in line
+
+
+def test_main_chat_waiting_excludes_another_persons_dm_and_follows_cancellation(api):
+    from backend import events
+    from backend.tests.helpers.api import get
+
+    store, auth = api.app.state.store, api.app.state.auth
+    with store.transaction() as c:
+        H.status_set(c, H.TICO_ACTOR, "ops", state="running")
+        cursor = events.latest(c)
+    thread = post(api, "threads/dm", {"members": ["bot:ops"], "body": "Please check this"}, token="ben-test")
+
+    def updates(token, after):
+        with store.read() as c:
+            rows, _, _, _ = events.read(c, auth, store.settings.test_identities[token], after, topics=("bots",))
+        return [event["status"]["waiting"] for _, _, event in rows if event["bot"] == "ops"]
+
+    assert get(api, "status?bot=ops", "ben-test")["status"]["waiting"] == 1
+    assert get(api, "status?bot=ops", "cara-test")["status"]["waiting"] == 0
+    assert updates("ben-test", cursor) == [1]
+    assert updates("cara-test", cursor) == []
+
+    with store.transaction() as c:
+        cursor = events.latest(c)
+        changed = c.execute(
+            "UPDATE jobs SET state='canceled' WHERE bot_id='ops' AND state='queued' "
+            "AND message_id IN (SELECT id FROM messages WHERE conversation_id=?)",
+            (thread["id"],),
+        )
+        assert changed.rowcount == 1
+    assert updates("ben-test", cursor) == [0]
+    assert updates("cara-test", cursor) == []
