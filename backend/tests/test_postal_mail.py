@@ -398,7 +398,7 @@ def test_delegated_mail_needs_both_the_person_and_the_actual_bot(api, hq, mail):
     assert scan(api, row, "ben-test") == 200
     denied()  # Ben's grant alone cannot carry the letter into the Assistant's turn.
     bot_grant = "postal/addresses/as_de/grants/bot/assistant"
-    put(api, bot_grant, {"level": "read"}, token, expected=403)
+    assert put(api, bot_grant, {"level": "read"}, token, expected=403)["error"]["code"] == "confirm_required"
     assert not any(
         g["grantee_type"] == "bot" and g["grantee_id"] == "assistant"
         for g in get(api, "postal/addresses/as_de/grants")["grants"]
@@ -415,6 +415,9 @@ def test_delegated_mail_needs_both_the_person_and_the_actual_bot(api, hq, mail):
     assert api.delete("/api/v2/postal/addresses/as_de/grants/person/ben", headers=headers()).status_code == 200
     denied()  # The bot's grant alone cannot carry the letter to Ben either.
     put(api, "postal/addresses/as_de/grants/person/ben", {})
+    refused = api.delete("/api/v2/" + bot_grant, headers=headers(token))
+    assert refused.status_code == 403 and refused.json()["error"]["code"] == "confirm_required", refused.text
+    assert get(api, "postal/items", token)["items"][0]["id"] == row["id"]
     assert api.delete("/api/v2/" + bot_grant, headers=headers()).status_code == 200
     denied()
 

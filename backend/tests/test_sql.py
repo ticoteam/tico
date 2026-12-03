@@ -1439,13 +1439,14 @@ def test_outcome_grants_require_owner_sign_in_and_delegation_does_not_lend_owner
     assert query(api, "SELECT count(*) FROM assistant_action_weekly")["rows"] == [[0]]
     _, attempt = assistant_turn(api, "ana-test", "Summarize proposal outcomes for me")
     delegated = attempt["token"]
-    assert (
-        api.put("/api/v2/outcome-stats/readers/assistant", json={"read": True}, headers=headers(delegated)).status_code
-        == 403
-    )
-    # The HTTP Assistant policy refuses SQL first; also exercise the database boundary itself.
+    refused = api.put("/api/v2/outcome-stats/readers/assistant", json={"read": True}, headers=headers(delegated))
+    assert refused.status_code == 403 and refused.json()["error"]["code"] == "forbidden", refused.text
+    assert api.get("/api/v2/outcome-stats/readers", headers=headers()).json() == {"readers": ["ops"]}
+    # SQL runs on the turn, but the guarded connection exposes neither private view.
+    assert query(api, "SELECT 1", delegated)["rows"] == [[1]]
     for view in ("assistant_action_weekly", "mcp_call_weekly"):
-        assert query(api, "SELECT * FROM " + view, delegated, expected=403)["error"]["code"] == "confirm_required"
+        err = query(api, "SELECT * FROM " + view, delegated, expected=422)["error"]
+        assert (err["code"], err["detail"]) == ("sql", f"no such table: {view}")
     auth, store = api.app.state.auth, api.app.state.store
     who = auth.authenticate({"authorization": "Bearer " + delegated}, "/api/v2/sql", "POST")
     assert who.role == "owner" and who.via == "assistant" and who.task_actor

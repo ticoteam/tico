@@ -320,12 +320,15 @@ NEVER = PERSON
 # Making someone an Admin or not (an owner's own change, backend/access_routes.py) is the person's too.
 ROLE_FIELDS = ("role", "bot_admin")
 _PERSON_EDIT = re.compile(r"/api/v2/access/(humans|people)/[^/]+")
-# "card": a send outside the company as the person, or money spent past its caps. The turn puts it on a Confirm card
-# and the person's click runs it. Mail queued to send meets its own send gate, so queueing it is "run".
+# "card": a send outside the company as the person, money spent past its caps, or a change to protected access.
+# The person's click runs it. Mail queued to send meets its own send gate, so queueing it is "run".
 CARD = [
     (m, re.compile(p))
     for m, p in (
         ("POST", r"/api/v2/postal/orders"),
+        # A grant opens private letters and scans, so the person confirms changes to address access.
+        ("PUT", r"/api/v2/postal/addresses/[^/]+/grants/(bot|person)/[^/]+"),
+        ("DELETE", r"/api/v2/postal/addresses/[^/]+/grants/(bot|person)/[^/]+"),
         ("POST", r"/api/v2/slack/(posts|dms)"),
         ("POST", r"/api/v2/market/spend/research"),
         (None, r"/api/v2/subscriptions(/.*)?"),
