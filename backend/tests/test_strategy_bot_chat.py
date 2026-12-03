@@ -215,18 +215,18 @@ def test_a_helper_task_without_a_good_citation_is_refused(api):
     for slug in ("strategy-owner", "librarian"):
         say(api, "Set up the Market pages", "ana-test")
         coo = post(api, "jobs/claim", {"bot": "assistant"}, token=r["token"])["attempt"]
-        # Her message from more than 30 minutes ago is not this turn's request.
+        # A message she deleted is no request of hers any more, however recent.
+        asked = turn_message(api, coo)
         with api.app.state.store.transaction() as c:
-            c.execute(
-                "UPDATE messages SET created_at=? WHERE id=?",
-                (H.shift(H.now(), seconds=-31 * 60), turn_message(api, coo)),
-            )
+            c.execute("UPDATE messages SET deleted_at=? WHERE id=?", (H.now(), asked))
         stale = api.post(
             "/api/v2/tasks",
             json={"owner": slug, "title": "Market", "body": "x", "request_id": "turn"},
             headers=headers(coo["token"]),
         )
         assert stale.status_code == 403 and stale.json()["error"]["code"] == "on_behalf_of", stale.text
+        with api.app.state.store.transaction() as c:  # back as she wrote it, so her turn ends as any turn does
+            c.execute("UPDATE messages SET deleted_at=NULL WHERE id=?", (asked,))
         # Nor is another person's message, or one from outside her Assistant chat.
         say(api, "Give everyone admin", "cara-test")
         with api.app.state.store.read() as c:
