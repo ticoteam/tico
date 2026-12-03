@@ -70,9 +70,9 @@ function JoinHere({ id }: { id: string }) {
   const here = useInCall(id);
   const cards = useCards();
   // on a phone, Tico's card holds this button over the call's page: it goes down, so the call shows (already on that
-  // page, nothing else would change)
+  // page, nothing else would change). A Meet opens in its own tab: the card stays.
   const go = (action: 'calls.open' | 'calls.join') => {
-    if (cards) void press('shell.fold', { sheet: 'tico', folded: true });
+    if (cards && c?.provider !== 'google_meet') void press('shell.fold', { sheet: 'tico', folded: true });
     void press(action, { id });
   };
   if (here)

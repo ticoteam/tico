@@ -21,7 +21,7 @@ import { running } from './model';
 import { endsOnLeave, Face, hangUp, inCall, press, SMALL_WINDOW, useCards, useMe, useNameOf, useNow, useOut, useSmallWindow, useTicoBot, type InCall } from './parts';
 import { PeoplePick } from './PeoplePick';
 import { callItemsQuery, callQuery, itemKey, notesQuery } from './queries';
-import { callState, forget, isActive, levelOf, useCall, type CallState, type Phase } from './session';
+import { callState, forget, giveUp, isActive, levelOf, useCall, type CallState, type Phase } from './session';
 import './threadCall.css';
 import './calls.css';
 
@@ -199,10 +199,6 @@ function SmallWindowControls() {
     </>
   );
 }
-
-/** Out of a call this window is not in (still joining, or gone wrong): hung up, the server told if it had me, and the
-    page back to Join, the call going on without me. */
-const giveUp = () => void press('calls.leave', {}).then(() => forget());
 
 /** One way on from each thing that can go wrong. */
 const TROUBLE: Partial<Record<Phase, { title: string; text?: string; icon: 'micoff' | 'offline'; act: string }>> = {

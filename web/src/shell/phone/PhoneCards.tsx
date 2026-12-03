@@ -117,6 +117,7 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
   const [seen, setSeen] = useState(second);
   const [wasTucked, setWasTucked] = useState(tucked);
   const [wasKey, setWasKey] = useState(chatKey);
+  const [wasFront, setWasFront] = useState(front);
   if (seen !== second) {
     setSeen(second);
     if (comesUp()) setCard('chat');
@@ -129,7 +130,6 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
   }
   if (wasTucked !== tucked) setWasTucked(tucked);
   if (wasKey !== chatKey) setWasKey(chatKey);
-  const [wasFront, setWasFront] = useState(front);
   if (wasFront !== front) {
     setWasFront(front);
     if (front && card !== 'none') setCard('none');

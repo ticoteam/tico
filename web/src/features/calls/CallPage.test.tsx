@@ -78,7 +78,7 @@ vi.mock('livekit-client', () => {
       isMuted = false;
     },
     RoomEvent: new Proxy({}, { get: (_t, k) => k }),
-    DisconnectReason: { ROOM_DELETED: 'room_deleted' },
+    DisconnectReason: { ROOM_DELETED: 'room_deleted', DUPLICATE_IDENTITY: 'duplicate_identity' },
     Track: { Source: { Microphone: 'microphone', ScreenShare: 'screen_share' }, Kind: { Audio: 'audio', Video: 'video' } },
   };
 });
@@ -301,9 +301,10 @@ describe('Call window', () => {
     );
     show();
     await joinNow();
+    // at once: no Call ended between, and nothing late to undo a Join pressed meanwhile
     fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull());
-    expect(await screen.findByRole('button', { name: 'Join' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull();
+    expect(screen.queryByText('Call ended')).toBeNull();
     // the microphone granted late is let go at once
     await act(async () => allow({ getAudioTracks: () => [{ kind: 'audio' }], getTracks: () => [{ stop }] }));
     expect(stop).toHaveBeenCalled();
@@ -321,7 +322,7 @@ describe('Call window', () => {
     // never End call here: a booked call's End cancels its booking
     expect(screen.queryByRole('button', { name: 'End call' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Leave' }));
-    expect(await screen.findByRole('button', { name: 'Join' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Join' })).toBeTruthy();
     expect(sent().some((x) => x.url.endsWith('/end'))).toBe(false);
   });
 
@@ -339,6 +340,16 @@ describe('Call window', () => {
     // the server still lists me: Leave tells it
     fireEvent.click(screen.getByRole('button', { name: 'Leave' }));
     await waitFor(() => expect(sent().some((x) => x.method === 'POST' && x.url.endsWith(`/calls/${ROOM}/leave`))).toBe(true));
+  });
+
+  it('put out by the server (joined in another window): Leave here does not drop that window', async () => {
+    show();
+    await joined();
+    act(() => room().emit('Disconnected', 'duplicate_identity'));
+    expect(await screen.findByText('Call disconnected')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Leave' }));
+    expect(screen.getByRole('button', { name: 'Join' })).toBeTruthy();
+    expect(sent().some((x) => x.url.endsWith('/leave'))).toBe(false);
   });
 
   it('with Tico, the Dot is the stage and speaks while the call voice talks @n:cl:tico', async () => {
