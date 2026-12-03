@@ -363,7 +363,7 @@ def health_check(api, args):
     "browser timings (LCP, INP) per screen.",
     {
         "minutes": {"type": "integer", "description": "Look back this many minutes (default 60, at most 20160)"},
-        "section": _s("all (default) or a comma list of requests, slow, process, sql, db, events, web"),
+        "section": _s("all (default) or a comma list of requests, slow, process, sql, db, events, web, needs"),
         "caller": _s(
             "only this kind of caller's requests, ranked by its count: human, bot, runner, service or anonymous"
         ),

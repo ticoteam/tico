@@ -168,12 +168,17 @@ def _copy(value: Any) -> Any:
 
 
 def _counted(build: Callable[[], Items]) -> Items:
+    """`build()`, counted, and timed as the request's `needs_build` part: the flight recorder's record of the request
+    (flight.NEEDS_ROUTES) says it built the list, where a kept or waited-on list has no such part."""
+    from . import flight
+
     global builds
     _local.building = True
     try:
         with _lock:
             builds += 1
-        return build()
+        with flight.part("needs_build"):
+            return build()
     finally:
         _local.building = False
 
