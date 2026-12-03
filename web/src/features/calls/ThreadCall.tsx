@@ -12,7 +12,7 @@ import { Menu, MenuItem } from '@/kit/Menu';
 import { Popover } from '@/kit/Popover';
 import { Segmented } from '@/kit/Segmented';
 import { callCount, callFaces, callLength, callWhen, running } from './model';
-import { LiveMark, press, useInCall, useMe, useNow, useTicoMeet, Who } from './parts';
+import { LiveMark, press, useCards, useInCall, useMe, useNow, useTicoMeet, Who } from './parts';
 import { PickRow } from './PeoplePick';
 import { callQuery, threadCallsQuery, threadLiveQuery } from './queries';
 import './threadCall.css';
@@ -68,9 +68,16 @@ export function AssistantCall({ thread, bot }: { thread: string; bot: string }) 
 function JoinHere({ id }: { id: string }) {
   const { data: c } = useQuery(callQuery(id));
   const here = useInCall(id);
+  const cards = useCards();
+  // on a phone, Tico's card holds this button over the call's page: it goes down, so the call shows (already on it, the
+  // page does not open again)
+  const open = () => {
+    if (cards) void press('shell.fold', { sheet: 'tico', folded: true });
+    void press('calls.open', { id });
+  };
   if (here)
     return (
-      <Button className="btn-sm" icon="call" onClick={() => press('calls.open', { id })}>
+      <Button className="btn-sm" icon="call" onClick={open}>
         In call
       </Button>
     );

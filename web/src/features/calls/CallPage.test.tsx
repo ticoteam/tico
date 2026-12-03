@@ -263,7 +263,7 @@ describe('Call window', () => {
     expect(await screen.findByText('Microphone blocked')).toBeTruthy();
     expect(posted).toEqual([]);
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
-    expect(await screen.findByRole('button', { name: 'Leave' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Mute' })).toBeTruthy();
     expect(getUserMedia).toHaveBeenCalledTimes(2);
   });
 
@@ -284,7 +284,38 @@ describe('Call window', () => {
     expect(await screen.findByText('Call disconnected')).toBeTruthy();
     lk.refuseConnect = false;
     fireEvent.click(screen.getByRole('button', { name: 'Join again' }));
-    expect(await screen.findByRole('button', { name: 'Leave' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Mute' })).toBeTruthy();
+  });
+
+  // Dec 3: a call that hung joining or went wrong showed only Join / Try again / Join again, with no way out of it
+  it('joining can be called off, and a call gone wrong keeps Leave, End call on my call with only agents', async () => {
+    base = { connector: 'human:me', bots: ['gm'], participants: [] };
+    queryClient.setQueryData(callQuery(ROOM).queryKey, call());
+    let allow: (s: unknown) => void = () => {};
+    getUserMedia.mockImplementationOnce(
+      () =>
+        new Promise((r) => {
+          allow = r;
+        }),
+    );
+    show();
+    await joinNow();
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull());
+    await act(async () => allow(fakeStream()));
+    expect(posted.some((u) => u.endsWith('/join'))).toBe(false);
+
+    cleanup();
+    resetCall();
+    getUserMedia.mockImplementationOnce(async () => {
+      throw new DOMException('denied', 'NotAllowedError');
+    });
+    show();
+    await joinNow();
+    expect(await screen.findByText('Microphone blocked')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'End call' }));
+    await waitFor(() => expect(sent().some((x) => x.method === 'POST' && x.url.endsWith(`/calls/${ROOM}/end`))).toBe(true));
   });
 
   it('reconnecting offers Leave, and comes back to the call', async () => {
