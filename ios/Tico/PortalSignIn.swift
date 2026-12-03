@@ -9,8 +9,8 @@ import UIKit
 ///   callback on app.tico.dev); the picks are confirmed natively, then Company 1 signs in at once and the others on
 ///   their first switch, so no burst of system alerts;
 /// - a company's own PKCE sign-in (TicoCore SignInFlow): `/auth/login?next=tico://signin&code_challenge=…`, then
-///   POST /auth/session with the code and verifier inside that company's own web view, confirmed only when the page
-///   reports a signed-in person within 15 s.
+///   POST /auth/session with the code, the verifier and the page it was for (`next`) inside that company's own web
+///   view, confirmed only when the page reports a signed-in person within 15 s; else that session is signed out.
 @MainActor
 @Observable
 final class PortalSignIn: NSObject, ASWebAuthenticationPresentationContextProviding {
@@ -18,6 +18,8 @@ final class PortalSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
     @ObservationIgnored private var sheet: ASWebAuthenticationSession?
     @ObservationIgnored private var pickerSheet: ASWebAuthenticationSession?
     @ObservationIgnored private var timer: Task<Void, Never>?
+    /// Sign-outs under way, each in its company's own website data store.
+    @ObservationIgnored private var revokers: [ObjectIdentifier: SessionRevoker] = [:]
     /// Cloud companies picked but not yet signed in: each signs in on its first switch.
     private(set) var lazy: Set<String> = []
 
@@ -62,8 +64,9 @@ final class PortalSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
 
     // MARK: A company's PKCE sign-in
 
-    func start(companyId: String, prompt: String?) {
-        run(flow.handle(.start(companyId: companyId, prompt: prompt)))
+    /// `next`: the page the intercepted /auth/login was for, where the company's page lands once signed in.
+    func start(companyId: String, prompt: String?, next: String? = nil) {
+        run(flow.handle(.start(companyId: companyId, prompt: prompt, next: next)))
     }
 
     /// The page reported who is signed in (`tico.companies.reportSelf`).
@@ -89,8 +92,8 @@ final class PortalSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
             case .closeSheet:
                 sheet?.cancel()
                 sheet = nil
-            case let .postSession(companyId, code, verifier, gen):
-                postSession(companyId: companyId, code: code, verifier: verifier, gen: gen)
+            case let .postSession(companyId, code, verifier, next, gen):
+                postSession(companyId: companyId, code: code, verifier: verifier, next: next, gen: gen)
             case let .startTimer(gen):
                 timer?.cancel()
                 timer = Task { @MainActor [weak self] in
@@ -99,8 +102,7 @@ final class PortalSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
                     self.run(self.flow.handle(.timeout(authGen: gen)))
                 }
             case let .revoke(companyId):
-                guard let company = app.store.company(companyId), let url = URL(string: company.origin + NativeSignIn.logoutPath) else { break }
-                app.pool.session(companyId)?.load(URLRequest(url: url))
+                revoke(companyId)
             case let .showError(companyId, kind):
                 timer?.cancel()
                 app.sheet = .signInError(companyId: companyId, kind: kind)
@@ -140,15 +142,27 @@ final class PortalSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
         }
     }
 
+    /// Signs the session out where it was set: the server's GET /api/v2/logout in that company's own website data
+    /// store, from a view of its own, so it runs whether the company's page is loaded, unloaded or showing another
+    /// company.
+    private func revoke(_ companyId: String) {
+        let app = AppModel.shared
+        guard let company = app.store.company(companyId), let url = URL(string: company.origin + NativeSignIn.logoutPath) else { return }
+        let revoker = SessionRevoker(origin: company.origin, store: app.store.dataStore(for: company))
+        let key = ObjectIdentifier(revoker)
+        revokers[key] = revoker
+        revoker.start(url) { [weak self] in self?.revokers[key] = nil }
+    }
+
     /// The code goes to the server from inside the company's own web view, so the cookie lands in that view's store.
-    private func postSession(companyId: String, code: String, verifier: String, gen: Int) {
+    private func postSession(companyId: String, code: String, verifier: String, next: String?, gen: Int) {
         let app = AppModel.shared
         guard let company = app.store.company(companyId), let url = URL(string: company.origin + NativeSignIn.sessionPath) else { return }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         request.setValue("1", forHTTPHeaderField: NativeSignIn.header)
-        request.httpBody = NativeSignIn.sessionBody(code: code, verifier: verifier)
+        request.httpBody = NativeSignIn.sessionBody(code: code, verifier: verifier, next: next)
         app.show(companyId, url: nil)
         app.pool.session(companyId)?.load(request)
         run(flow.handle(.sessionLoaded(authGen: gen)))

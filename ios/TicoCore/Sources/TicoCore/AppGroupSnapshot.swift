@@ -29,7 +29,7 @@ public enum AppGroupSnapshot {
     /// The snapshot of a companies list, in its order.
     public static func entries(from model: CompanyStoreModel) -> [SnapshotEntry] {
         model.companies.prefix(maxEntries).enumerated().map { index, company in
-            let name = String(Companies.displayName(company.name).prefix(nameLimit))
+            let name = String(Companies.exportedName(company).prefix(nameLimit))
             return SnapshotEntry(id: company.id, name: name, initial: initial(of: name), signedOut: company.signedOut, order: index)
         }
     }

@@ -16,6 +16,9 @@ final class CompanySession: NSObject, WKNavigationDelegate, WKUIDelegate {
     /// The current document's generation: every bridge message and event must carry it.
     private(set) var docGen = 0
     private(set) var bridgeReady = false
+    /// The server withdrew the bridge this page was made with (or changed its version): nothing more goes either way
+    /// until the page is made again.
+    private(set) var bridgeRevoked = false
     var filesOrigin: String?
     /// A sign-in chain the page's own sign-in started is under way (a server without native sign-in).
     private var signingIn = false
@@ -101,6 +104,22 @@ final class CompanySession: NSObject, WKNavigationDelegate, WKUIDelegate {
         AppModel.shared.calls.pageDetached(companyId)
     }
 
+    /// Stops the bridge now: the page's messages are refused (its handler is gone), no event reaches it, and a document
+    /// that loads next gets no `window.tico`. The page itself stays until it is made again.
+    func revokeBridge() {
+        guard !bridgeRevoked else { return }
+        bridgeRevoked = true
+        bridgeReady = false
+        docGen += 1
+        if let controller = webView?.configuration.userContentController {
+            controller.removeScriptMessageHandler(forName: Bridge.handlerName, contentWorld: .page)
+            controller.removeAllUserScripts()
+        }
+        bridge = nil
+        AppModel.shared.calls.pageDetached(companyId)
+        AppModel.shared.pool.noteChange()
+    }
+
     /// The bridge's hello: a new document starts, and everything addressed to an older one is stale.
     func newDocument() -> Int {
         docGen += 1
@@ -111,7 +130,7 @@ final class CompanySession: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     /// Sends an event to this document, typed, through the bridge's receiver.
     func push(_ channel: String, _ payload: Any) {
-        guard bridgeReady, let webView, BridgeArgs.onOwnOrigin(webView.url?.absoluteString, origin: origin) else { return }
+        guard bridgeReady, !bridgeRevoked, let webView, BridgeArgs.onOwnOrigin(webView.url?.absoluteString, origin: origin) else { return }
         let gen = docGen
         webView.callAsyncJavaScript("window.__ticoReceive && window.__ticoReceive(channel, payload, gen)",
                                     arguments: ["channel": channel, "payload": payload, "gen": gen],
@@ -259,7 +278,8 @@ final class WebViewPool {
 
     var activeHasBridge: Bool {
         _ = revision
-        return session(activeId)?.capabilities.bridge ?? false
+        guard let session = session(activeId) else { return false }
+        return session.capabilities.bridge && !session.bridgeRevoked
     }
 
     func noteChange() { revision &+= 1 }
@@ -304,7 +324,7 @@ final class WebViewPool {
     }
 
     func pushAll(_ channel: String, payload: (CompanySession) -> Any) {
-        for session in sessions.values where session.bridgeReady { session.push(channel, payload(session)) }
+        for session in sessions.values where session.bridgeReady && !session.bridgeRevoked { session.push(channel, payload(session)) }
     }
 }
 

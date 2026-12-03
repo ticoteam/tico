@@ -89,6 +89,18 @@ public enum Companies {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? unnamed : trimmed
     }
+
+    /// The name a company is given outside its own page (another company's page, the widgets, the App Intents): its
+    /// display name, else "Company" when that name gives away where it lives or who is signed in there (its host, its
+    /// origin or the account's email, in any case).
+    public static func exportedName(_ company: Company) -> String {
+        let name = displayName(company.name)
+        let label = name.lowercased()
+        let secrets = [company.origin, Address.hostOf(company.origin), WebURL(company.origin)?.host ?? "", company.email]
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            .filter { !$0.isEmpty }
+        return secrets.contains(where: label.contains) ? unnamed : name
+    }
 }
 
 public struct CompanyStoreModel: Codable, Equatable, Sendable {
@@ -212,8 +224,8 @@ public struct CompanyStoreModel: Codable, Equatable, Sendable {
     }
 
     /// The list a company's page is given. Its own entry in full; the others carry only what the switcher draws (id,
-    /// name, on screen, signed out, count), never their origin or the account's email. A company without a name is
-    /// "Company", never its host.
+    /// name, on screen, signed out, count), never their origin or the account's email. Another company without a name,
+    /// or with one that holds its host, origin or email, is "Company".
     public func companyRefs(for forId: String?, stateOf: (String) -> (signedOut: Bool, needs: Int)) -> [CompanyRef] {
         companies.map { c in
             let isSelf = c.id == forId
@@ -221,7 +233,7 @@ public struct CompanyStoreModel: Codable, Equatable, Sendable {
             return CompanyRef(
                 id: c.id,
                 origin: isSelf ? c.origin : "",
-                name: Companies.displayName(c.name),
+                name: isSelf ? Companies.displayName(c.name) : Companies.exportedName(c),
                 email: isSelf ? c.email : "",
                 active: c.id == active,
                 isSelf: isSelf,

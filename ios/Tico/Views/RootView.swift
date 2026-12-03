@@ -7,7 +7,6 @@ struct RootView: View {
     @Environment(AppModel.self) private var app
 
     var body: some View {
-        @Bindable var app = app
         ZStack {
             Color(uiColor: app.chromeColor).ignoresSafeArea()
             if app.store.companies.isEmpty {
@@ -48,8 +47,12 @@ struct RootView: View {
             }
         }
         .animation(.easeInOut(duration: 0.2), value: app.calls.ownerCompanyId != app.pool.activeId)
-        .sheet(item: $app.sheet, onDismiss: sheetDismissed) { sheet in
+        .sheet(item: formSheet, onDismiss: sheetDismissed) { sheet in
             sheetView(sheet).environment(app)
+        }
+        // A shared screen takes the whole screen, with nothing of the page around it to drag it away by mistake.
+        .fullScreenCover(isPresented: screenShareShown) {
+            ScreenShareSheet().environment(app)
         }
         // While a sheet is up, the sheet asks instead (a view cannot present twice).
         .removalAlert(shown: app.sheet == nil)
@@ -63,6 +66,19 @@ struct RootView: View {
         } message: { alert in
             Text(alert.message)
         }
+    }
+
+    /// Every native sheet but the shared screen, which is a full-screen cover.
+    private var formSheet: Binding<AppSheet?> {
+        Binding(get: { app.sheet == .screenShare ? nil : app.sheet }, set: { next in
+            if next != nil || app.sheet != .screenShare { app.sheet = next }
+        })
+    }
+
+    private var screenShareShown: Binding<Bool> {
+        Binding(get: { app.sheet == .screenShare }, set: { shown in
+            if !shown, app.sheet == .screenShare { app.sheet = nil }
+        })
     }
 
     private var pageAlertShown: Binding<Bool> {
@@ -89,7 +105,7 @@ struct RootView: View {
         case let .pinToHome(companyId):
             PinToHomeScreenSheet(companyId: companyId)
         case .screenShare:
-            ScreenShareSheet()
+            EmptyView()
         }
     }
 }

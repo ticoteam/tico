@@ -21,26 +21,32 @@ public struct SelfInfo: Equatable, Sendable {
     }
 }
 
-/// What `tico.calls.join` carries: the page fetched the join token with its own cookie and hands it over.
+/// What `tico.calls.join` carries (web/src/desktop TicoNativeCalls.join): the page fetched the join token with its own
+/// cookie and hands it over, with the signed-in actor the call is for (`me`) and its own number for this join
+/// (`attempt`, which only grows). The app keeps both and returns them from `current()` and on every patch.
 public struct CallJoin: Equatable, Sendable {
     public let callId: String
     public let url: String
     public let token: String
     public let title: String
     public let muted: Bool
+    public let me: String
+    public let attempt: Int
 
-    public init(callId: String, url: String, token: String, title: String, muted: Bool) {
+    public init(callId: String, url: String, token: String, title: String, muted: Bool, me: String, attempt: Int) {
         self.callId = callId
         self.url = url
         self.token = token
         self.title = title
         self.muted = muted
+        self.me = me
+        self.attempt = attempt
     }
 }
 
-/// The three places a page may ask for a tap of the phone.
+/// The taps a page may ask for (web/src/desktop HapticKind): sending a message, mute and switching company.
 public enum HapticKind: String, Sendable, CaseIterable {
-    case send, mute, `switch`
+    case light, medium, selection, success, error
 }
 
 public enum BridgeArgs {
@@ -109,7 +115,9 @@ public enum BridgeArgs {
     }
 
     public static func callJoin(_ v: Any?) throws -> CallJoin {
-        guard let o = v as? [String: Any], Set(o.keys).isSubset(of: ["callId", "url", "token", "title", "muted"]) else { throw BadArgument("call") }
+        guard let o = v as? [String: Any], Set(o.keys).isSubset(of: ["callId", "url", "token", "title", "muted", "me", "attempt"]) else {
+            throw BadArgument("call")
+        }
         let id = try callId(o["callId"])
         guard let url = o["url"] as? String, url.count <= 2048, let parsed = WebURL(url), ["wss", "https"].contains(parsed.scheme),
               !parsed.host.isEmpty, parsed.user.isEmpty
@@ -119,7 +127,23 @@ public enum BridgeArgs {
         else { throw BadArgument("call token") }
         let title = (o["title"] as? String).map { String($0.prefix(200)) } ?? ""
         let muted = o["muted"] == nil ? false : try bool(o["muted"])
-        return CallJoin(callId: id, url: url, token: token, title: title, muted: muted)
+        return CallJoin(callId: id, url: url, token: token, title: title, muted: muted, me: try actor(o["me"]), attempt: try attempt(o["attempt"]))
+    }
+
+    /// The signed-in actor a call is for: the identity its LiveKit token must carry.
+    public static func actor(_ v: Any?) throws -> String {
+        guard let s = v as? String, !s.isEmpty, s.count <= 200, !s.unicodeScalars.contains(where: { $0.properties.generalCategory == .control })
+        else { throw BadArgument("call actor") }
+        return s
+    }
+
+    /// The page's number for a join: a whole number it only ever raises (it starts at Date.now()), within a double's
+    /// exact range.
+    public static func attempt(_ v: Any?) throws -> Int {
+        guard let n = v as? NSNumber, !isBool(v), let i = Int(exactly: n.doubleValue), (0 ... 9_007_199_254_740_991).contains(i) else {
+            throw BadArgument("call attempt")
+        }
+        return i
     }
 
     /// Only the main frame, while it is on the company's canonical origin, may call the app. `port` is WebKit's

@@ -44,7 +44,8 @@ public enum NativeSignIn {
     public static let callbackScheme = "tico"
     public static let callback = "tico://signin"
     public static let sessionPath = "/auth/session"
-    public static let logoutPath = "/auth/logout"
+    /// The server's sign-out (backend/auth.py LOGOUT_PATH): it deletes the session and its cookie, then redirects.
+    public static let logoutPath = "/api/v2/logout"
     /// The header that marks the POST as the app's own: a form on another site cannot add it.
     public static let header = "Tico-Native-Sign-In"
     public static let verifyTimeout: TimeInterval = 15
@@ -70,6 +71,21 @@ public enum NativeSignIn {
         return value
     }
 
+    /// The page an intercepted /auth/login was for (`next`), when the server would go there after sign-in: a path on
+    /// the company's own origin, as backend/oidc.py safe_next allows it (never another origin, a protocol-relative
+    /// address, a backslash, a space or a control character, nor /auth/ itself).
+    public static func next(fromLoginURL raw: String) -> String? {
+        guard let value = WebURL(raw)?.queryValue("next") else { return nil }
+        return safeNext(value)
+    }
+
+    public static func safeNext(_ value: String) -> String? {
+        guard value.count <= 2048, value.range(of: #"^/[^/\\\s][^\s\\]*$"#, options: .regularExpression) != nil,
+              !value.hasPrefix("/auth/"), !value.unicodeScalars.contains(where: { $0.value < 32 || $0.value == 127 })
+        else { return nil }
+        return value
+    }
+
     /// Reads what the sign-in sheet came back with: exactly `tico://signin`, with the code or the error in the fragment.
     public static func parseCallback(_ raw: String) -> SignInCallback {
         guard let url = WebURL(raw), url.scheme == callbackScheme, url.host.lowercased() == "signin",
@@ -85,9 +101,19 @@ public enum NativeSignIn {
         return .invalid
     }
 
-    /// The form the company's web view POSTs to /auth/session.
-    public static func sessionBody(code: String, verifier: String) -> Data {
-        Data("code=\(formEncode(code))&code_verifier=\(formEncode(verifier))".utf8)
+    /// The form the company's web view POSTs to /auth/session; the server then goes to `next`.
+    public static func sessionBody(code: String, verifier: String, next: String? = nil) -> Data {
+        var body = "code=\(formEncode(code))&code_verifier=\(formEncode(verifier))"
+        if let next = next.flatMap(safeNext) { body += "&next=\(formEncode(next))" }
+        return Data(body.utf8)
+    }
+
+    /// Whether the revoking view follows a step of the sign-out: the sign-out itself, and an identity proxy's own
+    /// sign-out on the company's origin. Anything after it (the signed-out page, a sign-in it would start) is not
+    /// loaded: the session is gone once the sign-out answered.
+    public static func revokeFollows(_ raw: String, origin: String) -> Bool {
+        guard let url = WebURL(raw), url.origin == origin else { return false }
+        return url.path == logoutPath || url.path == "/cdn-cgi/access/logout"
     }
 
     /// application/x-www-form-urlencoded: everything but unreserved characters escaped, so a `+` stays a plus.
@@ -115,7 +141,8 @@ public struct SignInFlow: Equatable, Sendable {
     }
 
     public enum Event: Equatable, Sendable {
-        case start(companyId: String, prompt: String?)
+        /// `next`: the page the intercepted /auth/login was for, where the server goes once signed in.
+        case start(companyId: String, prompt: String?, next: String? = nil)
         case sheetCancelled(authGen: Int)
         case callback(SignInCallback, authGen: Int)
         case sessionLoaded(authGen: Int)
@@ -127,9 +154,10 @@ public struct SignInFlow: Equatable, Sendable {
     public enum Effect: Equatable, Sendable {
         case openSheet(companyId: String, challenge: String, prompt: String?, authGen: Int)
         case closeSheet
-        case postSession(companyId: String, code: String, verifier: String, authGen: Int)
+        case postSession(companyId: String, code: String, verifier: String, next: String?, authGen: Int)
         case startTimer(authGen: Int)
-        /// GET /auth/logout in that company's view: a cookie the page never confirmed does not linger.
+        /// GET /api/v2/logout in that company's website data store (its page loaded or not): a session the page never
+        /// confirmed does not linger.
         case revoke(companyId: String)
         case showError(companyId: String, SignInErrorKind)
         case signedIn(companyId: String)
@@ -139,6 +167,7 @@ public struct SignInFlow: Equatable, Sendable {
     public private(set) var companyId: String?
     public private(set) var authGen = 0
     var verifier: String?
+    var next: String?
     var redeemed = false
 
     public init() {}
@@ -152,13 +181,14 @@ public struct SignInFlow: Equatable, Sendable {
 
     public mutating func handle(_ event: Event, newVerifier: () -> String = PKCE.verifier) -> [Effect] {
         switch event {
-        case let .start(id, prompt):
+        case let .start(id, prompt, next):
             // One sheet at a time: a second start while one is up is ignored.
             guard !inFlight else { return [] }
             authGen += 1
             companyId = id
             let v = newVerifier()
             verifier = v
+            self.next = next.flatMap(NativeSignIn.safeNext)
             redeemed = false
             phase = .sheet
             return [.openSheet(companyId: id, challenge: PKCE.challenge(for: v), prompt: prompt, authGen: authGen)]
@@ -175,7 +205,7 @@ public struct SignInFlow: Equatable, Sendable {
                 guard let v = verifier, !redeemed else { return [] }
                 redeemed = true
                 phase = .finishing
-                return [.postSession(companyId: id, code: code, verifier: v, authGen: gen), .startTimer(authGen: gen)]
+                return [.postSession(companyId: id, code: code, verifier: v, next: next, authGen: gen), .startTimer(authGen: gen)]
             case let .error(kind):
                 reset(to: .failed(kind))
                 return [.showError(companyId: id, kind)]
@@ -205,8 +235,9 @@ public struct SignInFlow: Equatable, Sendable {
         }
     }
 
-    private mutating func reset(to next: Phase) {
-        phase = next
+    private mutating func reset(to phase: Phase) {
+        self.phase = phase
         verifier = nil
+        next = nil
     }
 }

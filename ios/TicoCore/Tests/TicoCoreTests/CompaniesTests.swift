@@ -85,6 +85,17 @@ final class CompaniesTests: XCTestCase {
             // never the host: an unnamed company is "Company"
             CompanyRef(id: "cbeta", origin: "", name: "Company", email: "", active: true, isSelf: false, signedOut: true, needs: 3),
         ])
+        // nor in a name that holds it: the host, the origin or the account's email, in any case
+        let named = CompanyStoreModel(active: "cacme", companies: [
+            Company(id: "cacme", origin: origin, storeUUID: u1, name: "acme.tico.team", email: "m@acme.example"),
+            Company(id: "c1", origin: "https://one.tico.team:8443", storeUUID: u2, name: "One.Tico.Team:8443 hub"),
+            Company(id: "c2", origin: "https://two.tico.team", storeUUID: u3, name: "Two (HTTPS://two.tico.team)"),
+            Company(id: "c3", origin: "https://three.tico.team", storeUUID: UUID(), name: "Dana@Three.example", email: "dana@three.example"),
+            Company(id: "c4", origin: "https://four.tico.team", storeUUID: UUID(), name: "Four", email: "dana@four.example"),
+        ])
+        let names = companyRefs(named, forId: "cacme") { _ in (signedOut: false, needs: 0) }.map(\.name)
+        // its own page sees its own name as it is
+        XCTAssertEqual(names, ["acme.tico.team", "Company", "Company", "Company", "Four"])
         let json = String(decoding: try! JSONEncoder().encode(refs[1]), as: UTF8.self)
         XCTAssertTrue(json.contains("\"self\":false"))
         XCTAssertFalse(json.contains("beta.tico.team"))
@@ -115,9 +126,34 @@ final class BridgeArgsTests: XCTestCase {
                        SelfInfo(name: "Maya", email: "m@acme.example", signedOut: false))
         XCTAssertEqual(try BridgeArgs.filesOrigin("https://files.acme.example", companyOrigin: origin), "https://files.acme.example")
         XCTAssertNil(try BridgeArgs.serverPrefill("ftp://x"))
-        XCTAssertEqual(try BridgeArgs.haptic("mute"), .mute)
-        let join = try BridgeArgs.callJoin(["callId": "r1", "url": "wss://lk.acme.example", "token": "a.b-c_d", "title": "Weekly ops", "muted": true])
-        XCTAssertEqual(join, CallJoin(callId: "r1", url: "wss://lk.acme.example", token: "a.b-c_d", title: "Weekly ops", muted: true))
+        let join = try BridgeArgs.callJoin(["callId": "r1", "url": "wss://lk.acme.example", "token": "a.b-c_d", "title": "Weekly ops", "muted": true,
+                                            "me": "h_maya", "attempt": 1_764_000_000_123])
+        XCTAssertEqual(join, CallJoin(callId: "r1", url: "wss://lk.acme.example", token: "a.b-c_d", title: "Weekly ops", muted: true,
+                                      me: "h_maya", attempt: 1_764_000_000_123))
+    }
+
+    func testTakesExactlyTheHapticKindsThePageSends() throws {
+        // web/src/desktop HapticKind
+        for kind in ["light", "medium", "selection", "success", "error"] {
+            XCTAssertEqual(try BridgeArgs.haptic(kind).rawValue, kind)
+        }
+        for bad: Any in ["send", "mute", "switch", "heavy", "", 1, NSNull()] {
+            XCTAssertThrowsError(try BridgeArgs.haptic(bad), "\(bad)")
+        }
+    }
+
+    func testRefusesAJoinWithoutTheActorAndAttemptItIsFor() {
+        let base: [String: Any] = ["callId": "r1", "url": "wss://lk.acme.example", "token": "a.b-c_d", "title": "", "muted": false, "me": "h_maya", "attempt": 7]
+        XCTAssertNoThrow(try BridgeArgs.callJoin(base))
+        var bad: [[String: Any]] = []
+        for (key, value) in [("me", nil), ("me", ""), ("me", 3), ("me", "a\u{0}b"), ("me", String(repeating: "x", count: 201)),
+                             ("attempt", nil), ("attempt", "7"), ("attempt", 1.5), ("attempt", -1), ("attempt", true)] as [(String, Any?)]
+        {
+            var o = base
+            o[key] = value
+            bad.append(o)
+        }
+        for o in bad { XCTAssertThrowsError(try BridgeArgs.callJoin(o), "\(o)") }
     }
 
     func testThrowsOnAnythingElse() {
@@ -143,10 +179,10 @@ final class BridgeArgsTests: XCTestCase {
             { try BridgeArgs.bool("true") },
             { try BridgeArgs.bool(1) },
             { try BridgeArgs.haptic("buzz") },
-            { try BridgeArgs.callJoin(["callId": "r1", "url": "http://lk.example", "token": "t"]) },
-            { try BridgeArgs.callJoin(["callId": "r1", "url": "wss://lk.example", "token": "t\"x"]) },
-            { try BridgeArgs.callJoin(["callId": "r/1", "url": "wss://lk.example", "token": "t"]) },
-            { try BridgeArgs.callJoin(["callId": "r1", "url": "wss://lk.example", "token": "t", "extra": 1]) },
+            { try BridgeArgs.callJoin(["callId": "r1", "url": "http://lk.example", "token": "t", "me": "h_maya", "attempt": 1]) },
+            { try BridgeArgs.callJoin(["callId": "r1", "url": "wss://lk.example", "token": "t\"x", "me": "h_maya", "attempt": 1]) },
+            { try BridgeArgs.callJoin(["callId": "r/1", "url": "wss://lk.example", "token": "t", "me": "h_maya", "attempt": 1]) },
+            { try BridgeArgs.callJoin(["callId": "r1", "url": "wss://lk.example", "token": "t", "me": "h_maya", "attempt": 1, "extra": 1]) },
         ]
         for (i, f) in bad.enumerated() {
             XCTAssertThrowsError(try f(), "case \(i)") { XCTAssertTrue($0 is BadArgument, "case \(i)") }

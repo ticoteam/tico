@@ -78,11 +78,33 @@ final class AppModel {
         pool.memoryWarning()
     }
 
+    /// A server that withdrew its bridge (or now expects another version of it) stops talking to its page at once,
+    /// warm in the background or holding the call: the page's calls are refused and nothing more is pushed to it. Its
+    /// page is made again with what the server now offers when it is on screen and holds no call, else later
+    /// (`show`, `callReleased`).
     private func refreshCapabilities() async {
         for company in store.companies {
-            let changed = await probe.refresh(company)
-            if changed, company.id == pool.activeId, calls.ownerCompanyId != company.id { show(company.id, url: nil) }
+            await probe.refresh(company)
+            guard let session = pool.session(company.id), pageOutdated(session) else { continue }
+            if session.capabilities.nativeBridge != probe.caps(company.id).nativeBridge { session.revokeBridge() }
+            rebuildIfIdle(company.id)
         }
+    }
+
+    /// The page was made for other capabilities than its server's now.
+    private func pageOutdated(_ session: CompanySession) -> Bool {
+        let now = probe.caps(session.companyId)
+        return session.capabilities.nativeBridge != now.nativeBridge || session.capabilities.nativeSignIn != now.nativeSignIn
+    }
+
+    private func rebuildIfIdle(_ companyId: String) {
+        guard companyId == pool.activeId, calls.ownerCompanyId != companyId, let session = pool.session(companyId), pageOutdated(session) else { return }
+        show(companyId, url: nil)
+    }
+
+    /// A call was released: a page it kept from being made again is made again now.
+    func callReleased(_ companyId: String) {
+        rebuildIfIdle(companyId)
     }
 
     // MARK: Companies
@@ -171,7 +193,7 @@ final class AppModel {
         case let .external(url):
             ExternalLinks.open(url)
         case let .nativeSignIn(url):
-            signIn.start(companyId: session.companyId, prompt: NativeSignIn.prompt(fromLoginURL: url))
+            signIn.start(companyId: session.companyId, prompt: NativeSignIn.prompt(fromLoginURL: url), next: NativeSignIn.next(fromLoginURL: url))
         case .explainGoogle:
             sheet = .googleInfo(companyId: session.companyId)
         case .stay, .signIn, .block:
@@ -221,7 +243,7 @@ final class AppModel {
             let join = try BridgeArgs.callJoin(args)
             try await calls.join(companyId: me, join)
         case "calls.leave":
-            if calls.ownerCompanyId == me { await calls.leave() }
+            await calls.leave(companyId: me)
         case "calls.setMuted":
             let on = try BridgeArgs.bool(args)
             if calls.ownerCompanyId == me { try await calls.setMuted(on) }

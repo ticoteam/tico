@@ -80,6 +80,19 @@ final class AppGroupSnapshotTests: XCTestCase {
         XCTAssertEqual(AppGroupSnapshot.decode(raw).map(\.id), ["ca", "cb"])
     }
 
+    func testRedactsANameThatGivesAwayTheHostOriginOrEmail() {
+        let leaky = CompanyStoreModel(active: "c1", companies: [
+            Company(id: "c1", origin: "https://tidy.tico.team", storeUUID: UUID(), name: "TIDY.tico.team"),
+            Company(id: "c2", origin: "https://hotmic.tico.team", storeUUID: UUID(), name: "dana@hotmic.example", email: "dana@hotmic.example"),
+            Company(id: "c3", origin: "https://acme.tico.team", storeUUID: UUID(), name: "Acme", email: "dana@acme.example"),
+        ])
+        let entries = AppGroupSnapshot.entries(from: leaky)
+        XCTAssertEqual(entries.map(\.name), ["Company", "Company", "Acme"])
+        XCTAssertEqual(entries.map(\.initial), ["C", "C", "A"])
+        // the same rule as another company's page is given
+        XCTAssertEqual(entries.map(\.name), leaky.companyRefs(for: nil) { _ in (signedOut: true, needs: 0) }.map(\.name))
+    }
+
     func testTakesTheFirstLetterOrDigitAsTheInitial() {
         XCTAssertEqual(AppGroupSnapshot.initial(of: "acme"), "A")
         XCTAssertEqual(AppGroupSnapshot.initial(of: "  (9th)"), "9")

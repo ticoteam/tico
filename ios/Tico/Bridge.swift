@@ -41,7 +41,7 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
                                replyHandler: @escaping @MainActor @Sendable (Any?, String?) -> Void)
     {
-        guard let session, let webView = session.webView, message.webView === webView else {
+        guard let session, !session.bridgeRevoked, let webView = session.webView, message.webView === webView else {
             replyHandler(nil, "Refused: sender")
             return
         }
@@ -68,6 +68,8 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
         let args = body["args"].flatMap { $0 is NSNull ? nil : $0 }
         Task { @MainActor in
             do {
+                // The server may withdraw the bridge while a message waits its turn.
+                guard !session.bridgeRevoked, gen == session.docGen else { throw BadArgument("stale document") }
                 let result = try await AppModel.shared.handleBridge(op: op, args: args, from: session)
                 replyHandler(result ?? NSNull(), nil)
             } catch let error as BadArgument {
@@ -98,12 +100,15 @@ private final class WeakReplyHandler: NSObject, WKScriptMessageHandlerWithReply 
     }
 }
 
+/// web/src/desktop HapticKind, as the system's own feedback.
 enum Haptics {
     static func play(_ kind: HapticKind) {
         switch kind {
-        case .send: UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        case .mute: UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        case .switch: UISelectionFeedbackGenerator().selectionChanged()
+        case .light: UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        case .medium: UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        case .selection: UISelectionFeedbackGenerator().selectionChanged()
+        case .success: UINotificationFeedbackGenerator().notificationOccurred(.success)
+        case .error: UINotificationFeedbackGenerator().notificationOccurred(.error)
         }
     }
 }
