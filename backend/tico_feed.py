@@ -89,7 +89,6 @@ def _task(row: Any) -> dict[str, Any]:
         "number": row["number"],
         "title": _clip(row["title"], TITLE_CHARS),
         "done_at": row["done_at"],
-        "owner_id": row["owner_id"],
     }
 
 
@@ -153,7 +152,7 @@ def _done(
     ).fetchone()
     parts: list[str] = []
     bound: list[Any] = []
-    cols = "id, number, title, done_at, owner_id"
+    cols = "id, number, title, done_at"
     for n, begin, until in spans:
         if not counted[n]:
             continue

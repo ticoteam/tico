@@ -35,8 +35,6 @@ export interface Refs {
   did?: string | string[];
   /** A finished task's ✓ line among the messages (doneLines): the tick in the done green. */
   done?: boolean;
-  /** On a finished task's ✓ line: who finished it (the task's holder), drawn as their face after the tick. */
-  by?: string;
   /** Tico could not do something: shown as a fault line. */
   fault?: string;
   attachments?: Attachment[];

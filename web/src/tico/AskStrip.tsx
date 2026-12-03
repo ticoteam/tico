@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useEffect, useLayoutEffect, useRef, useState, type FocusEvent, type KeyboardEvent, type RefObject } from 'react';
 import { refusal, run } from '@/actions';
 import { jumpTo } from '@/conversation';
+import { taskRefOf } from '@/conversation/links';
 import { useOpenTasks } from '@/conversation/StatusDots';
 import { ageOf } from '@/conversation/taskDots';
 import { useActor } from '@/data';
@@ -25,8 +26,8 @@ import './askStrip.css';
    The list sorts by who is on each row, waits-on-you first (pick 2): each row starts with that face, an amber ring
    when it waits on the person, a turning green arc while an agent runs on it. An ask's row says what is needed, a
    followed task's its title; tapping one opens the task, an ask's sheet, the message a question or Confirm card waits
-   at, or the limit that holds an agent. A task's row swipes right to Done and, when it waits on the person, left to
-   Tomorrow (pick 4). Nothing waiting or followed: no strip. */
+   at, or the limit that holds an agent. A task's row swipes right to Done and, on an ask on a task the person holds,
+   left to Tomorrow (pick 4). Nothing waiting or followed: no strip. */
 
 export const MAX_DOTS = 8;
 
@@ -100,16 +101,21 @@ export function dotsFor(n: number, width: number | null): number {
   return Math.max(1, Math.min(most, room(width - MORE_PX)));
 }
 
+/** What a screen reader hears of a row's face: who is on it, and its ring. */
+const RING_WORDS = { wait: 'waits on you', work: 'working now' } as const;
+
 /** The row's face: whoever is on it, with an amber ring when it waits on the person, a turning green arc while an
-    agent runs on it; a person's has none. */
+    agent runs on it; a person's has none. Read aloud as the row's first words. */
 function Face({ id, ring }: { id: string | null; ring: 'wait' | 'work' | null }) {
   const who = useActor(id ?? undefined);
-  if (!id) return <span className="as-face" />;
+  const said = ring ? RING_WORDS[ring] : null;
+  if (!id) return <span className="as-face">{said && <span className="sr-only">{said}</span>}</span>;
   const kind = who?.kind ?? (id.startsWith('bot:') ? 'agent' : 'person');
   const name = who?.name ?? (kind === 'agent' ? 'Agent' : 'Person');
   return (
     <span className={ring ? `as-face is-${ring}` : 'as-face'}>
       <Avatar decorative kind={kind} name={name} hue={who?.hue} size={22} live={ring === 'work' && kind === 'agent'} />
+      <span className="sr-only">{said ? `${name}, ${said}` : name}</span>
     </span>
   );
 }
@@ -143,34 +149,32 @@ export function useLeaving<T extends { key: string }>(items: readonly T[]): (T &
   return out;
 }
 
-/** The first `n` dots that stay, and the ones leaving among them: a dot "+N" takes in never shrinks out. */
+/** The first `n` dots that stay, and the ones leaving among them (the last one too, as the strip empties): a dot "+N"
+    takes in never shrinks out. */
 export function shownOf<T extends { leaving?: boolean }>(dots: readonly T[], n: number): T[] {
   const out: T[] = [];
   let kept = 0;
   for (const d of dots) {
-    if (kept >= n) break;
+    if (!d.leaving) {
+      if (kept >= n) break;
+      kept++;
+    }
     out.push(d);
-    if (!d.leaving) kept++;
   }
   return out;
 }
 
-/** Where a task's laser leaves from: the newest link to it in Tico's chat that shows, else Tico's Dot in the head. */
-function sourceOf(box: Element, ref: string | undefined): Element | null {
+/** Where a task's laser leaves from: the newest link to it (by its id or its number) in Tico's chat that shows, else
+    Tico's Dot in the head. */
+function sourceOf(box: Element, refs: readonly string[]): Element | null {
   const head = box.closest('header');
   const sheet = head?.parentElement;
-  if (head && sheet && ref) {
+  if (head && sheet && refs.length) {
     const pane = sheet.getBoundingClientRect();
     const links = [...sheet.querySelectorAll<HTMLAnchorElement>('a[href]')].filter((a) => {
       if (head.contains(a)) return false;
-      let path = '';
-      try {
-        path = new URL(a.href, location.href).pathname;
-      } catch {
-        return false;
-      }
-      const m = /^\/(?:task|flow)\/([^/]+)|^\/tasks\/[^/]+\/([^/]+)/.exec(path);
-      return !!m && decodeURIComponent(m[1] ?? m[2] ?? '') === ref;
+      const ref = taskRefOf(a.getAttribute('href') ?? '', location.origin);
+      return !!ref && refs.includes(ref);
     });
     for (const a of links.reverse()) {
       const r = a.getBoundingClientRect();
@@ -211,7 +215,8 @@ function useArrivals(box: RefObject<HTMLSpanElement | null>, settled: boolean, s
           easing: EASE_OUT,
         });
       const made = Date.parse(dot.dataset.made ?? '');
-      const from = dot.dataset.kind === 'on' && made > base ? sourceOf(root, dot.dataset.ref) : null;
+      const refs = [dot.dataset.task, dot.dataset.num].filter((r): r is string => !!r);
+      const from = dot.dataset.kind === 'on' && made > base ? sourceOf(root, refs) : null;
       if (!from) {
         pop();
         continue;
@@ -227,8 +232,9 @@ function useArrivals(box: RefObject<HTMLSpanElement | null>, settled: boolean, s
   }, [box, settled, sig]);
 }
 
-/** The list's rows glide to their new places when it changes while open (FLIP, transform only); none on opening. */
-function useFlip(list: RefObject<HTMLUListElement | null>, order: string) {
+/** The list's rows glide to their new places when it changes while open (FLIP, transform only); none on opening, and
+    none for the change a button (a key) made: `stillRef` holds until the order next changes. */
+function useFlip(list: RefObject<HTMLUListElement | null>, order: string, stillRef: RefObject<boolean>) {
   const at = useRef(new Map<string, number>());
   useLayoutEffect(() => {
     const ul = list.current;
@@ -237,17 +243,19 @@ function useFlip(list: RefObject<HTMLUListElement | null>, order: string) {
       return;
     }
     const was = at.current;
+    const quiet = stillRef.current;
+    stillRef.current = false;
     const next = new Map<string, number>();
     for (const li of ul.querySelectorAll<HTMLElement>(':scope > li[data-key]')) {
       const key = li.dataset.key ?? '';
       const top = li.offsetTop;
       next.set(key, top);
       const before = was.get(key);
-      if (before === undefined || before === top || motionLevel() === 'off') continue;
+      if (before === undefined || before === top || quiet || motionLevel() === 'off') continue;
       play(li, [{ transform: `translateY(${before - top}px)` }, { transform: 'none' }], { duration: FLIP_MS, easing: EASE_OUT });
     }
     at.current = next;
-  }, [list, order]);
+  }, [list, order, stillRef]);
 }
 
 /** A task change from the list, through the task actions (task.done, task.snooze): true once saved; a refusal says why. */
@@ -257,14 +265,21 @@ const act = (id: 'task.done' | 'task.snooze', input: Record<string, unknown>) =>
   return r.ok;
 };
 
-/** A task's row: right is Done; left Tomorrow (snoozed until 8:00) only when it waits on the person, so a swipe never
-    pauses someone else's work. */
-function sidesOf(r: TrackRow): { right?: TrackSide; left?: TrackSide } {
+/** A task's row: right is Done; left Tomorrow (the whole task snoozed until 8:00) only on an ask on a task the person
+    holds themselves, so a swipe never pauses someone else's work. */
+export function sidesOf(r: TrackRow, me: string): { right?: TrackSide; left?: TrackSide } {
   if (!r.task) return {};
   const right: TrackSide = { label: 'Done', name: 'Done', icon: 'check', run: act('task.done', { task: r.task }) };
-  if (r.kind !== 'ask') return { right };
+  if (r.kind !== 'ask' || r.worker !== me) return { right };
   const left: TrackSide = { label: 'Tomorrow', name: 'Snooze until tomorrow', icon: 'moon', run: () => act('task.snooze', { task: r.task, until: tomorrowMorning() })() };
   return { right, left };
+}
+
+/** The rows, and each row flying out that the data already dropped, back in the place it had. */
+export function withFlying(rows: readonly TrackRow[], flying: readonly { row: TrackRow; at: number }[]): TrackRow[] {
+  const out = [...rows];
+  for (const f of [...flying].sort((a, b) => a.at - b.at)) if (!out.some((r) => r.key === f.row.key)) out.splice(Math.min(f.at, out.length), 0, f.row);
+  return out;
 }
 
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
@@ -279,10 +294,12 @@ export function AskStrip({ me, room }: { me: string; room?: string | null }) {
   const lines = flow.data ? askLines(flow.data, room) : [];
   const { rows: held, reads } = useOpenTasks(me);
   const heldFailed = reads.some((r) => r.isError && r.data === undefined);
-  const on = held ? followed(held, lines) : [];
+  const on = held ? followed(held, lines, me) : [];
   const all = trackDots(lines, on);
-  const rows = byWorker(trackRows(lines, on));
-  const nums = new Map(on.map((t) => [t.id, t.number != null ? String(t.number) : t.id]));
+  // a row flying out stays drawn, where it was, until its exit ends (the task's own change may drop it sooner)
+  const [flying, setFlying] = useState<readonly { row: TrackRow; at: number }[]>([]);
+  const rows = withFlying(byWorker(trackRows(lines, on)), flying);
+  const nums = new Map(on.map((t) => [t.id, t.number != null ? String(t.number) : undefined]));
   // both reads in (or the tasks' failed): only then is a dot that comes new
   const settled = !!flow.data && (!!held || heldFailed);
   const [picked, setOpen] = useState(false);
@@ -314,7 +331,9 @@ export function AskStrip({ me, room }: { me: string; room?: string | null }) {
     return () => ro.disconnect();
   }, [some]);
   useArrivals(box, settled, drawn.map((d) => d.key).join('\n'));
-  useFlip(list, open ? rows.map((r) => r.key).join('\n') : '');
+  // a change a button made moves nothing in the list
+  const stillRef = useRef(false);
+  useFlip(list, open ? rows.map((r) => r.key).join('\n') : '', stillRef);
 
   // a tap anywhere off the strip and its list closes it (focus may stay on the page under it)
   useLayoutEffect(() => {
@@ -354,6 +373,8 @@ export function AskStrip({ me, room }: { me: string; room?: string | null }) {
         className="as"
         aria-expanded={open}
         aria-label={label || undefined}
+        // only its last dots leaving: nothing to open
+        disabled={!all.length}
         onClick={() => {
           if (!open) setNow(Date.now());
           setOpen(!open);
@@ -365,7 +386,8 @@ export function AskStrip({ me, room }: { me: string; room?: string | null }) {
             data-key={d.key}
             data-kind={d.kind}
             data-made={d.made}
-            data-ref={d.task && nums.get(d.task)}
+            data-task={d.task}
+            data-num={d.task && nums.get(d.task)}
             data-leaving={d.leaving || undefined}
             className={[d.kind === 'ask' ? 'as-dot' : 'as-on', d.leaving && 'is-leaving'].filter(Boolean).join(' ')}
           />
@@ -391,11 +413,20 @@ export function AskStrip({ me, room }: { me: string; room?: string | null }) {
                 {row}
               </button>
             );
-            const { right, left } = sidesOf(r);
+            const { right, left } = sidesOf(r, me);
+            const at = rows.indexOf(r);
             return (
               <li key={r.key} data-key={r.key}>
                 {right || left ? (
-                  <TrackSwipe right={right} left={left}>
+                  <TrackSwipe
+                    right={right}
+                    left={left}
+                    onGo={(how) => {
+                      if (how === 'still') stillRef.current = true;
+                      else setFlying((f) => [...f.filter((x) => x.row.key !== r.key), { row: r, at }]);
+                    }}
+                    onSettle={() => setFlying((f) => f.filter((x) => x.row.key !== r.key))}
+                  >
                     {link}
                   </TrackSwipe>
                 ) : (

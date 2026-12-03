@@ -14,8 +14,6 @@ class TicoFeedTask(TypedDict):
     number: int | None
     title: str
     done_at: str
-    owner_id: str | None
-    """Who held it as it finished: the face on its ✓ line"""
 
 
 @answer

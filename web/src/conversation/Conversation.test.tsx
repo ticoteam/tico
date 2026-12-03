@@ -746,7 +746,7 @@ describe('the page it sits beside', () => {
       tz: 'UTC',
       days: [
         { day: ymd(new Date()), mine: [], done: null, notices: { count: 1, at: at(5), items: [{ id: 'n1', line: 'GitHub disconnected', at: at(5), from_id: 'keeper' }] } },
-        { day: ymd(yesterday), mine: [], done: { count: 60, at: yesterday.toISOString(), tasks: [{ id: 'k1', number: 7, title: 'Tag the photos', done_at: yesterday.toISOString(), owner_id: null }] }, notices: null },
+        { day: ymd(yesterday), mine: [], done: { count: 60, at: yesterday.toISOString(), tasks: [{ id: 'k1', number: 7, title: 'Tag the photos', done_at: yesterday.toISOString() }] }, notices: null },
       ],
       blockers: [{ id: 'notice:usage_limit:ops', line: 'Ops reached its daily limit', since: at(6), until: at(30), from_id: 'bot:ops', bot: 'ops', period: 'daily' }],
     });

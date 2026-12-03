@@ -4,7 +4,7 @@ import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { run } from '@/actions';
 import { queryClient } from '@/data';
-import { AskStrip } from './AskStrip';
+import { AskStrip, sidesOf } from './AskStrip';
 import { byWorker, followed, swipeEnd, trackDots, type TrackRow } from './tracker';
 
 vi.mock('@/live/follow', () => ({ useFollow: vi.fn(), follow: vi.fn(() => () => {}) }));
@@ -25,6 +25,7 @@ const TASKS = [
   task('k3', ANA, 2), // she holds it herself: not followed
   task('k4', 'bot:ops', 3, { snoozed: true }), // snoozed: out until it ends
   task('k5', 'human:sam', 10),
+  task('k6', null as unknown as string, 4), // no one holds it: no one is on it
 ];
 const NEEDS = [
   {
@@ -72,8 +73,8 @@ const rowOf = (page: HTMLElement, title: string) => [...page.querySelectorAll<HT
 const swipe = (el: Element, dx: number) => {
   const at = { pointerId: 1, pointerType: 'mouse', isPrimary: true, clientY: 100 };
   fireEvent.pointerDown(el, { ...at, clientX: 200 });
-  fireEvent.pointerMove(el, { ...at, clientX: 200 + dx / 2 });
-  fireEvent.pointerMove(el, { ...at, clientX: 200 + dx });
+  fireEvent.pointerMove(el, { ...at, buttons: 1, clientX: 200 + dx / 2 });
+  fireEvent.pointerMove(el, { ...at, buttons: 1, clientX: 200 + dx });
   fireEvent.pointerUp(el, { ...at, clientX: 200 + dx });
 };
 
@@ -94,9 +95,9 @@ describe("Tico's tracker dots", () => {
     expect(button.getAttribute('aria-label')).toBe('1 thing waits on you, 3 tasks you follow');
   });
 
-  it('follow only open tasks no ask names, never snoozed ones', () => {
+  it('follow only open tasks someone else holds that no ask names, never snoozed ones', () => {
     const lines = [{ key: 'v1:r0', task: 't0', line: 'Approve?', who: 'bot:qa', since: ago(1), href: null }];
-    const on = followed(TASKS.filter((t) => t.owner_id !== ANA), lines);
+    const on = followed(TASKS, lines, ANA);
     expect(on.map((t) => t.id)).toEqual(['k2', 'k1', 'k5']);
     expect(trackDots(lines, on).map((d) => [d.kind, d.key])).toEqual([
       ['ask', 'v1:r0'],
@@ -138,13 +139,19 @@ describe("Tico's tracker swipe", () => {
     expect(run).toHaveBeenCalledExactlyOnceWith('task.done', { task: 'k1' }, { via: 'click' });
   });
 
-  it('left is Tomorrow only where the row waits on the person: never pauses someone else’s work', async () => {
+  it('left is Tomorrow only on an ask on a task the person holds: never pauses someone else’s work', async () => {
     const { page, button } = await opened();
     fireEvent.click(button);
     await act(async () => swipe(rowOf(page, 'Task k5'), -140));
-    expect(run).not.toHaveBeenCalled();
+    // an OK QA's task waits on: snoozing it would stop QA's wakes too
     await act(async () => swipe(rowOf(page, 'Approve release 0?'), -140));
-    expect(run).toHaveBeenCalledExactlyOnceWith('task.snooze', { task: 't0', until: expect.any(String) }, { via: 'click' });
+    expect(run).not.toHaveBeenCalled();
+    const ask = (worker: string): TrackRow => ({ key: 'v1:r9', kind: 'ask', task: 't9', worker, line: 'Ship it?', at: '', href: null });
+    expect(sidesOf(ask('bot:qa'), ANA).left).toBeUndefined();
+    const own = sidesOf(ask(ANA), ANA);
+    expect(own.left?.label).toBe('Tomorrow');
+    await own.left!.run();
+    expect(run).toHaveBeenCalledExactlyOnceWith('task.snooze', { task: 't9', until: expect.any(String) }, { via: 'click' });
   });
 
   it('swipeEnd: about 90px each way, and only to a side the row has', () => {

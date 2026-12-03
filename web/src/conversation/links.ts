@@ -140,17 +140,22 @@ function decoded(part: string): string {
   }
 }
 
-/** The app's tasks a message's text links to (`/tasks/<pipeline>/<n>`, `/task/<id>`, `/flow/<n>`, an old `#/task/…`),
-    read from the links its Markdown draws, each once, by its number or id (the route's task reference). */
+/** The task one address links to (`/tasks/<pipeline>/<n>`, `/task/<id>`, `/flow/<n>`, an old `#/task/…`), by its
+    number or id (the route's task reference); null for any other address. */
+export function taskRefOf(href: string, origin: string): string | null {
+  const p = pointerOf(href, origin);
+  if (p?.kind !== 'app' || p.what !== 'task') return null;
+  const [, kind, a = '', b = ''] = /^\/(tasks|task|flow)\/([^/]+)(?:\/([^/]+))?/.exec(new URL(p.to, 'http://app').pathname) ?? [];
+  // the pipeline's editor (`/tasks/<pipeline>/edit`) is no task
+  if (kind === 'tasks' && b === 'edit') return null;
+  return decoded(kind === 'tasks' ? b : a) || null;
+}
+
+/** The app's tasks a message's text links to, read from the links its Markdown draws, each once (taskRefOf). */
 export function tasksIn(text: string, origin: string): string[] {
   const out = new Set<string>();
   for (const href of linksIn(withFileRefs(text), true)) {
-    const p = pointerOf(href, origin);
-    if (p?.kind !== 'app' || p.what !== 'task') continue;
-    const [, kind, a = '', b = ''] = /^\/(tasks|task|flow)\/([^/]+)(?:\/([^/]+))?/.exec(new URL(p.to, 'http://app').pathname) ?? [];
-    // the pipeline's editor (`/tasks/<pipeline>/edit`) is no task
-    if (kind === 'tasks' && b === 'edit') continue;
-    const key = decoded(kind === 'tasks' ? b : a);
+    const key = taskRefOf(href, origin);
     if (key) out.add(key);
   }
   return [...out.values()];

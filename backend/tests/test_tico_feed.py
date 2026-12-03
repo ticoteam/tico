@@ -62,7 +62,6 @@ def test_a_days_first_three_get_lines_the_rest_one_counted_group_and_housekeepin
     first, second = answer["days"]
     assert first["day"] == "2026-11-30" and second["day"] == "2026-11-29"
     assert [t["id"] for t in first["mine"]] == today[:3], "the day's first three, in the order they finished"
-    assert all(t["owner_id"] and t["owner_id"] != ANA for t in first["mine"]), "who finished each: its line's face"
     assert first["done"]["count"] == 3 and [t["id"] for t in first["done"]["tasks"]] == today[3:]
     assert first["done"]["at"] == first["done"]["tasks"][-1]["done_at"]
     assert [t["id"] for t in second["mine"]] == [yesterday] and second["done"] is None
