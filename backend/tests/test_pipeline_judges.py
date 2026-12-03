@@ -489,7 +489,7 @@ def test_each_shipped_check_is_asked_as_its_parts_now_and_as_it_read_before():
     assert P.check_of(PS.EARLIER["product-spec/page/rubric"][0]) == "spec", "an unedited older line is the same check"
     assert P.check_of("  " + PS.SPEC_RUBRIC.replace(" ", "\n", 3)) == "spec", "spacing does not matter"
     assert P.check_of(REQ["rubric"]) is None, "a company's own rubric is asked whole"
-    assert [len(P.CHECKS[c]) for c in ("spec", "review", "two_reviews", "qa", "validate")] == [4, 3, 5, 8, 3]
+    assert [len(P.CHECKS[c]) for c in ("spec", "review", "two_reviews", "qa", "validate")] == [4, 3, 6, 8, 3]
     assert P.check_of(PS._QA_RUBRIC_FOUR) == "qa", "the four-part QA line before task #389 is asked the same parts"
     assert set(P.BARS) == set(P.CHECKS), "every check has its bar, in one place"
     req = {"id": "r", "name": "Checked in production", "rubric": PS.VALIDATE_RUBRIC}
@@ -543,7 +543,9 @@ def test_the_live_review_bar_with_the_builder_rule_is_asked_as_five_parts_one_of
     assert P.check_of(LIVE_REVIEW_BAR) == "two_reviews"
     asked = []
     good = P.judge_once(None, req, page, engine=_parts_engine({}, asked))
-    assert sorted(asked[-1]) == sorted(["part_two", "part_maker", "part_commit", "part_checked", "part_findings"])
+    assert sorted(asked[-1]) == sorted(
+        ["part_two", "part_names", "part_maker", "part_commit", "part_checked", "part_findings"]
+    )
     assert (good["verdict"], good["reason"]) == ("met", "Every part is there.")
     maker = asked[-1]["part_maker"]["instructions"]
     assert "model that built the change" in maker and "different maker" in maker, maker
@@ -566,36 +568,26 @@ def test_a_second_review_by_the_builders_maker_or_no_builder_named_is_not_met_an
     assert one["reason"] == "No second review that names its model.", "the maker is not named while there is no second"
 
 
-def test_the_maker_part_asks_for_the_builders_and_the_second_reviews_models_by_name():
-    """Task #4990: a Nov 27 page that never named the builder's model, but said "the primary reviewer is Codex (OpenAI),
-    a different model maker", scored 0.87 to 0.92 on the maker part and passed. The question Jev is sent, on Tico's
-    Review bar and on Engineering's with its added paragraph, asks for both models by name: a line comparing makers, a
-    builder named only by its maker or its tool, or models given only for reviews do not name the builder's model. The
-    second review by the builder's maker still does not have the part."""
+def test_a_review_page_needs_both_model_names_and_a_second_review_by_another_maker():
+    """Task #4990: pages that never named the builder's model, or named it or the second review only as "Claude" or
+    "Codex", passed the maker part, which compares makers. The Review check now asks for the two names as a part of its
+    own, on Tico's bar and on Engineering's with its added paragraph, and a page missing them is not met. A second
+    review by the builder's maker scored up to 0.55 on maker, so maker is yes only at 0.6."""
     from backend import pipeline_settings as PS
 
     live = PS.REVIEW_RUBRIC + "\n\nA bug or follow-up with no Product spec is reviewed against its own task text."
+    keys = [part.key for part in P.CHECKS["two_reviews"]]
+    assert keys.index("two") < keys.index("names") < keys.index("maker"), keys
     for bar in (LIVE_REVIEW_BAR, live):
-        maker = P._asked(bar, REVIEW_TEXT)["part_maker"]["instructions"]
-        for words in (
-            "names, by its model name, the model that built the change",
-            "names the second review's model",
-            "by its model name, and that second model is by a different maker than the builder's",
-            "a line that says the makers differ without naming the builder's model does not name it",
-            "a page that names the builder only by its maker",
-            "Take the builder's model only from a line about the builder",
-            "(Claude Code, Codex, Cursor) names no builder model",
-            "whose second review is by the builder's maker, does not have this part",
-            "The first review may share the builder's maker",
-        ):
-            assert words in maker, (words, maker)
-    # A second review by the builder's maker beside a first review by another scored up to 0.55: never met.
+        assert {"part_names", "part_maker"} <= set(P._asked(bar, REVIEW_TEXT)), "both are asked on every Review bar"
     req = {"id": "r", "name": "Review page", "rubric": live}
     page = {**ATTACHMENT, "text": REVIEW_TEXT}
+    family = P.judge_once(None, req, page, engine=_parts_engine({"names": 0.1}))
+    assert family["verdict"] == "not_met" and "model name" in family["reason"], family
     near = P.judge_once(None, req, page, engine=_parts_engine({"maker": 0.55}))
     assert near["verdict"] == "unsure" and "builder" in near["reason"], near
     assert P.judge_once(None, req, page, engine=_parts_engine({"maker": 0.6}))["verdict"] == "met"
-    assert P.judge_once(None, req, page, engine=_parts_engine({"two": 0.55}))["verdict"] == "met", "only maker is 0.6"
+    assert P.judge_once(None, req, page, engine=_parts_engine({"names": 0.55}))["verdict"] == "met", "only maker is 0.6"
 
 
 def test_a_qa_page_passes_its_parts_at_0_6_but_its_checks_only_at_0_75():

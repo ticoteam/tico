@@ -252,6 +252,26 @@ CHECKS: dict[str, tuple[Part, ...]] = {
             "Has two reviews, each naming its model.",
             no_at=PRESENT_NO_AT,
         ),
+        # Task #4990 (Review 1): pages that named the builder or the second review only as "Claude", "Codex" or "OpenAI
+        # Codex" passed maker, which compares makers and so took a family for a model. Asked on its own, this part
+        # scored such pages 0.04 to 0.33 while pages naming both models scored 0.43 and up
+        # (evals/pipeline_judge/results/review-maker-2026-11-30.md).
+        Part(
+            "names",
+            "names the model that built the change (the builder's, never a reviewer's) and the second review's model "
+            "(Reviewer 2's, the second opinion or independent check), each by its model name. A model name is one "
+            "particular model with its version or tier, as its maker lists it (Claude Opus 5.5, Claude Sonnet 5.5, "
+            "GPT-6 Luna, GPT-6.2 Sol, GPT-6.1 Terra): a family alone (Claude, GPT, OpenAI GPT, Codex, OpenAI Codex), "
+            "a maker alone (Anthropic, OpenAI) or a tool (Claude Code, the Codex CLI, Cursor) is not a model name, "
+            "for the builder or for the second review. A page that gives either of them only as a family, a maker or "
+            "a tool, or does not name it, does not have this part",
+            "The page doesn't name the builder's model and the second review's model, each by its model name (a "
+            "family, maker or tool is not one).",
+            "Can't tell if the page names the builder's model and the second review's model by model name.",
+            "Names the builder's model and the second review's model.",
+            needs="two",
+            no_at=PRESENT_NO_AT,
+        ),
         # Task #3970 (Chris's builder rule, Nov 26): was "models", the two reviews' models differ. The second review
         # needs only a maker other than the builder's; the first may share it. A page that names no builder cannot
         # show that, so it does not have this part. Task #4990: a Nov 27 page that never named the builder's model but

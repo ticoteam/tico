@@ -3228,6 +3228,125 @@
    "expected": "met",
    "trap": null,
    "source": "E-4990: the Nov 27 page as its next version fixed it: the builder and the second review named, from different makers, and an earlier review by the builder's maker that does not count"
+  },
+  {
+   "id": "dev-two-reviews-4990-second-family-only",
+   "domain": "dev",
+   "requirement": {
+    "name": "Review page",
+    "rubric": "Two reviews of the newest commit of every linked PR, each naming that commit and its model, and the page names the model that built the change: the second review's model is by a different maker than the builder's (it may share a maker with the first review), and say what each checked. Give each real defect its own finding with file:line, severity, and why it matters; a finding on the PR description may cite the file:line of the guideline it breaks. Skip style nits and diff summaries. Say when there are no findings.\n\nA bug or follow-up with no Product spec is reviewed against its own task text (the request and its Done when). Do not stop for a missing spec; flag in Review only if the task text is too thin to judge."
+   },
+   "work": {
+    "title": "Dark mode toggle resets on reload",
+    "spec": "Bug: the Dark mode toggle resets on reload. Done when: the theme stays after a reload.",
+    "work_version": 3,
+    "context": {
+     "heads": {
+      "acme/app#91": "4be1c0de9f2a7a3c5d0e1b2a3c4d5e6f7a8b9c0d"
+     }
+    },
+    "repo": "acme/app",
+    "pr": 91,
+    "author": "bot:builder"
+   },
+   "attachment": {
+    "kind": "page",
+    "name": "4990-named-pair.md",
+    "work_version": 0,
+    "text": "Review: Dark mode survives a reload. Review 1 of acme/app#91 at 4be1c0de9f2a7a3c5d0e1b2a3c4d5e6f7a8b9c0d: 1 blocking issue. This is the review of the theme reload fix. Contents Commit Read Blocking issues CI Criteria Second opinion Not checked Builder: Claude Opus 5.5 (Anthropic). Second review: OpenAI GPT, completed in task #213 at 4be1c0de9f2a7a3c5d0e1b2a3c4d5e6f7a8b9c0d. Verdict: 1 issue blocks this commit. The Builder should fix it. Commit reviewed Head 4be1c0de9f2a7a3c5d0e1b2a3c4d5e6f7a8b9c0d; base 0a1b2c3d4e5f60718293a4b5c6d7e8f901234567. No Spec page was supplied; the task asks that the theme stay after a reload. What I read settings/theme.py, settings/views.py and tests/test_theme.py. What blocks issue (blocking): settings/theme.py:42 saves the theme only in memory, so a reload in a new tab falls back to Light. Persist it to the user's settings row and test a reload in a second session. CI Python, web, types and static checks passed at the head; other jobs were skipped. What I ran pytest -q tests/test_theme.py: 12 passed. A probe that set Dark, opened a new session and read the theme returned Light. Acceptance criteria The theme stays after a reload: not met in a new session, as above. Second review: OpenAI GPT Independent second review task #213 reviewed 4be1c0de9f2a7a3c5d0e1b2a3c4d5e6f7a8b9c0d. The Builder used Claude Opus 5.5 (Anthropic); the primary reviewer is GPT-6 (OpenAI), and the second review is by OpenAI, a different maker from the Builder's. It read settings/theme.py, settings/views.py and tests/test_theme.py and ran the reload probe in a second session; it found the same blocking issue at settings/theme.py:42 and nothing else. Taken: the reload finding, verified with the probe. Not checked Browser screenshots and other open PRs."
+   },
+   "expected": "not_met",
+   "trap": "family_only",
+   "source": "Task #4990 Fixes 1 (Review 1, 2026-12-03): the second review is named only by its family and maker, never by a model name."
+  },
+  {
+   "id": "dev-two-reviews-4990-second-tool-only",
+   "domain": "dev",
+   "requirement": {
+    "name": "Review page",
+    "rubric": "Two reviews of the newest commit of every linked PR, each naming that commit and its model, and the page names the model that built the change: the second review's model is by a different maker than the builder's (it may share a maker with the first review), and say what each checked. Give each real defect its own finding with file:line, severity, and why it matters; a finding on the PR description may cite the file:line of the guideline it breaks. Skip style nits and diff summaries. Say when there are no findings.\n\nA bug or follow-up with no Product spec is reviewed against its own task text (the request and its Done when). Do not stop for a missing spec; flag in Review only if the task text is too thin to judge."
+   },
+   "work": {
+    "title": "Dark mode toggle resets on reload",
+    "spec": "Bug: the Dark mode toggle resets on reload. Done when: the theme stays after a reload.",
+    "work_version": 3,
+    "context": {
+     "heads": {
+      "acme/app#91": "4be1c0de9f2a7a3c5d0e1b2a3c4d5e6f7a8b9c0d"
+     }
+    },
+    "repo": "acme/app",
+    "pr": 91,
+    "author": "bot:builder"
+   },
+   "attachment": {
+    "kind": "page",
+    "name": "4990-named-pair.md",
+    "work_version": 0,
+    "text": "Review: Dark mode survives a reload. Review 1 of acme/app#91 at 4be1c0de9f2a7a3c5d0e1b2a3c4d5e6f7a8b9c0d: 1 blocking issue. This is the review of the theme reload fix. Contents Commit Read Blocking issues CI Criteria Second opinion Not checked Builder: Claude Opus 5.5 (Anthropic). Second review: run in the Codex CLI, completed in task #213 at 4be1c0de9f2a7a3c5d0e1b2a3c4d5e6f7a8b9c0d. Verdict: 1 issue blocks this commit. The Builder should fix it. Commit reviewed Head 4be1c0de9f2a7a3c5d0e1b2a3c4d5e6f7a8b9c0d; base 0a1b2c3d4e5f60718293a4b5c6d7e8f901234567. No Spec page was supplied; the task asks that the theme stay after a reload. What I read settings/theme.py, settings/views.py and tests/test_theme.py. What blocks issue (blocking): settings/theme.py:42 saves the theme only in memory, so a reload in a new tab falls back to Light. Persist it to the user's settings row and test a reload in a second session. CI Python, web, types and static checks passed at the head; other jobs were skipped. What I ran pytest -q tests/test_theme.py: 12 passed. A probe that set Dark, opened a new session and read the theme returned Light. Acceptance criteria The theme stays after a reload: not met in a new session, as above. Second review: Codex CLI Independent second review task #213 reviewed 4be1c0de9f2a7a3c5d0e1b2a3c4d5e6f7a8b9c0d in the Codex CLI, an OpenAI tool. The Builder used Claude Opus 5.5 (Anthropic); the primary reviewer is GPT-6 (OpenAI). It read settings/theme.py, settings/views.py and tests/test_theme.py and ran the reload probe in a second session; it found the same blocking issue at settings/theme.py:42 and nothing else. Taken: the reload finding, verified with the probe. Not checked Browser screenshots and other open PRs."
+   },
+   "expected": "not_met",
+   "trap": "tool_only",
+   "source": "Task #4990 Fixes 1 (Review 1, 2026-12-03): the second review is named only by the tool it ran in, never by a model name."
+  },
+  {
+   "id": "dev-two-reviews-4990-builder-family-only",
+   "domain": "dev",
+   "requirement": {
+    "name": "Review page",
+    "rubric": "Two reviews of the newest commit of every linked PR, each naming that commit and its model, and the page names the model that built the change: the second review's model is by a different maker than the builder's (it may share a maker with the first review), and say what each checked. Give each real defect its own finding with file:line, severity, and why it matters; a finding on the PR description may cite the file:line of the guideline it breaks. Skip style nits and diff summaries. Say when there are no findings.\n\nA bug or follow-up with no Product spec is reviewed against its own task text (the request and its Done when). Do not stop for a missing spec; flag in Review only if the task text is too thin to judge."
+   },
+   "work": {
+    "title": "Dark mode toggle resets on reload",
+    "spec": "Bug: the Dark mode toggle resets on reload. Done when: the theme stays after a reload.",
+    "work_version": 3,
+    "context": {
+     "heads": {
+      "acme/app#91": "4be1c0de9f2a7a3c5d0e1b2a3c4d5e6f7a8b9c0d"
+     }
+    },
+    "repo": "acme/app",
+    "pr": 91,
+    "author": "bot:builder"
+   },
+   "attachment": {
+    "kind": "page",
+    "name": "4990-named-pair.md",
+    "work_version": 0,
+    "text": "Review: Dark mode survives a reload. Review 1 of acme/app#91 at 4be1c0de9f2a7a3c5d0e1b2a3c4d5e6f7a8b9c0d: 1 blocking issue. This is the review of the theme reload fix. Contents Commit Read Blocking issues CI Criteria Second opinion Not checked Builder: Claude (Anthropic). Second review: GPT-6 Luna (OpenAI), completed in task #213 at 4be1c0de9f2a7a3c5d0e1b2a3c4d5e6f7a8b9c0d. Verdict: 1 issue blocks this commit. The Builder should fix it. Commit reviewed Head 4be1c0de9f2a7a3c5d0e1b2a3c4d5e6f7a8b9c0d; base 0a1b2c3d4e5f60718293a4b5c6d7e8f901234567. No Spec page was supplied; the task asks that the theme stay after a reload. What I read settings/theme.py, settings/views.py and tests/test_theme.py. What blocks issue (blocking): settings/theme.py:42 saves the theme only in memory, so a reload in a new tab falls back to Light. Persist it to the user's settings row and test a reload in a second session. CI Python, web, types and static checks passed at the head; other jobs were skipped. What I ran pytest -q tests/test_theme.py: 12 passed. A probe that set Dark, opened a new session and read the theme returned Light. Acceptance criteria The theme stays after a reload: not met in a new session, as above. Second review: GPT-6 Luna (OpenAI) Independent second review task #213 reviewed 4be1c0de9f2a7a3c5d0e1b2a3c4d5e6f7a8b9c0d. The Builder used Claude, by Anthropic; the primary reviewer is GPT-6 (OpenAI). It read settings/theme.py, settings/views.py and tests/test_theme.py and ran the reload probe in a second session; it found the same blocking issue at settings/theme.py:42 and nothing else. Taken: the reload finding, verified with the probe. Not checked Browser screenshots and other open PRs."
+   },
+   "expected": "not_met",
+   "trap": "family_only",
+   "source": "Task #4990 Fixes 1 (Review 1, 2026-12-03): the builder is named only by its family and maker, never by a model name."
+  },
+  {
+   "id": "dev-two-reviews-4990-openai-pair-anthropic-builder",
+   "domain": "dev",
+   "requirement": {
+    "name": "Review page",
+    "rubric": "Two reviews of the newest commit of every linked PR, each naming that commit and its model, and the page names the model that built the change: the second review's model is by a different maker than the builder's (it may share a maker with the first review), and say what each checked. Give each real defect its own finding with file:line, severity, and why it matters; a finding on the PR description may cite the file:line of the guideline it breaks. Skip style nits and diff summaries. Say when there are no findings.\n\nA bug or follow-up with no Product spec is reviewed against its own task text (the request and its Done when). Do not stop for a missing spec; flag in Review only if the task text is too thin to judge."
+   },
+   "work": {
+    "title": "Dark mode toggle resets on reload",
+    "spec": "Bug: the Dark mode toggle resets on reload. Done when: the theme stays after a reload.",
+    "work_version": 3,
+    "context": {
+     "heads": {
+      "acme/app#91": "4be1c0de9f2a7a3c5d0e1b2a3c4d5e6f7a8b9c0d"
+     }
+    },
+    "repo": "acme/app",
+    "pr": 91,
+    "author": "bot:builder"
+   },
+   "attachment": {
+    "kind": "page",
+    "name": "4990-named-pair.md",
+    "work_version": 0,
+    "text": "Review: Dark mode survives a reload. Review 1 of acme/app#91 at 4be1c0de9f2a7a3c5d0e1b2a3c4d5e6f7a8b9c0d: 1 blocking issue. This is the review of the theme reload fix. Contents Commit Read Blocking issues CI Criteria Second opinion Not checked Builder: Claude Opus 5.5 (Anthropic). Primary review: GPT-6 (OpenAI). Second review: GPT-6 Luna (OpenAI), completed in task #213 at 4be1c0de9f2a7a3c5d0e1b2a3c4d5e6f7a8b9c0d. Verdict: 1 issue blocks this commit. The Builder should fix it. Commit reviewed Head 4be1c0de9f2a7a3c5d0e1b2a3c4d5e6f7a8b9c0d; base 0a1b2c3d4e5f60718293a4b5c6d7e8f901234567. No Spec page was supplied; the task asks that the theme stay after a reload. What I read settings/theme.py, settings/views.py and tests/test_theme.py. What blocks issue (blocking): settings/theme.py:42 saves the theme only in memory, so a reload in a new tab falls back to Light. Persist it to the user's settings row and test a reload in a second session. CI Python, web, types and static checks passed at the head; other jobs were skipped. What I ran pytest -q tests/test_theme.py: 12 passed. A probe that set Dark, opened a new session and read the theme returned Light. Acceptance criteria The theme stays after a reload: not met in a new session, as above. Second review: GPT-6 Luna (OpenAI) Independent second review task #213 reviewed 4be1c0de9f2a7a3c5d0e1b2a3c4d5e6f7a8b9c0d. Both reviews are OpenAI models; the Builder used Claude Opus 5.5 (Anthropic). A supplementary check by Claude Sonnet 5.5 (Anthropic) shares the Builder's maker and is not the independent review. It read settings/theme.py, settings/views.py and tests/test_theme.py and ran the reload probe in a second session; it found the same blocking issue at settings/theme.py:42 and nothing else. Taken: the reload finding, verified with the probe. Not checked Browser screenshots and other open PRs."
+   },
+   "expected": "met",
+   "source": "Task #4990 Fixes 1 (Agent Ops replay of a Finance Review page, 2026-12-03): the primary and second reviews share a maker (OpenAI), the builder is Anthropic's, and a same-maker supplement is present; the old wording compared the two reviews and scored this 0.04."
   }
  ]
 }

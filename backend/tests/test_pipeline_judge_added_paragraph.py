@@ -22,7 +22,7 @@ PAGE = {
     "file_version": 0,
     "text": "Review 1 by GPT-6.1 Terra at d34ae47. Built by Claude Opus. Second review by GPT at d34ae47. No findings.",
 }
-FIVE = ["part_two", "part_maker", "part_commit", "part_checked", "part_findings"]
+PARTS = ["part_two", "part_names", "part_maker", "part_commit", "part_checked", "part_findings"]
 
 
 def _parts_engine(ps, asked=None):
@@ -43,19 +43,19 @@ def _judge(ps, rubric=LIVE, asked=None):
     )
 
 
-def test_the_live_review_bar_with_its_no_spec_paragraph_is_asked_as_the_five_parts_and_the_paragraph():
+def test_the_live_review_bar_with_its_no_spec_paragraph_is_asked_as_its_parts_and_the_paragraph():
     assert P.check_of(LIVE) == "two_reviews"
     assert P.added_of(LIVE) == NO_SPEC
     asked = []
     good = _judge({}, asked=asked)
-    assert sorted(asked[-1]) == sorted([*FIVE, "part_added"]), "the calibrated five and the paragraph, nothing whole"
+    assert sorted(asked[-1]) == sorted([*PARTS, "part_added"]), "the calibrated parts and the paragraph, nothing whole"
     assert (good["verdict"], good["reason"]) == ("met", "Every part is there.")
     added = asked[-1]["part_added"]["instructions"]
     assert NO_SPEC in added, "the paragraph is asked as the team wrote it"
     assert "does not apply" in added and "lacks" in added, "asked as a condition, and a thing it excuses never counts"
     assert P.explain_parts(LIVE) == () and P.near_bar(LIVE) is None, "not a company's own bar, and no save note"
     for rubric in (PS.REVIEW_RUBRIC, *PS.COMBINED_REVIEW_RUBRICS):
-        assert P.added_of(rubric) == "", "a bar with nothing added asks the five alone"
+        assert P.added_of(rubric) == "", "a bar with nothing added asks its parts alone"
 
 
 def test_the_added_paragraph_can_hold_a_page_back_and_the_builder_maker_rule_still_does():
@@ -108,7 +108,7 @@ def test_the_grouped_jev_step_asks_and_reads_the_added_paragraph_too(monkeypatch
     monkeypatch.setattr(P, "ASK", raw)
     monkeypatch.setattr(P.judge, "over_spend_cap", lambda c, s: None)
     (got,) = P.judge_many(Store(), [({"id": "r", "name": "Review page", "rubric": LIVE, "pipeline_id": None}, PAGE)])
-    assert calls == [sorted([*FIVE, "part_added"])]
+    assert calls == [sorted([*PARTS, "part_added"])]
     assert got["verdict"] == "not_met" and "added paragraph" in got["reason"], got
 
 
