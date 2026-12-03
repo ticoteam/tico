@@ -11,7 +11,7 @@ import json
 
 import pytest
 
-from backend import connect_cards
+from backend import connect_cards, page_owners
 from backend.store import H
 from backend.tests.helpers.api import post
 from backend.tests.helpers.automation_cli import Client
@@ -30,6 +30,8 @@ from backend.tests.helpers.google_workspace import (  # noqa: F401
     upload,
 )
 from clients import hubcli, remotecli
+from clients.commands import tools_admin
+from clients.tico import APIError
 
 CARD = {"shows": [connect_cards.GOOGLE]}
 
@@ -87,12 +89,32 @@ def test_the_cli_and_its_tool_send_the_card_and_read_how_google_connects(api, mo
     with pytest.raises(SystemExit):  # only a card the server takes
         hubcli.parser().parse_args([*line[:-1], "connect:slack"])
     seen = remotecli.run(hubcli.parser().parse_args(["tool", "google"]))
-    assert set(seen) >= {"workspace", "pending", "oauth", "permissions", "can_admin"}
+    assert set(seen) >= {"workspace", "pending", "oauth", "permissions", "can_admin", "people"}
     assert seen["workspace"] is None and seen["oauth"]["configured"] is False and seen["can_admin"] is False
+    assert seen["people"] is None  # a bot that does not look after Tools reads no one's mailbox status
     # A person reads their own: an admin may set it up, and their mailbox is named.
     monkeypatch.setattr(remotecli, "Client", lambda *a, **k: Client(api, "ana-test"))
     mine = remotecli.run(hubcli.parser().parse_args(["tool", "google"]))
     assert mine["can_admin"] is True and mine["me"]["mailbox"] == "ana@acme.example"
+    # The Tools Owner reads each person's mailbox status in the same answer.
+    with api.app.state.store.transaction() as c:
+        page_owners.save(c, "human:ana", "tools", "ops")
+    monkeypatch.setattr(remotecli, "Client", lambda *a, **k: Client(api, "ops-test"))
+    seen = remotecli.run(hubcli.parser().parse_args(["tool", "google"]))
+    assert {row["person_id"]: row["status"] for row in seen["people"]["people"]}["cara"] == "none"
+
+
+def test_tool_google_passes_on_a_team_list_failure_that_is_not_a_refusal():
+    class Down:
+        def get(self, path, /, **query):
+            if path == "me":
+                return {"kind": "member"}
+            if path == "google":
+                return {}
+            raise APIError("unavailable", "The server is restarting", 503)
+
+    with pytest.raises(APIError):
+        tools_admin.tool_google(Down(), {})
 
 
 def test_finishing_their_own_google_sign_in_wakes_the_bot_that_showed_the_card_once(app):

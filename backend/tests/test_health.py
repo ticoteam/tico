@@ -265,6 +265,28 @@ def test_a_bot_reads_computers_and_failed_runs_without_admin_detail(environment)
     assert api.get("/api/v2/health/issues", headers=signed_in("qa-bot")).status_code == 200
 
 
+def test_agent_ops_reads_health_and_every_computer_as_an_admin_does(environment):
+    # Agent Ops fixes what Health finds, so it checks versions, models and computers itself, never the reduced bot view.
+    api = environment()
+    runner = enrolled(api)
+    heartbeat(api, runner, seconds_ago=5, runtimes=SIGNED_IN)
+    slug = H.FLEET_MAINTAINER
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE bots SET state='active' WHERE id=?", (slug,))
+        c.execute(
+            "INSERT INTO agents(bot,harness,token_hash,created_at,created_by) VALUES(?,'hermes','x',?,'human:ana')",
+            (slug, H.now()),
+        )
+    api.app.state.store.settings.test_identities["ops-bot"] = Identity("bot:" + slug, "bot", agent="hermes")
+    owner, owner_checks = health_of(api)
+    body, checks = health_of(api, signed_in("ops-bot"))
+    assert body["audience"] == "admin" and "storage" not in body  # the owner's storage settings stay the owner's
+    assert set(checks) == set(owner_checks) and body["computers"] == owner["computers"]
+    issues = api.get("/api/v2/health/issues", headers=signed_in("ops-bot")).json()
+    (computer,) = issues["computers"]
+    assert computer["id"] == runner and "readiness" in computer and "owner_id" in computer
+
+
 def test_a_low_disk_check_names_the_computers_own_clean_up(environment):
     """The runner reports the clean-up it ran by itself (runner-rs/src/disk_clean.rs); the server takes the field and
     the disk warning says what it freed, for the bot and person who look next."""

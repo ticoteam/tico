@@ -1203,16 +1203,29 @@ def set_permissions(request: Request, body: PermissionsBody, deps: Injected):
         return {"permissions": permissions(c)}
 
 
+def reads_team(c, who, admins):
+    """Whether `who` reads the team's Google connections: an admin, and the built-ins that look after them, Agent Ops
+    and the Tools page's owner, on their own or acting for a person. Each row is a name, a mailbox and its status:
+    never mail, never a token."""
+    from . import tools_delegation
+
+    if administrator(c, who, admins) or who.via in tools_delegation.DELEGATE_VIAS:
+        return True
+    return who.role == "bot" and (
+        who.actor == H.bot_actor(H.FLEET_MAINTAINER) or tools_delegation.is_tools_owner(c, who.actor)
+    )
+
+
 @router.get(PEOPLE_PATH)
 def team_google(request: Request, deps: Injected, after: str = ""):
-    """Tools > Settings > Email's team list, for an admin: each person with a mailbox, and whether it is connected
-    (`connected`, `none`, `pending`, `failing`, or `workspace` when the Workspace key covers it). A page at a
-    time: `after` is the `next` of the page before."""
+    """Tools > Settings > Email's team list, for an admin, Agent Ops and the Tools Owner (`reads_team`): each person
+    with a mailbox, and whether it is connected (`connected`, `none`, `pending`, `failing`, or `workspace` when the
+    Workspace key covers it). A page at a time: `after` is the `next` of the page before."""
     store = deps.store
     settings = store.settings
     who = request.state.identity
     with store.read() as c:
-        if not administrator(c, who, settings.credential_admins):
+        if not reads_team(c, who, settings.credential_admins):
             raise Problem("forbidden", "Only an admin sees the team's Google connections", 403)
         return team_statuses(c, after.strip())
 
