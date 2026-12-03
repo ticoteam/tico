@@ -2,6 +2,8 @@
 Every change here is made through the real route, cited to the person's own message the way their Assistant's turn does."""
 
 import json
+import sqlite3
+from contextlib import closing
 from datetime import datetime, timezone
 
 import pytest
@@ -158,6 +160,79 @@ def test_a_setting_the_assistant_changes_through_the_route_is_listed_and_restore
     assert change["undoable"] is True
     restore(api, change["id"], token="ana-test")
     assert turns_at_once(api, "ana-test") is None
+
+
+def test_old_settings_with_missing_bots_or_unknown_fields_stay_in_the_list(api):
+    db_path = api.app.state.store.settings.db_path
+    # A legacy database can have settings history whose bot row is gone.
+    with closing(sqlite3.connect(db_path)) as c, c:
+        c.executemany(
+            "INSERT INTO settings_changes(id,bot,field,before,after,actor,created_at,via) "
+            "VALUES(?,?,?,?,?,'human:ana',?,'assistant')",
+            [
+                ("deleted-bot", "retired-bot", "model", "{}", "{}", H.now()),
+                ("old-setting", "ops", "retired_field", "null", "null", H.now()),
+                ("bad-setting", "ops", "turns_at_once", "{", "null", H.now()),
+            ],
+        )
+
+    changes = {change["id"]: change for change in get(api, "assistant/changes")["changes"]}
+    for cid, reason in (("deleted-bot", "bot"), ("old-setting", "setting"), ("bad-setting", "record")):
+        change = changes[cid]
+        assert change["undoable"] is False
+        assert reason in change["why_not"]
+        restore(api, cid, token="ana-test", expected=409)
+
+
+def test_damaged_audit_and_move_payloads_leave_other_changes_available(api):
+    with api.app.state.store.transaction() as c:
+        for index, (before, after) in enumerate((("{}", "{"), (None, None), ("[]", "{}"))):
+            c.execute(
+                "INSERT INTO audit_log(id,created_at,actor,object,before,after,via) "
+                "VALUES(?,?,'human:ben','automation:old',?,?,'assistant')",
+                (f"old-audit-{index}", H.now(), before, after),
+            )
+        for index, data in enumerate(("{", None, '{"move":[]}')):
+            c.execute(
+                "INSERT INTO history_events(id,subject_type,subject_id,actor_id,kind,old,new,via,data,created_at) "
+                "VALUES(?,'task','retired-task','human:ben','move','from','to','assistant',?,?)",
+                (f"old-move-{index}", data, H.now()),
+            )
+
+    task = post(api, "tasks", {"title": "Current task", "body": "x", "owner": "human:ben"}, token="ben-test")
+    as_assistant(api, "human:ben", lambda c: H.task_close(c, "human:ben", task["id"], note=""))
+
+    # Malformed rows still count toward the page size and retain their cursor position.
+    page = get(api, "assistant/changes?limit=1", "ben-test")
+    [latest] = page["changes"]
+    assert latest["object"] == f"task:{task['id']}" and latest["undoable"] is True
+    older = get(api, f"assistant/changes?before={page['next']}", "ben-test")
+    assert len(older["changes"]) == 6 and older["next"] is None
+    for change in older["changes"]:
+        assert change["undoable"] is False
+        assert "record" in change["why_not"]
+        restore(api, change["id"], expected=409)
+
+
+def test_damaged_events_without_assistant_provenance_do_not_break_the_list(api):
+    task = post(api, "tasks", {"title": "Current task", "body": "x", "owner": "human:ben"}, token="ben-test")
+    as_assistant(api, "human:ben", lambda c: H.task_close(c, "human:ben", task["id"], note=""))
+    with api.app.state.store.transaction() as c:
+        for cid, action, detail in (
+            ("broken-create", "task.create", '{"via":"assistant"'),
+            ("null-create", "task.create", None),
+            ("broken-close", "task.close", "{"),
+        ):
+            c.execute(
+                "INSERT INTO events(id,created_at,actor,action,target,detail) VALUES(?,?,'human:ben',?,?,?)",
+                (cid, H.now(), action, task["id"], detail),
+            )
+
+    [change] = changes_for(api, f"task:{task['id']}")
+    assert change["undoable"] is True
+    restore(api, "broken-create", expected=404)
+    restore(api, change["id"])
+    assert task_row(api, task["id"])["status"] == "open"
 
 
 def test_someone_elses_change_is_not_found(api):

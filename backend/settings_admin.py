@@ -1292,6 +1292,9 @@ class SettingsAdmin:
         return {key: definition.get(key) for key in report_managers.NAME_FIELDS}
 
     def snapshot(self, c, bot, field):
+        row = H.bot(c, bot)
+        if row is None:
+            raise Problem("not_found", "Bot not found", 404)
         config = self._config(c, bot)
         if field == "owners":
             return _json(config["owner_ids"], []) if config["owner_ids"] is not None else None
@@ -1300,7 +1303,7 @@ class SettingsAdmin:
         if field == "co_owners":
             return BA.owner_ids(config["bot_owners"])
         if field == "model":
-            declared, row = _json(config["config"], {}), H.bot(c, bot)
+            declared = _json(config["config"], {}) or {}
             runtime = declared.get("runtime") or ""
             return {
                 "model": declared.get("model") or "",
@@ -1343,7 +1346,7 @@ class SettingsAdmin:
             return self.identity_of(self.definition(c, bot))
         if field == report_managers.KEY:
             return report_managers.switch_on(_json(config["config"], {}) or {})
-        raise ValueError(field)
+        raise Problem("unknown_setting", "This setting is no longer recognized", 409)
 
     def record(self, c, actor, bot, field, before, after, transition_id=None):
         if before == after:

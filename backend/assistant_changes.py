@@ -40,6 +40,10 @@ WORDS = 200
 RESTORE_ACTION = "assistant.change.restore"
 MOVES = ("move", "reassign")  # the task history kinds an undo puts back
 UNDO_WHY = "Undo of the Assistant's change"
+INCOMPLETE_CHANGE = "the change record is incomplete or invalid"
+# An event records its Assistant provenance only in detail. A damaged detail cannot establish it.
+ASSISTANT_EVENT = "CASE WHEN json_valid(detail) THEN json_extract(detail,'$.via') END = 'assistant'"
+ASSISTANT_MESSAGE = "CASE WHEN json_valid(refs) THEN json_extract(refs,'$.via') END = 'assistant'"
 
 
 @dataclass(frozen=True)
@@ -122,13 +126,14 @@ def listing(c, auth, who, days, limit, before, settings):
         (
             "event",
             "SELECT * FROM events WHERE actor=? AND created_at>=? AND " + cut + " AND action='task.create' "
-            "AND json_extract(detail,'$.via')='assistant' ORDER BY created_at DESC, id DESC LIMIT ?",
+            f"AND {ASSISTANT_EVENT} ORDER BY created_at DESC, id DESC LIMIT ?",
             (who.actor, since, *cut_args, fetch),
         ),
         (
             "move",
             "SELECT * FROM history_events WHERE subject_type='task' AND actor_id=? AND created_at>=? AND " + cut + " "
-            "AND via='assistant' AND kind IN (?,?) AND coalesce(json_extract(data,'$.move'),'') <> 'new' "
+            "AND via='assistant' AND kind IN (?,?) "
+            "AND coalesce(CASE WHEN json_valid(data) THEN json_extract(data,'$.move') END, '') <> 'new' "
             "ORDER BY created_at DESC, id DESC LIMIT ?",
             (who.actor, since, *cut_args, *MOVES, fetch),
         ),
@@ -141,7 +146,7 @@ def listing(c, auth, who, days, limit, before, settings):
         (
             "message",
             "SELECT * FROM messages WHERE sender_id=? AND created_at>=? AND " + cut + " "
-            "AND refs LIKE '%assistant%' AND json_extract(refs,'$.via')='assistant' "
+            f"AND refs LIKE '%assistant%' AND {ASSISTANT_MESSAGE} "
             "ORDER BY created_at DESC, id DESC LIMIT ?",
             (who.actor, since, *cut_args, fetch),
         ),
@@ -164,36 +169,30 @@ def listing(c, auth, who, days, limit, before, settings):
 def describe(c, auth, who, kind, row, settings):
     """One change in the list: its id (the restore key), when, what, the words it acted on, its object, and undo."""
     cid = row["id"]
+    detail = change_detail(kind, row)
+    words = ""
     if kind == "event":
-        detail = json.loads(row["detail"] or "{}") or {}
         target = row["target"] or ""
         obj = target if ":" in target else f"task:{target}"
-        what = event_line(c, auth, who, row, detail, obj)
-        words = cited_words(c, detail.get("delegation"))
-        undo, why = undoable(c, auth, who, kind, row, detail, settings)
+        what = event_line(c, auth, who, row, obj)
+        if detail is not None:
+            words = cited_words(c, detail.get("delegation"))
     elif kind == "move":
-        detail = json.loads(row["data"] or "{}") or {}
         obj = f"task:{row['subject_id']}"
-        what = move_line(c, auth, who, row, detail)
-        words = cited_words(c, detail.get("delegation") or move_delegation(c, row))
-        undo, why = undoable(c, auth, who, kind, row, detail, settings)
+        what = move_line(c, auth, who, row, detail or {})
+        if detail is not None:
+            words = cited_words(c, detail.get("delegation") or move_delegation(c, row))
     elif kind == "audit":
         obj = row["object"]
-        before = json.loads(row["before"]) if row["before"] else None
-        after = json.loads(row["after"]) if row["after"] else None
-        what = audit_line(obj, before, after)
-        words = ""
-        undo, why = undoable(c, auth, who, kind, row, {"before": before, "after": after}, settings)
+        what = audit_line(obj, detail["before"], detail["after"]) if detail is not None else f"Changed {obj}"
     elif kind == "setting":
         obj = f"setting:{row['bot']}:{row['field']}"
         what = setting_line(c, row)
-        words = ""
-        undo, why = undoable(c, auth, who, kind, row, {}, settings)
     else:
         obj = f"message:{cid}"
         what = "Answered a question" if row["kind"] == "answer" else "Sent a message"
-        words = (row["body"] or "")[:WORDS]
-        undo, why = False, "a message sent stays sent"
+        words = row["body"] or ""
+    undo, why = undoable(c, auth, who, kind, row, detail, settings)
     out = {
         "id": cid,
         "at": row["created_at"],
@@ -220,7 +219,7 @@ def _label(c, auth, who, task_id):
     return "a task you can no longer see"
 
 
-def event_line(c, auth, who, row, detail, obj):
+def event_line(c, auth, who, row, obj):
     """A plain line for a task the Assistant filed."""
     return f"Filed {_label(c, auth, who, row['target'])}" if obj.startswith("task:") else f"Changed {obj}"
 
@@ -262,8 +261,34 @@ def audit_line(obj, before, after):
     return f"Changed {obj}"
 
 
-def _json(text):
-    return json.loads(text) if text else None
+def change_detail(kind, row):
+    """Decode the historical payload. None means it cannot support an undo."""
+    try:
+        if kind in ("event", "move"):
+            detail = json.loads(row["detail" if kind == "event" else "data"] or "null")
+            if not isinstance(detail, dict):
+                return None
+            move = detail.get("move")
+            if kind == "move" and move is not None and not isinstance(move, str):
+                return None
+            return detail
+        if kind == "audit":
+            # A null side represents a creation or deletion. There must be a snapshot on the other side.
+            before, after = (json.loads(row[key]) if row[key] is not None else None for key in ("before", "after"))
+            if before is None and after is None:
+                return None
+            if any(value is not None and not isinstance(value, dict) for value in (before, after)):
+                return None
+            if row["object"].startswith("org_rule:") and any(
+                value and not isinstance(value.get("text", ""), str) for value in (before, after)
+            ):
+                return None
+            return {"before": before, "after": after}
+        if kind == "setting":
+            return {key: json.loads(row[key]) for key in ("before", "after")}
+    except (ValueError, TypeError, RecursionError):
+        return None
+    return {}
 
 
 def cited_words(c, delegation):
@@ -320,6 +345,8 @@ def _last_change(c, task_id):
 
 def undoable(c, auth, who, kind, row, detail, settings):
     """(undoable, why_not): whether the change can be taken back as it stands, and the reason when it cannot."""
+    if detail is None:
+        return False, INCOMPLETE_CHANGE
     if kind == "event":
         return False, "close the task on its page if it is not wanted"
     if kind == "move":
@@ -342,9 +369,17 @@ def undoable(c, auth, who, kind, row, detail, settings):
     if kind == "setting":
         if row["undone_at"]:
             return False, "it was undone already"
+        try:
+            current = settings.snapshot(c, row["bot"], row["field"])
+        except Problem as exc:
+            if exc.code == "not_found":
+                return False, "the bot is no longer available"
+            if exc.code == "unknown_setting":
+                return False, "the setting is no longer recognized"
+            raise
         if not settings.may_undo(c, who, row):
             return False, "you no longer manage this bot"
-        if settings.snapshot(c, row["bot"], row["field"]) != _json(row["after"]):
+        if current != detail["after"]:
             return False, "it changed again since"
         return True, ""
     if kind == "audit":
@@ -354,9 +389,19 @@ def undoable(c, auth, who, kind, row, detail, settings):
             return (True, "") if after.get("status") == "active" else (False, "the rule is no longer in force")
         if obj.startswith("automation:") and before is not None and after is not None:
             current = c.execute("SELECT flow FROM automations WHERE id=?", (obj.split(":", 1)[1],)).fetchone()
-            if not current or json.loads(current["flow"]) != after:
+            if not current:
                 return False, "it changed again since"
-            now_flow = json.loads(current["flow"])
+            try:
+                now_flow = json.loads(current["flow"])
+            except (ValueError, TypeError, RecursionError):
+                return False, "the current automation record is invalid"
+            if now_flow != after:
+                return False, "it changed again since"
+            if any(
+                not isinstance(flow.get("owner"), str) or not isinstance(flow.get("group") or "", str)
+                for flow in (before, after)
+            ):
+                return False, INCOMPLETE_CHANGE
             if not (automations.may_change(c, who, now_flow) and automations.may_change(c, who, before)):
                 return False, "you no longer manage this automation"
             return True, ""
@@ -372,35 +417,18 @@ def restore(c, auth, who, cid, settings):
     done = c.execute("SELECT id FROM events WHERE action=? AND target=? LIMIT 1", (RESTORE_ACTION, cid)).fetchone()
     if done:
         return {"id": cid, "restored": True, "already": True}
-    if kind == "message":
-        raise Problem("not_undoable", "a message sent stays sent", 409)
-    detail = (
-        json.loads(row["detail"] or "{}")
-        if kind == "event"
-        else json.loads(row["data"] or "{}") or {}
-        if kind == "move"
-        else {
-            "before": json.loads(row["before"]) if row["before"] else None,
-            "after": json.loads(row["after"]) if row["after"] else None,
-        }
-    )
+    detail = change_detail(kind, row)
+    undo, why = undoable(c, auth, who, kind, row, detail, settings)
+    if not undo:
+        raise Problem("not_undoable", why, 409)
     if kind == "setting":
-        undo, why = undoable(c, auth, who, kind, row, {}, settings)
-        if not undo:
-            raise Problem("not_undoable", why, 409)
         config = settings._config(c, row["bot"])
         settings.undo(c, who, row["id"], M.SettingsUndo(expected_revision=config["revision"]))
         obj = f"setting:{row['bot']}:{row['field']}"
-    elif kind in ("event", "move"):
-        undo, why = undoable(c, auth, who, kind, row, detail, settings)
-        if not undo:
-            raise Problem("not_undoable", why, 409)
+    elif kind == "move":
         restore_task(c, who, row)
         obj = f"task:{row['subject_id']}"
     else:
-        undo, why = undoable(c, auth, who, kind, row, detail, settings)
-        if not undo:
-            raise Problem("not_undoable", why, 409)
         obj = row["object"]
         if obj.startswith("org_rule:"):
             rule = obj.split(":", 1)[1]
@@ -419,9 +447,7 @@ def find(c, who, cid):
     ).fetchone()
     if row:
         return dict(row), "setting"
-    row = c.execute(
-        "SELECT * FROM events WHERE id=? AND actor=? AND json_extract(detail,'$.via')='assistant'", (cid, who.actor)
-    ).fetchone()
+    row = c.execute(f"SELECT * FROM events WHERE id=? AND actor=? AND {ASSISTANT_EVENT}", (cid, who.actor)).fetchone()
     if row:
         return dict(row), "event"
     row = c.execute(
@@ -435,8 +461,7 @@ def find(c, who, cid):
     if row:
         return dict(row), "audit"
     row = c.execute(
-        "SELECT * FROM messages WHERE id=? AND sender_id=? AND refs LIKE '%assistant%' "
-        "AND json_extract(refs,'$.via')='assistant'",
+        f"SELECT * FROM messages WHERE id=? AND sender_id=? AND refs LIKE '%assistant%' AND {ASSISTANT_MESSAGE}",
         (cid, who.actor),
     ).fetchone()
     if row:
