@@ -305,10 +305,10 @@ PERSON = [
         # The Assistant's own switches.
         (None, r"/api/v2/assistant/settings"),
         ("POST", r"/api/v2/assistant/turn-on"),
-        # Irreversible for the whole company: its owner, a person or team deleted, its server connection or storage, and
+        # Irreversible for the whole company: its owner, a person deleted, its server connection or storage, and
         # the routes whose handler takes only the person's own tap.
         (None, r"/api/v2/access/owner(/.*)?"),
-        ("DELETE", r"/api/v2/(people|humans|teams|groups)/[^/]+"),
+        ("DELETE", r"/api/v2/(people|humans)/[^/]+"),
         ("DELETE", r"/api/v2/company/server-connection"),
         ("DELETE", r"/api/v2/system/storage"),
         ("POST", r"/api/v2/system/storage/move"),

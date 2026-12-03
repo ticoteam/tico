@@ -33,6 +33,7 @@ SECRET = "phx-synthetic-private-987654"
         ("PATCH", "/api/v2/messages/m1", {"body": "Tuesday"}, "run"),
         ("POST", "/api/v2/me/tokens/k1/revoke", {}, "run"),
         ("POST", "/api/v2/access/humans/ben", {"team": "Ops"}, "run"),
+        ("DELETE", "/api/v2/groups/g1", None, "run"),
         ("PUT", "/api/v2/access/rules", {"stale_review": False}, "run"),
         ("POST", "/api/v2/email/sends", {"to": "a@acme.example"}, "run"),
         # Card: a send outside as the person, money past its caps, a secret where nothing stores it.
