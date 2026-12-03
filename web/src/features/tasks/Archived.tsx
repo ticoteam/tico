@@ -8,11 +8,11 @@ import { useCards } from '@/kit/Popover';
 import { Row } from '@/kit/Row';
 import { Swipe } from '@/kit/Swipe';
 import { stripTitleTags } from '@/lib/titleTags';
-import { ReadFault, Section } from '@/pagekinds';
+import { faultHides, ReadFault, Section } from '@/pagekinds';
 import { Capped, LIST_CAP, LIST_SHOW, PHONE_ROW_H, RowMore, ROW_H } from './capped';
 import { Face, taskHref } from './parts';
 import { unsnoozeTaskSide } from './swipe';
-import { loadMoreOf, shelfParams, shelfQuery, shelfTotal, type Filters, type Pipeline, type Shelf, type TaskItem, type TaskPage } from './queries';
+import { loadMoreOf, shelfParams, shelfQuery, shelfTotal, type Filters, type Pipeline, type Shelf, type TaskItem } from './queries';
 
 /** Read a task's own page into the cache, unless a fresh read is there. */
 const readTask = (id: string) => void queryClient.prefetchQuery(taskDetailQuery(id));
@@ -24,11 +24,11 @@ const SHELVES: readonly [Shelf, string][] = [
 ];
 
 /** The three shelves, which the route's loader has read. */
-export function useShelves(pipeline: string, f: Filters): Record<Shelf, TaskPage> {
+export function useShelves(pipeline: string, f: Filters) {
   return {
-    snoozed: useSuspenseQuery(shelfQuery(pipeline, 'snoozed', f)).data,
-    done: useSuspenseQuery(shelfQuery(pipeline, 'done', f)).data,
-    closed: useSuspenseQuery(shelfQuery(pipeline, 'closed', f)).data,
+    snoozed: useSuspenseQuery(shelfQuery(pipeline, 'snoozed', f)),
+    done: useSuspenseQuery(shelfQuery(pipeline, 'done', f)),
+    closed: useSuspenseQuery(shelfQuery(pipeline, 'closed', f)),
   };
 }
 
@@ -37,7 +37,9 @@ export function ArchivedSections({ p, filters, shelves }: { p: Pipeline; filters
   const cards = useCards();
   const names = new Map<string, string>([...p.stages, ...(p.done ? [p.done] : []), ...(p.closed ? [p.closed] : [])].map((s) => [s.id, s.name]));
   return SHELVES.map(([shelf, name]) => {
-    const page = shelves[shelf];
+    const read = shelves[shelf];
+    if (faultHides(read)) return <ReadFault key={shelf} what={name} reads={[read]} inline />;
+    const page = read.data;
     if (!page.tasks.length) return null;
     const cut = !!page.next_after;
     return (
@@ -63,7 +65,7 @@ export function ShelfRows({ p, filters, shelf }: { p: Pipeline; filters: Filters
   const read = useQuery(shelfQuery(p.id, shelf, filters));
   const name = SHELVES.find(([s]) => s === shelf)?.[1] ?? shelf;
   if (read.isPending) return <p className="flow-shelf-state" role="status">Loading</p>;
-  if (read.isError)
+  if (faultHides(read) || !read.data)
     return (
       <p className="flow-shelf-state">
         <ReadFault what={name} reads={[read]} inline />

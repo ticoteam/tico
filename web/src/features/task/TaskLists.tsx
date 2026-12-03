@@ -218,9 +218,9 @@ function PipelineList({ pipeline, open, stage, end }: { pipeline: string; open: 
   const ranks = filters.sort === 'priority' && !!showing;
   const byPriority = useQuery({ ...stagePriorityQuery(pipeline, showing ?? '', filters), enabled: !!p && ranks });
   const ranked = faultHides(byPriority) ? undefined : byPriority.data;
-  // failed: unless the stage shown is read on its own by priority, the pipeline's read is the list
-  const listFailed = list.isError && !page && (!showing || !ranks);
-  const failed = listFailed || (ranks && byPriority.isError && !ranked);
+  // Priority's own rows can stand in for the pipeline's during a passing failure.
+  const listFailed = faultHides({ isError: list.isError, error: list.error, data: page ?? (ranks ? ranked : undefined) });
+  const failed = listFailed || (ranks && faultHides(byPriority));
   useStageSort((ranks && showing) || null, ranked);
   const stages = useMemo(
     () => (ranks ? read.map((g) => (g.id === showing ? { ...g, items: (ranked?.tasks ?? []).filter((t) => t.stage_id === g.id) } : g)) : read),
@@ -234,12 +234,13 @@ function PipelineList({ pipeline, open, stage, end }: { pipeline: string; open: 
   // first, ending with the first stage not read whole
   const drawn = useMemo(() => {
     const out: ListRow[] = [];
+    if (failed) return out;
     for (const g of stages.slice(Math.max(0, stages.findIndex((x) => x.id === at)))) {
       out.push(...g.items.map((t) => ({ id: t.id, n: numberOf(t) })));
       if (cut && g.items.length < (g.n ?? 0)) break;
     }
     return out;
-  }, [stages, at, cut]);
+  }, [stages, at, cut, failed]);
   useNoteRows(pipeline, open, drawn);
   const name = p?.name ?? 'Tasks';
   const more = !ranks && cut && !!shown && shown.items.length < countOf(shown);
@@ -256,7 +257,7 @@ function PipelineList({ pipeline, open, stage, end }: { pipeline: string; open: 
               <>
                 <Icon name="chevron" className="li-sep" />
                 <span className="li-stage-name">{shown.name}</span>
-                <span className="li-n">{countOf(shown)}</span>
+                {!failed && <span className="li-n">{countOf(shown)}</span>}
               </>
             ) : null}
           </>
@@ -270,7 +271,7 @@ function PipelineList({ pipeline, open, stage, end }: { pipeline: string; open: 
         }
       >
         {stages.length
-          ? stages.map((g) => <MenuItem key={g.id} label={g.name} meta={String(countOf(g))} on={g.id === shown?.id} onSelect={() => setHead({ open, at: at ?? g.id, stage: g.id })} />)
+          ? stages.map((g) => <MenuItem key={g.id} label={g.name} meta={failed ? undefined : String(countOf(g))} on={g.id === shown?.id} onSelect={() => setHead({ open, at: at ?? g.id, stage: g.id })} />)
           : null}
       </Head>
       {finding || filters.q || isFiltered(filters) ? (
@@ -284,10 +285,10 @@ function PipelineList({ pipeline, open, stage, end }: { pipeline: string; open: 
         ) : page && (!ranks || ranked) && !more && !shown?.items.length ? (
           <Empty title="No open tasks" />
         ) : null}
-        {shown?.items.map((t: TaskItem) => (
+        {!failed && shown?.items.map((t: TaskItem) => (
           <Row key={t.id} to={taskTo(pipeline, numberOf(t))} n={numberOf(t)} on={isOpen(t, open)} title={t.title} mark={waitsOnMe(t, needs) ? <FlowMark size={10} /> : null} who={t.owner_id} at={t.stage_since ?? t.updated_at} />
         ))}
-        {more ? (
+        {!failed && more ? (
           <button className="li li-more" type="button" onClick={() => void loadMore(pipeline, filters)}>
             <span className="li-mark" />
             <span className="li-title">More tasks</span>
@@ -305,9 +306,11 @@ function PipelineList({ pipeline, open, stage, end }: { pipeline: string; open: 
 const SIDE_LONG = 50;
 const SIDE_ROW_H = 34;
 function NeedsYouList({ open, end, noteAs = NEEDS_YOU }: { open: string; end?: ReactNode; noteAs?: string }) {
-  const { data: flow } = useQuery(flowQuery);
+  const read = useQuery(flowQuery);
+  const hide = faultHides(read);
+  const flow = hide ? undefined : read.data;
   const order = useNeedsYouDrawn(flow);
-  const rows = useMemo(() => (flow ? needsYouRows(flow, order) : undefined), [flow, order]);
+  const rows = useMemo(() => (flow ? needsYouRows(flow, order) : hide ? [] : undefined), [flow, order, hide]);
   const items = useMemo(() => {
     const byId = new Map((flow?.items ?? []).map((it) => [it.id, it] as const));
     return flow && order.flatMap((id) => byId.get(id) ?? []);
@@ -331,7 +334,7 @@ function NeedsYouList({ open, end, noteAs = NEEDS_YOU }: { open: string; end?: R
       {/* its rows open with Needs you, though it stands in for another list */}
       <div className="nav-scroll li-body" data-list="">
         {items && !items.length ? <Empty title="Nothing waits on you" /> : null}
-        {!items ? null : many ? (
+        {hide ? <ReadFault what="Needs you" reads={[read]} /> : !items ? null : many ? (
           <VirtualList ref={long} items={items} getKey={(it) => it.id} estimateSize={SIDE_ROW_H} measure scrollParent=".li-body" renderItem={row} />
         ) : (
           items.map(row)
@@ -349,21 +352,22 @@ function WhoList({ who, open, current, end }: { who: string; open: string; curre
   const known = useQuery({ ...directoryQuery, select: (d) => !!d.byId[who] }).data;
   const read = useQuery({ ...ownerListQuery(who), enabled: known !== false });
   const needs = useNeedsYou();
-  const tasks = useMemo(() => withCurrent(read.data?.tasks, open, current), [read.data, open, current]);
-  const rows = useMemo(() => tasks?.map((t) => ({ id: t.id, n: numberOf(t) })), [tasks]);
+  const hide = faultHides(read);
+  const page = hide ? undefined : read.data;
+  const tasks = useMemo(() => withCurrent(page?.tasks, open, current), [page, open, current]);
+  const rows = useMemo(() => hide ? [] : tasks?.map((t) => ({ id: t.id, n: numberOf(t) })), [tasks, hide]);
   const refused = known === false || (read.error instanceof ApiError && read.error.status === 422);
   useNoteRows(who, open, refused ? undefined : rows);
   if (refused) return <NeedsYouList open={open} end={end} noteAs={who} />;
   return (
     <>
       <Head list={who} end={end} title={<span className="li-stage-name">{actor?.name ?? 'Tasks'}</span>} />
-      <Rows read={read} tasks={tasks} open={open} needs={needs} empty="No open tasks" />
+      <Rows fault={hide ? read : undefined} tasks={tasks} open={open} needs={needs} empty="No open tasks" />
     </>
   );
 }
 
 /** A list a page drew (lib keepRows), its rows in its order; none drawn since the app loaded: Needs you. */
-const READ = { isError: false, error: null, refetch: () => undefined };
 function DrawnList({ list, open, current, end }: { list: string; open: string; current?: Shown; end?: ReactNode }) {
   const kept = useSyncExternalStore(hearPlaces, () => keptRows(list));
   const needs = useNeedsYou();
@@ -374,7 +378,7 @@ function DrawnList({ list, open, current, end }: { list: string; open: string; c
   return (
     <>
       <Head list={list} end={end} title={<span className="li-stage-name">{kept.title}</span>} />
-      <Rows read={READ} tasks={tasks ?? undefined} open={open} needs={needs} empty="No tasks" />
+      <Rows tasks={tasks ?? undefined} open={open} needs={needs} empty="No tasks" />
     </>
   );
 }
@@ -383,25 +387,24 @@ function DrawnList({ list, open, current, end }: { list: string; open: string; c
 function SearchList({ words, list, open, current, end }: { words: string; list: string; open: string; current?: Shown; end?: ReactNode }) {
   const read = useQuery(taskHitsQuery(words, HITS));
   const needs = useNeedsYou();
-  const tasks = useMemo(() => withCurrent(read.data?.tasks, open, current), [read.data, open, current]);
-  const rows = useMemo(() => tasks?.map((t) => ({ id: t.id, n: numberOf(t) })), [tasks]);
+  const hide = faultHides(read);
+  const page = hide ? undefined : read.data;
+  const tasks = useMemo(() => withCurrent(page?.tasks, open, current), [page, open, current]);
+  const rows = useMemo(() => hide ? [] : tasks?.map((t) => ({ id: t.id, n: numberOf(t) })), [tasks, hide]);
   useNoteRows(list, open, rows);
   return (
     <>
       <Head list={list} end={end} title={<span className="li-stage-name">“{words}”</span>} />
-      <Rows read={read} tasks={tasks} open={open} needs={needs} empty="No tasks found" />
+      <Rows fault={hide ? read : undefined} tasks={tasks} open={open} needs={needs} empty="No tasks found" />
     </>
   );
 }
 
-function Rows({ read, tasks: drawn, open, needs, empty }: { read: FailedRead & { isError: boolean }; tasks: readonly Shown[] | undefined; open: string; needs: ReadonlySet<string> | undefined; empty: string }) {
-  // a refusal hides rows read before too (faultHides)
-  const hide = faultHides({ isError: read.isError, error: read.error, data: drawn });
-  const tasks = hide ? undefined : drawn;
+function Rows({ fault, tasks, open, needs, empty }: { fault?: FailedRead; tasks: readonly Shown[] | undefined; open: string; needs: ReadonlySet<string> | undefined; empty: string }) {
   return (
     <div className="nav-scroll li-body">
-      {hide ? (
-        <ReadFault what="These tasks" reads={[read]} />
+      {fault ? (
+        <ReadFault what="These tasks" reads={[fault]} />
       ) : tasks && !tasks.length ? (
         <Empty title={empty} />
       ) : null}

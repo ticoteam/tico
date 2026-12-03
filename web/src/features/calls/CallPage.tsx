@@ -13,7 +13,7 @@ import { IconButton } from '@/kit/IconButton';
 import { Menu, MenuItem } from '@/kit/Menu';
 import { Popover } from '@/kit/Popover';
 import { toast } from '@/kit/Toast';
-import { PageMore, ReadFault } from '@/pagekinds';
+import { faultHides, PageMore, ReadFault } from '@/pagekinds';
 import { CallBars, Dot, dot } from '@/tico/dot';
 import { BarMore, ShareControl, Shared } from './CallMore';
 import { CallSide, Transcript } from './CallSide';
@@ -70,8 +70,9 @@ export function CallPage({ room }: CallPageProps) {
   const back = useBack();
   const me = useMe();
   useLetGoOnLeave(room);
-  useJoinInSmallWindow(small, room, call.data, phase);
-  const c = call.data;
+  const hidden = faultHides(call);
+  const c = hidden ? undefined : call.data;
+  useJoinInSmallWindow(small, room, c, phase);
   const ended = phase === 'ended' || (phase === 'idle' && c?.state === 'ended');
   const ticoBot = useTicoBot();
   // A call in Tico's own room. Tico's stage (the Dot) shows only while Tico is on it: taken out, the stage is the
@@ -81,20 +82,21 @@ export function CallPage({ room }: CallPageProps) {
   const kind = small ? 'pane cw cw-small' : cards ? 'pane pc cw' : 'pane cw is-full';
 
   const lead = cards ? <IconButton icon="chevdown" label="Back to the app" onClick={back} /> : null;
-  if (call.isError && !c) {
-    // No call behind the address (or not this person's): said plainly, with nothing to try again. A phone keeps its
-    // way back (it has no trail).
+  if (hidden) {
+    // A first read of a missing or inaccessible address has its own empty state. A call read before can be retried.
+    // The local session can still be stopped even when its call details are hidden.
     const status = call.error instanceof ApiError ? call.error.status : 0;
     return (
       <main className={kind}>
         {lead && <header className="cw-head">{lead}</header>}
-        {status === 404 ? (
+        {!call.data && status === 404 ? (
           <Empty title="No such call" icon="call" />
-        ) : status === 403 ? (
+        ) : !call.data && status === 403 ? (
           <Empty title="You don't have access to this call" icon="lock" />
         ) : (
           <ReadFault what="Call" reads={[call]} />
         )}
+        {(on || phase === 'joining') && <Controls room={room} c={undefined} s={s} phase={phase} isTico={false} readRefused />}
       </main>
     );
   }
@@ -390,7 +392,7 @@ function captionOf(c: Call | undefined): { who: string; text: string } | null {
   return b?.caption ? { who: `bot:${b.slug}`, text: b.caption } : null;
 }
 
-function Controls({ room, c, s, phase, isTico, onBack }: { room: string; c: Call | undefined; s: CallState; phase: Phase; isTico: boolean; onBack?: () => void }) {
+function Controls({ room, c, s, phase, isTico, onBack, readRefused = false }: { room: string; c: Call | undefined; s: CallState; phase: Phase; isTico: boolean; onBack?: () => void; readRefused?: boolean }) {
   const me = useMe();
   const on = phase === 'live' || phase === 'reconnecting';
   const meTalks = phase === 'live' && !!s.me && !s.muted && s.speaking.includes(s.me);
@@ -400,7 +402,7 @@ function Controls({ room, c, s, phase, isTico, onBack }: { room: string; c: Call
         <span className="grow" />
         {/* joining can hang (the room, the microphone): it can always be called off */}
         {phase === 'joining' && <Button onClick={giveUp}>Cancel</Button>}
-        {(phase === 'idle' || phase === 'joining') && (
+        {!readRefused && (phase === 'idle' || phase === 'joining') && (
           <Button variant="primary" className="cc-leave" icon="call" busy={phase === 'joining'} onClick={() => press('calls.join', { id: room })}>
             Join
           </Button>
@@ -438,7 +440,10 @@ function Controls({ room, c, s, phase, isTico, onBack }: { room: string; c: Call
           ))}
         </Menu>
       )}
-      {phase === 'live' && c?.provider !== 'google_meet' && <ShareControl room={room} c={c} s={s} me={me} />}
+      {readRefused && s.sharing && (
+        <Button onClick={() => void press('calls.stopShow', { id: room })}>Stop sharing</Button>
+      )}
+      {!readRefused && phase === 'live' && c?.provider !== 'google_meet' && <ShareControl room={room} c={c} s={s} me={me} />}
       {s.audioBlocked && (
         <button type="button" className="cc" aria-label="Play audio" title="Play audio" onClick={() => void press('calls.hear', {})}>
           <Icon name="play" />
@@ -466,8 +471,15 @@ const NOTES_FOR = 3 * 60_000;
 /** In the small window nothing here leaves the call's page: a link would draw the whole app in it. */
 function Ended({ room, small, meeting }: { room: string; small: boolean; meeting: string | undefined }) {
   const [since] = useState(() => Date.now());
-  const notes = useQuery({ ...notesQuery(room), refetchInterval: (q) => (q.state.data?.pending && Date.now() - since < NOTES_FOR ? NOTES_EVERY : false) });
-  const n = notes.data;
+  const notes = useQuery({
+    ...notesQuery(room),
+    refetchInterval: ({ state }) =>
+      state.data?.pending && Date.now() - since < NOTES_FOR && !faultHides({ isError: state.status === 'error', error: state.error, data: state.data })
+        ? NOTES_EVERY
+        : false,
+  });
+  const hideNotes = faultHides(notes);
+  const n = hideNotes ? undefined : notes.data;
   // tasks made from items here, and items hidden: this browser's own (old call-window.ts cwMade)
   const done = useQuery(callItemsQuery(room)).data ?? {};
   const items = (n?.items ?? []).filter((it) => done[itemKey(it)] !== '');
@@ -479,6 +491,7 @@ function Ended({ room, small, meeting }: { room: string; small: boolean; meeting
             <div className="mv-sec-head">
               <h2 className="sec-name">Call ended</h2>
             </div>
+            {hideNotes && <ReadFault what="Call notes" reads={[notes]} inline />}
             {n?.pending && <p className="mv-notes">Writing the summary</p>}
             {n && n.summary.length > 0 && (
               <ul className="mv-list">

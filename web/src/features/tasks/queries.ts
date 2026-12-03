@@ -15,6 +15,8 @@ import type {
   TagDetail,
 } from '@/api/schema';
 import { invalidateOnScreen, keys, needsYouRead, queryClient, quietRoot, write } from '@/data';
+import { refuseCachedRead } from '@/data/query-client';
+import { faultHides } from '@/data/readFault';
 import { toast } from '@/kit/Toast';
 import { newId } from '@/lib';
 
@@ -224,7 +226,9 @@ export async function refreshLoaded(params: TaskListParams): Promise<void> {
     const page = await operation('GET /api/v2/tasks', { query: { ids: part.join(','), status: 'all', limit: part.length, brief: true } });
     for (const t of page.tasks) fresh.set(t.id, t);
   }
-  if (!fresh.size) return;
+  const state = queryClient.getQueryState(key);
+  // A read by ID can update statuses, but only a successful list read can restore access to the list.
+  if (!fresh.size || (state && faultHides({ isError: state.status === 'error', error: state.error, data: state.data }))) return;
   const status = (t: TaskItem, f: TaskItem): TaskItem => ({ ...t, status_line: f.status_line ?? null, turn: f.turn, stuck: f.stuck });
   queryClient.setQueryData<TaskPage>(key, (cur) => {
     if (!cur) return cur;
@@ -310,60 +314,60 @@ const loading = new Set<string>();
 export const loadMore = (pipeline: string, f: Filters) => loadMoreOf(listParams(pipeline, f));
 
 /** Load remaining rows for one stage into the pipeline's open list cache entry. */
-export async function loadStageMore(pipeline: string, stage: string, f: Filters): Promise<void> {
-  const params = listParams(pipeline, f);
+export const loadStageMore = (pipeline: string, stage: string, f: Filters) => appendTaskPage(listParams(pipeline, f), stage);
+
+/** The next page of any list read with these params. */
+export const loadMoreOf = (params: TaskListParams) => appendTaskPage(params);
+
+async function appendTaskPage(params: TaskListParams, stage?: string): Promise<void> {
   const key = keys.tasks.list(params);
-  const id = `${JSON.stringify(key)}::${stage}`;
-  const have = queryClient.getQueryData<TaskPage>(key);
-  if (!have || loading.has(id)) return;
-  const cursor = have.stageAfter?.[stage];
-  if (cursor === null) return;
+  const id = JSON.stringify([key, stage]);
+  const cache = queryClient.getQueryCache();
+  const list = cache.find<TaskPage>({ queryKey: key, exact: true });
+  const have = list?.state.data;
+  if (!list || !have || loading.has(id)) return;
+  const started = list.state;
+  if (faultHides({ isError: started.status === 'error', error: started.error, data: have })) return;
+  const after = stage === undefined ? have.next_after : have.stageAfter?.[stage];
+  if (after === null || (stage === undefined && !after)) return;
+  const { per_stage_limit: _psl, counts: _c, ...base } = params;
+  const query = stage === undefined ? { ...params, after } : { ...base, stage, limit: PAGE, ...(after ? { after } : {}) };
   loading.add(id);
+  let reread = false;
+  const unsubscribe = cache.subscribe((event) => {
+    if (event.query === list && event.type === 'updated' && event.action.type === 'success' && !event.action.manual) reread = true;
+  });
   try {
-    const { per_stage_limit: _psl, counts: _c, ...base } = params;
-    const query: TaskListParams = { ...base, stage, limit: PAGE, ...(cursor ? { after: cursor } : {}) };
     const page = await operation('GET /api/v2/tasks', { query });
+    if (cache.find({ queryKey: key, exact: true }) !== list) return;
+    const state = list.state;
+    if (faultHides({ isError: state.status === 'error', error: state.error, data: state.data })) return;
     queryClient.setQueryData<TaskPage>(key, (cur) => {
-      if (!cur || cur.cursor !== have.cursor || cur.stageAfter?.[stage] !== cursor) return cur;
+      if (!cur) return cur;
+      // A newer read can restart a list while this page is in flight.
+      if (stage === undefined ? cur.next_after !== after : cur.cursor !== have.cursor || cur.stageAfter?.[stage] !== after) return cur;
       const seen = new Set(cur.tasks.map((t) => t.id));
       const fresh = page.tasks.filter((t) => !seen.has(t.id));
       const counted = cur.counted && perStage(fresh, { ...cur.counted });
+      const next = page.next_after ?? null;
       return {
         ...cur,
         tasks: [...cur.tasks, ...fresh],
-        stageAfter: { ...cur.stageAfter, [stage]: page.next_after ?? null },
+        ...(stage === undefined ? { next_after: next } : { stageAfter: { ...cur.stageAfter, [stage]: next } }),
         ...(counted && { counted }),
       };
     });
-  } catch {
-    toast({ text: "Couldn't read more", kind: 'failed' });
+  } catch (error) {
+    if (error instanceof Error && faultHides({ isError: true, error, data: have })) {
+      // Only a successful list fetch supersedes a refusal. A live or optimistic write is not a read.
+      if (cache.find({ queryKey: key, exact: true }) !== list) return;
+      if (!reread) refuseCachedRead(list, error);
+      else void queryClient.invalidateQueries({ queryKey: key, exact: true }, { cancelRefetch: false });
+    } else {
+      toast({ text: "Couldn't read more", kind: 'failed' });
+    }
   } finally {
-    loading.delete(id);
-  }
-}
-
-/** The next page of any list read with these params. */
-export async function loadMoreOf(params: TaskListParams): Promise<void> {
-  const key = keys.tasks.list(params);
-  const id = JSON.stringify(key);
-  const have = queryClient.getQueryData<TaskPage>(key);
-  if (!have?.next_after || loading.has(id)) return;
-  loading.add(id);
-  try {
-    const page = await operation('GET /api/v2/tasks', { query: { ...params, after: have.next_after } });
-    queryClient.setQueryData<TaskPage>(key, (cur) => {
-      // read again from its first page meanwhile (a live insert resets a list in made order): this page no longer
-      // starts where the list ends, so it is dropped rather than leave a hole
-      if (!cur || cur.next_after !== have.next_after) return cur;
-      const seen = new Set(cur.tasks.map((t) => t.id));
-      const fresh = page.tasks.filter((t) => !seen.has(t.id));
-      // the server counted these already: they are not a change
-      const counted = cur.counted && perStage(fresh, { ...cur.counted });
-      return { ...cur, tasks: [...cur.tasks, ...fresh], next_after: page.next_after ?? null, ...(counted && { counted }) };
-    });
-  } catch {
-    toast({ text: "Couldn't read more", kind: 'failed' });
-  } finally {
+    unsubscribe();
     loading.delete(id);
   }
 }

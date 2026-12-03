@@ -1,9 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { needsYouRead } from './needs';
+import { ApiError } from '@/api/client';
+import { asksGone, needsYouRead } from './needs';
+import { queryClient } from './query-client';
 
 /* Needs you read page after page (GET /api/v2/needs-you?limit=200): made-up items only. */
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  queryClient.clear();
+  vi.unstubAllGlobals();
+});
 
 const page = (body: object) => new Response(JSON.stringify({ actor: 'human:me', count: 3, by_kind: {}, snoozed_until: null, snooze_refresh_in_ms: null, ...body }), { status: 200, headers: { 'Content-Type': 'application/json' } });
 
@@ -24,4 +29,19 @@ describe('Needs you, page after page', () => {
     expect(read.version).toBe('v2');
     expect(seen).toEqual(['/api/v2/needs-you?limit=200', '/api/v2/needs-you?limit=200&cursor=c1', '/api/v2/needs-you?limit=200&cursor=c2']);
   });
+});
+
+it('keeps a refused Needs you list hidden when an ask is answered in another tab', async () => {
+  const key = ['flow'];
+  const denied = new ApiError(403, 'forbidden', 'No access', false);
+  queryClient.setQueryData(key, { asks: [{ id: 'answered' }, { id: 'other' }] });
+  await expect(queryClient.fetchQuery({
+    queryKey: key,
+    queryFn: () => Promise.reject(denied),
+    staleTime: 0,
+    retry: false,
+  })).rejects.toBe(denied);
+
+  asksGone(['answered']);
+  expect(queryClient.getQueryState(key)?.error).toBe(denied);
 });

@@ -8,7 +8,7 @@ import { FlowMark } from '@/kit/FlowMark';
 import { Icon, type IconName } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
 import { SkeletonRows } from '@/kit/Skeleton';
-import { ReadFault } from '@/pagekinds';
+import { faultHides, ReadFault } from '@/pagekinds';
 import { contactsOf, conversationsOf, isDm, isTaskThread, letterAt, letterRows, letterUnread, othersOf, rowsOf, senderName, teamOf, unreadOf, type Letter, type LetterRow, type Text, type Thread } from './model';
 import { Face, press, useMe, useTitle } from './people';
 import { archivedQuery, mailboxesQuery, mailFindQuery, textListQuery, threadListQuery } from './queries';
@@ -38,7 +38,8 @@ const when = (s: string | null | undefined) => (s ? Date.parse(s) : 0);
 export function MenuThreads({ asks }: MenuThreadsProps) {
   const me = useMe();
   const list = useInfiniteQuery(threadListQuery);
-  const boxes = (useQuery(mailboxesQuery).data ?? []).filter((b) => b.connection !== 'none');
+  const mailboxes = useQuery(mailboxesQuery);
+  const boxes = ((faultHides(mailboxes) ? undefined : mailboxes.data) ?? []).filter((b) => b.connection !== 'none');
   const inboxes = useInboxes(boxes.map((b) => b.address));
   const texts = useInfiniteQuery(textListQuery);
   const [swiped, setSwiped] = useState<string | null>(null);
@@ -48,16 +49,18 @@ export function MenuThreads({ asks }: MenuThreadsProps) {
   const archived = useInfiniteQuery({ ...archivedQuery, enabled: archWanted || archOpen });
   const wantArchived = () => setArchWanted(true);
 
+  const hideThreads = faultHides(list);
+  const hideArchived = faultHides(archived);
   const items: Item[] = [
-    ...conversationsOf(rowsOf(list.data), me).map((t): Item => ({ kind: 'thread', key: `thread:${t.id}`, at: when(t.last_message_at), t })),
+    ...conversationsOf(rowsOf(hideThreads ? undefined : list.data), me).map((t): Item => ({ kind: 'thread', key: `thread:${t.id}`, at: when(t.last_message_at), t })),
     ...boxes.flatMap((b, i) =>
       letterRows(inboxes[i] ?? []).map(
         (r): Item => ({ kind: 'mail', key: `mail:${r.letter.thread_id}`, at: letterAt(r.letter)?.getTime() ?? 0, r, box: b.address, organize: b.may?.organize !== false }),
       ),
     ),
-    ...contactsOf(texts.data?.pages.flatMap((p) => p.messages ?? []) ?? []).map((t): Item => ({ kind: 'text', key: `text:${t.from ?? t.message_id}`, at: when(t.received_at), t })),
+    ...contactsOf((faultHides(texts) ? undefined : texts.data)?.pages.flatMap((p) => p.messages ?? []) ?? []).map((t): Item => ({ kind: 'text', key: `text:${t.from ?? t.message_id}`, at: when(t.received_at), t })),
   ].sort((a, b) => b.at - a.at);
-  const gone = (archived.data?.pages.flatMap((p) => p.threads ?? []) ?? []).filter((t) => !isTaskThread(t));
+  const gone = ((hideArchived ? undefined : archived.data)?.pages.flatMap((p) => p.threads ?? []) ?? []).filter((t) => !isTaskThread(t));
   const swipe = (key: string) => (on: boolean) => setSwiped(on ? key : null);
 
   return (
@@ -67,7 +70,7 @@ export function MenuThreads({ asks }: MenuThreadsProps) {
       ))}
       <div className="ca-list">
         {list.isPending ? <SkeletonRows rows={3} label="Loading threads" /> : null}
-        {list.isError && !list.data ? (
+        {hideThreads ? (
           <div className="tree-row ca-more">
             <ReadFault what="Threads" reads={[list]} inline />
           </div>
@@ -81,10 +84,10 @@ export function MenuThreads({ asks }: MenuThreadsProps) {
             <TextLine key={it.key} t={it.t} />
           ),
         )}
-        {list.hasNextPage ? (
+        {list.hasNextPage && !hideThreads ? (
           <button type="button" className="tree-row ca-more" disabled={list.isFetchingNextPage} onClick={() => void list.fetchNextPage()}>
             <span className="tree-ic" />
-            <span className="tree-name">Older</span>
+            <span className="tree-name">{list.isFetchNextPageError ? 'Try again' : 'Older'}</span>
           </button>
         ) : null}
         {archOpen ? (
@@ -94,7 +97,7 @@ export function MenuThreads({ asks }: MenuThreadsProps) {
               <Icon name="chevdown" />
             </button>
             {archived.isPending ? <SkeletonRows rows={2} label="Loading archived threads" /> : null}
-            {archived.isError && !archived.data ? (
+            {hideArchived ? (
               <div className="tree-row ca-more">
                 <ReadFault what="Archived threads" reads={[archived]} inline />
               </div>
@@ -148,7 +151,10 @@ function inboxStore(named: string) {
         if (e.query.queryKey[0] === 'mail' && e.query.queryKey[1] === 'list') on();
       }),
     read: () => {
-      const pages = boxes.map((box) => queryClient.getQueryData<{ pages: InboxPage[] }>(mailFindQuery(box).queryKey)?.pages[0]);
+      const pages = boxes.map((box) => {
+        const state = queryClient.getQueryState<{ pages: InboxPage[] }>(mailFindQuery(box).queryKey);
+        return state && !faultHides({ isError: state.status === 'error', error: state.error, data: state.data }) ? state.data?.pages[0] : undefined;
+      });
       const last = held;
       if (last && pages.every((p, i) => p === last.pages[i])) return last.inboxes;
       held = { pages, inboxes: pages.map((p) => p?.messages) };

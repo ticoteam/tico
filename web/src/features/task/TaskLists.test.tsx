@@ -3,6 +3,7 @@ import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } fr
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryClient } from '@/data';
+import { Toasts } from '@/kit/Toast';
 import { changeBoardSearch, forgetPlaces, keepRows, NEEDS_YOU, nextInList } from '@/lib';
 import { TaskList, type TaskListProps } from './TaskLists';
 
@@ -119,6 +120,34 @@ describe("a pipeline's list", () => {
     }
     await waitFor(() => expect(reads(5)).toHaveLength(1));
     expect(reads(7)).toEqual([]);
+  });
+
+  it('keeps task rows when More fails temporarily and hides them if the next page refuses access', async () => {
+    let status = 503;
+    const first = { tasks: [rows[0], rows[2]], next_after: 'p2', counts: { stage: { review: 3 }, total: 3 } };
+    vi.stubGlobal('fetch', async (url: string) => {
+      const u = new URL(String(url), 'http://x');
+      if (u.pathname !== '/api/v2/tasks') return Response.json({});
+      return u.searchParams.has('after')
+        ? Response.json({ error: { code: 'read_failed', detail: 'Read failed', retryable: false } }, { status })
+        : Response.json(first);
+    });
+
+    render(<Toasts />);
+    show({ list: 'eng', open: '7' });
+    fireEvent.click(await screen.findByRole('button', { name: 'More tasks' }));
+    expect(await screen.findByText("Couldn't read more")).toBeTruthy();
+    expect(titles()).toEqual(['Bulk edit stock', 'Rate fallback', 'More tasks']);
+    expect(nextInList('t7', 'eng')).toBe('5');
+
+    status = 403;
+    fireEvent.click(screen.getByRole('button', { name: 'More tasks' }));
+    expect(await screen.findByText("These tasks didn't load · no access")).toBeTruthy();
+    expect(titles()).toEqual([]);
+    expect(nextInList('t7', 'eng')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText('Rate fallback')).toBeTruthy();
   });
 
   it('sorted, a failed read says why, though the open task names its stage', async () => {

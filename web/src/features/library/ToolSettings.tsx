@@ -39,6 +39,7 @@ import {
   type SendPolicy,
   type SharedInbox,
 } from './queries';
+import { faultHides } from '@/pagekinds';
 import { AddSomeone, ReadFault, toolHref, useAdmin, WhoRow } from './ToolShell';
 
 /* The company's settings for Email, Texts and Letters (the old Tools › Settings, ui/app/inboxes-*.ts), as the facts
@@ -674,8 +675,8 @@ function requestWord(r: NumberRequest, now: number): { text: string; quote: numb
 export function NumberRequests({ always = false }: { always?: boolean }) {
   const q = useQuery(numberRequestsQuery);
   const [now] = useState(() => Date.now());
+  if (faultHides(q)) return <ReadFault name="Requests" reads={[q]} />;
   const live = (q.data ?? []).filter((r) => LIVE.includes(r.state));
-  if (q.isError && !q.data) return <ReadFault name="Requests" reads={[q]} />;
   if (!live.length) return always && q.data ? <Empty title="No requests" /> : null;
   return live.map((r) => {
     const w = requestWord(r, now);
@@ -701,7 +702,7 @@ export const scopeOf = (a: { assignment_id?: string | null; id?: string | null; 
 /** Every address and open order, each a link to its own page (`address:<id>`). A failed read (the Gateway off) says so. */
 export function PostalAddresses() {
   const q = useQuery({ ...postalAddressesQuery, retry: false });
-  if (q.isError && !q.data) return <ReadFault name="Addresses" reads={[q]} />;
+  if (faultHides(q)) return <ReadFault name="Addresses" reads={[q]} />;
   const rows = [
     ...(q.data?.addresses ?? []).map((a) => ({
       id: String(a.assignment_id || a.id || a.address || `${a.state}-${a.kind}`),
@@ -743,14 +744,19 @@ export function useLetters() {
   const actors = useActors();
   const admin = useAdmin();
   const [editing, setEditing] = useState<'out' | 'intake' | null>(null);
-  const l = settings.data;
-  const i = intake.data;
+  const hideSettings = faultHides(settings);
+  const hideIntake = faultHides(intake);
+  const hideLegal = faultHides(legal);
+  const l = hideSettings ? undefined : settings.data;
+  const i = hideIntake ? undefined : intake.data;
   const short = (actor: string) => actor.slice(actor.indexOf(':') + 1);
   const agents = actors.filter((a) => a.kind === 'agent');
   const legalOptions = [{ value: '', label: 'Owner' }, ...agents.map((a) => ({ value: short(a.id), label: a.name }))];
   const facts = (
     <>
-      {settings.isError && !l && <ReadFault name="Sending letters" reads={[settings]} />}
+      {hideSettings && <ReadFault name="Sending letters" reads={[settings]} />}
+      {hideIntake && <ReadFault name="Emailed letters" reads={[intake]} />}
+      {hideLegal && <ReadFault name="Legal letters" reads={[legal]} />}
       <Facts>
         {l && <LabelValue label="Sending letters">{lettersState(l)}</LabelValue>}
         {l && <LabelValue label="Agents send">{wordOf(MODES, l.mode)}</LabelValue>}
@@ -758,7 +764,7 @@ export function useLetters() {
         {l && <LabelValue label="Return address">{addressLine(l.return_address as Postal | null) || 'None'}</LabelValue>}
         {i && <LabelValue label="Emailed letters">{i.hidden ? 'One you cannot read' : i.inbox_id ? (i.address ?? i.inbox_id) : 'None'}</LabelValue>}
         {i?.inbox_id && !!i.senders?.length && <LabelValue label="From">{i.senders.join(', ')}</LabelValue>}
-        {legal.data !== undefined && (
+        {!hideLegal && legal.data !== undefined && (
           <LabelValue label="Legal letters">
             {admin ? (
               <Select
@@ -796,6 +802,7 @@ export function useLetterReaders() {
   const admin = useAdmin();
   const grants = useQuery({ ...letterGrantsQuery, enabled: admin });
   const actors = useActors();
+  if (admin && faultHides(grants)) return { who: <ReadFault name="Letter readers" reads={[grants]} />, add: null };
   if (!admin || !grants.data) return { who: undefined, add: null };
   const short = (actor: string) => actor.slice(actor.indexOf(':') + 1);
   const subject = (type: string, who: string) => `${type === 'bot' ? 'bot' : 'human'}:${who}`;

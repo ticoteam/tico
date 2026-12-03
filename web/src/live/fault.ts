@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { ApiError } from '@/api/client';
 import { queryClient } from '@/data/query-client';
+import { passing } from '@/data/readFault';
 import { liveStatus, onLiveAgain } from './stream';
 
 // A read that failed with nothing to show: one plain line saying why, the cause logged once, and, when trying again
@@ -24,18 +25,6 @@ export function faultReason(err: unknown): string {
   if (err.status === 404) return 'not found';
   return 'request refused';
 }
-
-/** Whether reading again may answer differently: no answer, or the server's own failure (not a stopped company). A
-    refusal (4xx) or the app's own error would only fail again; Try again stays for those. */
-export const passing = (err: unknown) => err instanceof ApiError && (err.status === 0 || err.status >= 500) && err.code !== 'stopped';
-
-/**
- * Whether a read's fault takes the place of its rows. A refusal (any failure `passing` rules out: 401, 403, 404, a
- * stopped company) hides rows already on screen too, even from a background read or a later page: the server no
- * longer lets them be seen. A failure that may pass keeps rows already shown (a later page's stays on its paging
- * control); with none yet, it is the fault.
- */
-export const faultHides = (q: { isError: boolean; error: unknown; data?: unknown }) => q.isError && (q.data === undefined || !passing(q.error));
 
 /** `fn` each time the stream is live again, and every BACKSTOP_MS meanwhile while it is live and the page in view.
     Returns the stop. */
