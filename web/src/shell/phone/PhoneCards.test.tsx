@@ -403,6 +403,7 @@ function PhoneShell() {
   return (
     <Frame
       arrangement={arr}
+      pageKey={arr === 'call' ? path : undefined}
       tico={<p>Tico</p>}
       menu={<nav aria-label="Main" />}
       page={
@@ -454,9 +455,11 @@ describe('phone: the frame', () => {
     await act(() => router.navigate({ to: '/call/abc' as never }));
     expect(await screen.findByRole('heading', { name: 'Pricing review' })).toBeTruthy();
     expect(up()).toBe('none');
-    // raised again on the call, it stays up
+    // raised again on the call, it stays up; another call comes forward again
     act(() => foldSheet('tico', false));
     expect(up()).toBe('tico');
+    await act(() => router.navigate({ to: '/call/def' as never }));
+    expect(up()).toBe('none');
   });
 
   it('a page with a second chat in its address still opens on the chat (A1)', async () => {

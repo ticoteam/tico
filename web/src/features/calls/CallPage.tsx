@@ -200,6 +200,10 @@ function SmallWindowControls() {
   );
 }
 
+/** Out of a call this window is not in (still joining, or gone wrong): hung up, the server told if it had me, and the
+    page back to Join, the call going on without me. */
+const giveUp = () => void press('calls.leave', {}).then(() => forget());
+
 /** One way on from each thing that can go wrong. */
 const TROUBLE: Partial<Record<Phase, { title: string; text?: string; icon: 'micoff' | 'offline'; act: string }>> = {
   'mic-refused': { title: 'Microphone blocked', text: 'Allow it for this site, then try again.', icon: 'micoff', act: 'Try again' },
@@ -251,8 +255,8 @@ function Stage({
       <div className="win-stage">
         <Empty title={trouble.title} text={trouble.text} icon={trouble.icon}>
           <Button onClick={() => (phase === 'reconnecting' ? press('calls.leave', {}) : press('calls.join', { id: room }))}>{trouble.act}</Button>
-          {/* gone wrong before or after joining: a way out of the call besides trying again */}
-          {phase !== 'reconnecting' && <Button onClick={() => void hangUp(s, c, me)}>{endsOnLeave(s, c, me) ? 'End call' : 'Leave'}</Button>}
+          {/* gone wrong before or after joining: a way out besides trying again */}
+          {phase !== 'reconnecting' && <Button onClick={giveUp}>Leave</Button>}
         </Empty>
       </div>
     );
@@ -399,7 +403,7 @@ function Controls({ room, c, s, phase, isTico, onBack }: { room: string; c: Call
       <footer className="win-ctl">
         <span className="grow" />
         {/* joining can hang (the room, the microphone): it can always be called off */}
-        {phase === 'joining' && <Button onClick={() => void press('calls.leave', {})}>Cancel</Button>}
+        {phase === 'joining' && <Button onClick={giveUp}>Cancel</Button>}
         {(phase === 'idle' || phase === 'joining') && (
           <Button variant="primary" className="cc-leave" icon="call" busy={phase === 'joining'} onClick={() => press('calls.join', { id: room })}>
             Join

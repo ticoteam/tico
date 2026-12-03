@@ -407,9 +407,10 @@ function wire(r: Room, { DisconnectReason: Why, RoomEvent, Track }: LiveKit): vo
     .on(RoomEvent.Reconnected, () => mine() && set({ phase: 'live' }))
     .on(RoomEvent.Disconnected, (why?: DisconnectReason) => {
       if (!mine()) return;
-      joinedOnServer = null;
-      // The server closed the room: the call is over for everyone, not lost.
+      // The server closed the room: the call is over for everyone, not lost. Lost, the server still lists me until I
+      // leave (Leave, Join again or this page going).
       const over = why === Why.ROOM_DELETED;
+      if (over) joinedOnServer = null;
       set({ phase: over ? 'ended' : 'lost', speaking: [], caption: null });
       teardown();
       if (over && state.callId) freshCall(state.callId);

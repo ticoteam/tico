@@ -69,22 +69,22 @@ function JoinHere({ id }: { id: string }) {
   const { data: c } = useQuery(callQuery(id));
   const here = useInCall(id);
   const cards = useCards();
-  // on a phone, Tico's card holds this button over the call's page: it goes down, so the call shows (already on it, the
-  // page does not open again)
-  const open = () => {
+  // on a phone, Tico's card holds this button over the call's page: it goes down, so the call shows (already on that
+  // page, nothing else would change)
+  const go = (action: 'calls.open' | 'calls.join') => {
     if (cards) void press('shell.fold', { sheet: 'tico', folded: true });
-    void press('calls.open', { id });
+    void press(action, { id });
   };
   if (here)
     return (
-      <Button className="btn-sm" icon="call" onClick={open}>
+      <Button className="btn-sm" icon="call" onClick={() => go('calls.open')}>
         In call
       </Button>
     );
   const n = c ? callCount(c) : 0;
   return (
     // Disabled until the call is read: a Google Meet opens its tab in the press, a voice call asks for the microphone.
-    <Button className="btn-sm" aria-label="Join call" disabled={!c} onClick={() => press('calls.join', { id })}>
+    <Button className="btn-sm" aria-label="Join call" disabled={!c} onClick={() => go('calls.join')}>
       <LiveMark />
       Join
       {n > 0 && <span className="call-card-n">{n}</span>}
