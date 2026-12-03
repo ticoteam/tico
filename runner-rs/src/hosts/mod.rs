@@ -2441,11 +2441,14 @@ pub fn use_own_config_home(
     }
 }
 
-/// A runtime's version the probe just read, for a host that keeps per-version facts (Claude Code's features): read
-/// here, when the version is new, so a turn starts no process for them.
+/// A runtime's version the probe just read, for a host that keeps per-version facts (Claude Code's features, whether
+/// Muse Code takes an optional MCP server): read here, when the version is new, so a turn starts no process for them.
 pub async fn note_version(runtime: &str, version: &str) {
     if runtime == "claude" {
         claude::note_version(&[crate::harness_tools::executable_for(runtime)], version).await;
+    }
+    if runtime == "musecode" {
+        musecode::note_version(&[crate::harness_tools::executable_for(runtime)], version);
     }
 }
 
