@@ -548,7 +548,8 @@ def _blocked(c, bot, location, refusal):
     from .models_preset import LOGIN_NAMES
 
     row = H.bot(c, bot) or {}
-    agent_href = "/team/" + quote(row.get("slug") or bot, safe="")
+    slug = row.get("slug") or bot
+    agent_href = "/team/" + quote(slug, safe="")
     settings_href = agent_href + "?tab=settings"
     machine = location.get("machine") or {}
     computer = machine.get("runner_id")
@@ -596,7 +597,7 @@ def _blocked(c, bot, location, refusal):
         from .queue_refusals import limit_words
 
         words = limit_words(refusal.get("payer")) or wait_reasons.say(reason)[0]
-        return words, _fix(agent_href + "?tab=model", "Switch model"), reason
+        return words, _fix("#/bot/" + slug + "/model", "Switch model"), reason
     if reason in BUDGET_REASONS:
         return OUT_OF_BUDGET, _fix("/company/finance?tab=budgets", "Open Finance"), reason
     label = machine.get("label") or "its computer"
