@@ -79,9 +79,15 @@ _RESET_RE = re.compile(
     r"(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?\s*(?P<ampm>[ap]m)\b\s*(?:\((?P<zone>[^)]+)\))?",
     re.I,
 )
-# An API's own words with a timestamp: "Your usage window resets at 2026-10-19T00:00:00Z", or the runner's for an
-# Antigravity quota whose reset it read (runner-rs hosts/antigravity.rs): "...(QUOTA_EXHAUSTED); it resets at <stamp>".
-_WINDOW_RE = re.compile(r"\bresets at (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)", re.I)
+# An API's own words with a timestamp: "Your usage window resets at 2026-10-19T00:00:00Z".
+_WINDOW_RE = re.compile(r"usage window resets at (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)", re.I)
+# The runner's words for an Antigravity quota or rate limit whose reset it read (runner-rs hosts/antigravity.rs):
+# "...(QUOTA_EXHAUSTED); it resets at <stamp>".
+_RUNNER_RESET_RE = re.compile(r"; it resets at (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)")
+# What makes a retry hint (the runner's reset, retryDelay, "Resets in") a usage limit's: Google's quota or rate-limit
+# status in the same text. A reset alone names no limit (a 503 or 500 may carry RetryInfo too), and any reset this
+# module reads makes the text a limit (run_failures.is_limit), which holds the login for every bot on it.
+_LIMITED_RE = re.compile(r"\b(?:QUOTA_EXHAUSTED|RESOURCE_EXHAUSTED)\b|\b(?:Error|HTTP|code) 429\b")
 # Antigravity's quota refusal, a Google API error: "...metadata:map[quotaResetDelay:3600s
 # quotaResetTimeStamp:2026-11-09T01:05:00Z] reason:QUOTA_EXHAUSTED". The timestamp wins; a delay (a Go duration such as
 # 1h2m3.5s) counts from the hit. Both are bounded, so a long or odd notice costs nothing and falls back to the backoff.
@@ -89,9 +95,8 @@ _WINDOW_RE = re.compile(r"\bresets at (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)", r
 # ("... Resets in 4m42s."), as T3 Code's AntigravityTurnOutcome reads them.
 _QUOTA_STAMP_RE = re.compile(r"\bquotaResetTimeStamp:(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z)")
 _GO_DURATION = r"((?:\d{1,9}(?:\.\d{1,9})?(?:ns|us|µs|ms|h|m|s)){1,6})(?!\w|\.\d)"
-_DELAY_RES = tuple(
-    re.compile(rf"\b{words}{_GO_DURATION}") for words in ("quotaResetDelay:", "retryDelay:", "Resets in ")
-)
+_QUOTA_DELAY_RE = re.compile(rf"\bquotaResetDelay:{_GO_DURATION}")
+_RETRY_DELAY_RES = tuple(re.compile(rf"\b{words}{_GO_DURATION}") for words in ("retryDelay:", "Resets in "))
 _GO_PART_RE = re.compile(r"(\d{1,9}(?:\.\d{1,9})?)(ns|us|µs|ms|h|m|s)")
 _GO_SECONDS = {"ns": 1e-9, "us": 1e-6, "µs": 1e-6, "ms": 1e-3, "s": 1, "m": 60, "h": 3600}
 
@@ -283,13 +288,22 @@ def reset_from_text(text, hit):
     """The reset a limit notice names in words, as a UTC datetime, or None. A time with no date is its next
     occurrence after `hit`, unless that is most of a day away: then the time named has just passed."""
     hit = H.parse_ts(hit) if isinstance(hit, str) else hit
-    stamped = _WINDOW_RE.search(text or "") or _QUOTA_STAMP_RE.search(text or "")
+    text = text or ""
+    limited = bool(_LIMITED_RE.search(text))
+    stamped = (
+        _WINDOW_RE.search(text) or _QUOTA_STAMP_RE.search(text) or (limited and _RUNNER_RESET_RE.search(text)) or None
+    )
     if stamped and hit and (at := H.parse_ts(stamped[1])):
         return at  # one that does not parse falls through to the delay
-    delay = next((found for pattern in _DELAY_RES if (found := pattern.search(text or ""))), None)
-    if delay and hit:
-        seconds = sum(float(n) * _GO_SECONDS[unit] for n, unit in _GO_PART_RE.findall(delay[1]))
-        return hit + timedelta(seconds=seconds) if 0 < seconds <= LIMIT_RESET_MAX else None
+    # The quota's own delay first, then a retry's; one of no time or too far off gives way to the next.
+    delays = [_QUOTA_DELAY_RE, *(_RETRY_DELAY_RES if limited else ())]
+    found = [delay for pattern in delays if (delay := pattern.search(text))]
+    if found and hit:
+        for delay in found:
+            seconds = sum(float(n) * _GO_SECONDS[unit] for n, unit in _GO_PART_RE.findall(delay[1]))
+            if 0 < seconds <= LIMIT_RESET_MAX:
+                return hit + timedelta(seconds=seconds)
+        return None
     match = _RESET_RE.search(text or "")
     if not match or not hit:
         return None

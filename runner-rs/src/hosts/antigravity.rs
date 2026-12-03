@@ -661,39 +661,38 @@ fn reset_at(text: &str, now: f64) -> Option<String> {
             return iso(epoch);
         }
     }
-    let delay = [quota_delay, retry_delay, resets_in]
-        .into_iter()
-        .find_map(|r| {
-            r.captures(text).and_then(|c| {
-                let m = c.get(1).unwrap();
-                let rest = &text[m.end()..];
-                let mut next = rest.chars();
-                let ended = match next.next() {
-                    None => true,
-                    Some('.') => !next.next().is_some_and(|d| d.is_ascii_digit()),
-                    Some(ch) => !(ch.is_alphanumeric() || ch == '_'),
+    let seconds = |delay: &str| -> f64 {
+        part.captures_iter(delay)
+            .map(|c| {
+                let unit = match &c[2] {
+                    "ns" => 1e-9,
+                    "us" | "µs" | "μs" => 1e-6,
+                    "ms" => 1e-3,
+                    "s" => 1.0,
+                    "m" => 60.0,
+                    _ => 3600.0,
                 };
-                ended.then(|| m.as_str().to_string())
+                c[1].parse::<f64>().unwrap_or(0.0) * unit
             })
-        })?;
-    let seconds: f64 = part
-        .captures_iter(&delay)
-        .map(|c| {
-            let unit = match &c[2] {
-                "ns" => 1e-9,
-                "us" | "µs" | "μs" => 1e-6,
-                "ms" => 1e-3,
-                "s" => 1.0,
-                "m" => 60.0,
-                _ => 3600.0,
+            .sum()
+    };
+    // The first delay that is usable: never one of no time, nor one past any plan's period (the server's hold falls
+    // back to its backoff when none is), so a quota delay of 0s gives way to a retry's.
+    [quota_delay, retry_delay, resets_in]
+        .into_iter()
+        .filter_map(|r| {
+            let c = r.captures(text)?;
+            let m = c.get(1).unwrap();
+            let mut next = text[m.end()..].chars();
+            let ended = match next.next() {
+                None => true,
+                Some('.') => !next.next().is_some_and(|d| d.is_ascii_digit()),
+                Some(ch) => !(ch.is_alphanumeric() || ch == '_'),
             };
-            c[1].parse::<f64>().unwrap_or(0.0) * unit
+            ended.then(|| seconds(m.as_str()))
         })
-        .sum();
-    // Never a reset of no time, nor one past any plan's period: the server's hold falls back to its backoff then.
-    (seconds > 0.0 && seconds <= RESET_MAX_S)
-        .then(|| iso(now + seconds))
-        .flatten()
+        .find(|s| *s > 0.0 && *s <= RESET_MAX_S)
+        .and_then(|s| iso(now + s))
 }
 
 /// The quota failure, with the reset it names when there is one: the server holds the login until then
@@ -4835,6 +4834,7 @@ for line in sys.stdin:
         let retry = "Error 429, Message: Too many requests., Status: RESOURCE_EXHAUSTED, Details: [map[@type:type.googleapis.com/google.rpc.RetryInfo retryDelay:30s] map[metadata:map[quotaResetTimeStamp:2026-13-45T99:00:00Z]]]";
         let before = crate::util::epoch_s();
         let failed = turn(vec![("STEP", "17".into()), ("STEP_TEXT", retry.into())]).await;
+        let after = crate::util::epoch_s();
         let error = failed["error"].as_str().unwrap();
         let (said, at) = error
             .split_once("; it resets at ")
@@ -4845,7 +4845,21 @@ for line in sys.stdin:
         );
         let at = crate::util::parse_iso(at);
         assert!(
-            at >= (before + 30.0).floor() && at <= before + 40.0,
+            at >= (before + 30.0).floor() && at <= after + 31.0,
+            "{error}"
+        );
+        // A quota delay of no time gives way to the retry's.
+        let zero = "Details: [map[metadata:map[quotaResetDelay:0s]] map[retryDelay:60s] reason:QUOTA_EXHAUSTED]";
+        let before = crate::util::epoch_s();
+        let failed = turn(vec![("STEP", "17".into()), ("STEP_TEXT", zero.into())]).await;
+        let after = crate::util::epoch_s();
+        let error = failed["error"].as_str().unwrap();
+        let at = error
+            .strip_prefix(&format!("{QUOTA}; it resets at "))
+            .unwrap_or_else(|| panic!("{error}"));
+        let at = crate::util::parse_iso(at);
+        assert!(
+            at >= (before + 60.0).floor() && at <= after + 61.0,
             "{error}"
         );
         // No reset named: the quota as it was.

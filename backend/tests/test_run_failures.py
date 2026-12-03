@@ -385,3 +385,44 @@ def test_a_held_bots_due_try_is_not_spent_on_a_job_the_claim_drops(api, monkeypa
     assert probe, "the try is still due"
     with api.app.state.store.read() as c:
         assert run_failures.get(c, "ops")["probe_job_id"] == probe["job_id"]
+
+
+def test_a_reset_hint_in_an_ordinary_error_holds_no_login_but_an_antigravity_quota_holds_until_its_reset(
+    api, monkeypatch
+):
+    # A server error or an outage may carry google.rpc.RetryInfo, or a summary may name a time something "resets at":
+    # neither is a usage limit, so neither holds the login every bot on it shares.
+    machine = setup(api, monkeypatch, tasks=5)
+    ordinary = [
+        (
+            "Error 503, Message: busy., Status: UNAVAILABLE, Details: [map[@type:type.googleapis.com/google.rpc.RetryInfo"
+            " retryDelay:30s]]",
+            "",
+        ),
+        ("Error 500, Message: internal error., Status: INTERNAL, Details: [map[retryDelay:30s]]", ""),
+        ("The deploy failed.", "Maintenance resets at 2026-10-24T13:00:00Z"),
+    ]
+    for error, summary in ordinary:
+        ready(api, machine, ["ops"])
+        fail(api, machine, claim(api, machine), error, summary=summary)
+        with api.app.state.store.read() as c:
+            assert not login_holds.get(c, machine["runner_id"], "", "fake"), error
+            assert run_failures.get(c, "ops")["details"]["error_class"] != run_failures.USAGE_LIMIT, error
+        with api.app.state.store.transaction() as c:
+            c.execute("DELETE FROM holds")  # the failed-runs wait, so the next run starts at once
+    # A genuine Antigravity quota (the runner's words) and a rate limit with its RetryInfo: each holds until its reset.
+    quota = (
+        "Antigravity usage limit: you have reached your Antigravity quota for this period (QUOTA_EXHAUSTED); "
+        "it resets at 2026-10-24T15:05:00Z"
+    )
+    ready(api, machine, ["ops"])
+    fail(api, machine, claim(api, machine), quota)
+    with api.app.state.store.transaction() as c:
+        assert login_holds.get(c, machine["runner_id"], "", "fake")["until"].startswith("2026-10-24T15:05:00")
+        c.execute("DELETE FROM holds")
+    rate = "Error 429, Message: Too many requests., Status: RESOURCE_EXHAUSTED, Details: [map[retryDelay:90s]]"
+    ready(api, machine, ["ops"])
+    fail(api, machine, claim(api, machine), rate)
+    with api.app.state.store.read() as c:
+        hold = login_holds.get(c, machine["runner_id"], "", "fake")
+        assert hold and hold["until"] >= "2026-10-24T12:01:30", hold
