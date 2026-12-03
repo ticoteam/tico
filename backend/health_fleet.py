@@ -982,8 +982,8 @@ def _waiting(
 
 
 def _limit(c: Any, settings: Any, runner_id: Any, bot: Any, reason: Any, loads: Any = None) -> Any:
-    """{'payer': {'plan', 'until'}} when the bot waits out a plan's usage limit (its Paid by, or its own login), so its
-    row names the plan and its reset (#3967); else {}."""
+    """{'payer': ...} when the bot waits out a plan's usage limit or max_live_turns (its Paid by, or its own login),
+    so its row names the plan (and its reset, if any, #3967); else {}."""
     from . import queue_refusals
 
     if reason == "payer_wait":
@@ -992,7 +992,11 @@ def _limit(c: Any, settings: Any, runner_id: Any, bot: Any, reason: Any, loads: 
         payer = cast(Any, queue_refusals).login_limit(c, settings, runner_id, bot)
     else:
         return cast("dict[Any, Any]", {})
-    return {"payer": payer} if (payer.get("plan") or payer.get("cause")) and payer.get("until") else {}
+    return (
+        {"payer": payer}
+        if ((payer.get("plan") or payer.get("cause")) and payer.get("until")) or payer.get("busy")
+        else {}
+    )
 
 
 def refused_queues(c: Any, settings: Any, loads: Any = None):

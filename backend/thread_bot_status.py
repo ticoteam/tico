@@ -587,7 +587,7 @@ def _blocked(c, bot, location, refusal):
     if reason == "out_of_credit":
         return OUT_OF_CREDIT_MODELS, _fix(BILLING), reason
     if reason in ("payer_wait", "cooling_off"):
-        # A plan at its usage limit: name it and its reset, with Switch model (the chat adds Wait).
+        # A plan at its usage limit or max_live_turns: name it (and its reset, if any), with Switch model.
         from .queue_refusals import limit_words
 
         words = limit_words(refusal.get("payer")) or wait_reasons.say(reason)[0]

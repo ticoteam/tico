@@ -230,6 +230,9 @@ BUILD_FLOOR = 2
 # The wait a turn shows when its computer already runs its builds at once. Only a turn on a task with a worktree
 # on that computer waits for it; any other turn starts as usual.
 BUILD_WAIT = "builds at once"
+# The wait a parked turn shows when its bound plan already holds its max_live_turns elsewhere. Neutral and bounded:
+# shown on shared computers without naming the plan or its owner.
+PLAN_WAIT = "a plan turn limit"
 
 
 def build_limit(runner):
@@ -486,6 +489,13 @@ def reserve(c, attempt, settings=None, *, harness_allocated=False):
     if is_build(c, aid) and builds_held(c, rid, exclude=aid) >= build_limit(runner):
         waiting(c, aid, BUILD_WAIT)
         return {'reserved': False, 'waiting': BUILD_WAIT}
+    # A parked turn bound to an owned plan checks max_live_turns before taking a start place, so waking parked turns
+    # cannot burst past the plan's limit while parked turns themselves do not hold slots.
+    from . import agent_subscriptions
+
+    if agent_subscriptions.plan_at_limit(c, aid, attempt['handed_runtime']):
+        waiting(c, aid, PLAN_WAIT)
+        return {'reserved': False, 'waiting': PLAN_WAIT}
     capacity = turn_limit(runner)
     # Waiters ready to run take their turns by original claim order. Login/lane waiters are not ready yet.
     ahead = c.execute(

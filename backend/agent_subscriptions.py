@@ -219,6 +219,8 @@ class Payment:
     exit_computer: Any = None
     # The plan's name when it waits for its usage limit to reset at `until` (the chat says so, backend/wait_reasons.py).
     limited: str = ""
+    # True when every readable plan is at its max_live_turns limit (waits for a running turn to finish).
+    full: bool = False
 
     def wait_text(self, auth: Any, who: Any) -> str:
         return plan_exits.waiting(self.exit_computer, auth, who) if self.exit_computer else self.reason
@@ -343,6 +345,51 @@ def _pool_members(c: Connection, people: set[str]) -> dict[str, list[str]]:
     return found
 
 
+def live_turns(c: Connection, subscription_ids: list[str], *, exclude: str | None = None) -> dict[str, int]:
+    """{subscription_id: turns holding a place} across the team, including legacy delivery and excluding shell
+    sign-ins. Parked managed starts (no unexpired start_until) and expired leases do not count."""
+    if not subscription_ids:
+        return {}
+    now = H.now()
+    found: dict[str, int] = {}
+    for batch in H.chunks(subscription_ids):
+        marks = ",".join("?" * len(batch))
+        exclude_sql = "AND a.id<>? " if exclude is not None else ""
+        params: tuple[Any, ...] = (now, now, *([exclude] if exclude is not None else []), *batch)
+        for sid, turns in c.execute(
+            "SELECT s.subscription_id,count(*) FROM attempts a INDEXED BY attempts_live_lease "
+            "CROSS JOIN attempt_subscriptions s ON s.attempt_id=a.id "
+            "LEFT JOIN start_places p ON p.attempt_id=a.id "
+            "WHERE a.state IN ('leased','running') AND s.delivery<>'shell' "
+            "AND (a.state='running' OR (a.lease_until>? AND (p.start_until>? OR p.attempt_id IS NULL OR p.managed=0))) "
+            f"{exclude_sql}"
+            f"AND coalesce(a.handed_runtime,s.runtime)=s.runtime AND s.subscription_id IN ({marks}) "
+            "GROUP BY s.subscription_id",
+            params,
+        ):
+            found[sid] = turns
+    return found
+
+
+def plan_at_limit(c: Connection, aid: str, handed_runtime: str | None) -> bool:
+    """Whether `aid`'s bound owned plan already holds at least `max_live_turns` other active turns.
+
+    Only per-turn deliveries (`claim`, `model_exit`) enforce the limit: legacy computer-wide sign-ins never do.
+    During `claim`, `start_places.admit` runs before `attempt_subscriptions` is written (the claim just checked
+    `for_runner`), so no row exists yet and this returns False.
+    """
+    row = c.execute(
+        "SELECT s.subscription_id,m.kind,m.max_live_turns FROM attempt_subscriptions s "
+        "JOIN model_subscriptions m ON m.id=s.subscription_id "
+        "WHERE s.attempt_id=? AND s.delivery IN ('claim','model_exit') "
+        "AND coalesce(?,s.runtime)=s.runtime",
+        (aid, handed_runtime),
+    ).fetchone()
+    if not row or not MS.owned(row["kind"]):
+        return False
+    return live_turns(c, [row["subscription_id"]], exclude=aid).get(row["subscription_id"], 0) >= row["max_live_turns"]
+
+
 def _providers(c: Connection, ids: list[str]) -> dict[str, Row]:
     """{id: provider} for the payable providers among `ids`: not a computer's own key, and with a value to hand out.
     Each carries its plan usage (`payer_usage`) and its live turns across the team (`live_turns`)."""
@@ -351,18 +398,7 @@ def _providers(c: Connection, ids: list[str]) -> dict[str, Row]:
     found: dict[str, Row] = {}
     for batch in H.chunks(ids):
         marks = ",".join("?" * len(batch))
-        live = {
-            sid: turns
-            for sid, turns in c.execute(
-                # Live attempts across the team, including legacy delivery and excluding shell sign-ins.
-                "SELECT s.subscription_id,count(*) FROM attempts a INDEXED BY attempts_live_lease "
-                "CROSS JOIN attempt_subscriptions s ON s.attempt_id=a.id "
-                "WHERE a.state IN ('leased','running') AND s.delivery<>'shell' "
-                f"AND coalesce(a.handed_runtime,s.runtime)=s.runtime AND s.subscription_id IN ({marks}) "
-                "GROUP BY s.subscription_id",
-                batch,
-            )
-        }
+        live = live_turns(c, batch)
         for row in c.execute(
             f"SELECT s.*,m.value AS payer_usage FROM {MS.SUBS} s "
             "LEFT JOIN credentials v ON v.id=s.credential_id LEFT JOIN registry_metadata m ON m.key=?||s.id "
@@ -511,12 +547,17 @@ def resolve(
     for _, _, _, sub in sorted(eligible, key=lambda candidate: (candidate[2] != prefer, *candidate[:3])):
         if MS.payer_readable(c, sub):
             return Payment(sub)
-    for _, _, _, sub in sorted(full, key=lambda candidate: candidate[:3]):
-        if MS.payer_readable(c, sub):
-            turns = sub["live_turns"]
-            return Payment(
-                None, f"{sub['name']} is running {turns} {'turn' if turns == 1 else 'turns'}; waits for one to finish"
-            )
+    readable_full = [
+        sub for _, _, _, sub in sorted(full, key=lambda candidate: candidate[:3]) if MS.payer_readable(c, sub)
+    ]
+    if readable_full:
+        turns = sum(sub["live_turns"] for sub in readable_full)
+        label = payer_label() if pool else readable_full[0]["name"]
+        return Payment(
+            None,
+            f"{label} is running {turns} {'turn' if turns == 1 else 'turns'}; waits for one to finish",
+            full=True,
+        )
     if eligible or full:
         return Payment(None, MS.PAYER_UNAVAILABLE)
     if resets:

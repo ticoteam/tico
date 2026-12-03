@@ -91,13 +91,16 @@ def current(c, settings, bot, default=None, loads=None):
 
 
 def limit_words(payer):
-    """ "It hit its Antigravity usage limit (resets Nov 26 17:40 UTC)" from a recorded {'plan', 'until'}, or ""."""
+    """ "It hit its Antigravity usage limit (resets Nov 26 17:40 UTC)" from a recorded {'plan', 'until'}, or
+    the full-plan wait from {'busy'}, or ""."""
     from .model_subscriptions import _when
 
     if (payer or {}).get('cause') == gateway.OUT_OF_CREDIT:
         return gateway.PAUSED_MESSAGE
     plan, until = (payer or {}).get('plan'), (payer or {}).get('until')
-    return f'It hit its {plan} usage limit (resets {_when(until)})' if plan and until else ''
+    if plan and until:
+        return f'It hit its {plan} usage limit (resets {_when(until)})'
+    return str((payer or {}).get('busy') or '')
 
 
 def gateway_credit_hold(c):
@@ -140,8 +143,9 @@ def login_limit(c, settings, runner_id, bot):
 
 
 def payer_wait(c, settings, runner_id, bot, loads=None):
-    """What the bot's Paid by waits for, so the chat can say it (thread_bot_status): {'text'} as Health says it, and
-    'plan' and 'until' when a plan waits out its usage limit. {} when no queued job waits on a payer now."""
+    """What the bot's Paid by waits for, so the chat can say it (thread_bot_status): {'text'} as Health says it,
+    'plan' and 'until' when a plan waits out its usage limit, and 'busy' when every plan is at max_live_turns.
+    {} when no queued job waits on a payer now."""
     from .read_cache import one
     from .shared_bots import follow
 
@@ -154,6 +158,8 @@ def payer_wait(c, settings, runner_id, bot, loads=None):
         out = {'text': payment.reason}
         if payment.limited and payment.until:
             out.update(plan=payment.limited, until=payment.until.isoformat())
+        elif payment.full:
+            out['busy'] = payment.reason
         return out
     return {}
 
