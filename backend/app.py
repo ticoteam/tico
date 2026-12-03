@@ -1455,8 +1455,8 @@ def _install_request_guard(
                     )
                     if not goal_yes and not goal_no and verdict == assistant_mod.PERSON_VERDICT:
                         raise Problem("person_only", assistant_mod.PERSON_ONLY_HINT, 403)
-                    # The switch "Assistant acts without asking" holds back writes; the HTTP MCP envelope writes nothing
-                    # itself, and each tool call in it meets this guard again as its own request.
+                    # The switch "Assistant acts without asking" holds back writes. The HTTP MCP envelope makes no product
+                    # change itself (only its usage event), and each tool call in it meets this guard as its own request.
                     if (
                         not goal_yes
                         and not goal_no

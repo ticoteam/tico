@@ -5,7 +5,8 @@ import pytest
 
 from backend import updates
 from backend.tests.helpers.api import get, headers, put
-from backend.tests.helpers.assistant import assistant_turn
+from backend.store import H
+from backend.tests.helpers.assistant import assistant_turn, turn_message
 from backend.tests.helpers.mcp import call, rpc
 
 
@@ -63,3 +64,24 @@ def test_a_write_the_switch_holds_back_is_refused_on_both_transports(api, turn):
     else:
         assert (err, result) == (True, "confirm_required")
         assert get(api, "tasks?owner=ben", "ben-test") == before
+
+
+def test_the_envelope_still_needs_an_unedited_cited_turn_with_direct_actions_off(api):
+    put(api, "access/rules", {"assistant_direct": False})
+    _, attempt = assistant_turn(api, "ben-test", "Mark my updates read.")
+    with api.app.state.store.transaction() as c:
+        update = updates.post(c, "human:ana", "- Team update")["id"]
+        c.execute("UPDATE messages SET edited_at=? WHERE id=?", (H.now(), turn_message(api, attempt)))
+
+    r = api.post(
+        "/api/v2/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "tico_update_mark_read", "arguments": {"ids": [update]}},
+        },
+        headers=headers(attempt["token"]),
+    )
+    assert r.status_code == 403 and r.json()["error"]["code"] == "confirm_required", r.text
+    assert not get(api, f"updates/{update}", "ben-test")["update"]["read"]

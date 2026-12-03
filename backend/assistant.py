@@ -83,8 +83,9 @@ def _mine(actor, value):
 
 
 def relays_calls(method: str, path: str) -> bool:
-    """The hub's HTTP MCP envelope (backend/mcp.py PATH): a POST that writes nothing itself. Each tool call in it is its
-    own request through the same guard, so the switch "Assistant acts without asking" is applied there, call by call."""
+    """The hub's HTTP MCP envelope (backend/mcp.py PATH): a POST that makes no product change itself, only its usage event
+    (`record_call`). Each tool call in it is its own request through the same guard, so the switch "Assistant acts
+    without asking" is applied there, call by call."""
     return method == "POST" and path == "/api/v2/mcp"
 
 
