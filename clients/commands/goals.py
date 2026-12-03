@@ -25,7 +25,7 @@ GOAL_YES = _s(
     "Tico writes and stores the read-back in the owner's Strategy Owner chat. Saves nothing until "
     "the owner agrees. Read back the whole plan at once. Returns message_id, text and exact "
     "method/path/body steps; save agreed steps with tico_goal_save. Kinds: goal_create, "
-    "goal_update, measure_add, target_set, measure_remove, suggestion.",
+    "goal_update, suggestion.",
     {
         "changes": {
             "type": "array",
@@ -77,7 +77,7 @@ def goal_save(api, args):
         path = path.replace("{new}", created)
     # This helper only replays goal read-back writes; the server checks the cited yes and exact body.
     if args["method"] != "POST" or not re.fullmatch(
-        r"/api/v2/(?:goals(?:/[^/]+(?:/why|/kpis(?:/[^/]+(?:/unlink)?)?)?)?|(?:goal-)?proposals/(?:[^/]+/decide|turned-down))",
+        r"/api/v2/(?:goals(?:/[^/]+(?:/why)?)?|(?:goal-)?proposals/(?:[^/]+/decide|turned-down))",
         path,
     ):
         raise ValueError("path must be a goal read-back save step")

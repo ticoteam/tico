@@ -1781,9 +1781,13 @@ def run(argv, who, profile=None, fields=None):
 GOALS_HINTED = 3
 
 
-def goal_hint():
-    """One line after a bot files a task without --goal: its own live goal ids, so linking the task is one command.
-    Says nothing when it has none, or when they cannot be read now."""
+def goal_hint(result):
+    """One line after a bot files a task that serves no goal (it named none, nor took its parent's): its own live goal
+    ids and the exact command that links the task to one. Says nothing when it has none, or when they cannot be read
+    now."""
+    task = result.get("task") if isinstance(result, dict) else None
+    if not isinstance(task, dict) or task.get("goal_id") or not task.get("id"):
+        return
     from clients.tico import Client
 
     try:
@@ -1793,7 +1797,8 @@ def goal_hint():
         return
     if ids:
         print(
-            f"tico: no --goal; if it serves one of yours ({', '.join(ids)}): tico task update <id> --goal <g>",
+            f"tico: no --goal; if it serves one of yours ({', '.join(ids)}): "
+            f"tico task update {task['id']} --goal <g> --version {task.get('version')}",
             file=sys.stderr,
         )
 
@@ -1885,10 +1890,10 @@ def _run(argv, who, profile, fields, off):
             return cli_plumbing.events_tail(
                 Client(os.environ["HUB_API_URL"], os.environ.get("HUB_TOKEN", "")), args, fields
             )
-        code = remotecli.main(args, who, **({"fields": fields} if fields else {}))
-        if code == 0 and args.fn == "task create" and not args.goal and os.environ.get("HUB_BOT"):
-            goal_hint()
-        return code
+        hint = args.fn == "task create" and not args.goal and bool(os.environ.get("HUB_BOT"))
+        return remotecli.main(
+            args, who, **({"fields": fields} if fields else {}), **({"after": goal_hint} if hint else {})
+        )
     except NoCredential as e:
         print(json.dumps({"error": e.code, "detail": str(e)} if e.code else {"error": str(e)}, indent=2))
         return cli_plumbing.EXIT_SIGN_IN

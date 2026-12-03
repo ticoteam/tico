@@ -214,6 +214,14 @@ def readable_history(c, auth, who, history, visible_sql):
         or e["task_id"] not in help_ids
         or all(not e.get(k) or e[k] in visible for k in ("old", "new"))
     ]
+    # A goal of a bot the reader may not Read is not named, not even by id (goal_routes.hidden_goal_ids).
+    from . import goal_routes
+
+    goal_ids = {str(e[k]) for e in history if e.get("field") == "goal_id" for k in ("old", "new") if e.get(k)}
+    if hidden_goals := goal_routes.hidden_goal_ids(c, auth, who, goal_ids):
+        history = [
+            e for e in history if e.get("field") != "goal_id" or not ({e.get("old"), e.get("new")} & hidden_goals)
+        ]
     named = sorted({str(e[k]) for e in history for k in ("old", "new") if e.get(k)})
     if named:
         # The named tasks that exist and that the reader may not read, in one statement.

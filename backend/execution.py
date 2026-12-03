@@ -2061,7 +2061,9 @@ class Execution:
                     # `strategy`, the team's live strategy, which every turn carries (backend/strategy.py).
                     "learned": {}
                     if relationship
-                    else learned.for_turn(c, self.store.settings, conv, row["bot_id"], auth=self.auth),
+                    else learned.for_turn(
+                        c, self.store.settings, conv, row["bot_id"], auth=self.auth, reader=acting or bot_who
+                    ),
                     # What changed in Finance for this turn's reader (`finance_reader` below): the claim route fills
                     # it in after this write commits (Execution.claim `finance_for`).
                     "finance": None,

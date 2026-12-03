@@ -1516,9 +1516,10 @@ def contacts_text(fn, result):
     return json.dumps(result, indent=2)
 
 
-def main(args, who=None, fields=None):
+def main(args, who=None, fields=None, after=None):
     """Run one parsed command and print its answer. `fields`: the global --fields (clients/profiles.py pick), which
-    prints only those fields as JSON, in place of any text rendering. Returns the exit code (clients/cli_plumbing.py)."""
+    prints only those fields as JSON, in place of any text rendering. `after`: called with the answer once it is
+    printed, when the command succeeded. Returns the exit code (clients/cli_plumbing.py)."""
     from clients import cli_plumbing, hubtools
     from clients.commands import connections as hubtools_connections
 
@@ -1577,6 +1578,8 @@ def main(args, who=None, fields=None):
             print("tico: " + str(result["warning"]), file=sys.stderr)
         if isinstance(result, dict) and result.get("held"):  # a bot's message to a bot waits for its next run
             print("tico: " + str(result["held"]), file=sys.stderr)
+        if after is not None:
+            after(result)
         return 0
     except APIError as exc:
         if exc.code == "worktree_limit" and isinstance(exc.extra.get("wait"), dict):

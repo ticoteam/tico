@@ -163,10 +163,13 @@ def for_turn(c: Any, auth: Any, attempt: Row, deadline: float = float("inf")) ->
     # The task the run was recorded for (a carrier in one task's room may start another's run), or a Make page target.
     task_id = str(making.get("id") or row["task_id"] or "")
     # The org rules the bot follows reach an ordinary turn in its standing context (backend/learned.py `ambient`); a
-    # turn handed none (a relationship or customer turn) gets them here.
+    # turn handed none (a relationship or customer turn, most with no task) gets them here.
     learned: Any = attempt.get("learned")
     standing = isinstance(learned, dict) and bool(cast(Row, learned).get("strategy"))
-    lines = card(c, auth, who, bot, task_id, making=bool(making), rules=not standing) if task_id else []
+    if task_id:
+        lines = card(c, auth, who, bot, task_id, making=bool(making), rules=not standing)
+    else:
+        lines = [] if standing else _listed("Rules you always follow:", _org_rule_lines(c, bot[len("bot:") :]))
     # Their own Assistant turn, a Make page one included, or the Assistant's voice session in a private call in their
     # own chat (Auth.assistant_principal), which gets the same snapshot their own chat does.
     if acting is None:
@@ -307,11 +310,15 @@ def goal_line(c: Any, auth: Any, who: Any, bot: str, task: Row) -> list[str]:
     if found and found["owner_id"] not in hidden:
         colour = f" [{found['status']}]" if found.get("status") in G.COLOURS else ""
         return [f"Serves goal: {_clip(found['title'], TITLE_MAX)}{colour}"]
-    mine: list[Row] = G.goals(c, owner=bot, live_only=True)[:GOALS_NAMED]
+    # The turn's reader (the person of an Assistant turn) must be able to read each one it is offered.
+    mine: list[Row] = goal_routes.readable_goals(c, auth, who, G.goals(c, owner=bot, live_only=True))[:GOALS_NAMED]
     if not mine:
         return []
     named = ", ".join(f"{g['id']} {_clip(g['title'], 60)}" for g in mine)
-    return [f"No goal on this task; if it serves one of yours ({named}) run: tico task update {task['id']} --goal <g>"]
+    return [
+        f"No goal on this task; if it serves one of yours ({named}) run: "
+        f"tico task update {task['id']} --goal <g> --version {task.get('version')}"
+    ]
 
 
 def org_rules_ranked(c: Any, bot_slug: str) -> list[str]:

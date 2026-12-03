@@ -71,6 +71,17 @@ def goal(conn, goal_id):
     return H._one(conn, "SELECT * FROM goals WHERE id=?", (goal_id,))
 
 
+def restricted_owner(conn, owner_id):
+    """Whether a goal belongs to a bot not everyone may Read: its goals are its work, shown only to its readers
+    (goal_routes.readable_goals). People's and the company's goals are the team's."""
+    if not H.is_bot(owner_id):
+        return False
+    from . import bot_access
+
+    row = conn.execute("SELECT access FROM bot_config WHERE bot=?", (H.actor_id(owner_id),)).fetchone()
+    return bool(row) and not bot_access.document(row["access"])["read"]["everyone"]
+
+
 def goals(conn, owner=None, parent_id=None, status=None, live_only=False):
     """Goals, filtered. `status` is one status or a tuple; `live_only` leaves out done and dropped."""
     where, args = [], []
@@ -592,9 +603,7 @@ def kpi_edit(conn, actor, kpi_id, fields, owner=None):
                 after["definition_version"],
                 after["name"],
             )
-    for link in K.links_of(conn, kpi_id=kpi_id):
-        apply_auto(conn, link["goal_id"])
-    return after
+    return after  # KPIs never colour a goal (`score`): a definition change rescores none
 
 
 def kpi_log(conn, actor, kpi_id, value, note="", source="", at=None, **fields):
@@ -616,8 +625,8 @@ def kpi_log(conn, actor, kpi_id, value, note="", source="", at=None, **fields):
     except ValueError as exc:
         _lint(conn, actor, exc)
     H.event(conn, actor, "kpi.log", kpi_id, {"value": reading["value"], "quality": reading["quality"]})
-    for link in K.links_of(conn, kpi_id=kpi_id):
-        apply_auto(conn, link["goal_id"])
+    # KPIs never colour a goal (`score`): a reading rescores none, so it never expires a check-in's colour. The
+    # strategy's fit check still reads it.
     _watch(conn, kpi_id=kpi_id)
     return reading
 
@@ -656,8 +665,7 @@ def kpi_link(conn, actor, goal_id, kpi_id, target):
     elif K.target_label(row, old) != K.target_label(row, made):
         _event(conn, goal_id, actor, "kpi_target", K.target_label(row, old), K.target_label(row, made), row["name"])
     H.event(conn, actor, "kpi.link", kpi_id, {"goal_id": goal_id, "kind": values["kind"]})
-    apply_auto(conn, goal_id)
-    return made
+    return made  # a link is Growth's target or guardrail, and never colours the goal
 
 
 def kpi_unlink(conn, actor, goal_id, kpi_id):
@@ -669,7 +677,6 @@ def kpi_unlink(conn, actor, goal_id, kpi_id):
     K.unlink(conn, goal_id, kpi_id)
     _event(conn, goal_id, actor, "kpi", (row or {}).get("name") or kpi_id, None, "unlinked")
     H.event(conn, actor, "kpi.unlink", kpi_id, {"goal_id": goal_id})
-    apply_auto(conn, goal_id)
 
 
 def arm_pass(conn):
@@ -701,14 +708,32 @@ def _all_done(count):
     return {1: "1 task done", 2: "both tasks done"}.get(count, f"all {count} tasks done")
 
 
+def _speaks_for(conn, row, sender):
+    """Whether a check-in from `sender` is the goal owner's word: theirs, or for a company goal the company owner's."""
+    if sender == row["owner_id"]:
+        return True
+    if row["owner_id"] != COMPANY or not H.is_human(sender):
+        return False
+    from .pipeline_rights import company_owner
+
+    return sender == company_owner(conn)
+
+
 def _from_owner(conn, row, at):
-    """A goal is coloured by its owner's latest check-in (`at` is when it was said), then by its tasks."""
+    """A goal is coloured by its owner's latest check-in (`at` is when it was said), then by its tasks. Only the owner's
+    own word counts (a company goal's: the company owner's): a manager's check-in is said, and colours nothing."""
     since = H.shift(H.now(), days=-CHECKIN_DAYS)
-    said = H._one(
-        conn,
-        "SELECT * FROM goal_checkins WHERE goal_id=? AND signal IS NOT NULL AND created_at>? "
-        "ORDER BY created_at DESC LIMIT 1",
-        (row["id"], since),
+    said = next(
+        (
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM goal_checkins WHERE goal_id=? AND signal IS NOT NULL AND created_at>? "
+                "ORDER BY created_at DESC",
+                (row["id"], since),
+            )
+            if _speaks_for(conn, row, r["sender_id"])
+        ),
+        None,
     )
     if said:
         return {

@@ -124,13 +124,14 @@ def view(c, who, settings):
     }
 
 
-def for_turn(c, settings, conversation, bot, auth=None):
+def for_turn(c, settings, conversation, bot, auth=None, reader=None):
     """What a turn in a person's own chat is handed, read now: their personal layer, and in the owner's own Assistant
     chat the company layer too. Neither for any other turn (a task, a shared room, the Strategy Owner's goals session).
     Every turn, whoever it is for, also carries `strategy` (`ambient`): the team's live strategy, the goals the bot
-    serves and the org rules it follows, once there is any; None when there is nothing to hand over."""
+    serves and the org rules it follows, once there is any; None when there is nothing to hand over. `reader`: whom the
+    turn reads as (`ambient`)."""
     layers = _layers(c, settings, conversation, bot)
-    text = ambient(c, bot, auth)
+    text = ambient(c, bot, auth, reader)
     if text:
         layers = {**(layers or {}), "strategy": text}
     if growth_facing(c, bot):
@@ -149,41 +150,63 @@ def for_turn(c, settings, conversation, bot, auth=None):
 AMBIENT_MAX = 4000
 AMBIENT_GOALS = 5
 AMBIENT_GOALS_CHARS = 450
+AMBIENT_TITLE = 80  # a goal's title in its line: one line from each level always fits AMBIENT_GOALS_CHARS
 AMBIENT_RULES = 8
 AMBIENT_RULES_CHARS = 1600
 NO_STRATEGY = "No strategy saved yet."
 MORE_RULES = "(+{n} more; tico rules list --mine)"
+WONT = "We won't: "  # backend/strategy.py summary_text: kept whole however long the rest is
 
 
-def ambient(c, bot, auth=None):
+def ambient(c, bot, auth=None, reader=None):
     """The strategy summary, then `Your goals:` and `Rules you always follow:` for this bot, within AMBIENT_MAX
-    characters; "" when there is none of the three. Rules are cut first: the strategy and the goals are what every
-    turn is weighed against."""
+    characters; "" when there is none of the three. The goals always fit (a line from each level at least), then the
+    strategy (its won't-do line whole), then as many whole rules as are left room for. `reader`: whom the turn reads
+    as (the person of an Assistant turn), who must be able to read every goal named; the bot when None."""
     from . import strategy
 
-    text = strategy.summary_text(c)
-    goals = _ambient_goals(c, bot, auth)
+    goals = _ambient_goals(c, bot, auth, reader)
     rules, total = _ambient_rules(c, bot)
+    text = strategy.summary_text(c)
     if not (text or goals or rules):
         return ""
-    head = [text or NO_STRATEGY]
-    if goals:
-        head.append("Your goals:\n" + "\n".join(goals))
-    body = "\n\n".join(head)
+    block = "Your goals:\n" + "\n".join(goals) if goals else ""
+    room = AMBIENT_MAX - (len(block) + 2 if block else 0)
+    body = "\n\n".join(part for part in (_fit_strategy(text or NO_STRATEGY, room), block) if part)
     shown = list(rules)
     while shown:
         more = [MORE_RULES.format(n=total - len(shown))] if len(shown) < total else []
-        block = "Rules you always follow:\n" + "\n".join([*(f"- {r}" for r in shown), *more])
-        if len(body) + 2 + len(block) <= AMBIENT_MAX:
-            return body + "\n\n" + block
+        listed = "Rules you always follow:\n" + "\n".join([*(f"- {r}" for r in shown), *more])
+        if len(body) + 2 + len(listed) <= AMBIENT_MAX:
+            return body + "\n\n" + listed
         shown.pop()
-    return body[:AMBIENT_MAX]
+    return body
 
 
-def _ambient_goals(c, bot, auth):
-    """Up to AMBIENT_GOALS live goals, AMBIENT_GOALS_CHARS in all, as lines with their ids: the bot's own first, then
-    its manager's (the nearest one above it on the org chart, left out when the bot may not Read that manager), then
-    the company's. Shown company first, as the chain reads top down."""
+def _fit_strategy(text, room):
+    """The strategy summary within `room` characters: its won't-do line and version whole, and as many whole lines
+    of the summary and bets before them as fit, then "…"."""
+    if len(text) <= room:
+        return text
+    cut = text.rfind("\n\n" + WONT)
+    cut = cut if cut >= 0 else text.rfind("\n\nversion ")
+    head, tail = (text[:cut], text[cut:]) if cut >= 0 else (text, "")
+    left = room - len(tail) - 1
+    if left <= 0:
+        return tail.lstrip("\n")[:room]
+    kept = []
+    for line in head.split("\n"):
+        if len("\n".join([*kept, line])) > left:
+            break
+        kept.append(line)
+    return ("\n".join(kept).rstrip() or head[:left]) + "…" + tail
+
+
+def _ambient_goals(c, bot, auth, reader=None):
+    """Up to AMBIENT_GOALS live goals, AMBIENT_GOALS_CHARS in all, as lines with their ids: the bot's own, its
+    manager's (the nearest one above it on the org chart) and the company's, one line from each level first, then
+    the rest in that order. A goal is named only when the bot, and the turn's reader, may read it. Shown company
+    first, as the chain reads top down."""
     actor = "bot:" + str(bot or "")
     try:
         from . import views
@@ -194,32 +217,43 @@ def _ambient_goals(c, bot, auth):
         # An org chart that does not parse leaves out the manager's goals, never the turn.
         log.warning("manager lookup failed for %s", bot, exc_info=True)
         boss = None
-    if boss and H.is_bot(boss) and _unreadable(c, auth, actor, boss):
-        boss = None
+    if boss and H.is_bot(boss) and auth is None:
+        boss = None  # with no auth to ask, a bot manager's goals stay out
     groups = [("Yours", G.goals(c, owner=actor, live_only=True))]
     if boss:
         groups.append((f"{H.actor_name(c, boss)}'s (your manager)", G.goals(c, owner=boss, live_only=True)))
     groups.append(("Company", G.goals(c, owner=G.COMPANY, live_only=True)))
-    picked, used, count = {}, 0, 0
-    for label, rows in groups:
-        for row in rows:
-            line = f"- {label}: {' '.join(str(row['title']).split())} (id {row['id']})"
-            if count >= AMBIENT_GOALS:
+    if auth is not None:
+        from . import goal_routes
+        from .auth import Identity
+
+        readers = [Identity(actor, "bot"), *([reader] if reader is not None and reader.actor != actor else [])]
+        for who in readers:
+            groups = [(label, goal_routes.readable_goals(c, auth, who, rows)) for label, rows in groups]
+    lines = {
+        label: [f"- {label}: {_clip(' '.join(str(row['title']).split()))} (id {row['id']})" for row in rows]
+        for label, rows in groups
+    }
+    picked, used = {label: [] for label, _ in groups}, 0
+    # A line from each level first: five goals of its own never crowd out the company's or its manager's.
+    for label, _ in groups:
+        if lines[label]:
+            line = lines[label].pop(0)
+            picked[label].append(line)
+            used += len(line) + 1
+    for label, _ in groups:
+        for line in lines[label]:
+            if sum(map(len, picked.values())) >= AMBIENT_GOALS:
                 break
             if used + len(line) + 1 > AMBIENT_GOALS_CHARS:
                 continue
-            picked.setdefault(label, []).append(line)
-            used, count = used + len(line) + 1, count + 1
-    return [line for label, _ in reversed(groups) for line in picked.get(label, [])]
+            picked[label].append(line)
+            used += len(line) + 1
+    return [line for label, _ in reversed(groups) for line in picked[label]]
 
 
-def _unreadable(c, auth, actor, owner):
-    """Whether the bot may not Read the bot that owns these goals; with no auth to ask, it may not."""
-    if auth is None:
-        return True
-    from .auth import Identity
-
-    return H.actor_id(owner) in auth.unreadable_bots(c, Identity(actor, "bot"))
+def _clip(title):
+    return title if len(title) <= AMBIENT_TITLE else title[: AMBIENT_TITLE - 1].rstrip() + "…"
 
 
 def _ambient_rules(c, bot):

@@ -97,8 +97,6 @@ _CLICK_FIELDS = {
 # Goals take no KPIs (Growth owns measures), so a read-back adds, retargets or removes none.
 KINDS = ("goal_create", "goal_update", "suggestion")
 GOAL_FIELDS = ("title", "owner", "parent_id", "bet_id", "why")
-MEASURE_FIELDS = ("kpi_id", "name", "definition", "unit", "direction", "cadence", "source_note", "owner")
-TARGET_FIELDS = ("kind", "baseline", "baseline_at", "target", "deadline", "min", "max")
 SUGGESTIONS = ("goal_wording", "kpi_definition", "flag", "goal_why")
 
 
@@ -588,8 +586,3 @@ def click_reason(raw):
         if found:
             return CLICK[found]
     return None
-
-
-def target_words(spec, target):
-    label = K.target_label(spec or {}, target) if target else ""
-    return label.removeprefix("→ ") if label else "no target"

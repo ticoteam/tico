@@ -1932,8 +1932,13 @@ def task_create(
             )
             dedicated = True
         if goal_id is None and parent and link == "sub_task" and not H.task_private(conn, parent):
-            # A sub-task serves its parent's goal unless it names one; a private parent's goal stays its own.
-            goal_id = parent.get("goal_id")
+            # A sub-task serves its parent's goal unless it names one; a private parent's goal stays its own, and so
+            # does a goal of a bot not everyone may Read: copied down, its id would reach the sub-task's readers.
+            from . import goals as _goals
+
+            inherited = _goals.goal(conn, parent["goal_id"]) if parent.get("goal_id") else None
+            if inherited and not _goals.restricted_owner(conn, inherited["owner_id"]):
+                goal_id = inherited["id"]
         row: dict[str, Any] = {
             "id": H.new_id(),
             "title": title,

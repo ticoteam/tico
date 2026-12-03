@@ -1199,6 +1199,10 @@ def readers(auth):
                 readable_earlier(c, auth, reader, entry)
             value = readable_page_refs(c, auth, reader, value)
             value = teammate_access.Known(c, who, auth).task(value)  # people the reader may not see
+            from . import goal_routes
+
+            if value.get("goal_id") and goal_routes.hidden_goal_ids(c, auth, who, [value["goal_id"]]):
+                value["goal_id"] = None  # a goal of a bot the reader may not Read is not named, not even by id
         # `readers` by its newer name (docs/tasks.md); a list row carries only `readers`.
         value["shared_with"] = value["readers"]
         return value
@@ -1316,11 +1320,16 @@ def readers(auth):
         tags = list_tags(c, who, rows)
         linked = {row["id"]: row["entity_id"] for row in rows if row.get("entity_id")}
         hidden = task_reads.hidden_help_links(c, auth, who, linked)
+        from . import goal_routes
+
+        hidden_goals = goal_routes.hidden_goal_ids(c, auth, who, [row.get("goal_id") for row in rows])
         result = []
         for row in rows:
             value = plain_view(row, c)
             if row["id"] in hidden:
                 value["entity_id"] = ""
+            if value.get("goal_id") in hidden_goals:
+                value["goal_id"] = None
             value.pop("checkpoint", None)  # up to a page of text per task; the full task view carries it
             value["tags"] = [dict(tags[tag["id"]]) for tag in value["tags"]]
             value.update(

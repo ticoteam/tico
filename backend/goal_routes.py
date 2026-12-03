@@ -70,6 +70,26 @@ def _hidden_owners(c, auth, who):
     return {"bot:" + slug for slug in auth.unreadable_bots(c, who)}
 
 
+def hidden_goal_ids(c, auth, who, goal_ids):
+    """Of these goal ids, the ones `who` may not read (readable_goals), nor, for a lease of the shared Assistant, the
+    person it reads as (Auth.run_viewer). A task names its goal by id only to a reader of that goal."""
+    ids = sorted({str(g) for g in goal_ids if g})
+    if not ids or auth is None or who is None:
+        return set()
+    hidden = _hidden_owners(c, auth, who)
+    viewer = auth.run_viewer(c, who)
+    if viewer is not who and viewer.role in ("human", "bot"):
+        hidden |= _hidden_owners(c, auth, viewer)
+    if not hidden:
+        return set()
+    marks = ",".join("?" * len(ids))
+    return {
+        r["id"]
+        for r in c.execute(f"SELECT id, owner_id FROM goals WHERE id IN ({marks})", ids)
+        if r["owner_id"] in hidden
+    }
+
+
 def readable_goals(c, auth, who, rows):
     """A bot's goals are its work: a caller sees them only when they may Read the bot (People's goals stay the
     team's, as before). The Strategy Owner reads every goal, as it keeps every KPI."""
@@ -754,8 +774,9 @@ def goals_list(
         actor = _goal_owner(c, auth, who, owner)
         roster, entries, archived = org_shape(c)
         out = G.for_actor(c, actor, roster, entries, archived)
+        # Every group under the same Read rule as the tree: a See-only bot named as `owner` shows nothing of its goals.
         for key in ("goals", "chain", "reports", "company"):
-            _scrub_rows(c, auth, who, out[key])
+            out[key] = _scrub_rows(c, auth, who, readable_goals(c, auth, who, out[key]))
         if who.role == "bot" and actor == who.actor:
             due = G.reads_due(c, who.actor, [g["id"] for g in out["goals"] + out["chain"]])
     _mark_read(store, who, due)
@@ -1571,6 +1592,13 @@ def goal_checkin(request: Request, gid: str, body: M.GoalCheckin, deps: Injected
 
 
 # ------------------------------------------------------------------ KPIs on goals
+def _refuse_assistant_link(c, who):
+    """Goals take no KPIs: the Assistant never links, retargets or unlinks one, for anyone, nor names a goal on a KPI it
+    makes. Growth's own KPI routes (create without a goal, log, read) stay open to it."""
+    if who.via == "assistant" or H.assistant_actor(c) in (who.actor, who.task_actor):
+        raise Problem("forbidden", GR.CLICK["kpi"], 403)
+
+
 @router.post(
     "/api/v2/goals/{gid}/kpis",
     **api_v2(
@@ -1587,6 +1615,7 @@ def goal_kpi_link(request: Request, gid: str, body: M.GoalKpiLink, deps: Injecte
 
     def work(c):
         auth.domain(who)
+        _refuse_assistant_link(c, who)
         row = _goal_or_404(c, gid)
         _refuse_manager(c, who, "a KPI for a goal")
         if not _may_colour(c, who, row):
@@ -1633,6 +1662,7 @@ def goal_kpi_target(request: Request, gid: str, kid: str, body: M.KpiTarget, dep
 
     def work(c):
         auth.domain(who)
+        _refuse_assistant_link(c, who)
         row = _goal_or_404(c, gid)
         _refuse_manager(
             c,
@@ -1662,6 +1692,7 @@ def goal_kpi_unlink(request: Request, gid: str, kid: str, body: M.Empty, deps: I
 
     def work(c):
         auth.domain(who)
+        _refuse_assistant_link(c, who)
         row = _goal_or_404(c, gid)
         _refuse_manager(c, who, "removing a KPI from a goal")
         if not _may_colour(c, who, row):
@@ -1802,6 +1833,8 @@ def kpi_create(request: Request, body: M.KpiCreate, deps: Injected):
     def work(c):
         auth.domain(who)
         _refuse_manager(c, who, "a new KPI (a proposal of kind goal_kpi)")
+        if body.goal_id:
+            _refuse_assistant_link(c, who)
         goal = _goal_or_404(c, body.goal_id) if body.goal_id else None
         if goal and not _may_colour(c, who, goal):
             raise Problem("forbidden", "The goal's owner or someone above them adds a measure", 403)
@@ -1883,9 +1916,7 @@ def _kpi_archive_change(request, deps: Deps, kid, body, archived):
         _refuse_manager(c, who, "archiving or restoring a KPI definition")
         if K.auto(kid) or not may_edit_kpi(c, who, record):
             raise Problem("forbidden", "The KPI's owner or someone above them archives or restores it", 403)
-        updated = K.set_archived(c, who.actor, kid, archived)
-        for link in K.links_of(c, kpi_id=kid):
-            G.apply_auto(c, link["goal_id"])
+        updated = K.set_archived(c, who.actor, kid, archived)  # KPIs never colour a goal: none is rescored
         return _kpi_detail(c, auth, who, updated)
 
     return _mutate(request, deps, body, work)
