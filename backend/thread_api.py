@@ -31,6 +31,7 @@ from fastapi import Query, Request
 from pydantic import BaseModel, Field
 
 from . import (
+    audit_log,
     delivery,
     events,
     flight,
@@ -1388,6 +1389,19 @@ def delete_message(request: Request, deps: Injected, message_id: str):
     )
 
 
+def _audit_assistant_thread_read(c, who, thread_id, action, result):
+    if who.via == "assistant" and (delegation := H.DELEGATION.get()):
+        audit_log.write(
+            c,
+            who.actor,
+            f"thread:{thread_id}",
+            None,
+            {"action": action, "result": result, "delegation": delegation},
+            via=who.via,
+        )
+    return result
+
+
 @router.post(
     "/api/v2/threads/{thread_id}/read",
     **api_v2(
@@ -1400,9 +1414,12 @@ def delete_message(request: Request, deps: Injected, message_id: str):
 def read(request: Request, deps: Injected, thread_id: str, body: ReadMark):
     """The viewer has read up to `seq` here. Max wins, so another device that is ahead keeps its mark."""
     who = request.state.identity
-    return deps.mutate(
-        request, body, lambda c: threads.mark_read(c, threads.viewer(deps.auth, who), thread_id, body.seq)
-    )
+
+    def work(c):
+        result = threads.mark_read(c, threads.viewer(deps.auth, who), thread_id, body.seq)
+        return _audit_assistant_thread_read(c, who, result["thread_id"], "read", result)
+
+    return deps.mutate(request, body, work)
 
 
 @router.post(
@@ -1418,9 +1435,12 @@ def read_all(request: Request, deps: Injected, thread_id: str, body: ReadAll | N
     """Read up to now in the thread and every sub-thread under it (`ago_ms`: up to that long ago)."""
     who = request.state.identity
     body = body or ReadAll(ago_ms=None)
-    return deps.mutate(
-        request, body, lambda c: threads.mark_all_read(c, threads.viewer(deps.auth, who), thread_id, ago_ms=body.ago_ms)
-    )
+
+    def work(c):
+        result = threads.mark_all_read(c, threads.viewer(deps.auth, who), thread_id, ago_ms=body.ago_ms)
+        return _audit_assistant_thread_read(c, who, thread_id, "read-all", result)
+
+    return deps.mutate(request, body, work)
 
 
 @router.post(

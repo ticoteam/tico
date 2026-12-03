@@ -155,3 +155,28 @@ def test_message_and_thread_read_marks_require_an_unedited_turn(api):
         assert H.message(c, unread)["read_at"] is None
         detail = c.execute("SELECT detail FROM events WHERE target=? AND action='message.read'", (acked,)).fetchone()[0]
         assert json.loads(detail)["delegation"]["cited"] == cited
+
+
+def test_assistant_thread_read_audit_records_the_citation_for_both_modes(api):
+    _, attempt = assistant_turn(api, "ben-test", "Mark my threads read.")
+    token = attempt["token"]
+    cited = turn_message(api, attempt)
+    single = new_thread(api, body="Read this post.")["id"]
+    root = new_thread(api)["id"]
+    root_post = say(api, root, "Read this thread.")
+    child = new_thread(api, members=(), parent_message_id=root_post["id"])["id"]
+    say(api, child, "Read this reply too.")
+
+    single_mark = asked(api, f"threads/{single}/read", {"seq": 1}, token, "turn")
+    subtree_mark = asked(api, f"threads/{root}/read-all", {}, token, "turn")
+
+    with api.app.state.store.read() as c:
+        audit = {
+            (row["object"], row["actor"], row["via"]): json.loads(row["after"])
+            for row in c.execute("SELECT object, actor, via, after FROM audit_log WHERE actor='human:ben'")
+        }
+    for thread, mode, result in ((single, "read", single_mark), (root, "read-all", subtree_mark)):
+        entry = audit[(f"thread:{thread}", "human:ben", "assistant")]
+        assert entry["action"] == mode
+        assert entry["result"] == result
+        assert entry["delegation"]["cited"] == cited
