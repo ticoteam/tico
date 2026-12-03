@@ -1,4 +1,5 @@
 import { useQuery, useSuspenseQuery } from '@tanstack/react-query';
+import { useRouter } from '@tanstack/react-router';
 import { useState } from 'react';
 import { useAction } from '@/actions';
 import { useActors } from '@/data';
@@ -70,10 +71,12 @@ function mayChangeLine(owner: string, manager: string): string {
  */
 export function PipelinePage({ pipeline, fresh }: { pipeline: string; fresh: boolean }) {
   const pipes = useSuspenseQuery(pipelinesQuery).data;
-  const p = fresh ? undefined : pipes.find((x) => x.id === pipeline);
+  const backPipe = pipes.find((x) => x.id === pipeline);
+  const p = fresh ? undefined : backPipe;
   const rec = useQuery({ ...pipelineSettingsQuery(p?.id ?? ''), enabled: !!p });
+  const router = useRouter();
   const edit = useAction('tasks.editPipeline');
-  const onClose = () => void edit.run({ pipeline, open: false });
+  const onClose = () => (backPipe ? void edit.run({ pipeline, open: false }) : void router.navigate({ to: '/tasks' }));
   const factories = useQuery(factoryChoicesQuery).data;
   const actors = useActors();
   const save = useAction('tasks.savePipeline');
@@ -204,12 +207,16 @@ export function PipelinePage({ pipeline, fresh }: { pipeline: string; fresh: boo
   return (
     <RecordPage
       title={p?.name ?? 'New pipeline'}
+      crumb={p ? 'Edit' : 'New pipeline'}
+      crumbUp={backPipe ? { label: backPipe.name, to: `/tasks/${encodeURIComponent(backPipe.id)}` } : undefined}
       path={`/tasks/${encodeURIComponent(pipeline)}/edit`}
       className="pe-page"
       state={state}
-      empty={{ title: 'No such pipeline' }}
-      noAccess={{ text: who }}
+      empty={{ title: 'No such pipeline', action: <Button onClick={onClose}>Go back</Button> }}
+      noAccess={{ text: who, actions: <Button onClick={onClose}>Go back</Button> }}
       reads={[rec]}
+      onBack={onClose}
+      close
       actions={
         <>
           {held?.move && keepId && p && (
@@ -225,9 +232,14 @@ export function PipelinePage({ pipeline, fresh }: { pipeline: string; fresh: boo
               </Button>
             </>
           ) : (
-            <Button variant="primary" onClick={() => send()} disabled={!ready || busy} busy={busy} data-target="pipeline:save">
-              Save
-            </Button>
+            <>
+              <Button onClick={onClose} disabled={busy}>
+                Cancel
+              </Button>
+              <Button variant="primary" onClick={() => send()} disabled={!ready || busy} busy={busy} data-target="pipeline:save">
+                Save
+              </Button>
+            </>
           )}
         </>
       }
