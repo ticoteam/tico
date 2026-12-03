@@ -14,7 +14,7 @@ import { Menu, MenuItem, MenuSub } from '@/kit/Menu';
 import { useCards } from '@/kit/Popover';
 import { Row } from '@/kit/Row';
 import { tagsQuery } from '@/features/tasks/exports';
-import { Document, FilterRow, List, ReadFault, Section } from '@/pagekinds';
+import { Document, faultHides, FilterRow, List, ReadFault, Section } from '@/pagekinds';
 import { SectionHead } from '@/kit/SectionHead';
 import { VirtualList } from '@/kit/VirtualList';
 import { FileGet, linkOf, posterOf, Preview } from './FileViewer';
@@ -70,7 +70,10 @@ function FilesList({ search }: { search: FilesSearch }) {
   const [chosen, setChosen] = useState<File[] | null>(null);
   const input = useRef<HTMLInputElement>(null);
 
-  const rows = files.data?.pages.flatMap((p) => p.files) ?? [];
+  const hideFiles = faultHides(files);
+  const hideSearch = faultHides(found);
+  const results = hideSearch ? undefined : found.data?.results;
+  const rows = (hideFiles ? undefined : files.data)?.pages.flatMap((p) => p.files) ?? [];
   // Grouped against when the page opened, so the groups do not shift while it is read.
   const [now] = useState(() => Date.now());
   const [folded, setFolded] = useState<ReadonlySet<string>>(new Set());
@@ -167,13 +170,13 @@ function FilesList({ search }: { search: FilesSearch }) {
             />
           )
         }
-        state={searching || rows.length ? 'ready' : files.isPending ? 'loading' : files.isError ? 'fault' : kind || tag ? 'ready' : 'empty'}
+        state={searching ? 'ready' : files.isPending ? 'loading' : hideFiles ? 'fault' : rows.length || kind || tag ? 'ready' : 'empty'}
         reads={[files]}
         empty={{ title: 'No files yet', action: <Button variant="primary" onClick={() => input.current?.click()}>Add file</Button> }}
         sections={
           searching ? (
-            <Section name="Found" count={found.data?.results.length}>
-              {found.data?.results.map((f) => (
+            <Section name="Found" count={results?.length}>
+              {results?.map((f) => (
                 <Row key={f.id} className="lrow frow" title={f.title} href={fileHref(search, f.id)} target={`file:${f.id}`}>
                   <span className="lead">
                     <Icon name="file" />
@@ -184,8 +187,8 @@ function FilesList({ search }: { search: FilesSearch }) {
                   <span />
                 </Row>
               ))}
-              {found.data && !found.data.results.length && <Empty title="Nothing matches" />}
-              {found.isLoadingError && (
+              {results?.length === 0 && <Empty title="Nothing matches" />}
+              {hideSearch && (
                 <ReadFault what="The search" reads={[found]} />
               )}
             </Section>

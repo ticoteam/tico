@@ -417,6 +417,31 @@ describe('Conversation', () => {
     expect((sends()[1]?.body as { refs: unknown }).refs).toEqual({ from_page: { page: 'tasks', label: 'Tasks' } });
   });
 
+  it('keeps loaded messages through a temporary fetch error and hides them after a refused read', async () => {
+    const messages = [msg(2, 'bot:qa', 'Private chat message')];
+    seed(messages);
+    let status = 503;
+    serve(() => ({
+      status,
+      body: status === 200 ? { messages, next_cursor: null } : { error: { code: 'read_failed', detail: 'Read failed', retryable: false } },
+    }));
+    show();
+    expect(await screen.findByText('Private chat message')).toBeTruthy();
+
+    await act(() => queryClient.refetchQueries({ queryKey: key, exact: true }));
+    expect(queryClient.getQueryState(key)?.status).toBe('error');
+    expect(screen.getByText('Private chat message')).toBeTruthy();
+
+    status = 403;
+    await act(() => queryClient.refetchQueries({ queryKey: key, exact: true }));
+    expect(await screen.findByText("This chat didn't load · no access")).toBeTruthy();
+    expect(screen.queryByText('Private chat message')).toBeNull();
+
+    status = 200;
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText('Private chat message')).toBeTruthy();
+  });
+
   it('pages back for a jump when the first page came empty with older pages behind it', async () => {
     // the chat-activity cutoff can leave the first page with no messages and a cursor (backend/threads.py)
     queryClient.setQueryData(key, { pages: [{ messages: [], next_cursor: 'c1', read_marks: {} }], pageParams: [null] });

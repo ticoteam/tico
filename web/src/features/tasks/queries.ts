@@ -17,6 +17,7 @@ import type {
 import { invalidateOnScreen, keys, needsYouRead, queryClient, quietRoot, write } from '@/data';
 import { toast } from '@/kit/Toast';
 import { newId } from '@/lib';
+import { faultHides } from '@/pagekinds';
 
 // Pipelines and tags have no live topic of their own: read again after the person's writes, on reconnect, and when a
 // page opens on a read older than a minute. Task lists are patched by the stream. Flow's reads are read again after the
@@ -307,7 +308,8 @@ export const taskHitsQuery = (words: string, limit: number) => {
 const loading = new Set<string>();
 
 /** The next page of a pipeline's open list, added to the same cache entry (so the stream keeps patching it). */
-export const loadMore = (pipeline: string, f: Filters) => loadMoreOf(listParams(pipeline, f));
+export const loadMore = (pipeline: string, f: Filters, options?: { showListFault?: boolean }) =>
+  loadMoreOf(listParams(pipeline, f), options);
 
 /** Load remaining rows for one stage into the pipeline's open list cache entry. */
 export async function loadStageMore(pipeline: string, stage: string, f: Filters): Promise<void> {
@@ -343,11 +345,12 @@ export async function loadStageMore(pipeline: string, stage: string, f: Filters)
 }
 
 /** The next page of any list read with these params. */
-export async function loadMoreOf(params: TaskListParams): Promise<void> {
+export async function loadMoreOf(params: TaskListParams, { showListFault = false } = {}): Promise<void> {
   const key = keys.tasks.list(params);
   const id = JSON.stringify(key);
-  const have = queryClient.getQueryData<TaskPage>(key);
-  if (!have?.next_after || loading.has(id)) return;
+  const list = queryClient.getQueryCache().find<TaskPage>({ queryKey: key, exact: true });
+  const have = list?.state.data;
+  if (!list || !have?.next_after || loading.has(id)) return;
   loading.add(id);
   try {
     const page = await operation('GET /api/v2/tasks', { query: { ...params, after: have.next_after } });
@@ -361,8 +364,13 @@ export async function loadMoreOf(params: TaskListParams): Promise<void> {
       const counted = cur.counted && perStage(fresh, { ...cur.counted });
       return { ...cur, tasks: [...cur.tasks, ...fresh], next_after: page.next_after ?? null, ...(counted && { counted }) };
     });
-  } catch {
-    toast({ text: "Couldn't read more", kind: 'failed' });
+  } catch (error) {
+    // The later page can refuse the list after its first page was read. Show that as the list's read fault.
+    if (showListFault && error instanceof Error && faultHides({ isError: true, error, data: have })) {
+      if (list.state.data?.next_after === have.next_after) list.setState({ status: 'error', error });
+    } else {
+      toast({ text: "Couldn't read more", kind: 'failed' });
+    }
   } finally {
     loading.delete(id);
   }

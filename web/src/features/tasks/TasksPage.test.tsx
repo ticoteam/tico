@@ -1057,8 +1057,8 @@ describe('Needs you @s5 @s112', () => {
     order = [3, 2, 1];
     await act(() => queryClient.refetchQueries({ queryKey: ['flow'] }));
     expect(shown()).toEqual(['Task 1', 'Task 2', 'Task 3']); // held: the rows down to it stay
-    fireEvent.pointerDown(document.body); // then somewhere else on the page: the new order at once, no read
-    expect(shown()).toEqual(['Task 3', 'Task 2', 'Task 1']);
+    fireEvent.pointerDown(document.body); // somewhere else on the page lets the completed read's order show
+    await waitFor(() => expect(shown()).toEqual(['Task 3', 'Task 2', 'Task 1']));
   });
 
   it('moving up to another row keeps only the rows down to it; the rest take the latest order', async () => {
