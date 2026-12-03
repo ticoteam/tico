@@ -1,9 +1,14 @@
 """agent_subscriptions.read: each provider read once however many agents pick it, with the candidates the single join
 over every (agent, provider) pair gave."""
 
+import sqlite3
+
+import pytest
+
 from backend import agent_subscriptions as paid_by
 from backend import read_cache
-from backend.store import H
+from backend.config import Settings
+from backend.store import H, Store
 from backend.subscription_refresh import PLAN_PREFIX
 
 # The read before providers were read once each: every (agent, pool member) pair joined to the wide provider row.
@@ -16,7 +21,9 @@ JOINED = (
     "WHERE p.bot IN ({marks}) AND p.kind='pool' AND s.kind IN ({pool})), "
     "live AS MATERIALIZED (SELECT s.subscription_id,count(*) AS turns "
     "FROM attempts a CROSS JOIN attempt_subscriptions s ON s.attempt_id=a.id "
+    "LEFT JOIN start_places p ON p.attempt_id=a.id "
     "WHERE a.state IN ('leased','running') AND s.delivery<>'shell' "
+    "AND (a.state='running' OR (a.lease_until>? AND (p.start_until>? OR p.attempt_id IS NULL OR p.managed=0))) "
     "AND coalesce(a.handed_runtime,s.runtime)=s.runtime GROUP BY s.subscription_id) "
     "SELECT choice.bot,choice.runtime,choice.parent_grant AS payer_parent,s.*,m.value AS payer_usage,"
     "coalesce(live.turns,0) AS live_turns "
@@ -35,9 +42,10 @@ JOINED = (
 
 def joined(c, bots):
     marks = ",".join("?" * len(bots))
+    now = H.now()
     found = {}
     sql = JOINED.format(marks=marks, pool=paid_by.POOL_KINDS_SQL, subs=paid_by.MS.SUBS)
-    for row in c.execute(sql, (*bots, *bots, PLAN_PREFIX)):
+    for row in c.execute(sql, (*bots, *bots, now, now, PLAN_PREFIX)):
         found.setdefault((row["bot"], row["runtime"]), []).append(dict(row))
     return {key: sorted(rows, key=lambda r: r["id"]) for key, rows in found.items()}
 
@@ -76,15 +84,35 @@ def pick(c, bot, runtime, kind, *, person="", sid="", parent=None):
     )
 
 
-def live(c, aid, bot, sid, runtime, *, delivery="claim", handed=None, state="running"):
+def live(
+    c,
+    aid,
+    bot,
+    sid,
+    runtime,
+    *,
+    delivery="claim",
+    handed=None,
+    state="running",
+    lease_until=...,
+    managed=None,
+    start_until=None,
+    wait_reason="",
+):
+    until = H.shift(H.now(), seconds=300) if lease_until is ... else lease_until
     c.execute(
-        "INSERT INTO attempts(id,bot_id,state,created_at,handed_runtime) VALUES(?,?,?,?,?)",
-        (aid, bot, state, H.now(), handed),
+        "INSERT INTO attempts(id,bot_id,state,lease_until,created_at,handed_runtime) VALUES(?,?,?,?,?,?)",
+        (aid, bot, state, until, H.now(), handed),
     )
     c.execute(
         "INSERT INTO attempt_subscriptions(attempt_id,runtime,subscription_id,revision,delivery) VALUES(?,?,?,1,?)",
         (aid, runtime, sid, delivery),
     )
+    if managed is not None:
+        c.execute(
+            "INSERT INTO start_places(attempt_id,start_until,managed,wait_reason) VALUES(?,?,?,?)",
+            (aid, start_until, managed, wait_reason),
+        )
 
 
 def seed(c):
@@ -124,11 +152,24 @@ def seed(c):
     pick(c, bots[5], "codex", "key", sid="missing")
     pick(c, bots[6], "codex", "pool", person="human:ben")
     pick(c, bots[7], "antigravity", "pool", person="human:nobody")
-    live(c, "turn-1", bots[0], "plan-a", "claude")
-    live(c, "turn-2", bots[1], "plan-a", "claude", state="leased")
-    live(c, "turn-3", bots[2], "plan-a", "claude", delivery="shell")
-    live(c, "turn-4", bots[3], "plan-b", "claude", handed="codex")
-    live(c, "turn-5", bots[4], "plan-b", "claude", state="completed")
+    now = H.now()
+    future = H.shift(now, seconds=180)
+    past = H.shift(now, seconds=-10)
+    live(c, "turn-1", bots[0], "plan-a", "claude")  # running: counts
+    live(c, "turn-2", bots[1], "plan-a", "claude", state="leased")  # unmanaged unexpired lease: counts
+    live(c, "turn-3", bots[2], "plan-a", "claude", delivery="shell")  # shell: excluded
+    live(c, "turn-4", bots[3], "plan-b", "claude", handed="codex")  # handed_runtime mismatch: excluded
+    live(c, "turn-5", bots[4], "plan-b", "claude", state="completed")  # completed: excluded
+    live(c, "turn-6", bots[5], "plan-a", "claude", state="leased", managed=1, start_until=future)  # starting: counts
+    live(c, "turn-7", bots[6], "plan-a", "claude", state="leased", managed=0, start_until=None)  # upgraded: counts
+    live(
+        c, "turn-8", bots[7], "plan-a", "claude", state="leased", managed=1, start_until=None, wait_reason="pre-start"
+    )  # parked: excluded
+    live(
+        c, "turn-9", bots[8], "plan-a", "claude", state="leased", managed=1, start_until=past
+    )  # overdue start: excluded
+    live(c, "turn-10", bots[9], "plan-a", "claude", state="leased", lease_until=past)  # expired lease: excluded
+    live(c, "turn-11", bots[10], "plan-b", "claude", state="running", lease_until=past)  # running past lease: counts
     return bots
 
 
@@ -145,7 +186,7 @@ def test_each_agent_gets_the_candidates_the_join_over_every_pair_gave(api):
     assert ids[(bots[0], "codex")] == ["key-ana"] and ids[(bots[1], "codex")] == ["key-granted"]
     assert all((bots[n], "codex") not in got for n in (2, 3, 4, 5)) and (bots[7], "antigravity") not in got
     plans = {r["id"]: r for r in got[(bots[0], "claude")]}
-    assert (plans["plan-a"]["live_turns"], plans["plan-b"]["live_turns"]) == (2, 0)
+    assert (plans["plan-a"]["live_turns"], plans["plan-b"]["live_turns"]) == (4, 1)
     assert plans["plan-b"]["payer_usage"] == '{"used": 40}' and plans["plan-a"]["sealed"] == "sealed-value"
     # Each candidate is its own: a caller's change to one agent's row is no other agent's.
     plans["plan-a"]["name"] = "Changed"
@@ -183,3 +224,39 @@ def test_a_resolve_without_a_job_uses_the_inputs_a_page_primed(api, monkeypatch)
         assert paid_by.resolve(c, bots[0], "claude", "claude-sonnet-5-5", job="job-1") == primed
         assert reads == [None, "job-1"]
         c.commit()
+
+
+@pytest.mark.parametrize(
+    "stats",
+    [
+        None,
+        [
+            ("attempts", None, "600000"),
+            ("attempts", "attempts_live_lease", "40 1 1"),
+            ("attempt_subscriptions", None, "600000"),
+        ],
+    ],
+    ids=["none", "history"],
+)
+def test_live_turns_uses_attempts_live_lease_index(tmp_path, stats):
+    path = tmp_path / "hub.sqlite"
+    Store(Settings(db_path=path)).initialize(seed_market=False)
+    if stats:
+        c = sqlite3.connect(path)
+        c.execute("ANALYZE")
+        c.execute("DELETE FROM sqlite_stat1")
+        c.executemany("INSERT INTO sqlite_stat1(tbl, idx, stat) VALUES (?,?,?)", stats)
+        c.commit()
+        c.close()
+    c = sqlite3.connect(path)
+    seen: list[str] = []
+    c.set_trace_callback(seen.append)
+    try:
+        assert paid_by.live_turns(c, ["plan-a", "plan-b"]) == {}
+    finally:
+        c.set_trace_callback(None)
+    [sql] = [s for s in seen if "FROM attempts" in s]
+    plan = [r[3] for r in c.execute("EXPLAIN QUERY PLAN " + sql)]
+    assert plan[0] == "SCAN a USING INDEX attempts_live_lease", (sql, plan)
+    assert any("SEARCH s USING INDEX" in step for step in plan), (sql, plan)
+    assert any("SEARCH p USING INDEX" in step for step in plan), (sql, plan)
