@@ -1,0 +1,520 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		61FD105D940205FDD224B499 /* TicoCore in Frameworks */ = {isa = PBXBuildFile; productRef = 49DC35BCA7CCFE9C50EB3C77 /* TicoCore */; };
+		7FE7FB288DA76F40748DD326 /* LiveKit in Frameworks */ = {isa = PBXBuildFile; productRef = 29C3D716FA6AE22FE062E5ED /* LiveKit */; };
+		5D1DA102ADBE5F781112FB61 /* TicoCore in Frameworks */ = {isa = PBXBuildFile; productRef = FB01BB470B32724F5DF53DD6 /* TicoCore */; };
+		4EBF13CEFC1D646D4213E22C /* TicoWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 5C6BF64B2D98C90F0597CE59 /* TicoWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		5FDF4CF517597972FBB1AE0D /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 9E74E5DA9F0D3966EF657C00 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = FE64540943A77227857F7EC6;
+			remoteInfo = TicoWidgets;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		C1621FC7A2709221196B72F4 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				4EBF13CEFC1D646D4213E22C /* TicoWidgets.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		D696907EA6945E67C94A1ED4 /* Tico.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Tico.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		5C6BF64B2D98C90F0597CE59 /* TicoWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = TicoWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		9356A97DEB9E39314909088E /* Tico-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Tico-Info.plist"; sourceTree = "<group>"; };
+		22307FA3F0CFB643B53196F5 /* TicoWidgets-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "TicoWidgets-Info.plist"; sourceTree = "<group>"; };
+		2DBD40B7C519A0F13A1E193F /* Tico.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Tico.entitlements; sourceTree = "<group>"; };
+		49A5BA7766212763B2ED8F16 /* TicoWidgets.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = TicoWidgets.entitlements; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		E061EFA430F225ECBCCE38F1 /* Tico */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Tico;
+			sourceTree = "<group>";
+		};
+		B0737BE1BBD1AE4150DAF714 /* TicoWidgets */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = TicoWidgets;
+			sourceTree = "<group>";
+		};
+		14458FE0E2DC700D2FE6CE85 /* Shared */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Shared;
+			sourceTree = "<group>";
+		};
+/* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		786DCA9D86370A71027AB533 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				61FD105D940205FDD224B499 /* TicoCore in Frameworks */,
+				7FE7FB288DA76F40748DD326 /* LiveKit in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		18FCB7D7540F3642C1529F74 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				5D1DA102ADBE5F781112FB61 /* TicoCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		682953E46F39682D9BFC372A = {
+			isa = PBXGroup;
+			children = (
+				E061EFA430F225ECBCCE38F1 /* Tico */,
+				B0737BE1BBD1AE4150DAF714 /* TicoWidgets */,
+				14458FE0E2DC700D2FE6CE85 /* Shared */,
+				565491AF2F1F84A4947B3E3E /* Config */,
+				4BDD53B6BDDA9794F676A2B3 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		565491AF2F1F84A4947B3E3E /* Config */ = {
+			isa = PBXGroup;
+			children = (
+				9356A97DEB9E39314909088E /* Tico-Info.plist */,
+				2DBD40B7C519A0F13A1E193F /* Tico.entitlements */,
+				22307FA3F0CFB643B53196F5 /* TicoWidgets-Info.plist */,
+				49A5BA7766212763B2ED8F16 /* TicoWidgets.entitlements */,
+			);
+			path = Config;
+			sourceTree = "<group>";
+		};
+		4BDD53B6BDDA9794F676A2B3 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				D696907EA6945E67C94A1ED4 /* Tico.app */,
+				5C6BF64B2D98C90F0597CE59 /* TicoWidgets.appex */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		94225D9595651985A5671B6C /* Tico */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = BA9D3085D207AD50F67AF8EB /* Build configuration list for PBXNativeTarget "Tico" */;
+			buildPhases = (
+				7351ACCFF9DD2C4145011522 /* Sources */,
+				786DCA9D86370A71027AB533 /* Frameworks */,
+				0C423B888A847C7700D22AC7 /* Resources */,
+				C1621FC7A2709221196B72F4 /* Embed Foundation Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				A77A980DE19D5290D839C4A2 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				E061EFA430F225ECBCCE38F1 /* Tico */,
+				14458FE0E2DC700D2FE6CE85 /* Shared */,
+			);
+			name = Tico;
+			packageProductDependencies = (
+				49DC35BCA7CCFE9C50EB3C77 /* TicoCore */,
+				29C3D716FA6AE22FE062E5ED /* LiveKit */,
+			);
+			productName = Tico;
+			productReference = D696907EA6945E67C94A1ED4 /* Tico.app */;
+			productType = "com.apple.product-type.application";
+		};
+		FE64540943A77227857F7EC6 /* TicoWidgets */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 858CFFE486D6F91765B7FB6F /* Build configuration list for PBXNativeTarget "TicoWidgets" */;
+			buildPhases = (
+				F0234E7F1D2AA6EC7646FF13 /* Sources */,
+				18FCB7D7540F3642C1529F74 /* Frameworks */,
+				CE0E5429C1937F1DB2C58FA7 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				B0737BE1BBD1AE4150DAF714 /* TicoWidgets */,
+				14458FE0E2DC700D2FE6CE85 /* Shared */,
+			);
+			name = TicoWidgets;
+			packageProductDependencies = (
+				FB01BB470B32724F5DF53DD6 /* TicoCore */,
+			);
+			productName = TicoWidgets;
+			productReference = 5C6BF64B2D98C90F0597CE59 /* TicoWidgets.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		9E74E5DA9F0D3966EF657C00 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 2600;
+				LastUpgradeCheck = 2600;
+				TargetAttributes = {
+					94225D9595651985A5671B6C = {
+						CreatedOnToolsVersion = 26.0;
+					};
+					FE64540943A77227857F7EC6 = {
+						CreatedOnToolsVersion = 26.0;
+					};
+				};
+			};
+			buildConfigurationList = F3FB9C3C3A30013D0E6F1B12 /* Build configuration list for PBXProject "Tico" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = 682953E46F39682D9BFC372A;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				231AD33271C3B862CA63C573 /* XCLocalSwiftPackageReference "TicoCore" */,
+				EB9658FE63C5EE0A7DB89F1E /* XCRemoteSwiftPackageReference "client-sdk-swift" */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 4BDD53B6BDDA9794F676A2B3 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				94225D9595651985A5671B6C /* Tico */,
+				FE64540943A77227857F7EC6 /* TicoWidgets */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		0C423B888A847C7700D22AC7 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		CE0E5429C1937F1DB2C58FA7 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		7351ACCFF9DD2C4145011522 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		F0234E7F1D2AA6EC7646FF13 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		A77A980DE19D5290D839C4A2 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = FE64540943A77227857F7EC6 /* TicoWidgets */;
+			targetProxy = 5FDF4CF517597972FBB1AE0D /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		607210AB84FB0EC13A5492B9 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				DEVELOPMENT_TEAM = TQG8Y8W3J7;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"DEBUG=1",
+					"$(inherited)",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.4;
+				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		1FA1D988A2267D1E68F4F0CC /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				DEVELOPMENT_TEAM = TQG8Y8W3J7;
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.4;
+				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_VERSION = 5.0;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		2835646A692C1013546FDAC2 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = "Config/Tico.entitlements";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = "Config/Tico-Info.plist";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = team.tico.ios;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		84A51DB90207545FD2CC543A /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = "Config/Tico.entitlements";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = "Config/Tico-Info.plist";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = team.tico.ios;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+		E1C67CADF4D4CEFA72EAAA41 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				ASSETCATALOG_COMPILER_WIDGET_BACKGROUND_COLOR_NAME = WidgetBackground;
+				CODE_SIGN_ENTITLEMENTS = "Config/TicoWidgets.entitlements";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = "Config/TicoWidgets-Info.plist";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = team.tico.ios.widgets;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		4D1CA7AF70026EB7B48D025F /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				ASSETCATALOG_COMPILER_WIDGET_BACKGROUND_COLOR_NAME = WidgetBackground;
+				CODE_SIGN_ENTITLEMENTS = "Config/TicoWidgets.entitlements";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = "Config/TicoWidgets-Info.plist";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = team.tico.ios.widgets;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		F3FB9C3C3A30013D0E6F1B12 /* Build configuration list for PBXProject "Tico" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				607210AB84FB0EC13A5492B9 /* Debug */,
+				1FA1D988A2267D1E68F4F0CC /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		BA9D3085D207AD50F67AF8EB /* Build configuration list for PBXNativeTarget "Tico" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				2835646A692C1013546FDAC2 /* Debug */,
+				84A51DB90207545FD2CC543A /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		858CFFE486D6F91765B7FB6F /* Build configuration list for PBXNativeTarget "TicoWidgets" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				E1C67CADF4D4CEFA72EAAA41 /* Debug */,
+				4D1CA7AF70026EB7B48D025F /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		231AD33271C3B862CA63C573 /* XCLocalSwiftPackageReference "TicoCore" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = TicoCore;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		EB9658FE63C5EE0A7DB89F1E /* XCRemoteSwiftPackageReference "client-sdk-swift" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/livekit/client-sdk-swift";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 2.20.1;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		49DC35BCA7CCFE9C50EB3C77 /* TicoCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 231AD33271C3B862CA63C573 /* XCLocalSwiftPackageReference "TicoCore" */;
+			productName = TicoCore;
+		};
+		29C3D716FA6AE22FE062E5ED /* LiveKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = EB9658FE63C5EE0A7DB89F1E /* XCRemoteSwiftPackageReference "client-sdk-swift" */;
+			productName = LiveKit;
+		};
+		FB01BB470B32724F5DF53DD6 /* TicoCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 231AD33271C3B862CA63C573 /* XCLocalSwiftPackageReference "TicoCore" */;
+			productName = TicoCore;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = 9E74E5DA9F0D3966EF657C00 /* Project object */;
+}

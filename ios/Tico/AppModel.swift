@@ -1,0 +1,244 @@
+import Observation
+import TicoCore
+import UIKit
+
+/// What the outer SwiftUI chrome shows over the page.
+enum AppSheet: Identifiable, Equatable {
+    case add(prefill: String?)
+    case cloudPicks(Picks)
+    case switcher
+    case signInError(companyId: String, kind: SignInErrorKind)
+    case googleInfo(companyId: String)
+    case pinToHome(companyId: String)
+    case screenShare
+
+    var id: String {
+        switch self {
+        case let .add(prefill): "add-\(prefill ?? "")"
+        case let .cloudPicks(picks): "picks-\(picks.servers.joined(separator: ","))"
+        case .switcher: "switcher"
+        case let .signInError(id, kind): "signin-\(id)-\(kind.rawValue)"
+        case let .googleInfo(id): "google-\(id)"
+        case let .pinToHome(id): "pin-\(id)"
+        case .screenShare: "screen"
+        }
+    }
+}
+
+/// A page's alert() or confirm(), drawn natively.
+struct PageAlert: Identifiable {
+    let id = UUID()
+    let message: String
+    let confirm: Bool
+    let completion: (Bool) -> Void
+}
+
+/// The app: the companies, their pages, the call, sign-in and the launchers, and the one place the page's bridge
+/// messages are handled.
+@MainActor
+@Observable
+final class AppModel {
+    static let shared = AppModel()
+
+    let store = CompanyStore()
+    let probe = HealthProbe()
+    let pool = WebViewPool()
+    let calls = CallManager()
+    let signIn = PortalSignIn()
+    let router = LauncherRouter()
+
+    var sheet: AppSheet?
+    var chromeColor: UIColor = .systemBackground
+    /// A company the person asked to remove: the confirmation is up.
+    var pendingRemoval: Company?
+    var pageAlert: PageAlert?
+    @ObservationIgnored private var launched = false
+
+    private init() {}
+
+    // MARK: Lifecycle
+
+    func launch() {
+        guard !launched else { return }
+        launched = true
+        store.syncLaunchers()
+        calls.sweepOrphanActivities()
+        if let active = store.activeId { show(active, url: nil) }
+        router.markReady()
+        Task { await refreshCapabilities() }
+    }
+
+    /// Back in the foreground: ask each server again; a page whose server now offers more (or less) loads again.
+    func foreground() {
+        guard launched else { return }
+        Task { await refreshCapabilities() }
+    }
+
+    func memoryWarning() {
+        pool.memoryWarning()
+    }
+
+    private func refreshCapabilities() async {
+        for company in store.companies {
+            let changed = await probe.refresh(company)
+            if changed, company.id == pool.activeId, calls.ownerCompanyId != company.id { show(company.id, url: nil) }
+        }
+    }
+
+    // MARK: Companies
+
+    func show(_ id: String, url: String?) {
+        guard let company = store.company(id) else {
+            sheet = .switcher
+            return
+        }
+        store.activate(id)
+        pool.show(company, url: url, store: store.dataStore(for: company), capabilities: probe.caps(id), callCompany: calls.ownerCompanyId)
+        chromeColor = ThemeColors.color(for: id)
+        pushCompanies()
+        signIn.companyShown(id)
+    }
+
+    enum AddResult {
+        case added(Company)
+        case failed(String)
+    }
+
+    /// Checks an address as a Tico server (following a domain alias to its canonical origin) and adds it.
+    func addServer(_ raw: String) async -> AddResult {
+        guard let origin = Address.check(raw).origin else {
+            if case let .error(message) = Address.check(raw) { return .failed(message) }
+            return .failed("Enter a server address.")
+        }
+        let probe = await self.probe.probe(origin)
+        let caps: ServerCapabilities
+        switch probe.result {
+        case let .failure(message): return .failed(message)
+        case .accessLogin: caps = .none
+        case let .tico(found): caps = found
+        }
+        guard let company = store.add(origin: probe.origin) else { return .failed("Could not add \(Address.hostOf(probe.origin)).") }
+        self.probe.remember(company.id, caps)
+        return .added(company)
+    }
+
+    func addServer(_ raw: String, show: Bool) async -> Company? {
+        guard case let .added(company) = await addServer(raw) else { return nil }
+        if show { self.show(company.id, url: nil) }
+        return company
+    }
+
+    func requestRemove(_ id: String) {
+        pendingRemoval = store.company(id)
+    }
+
+    /// Removes a company the person confirmed: its call ends, its page closes, then its data store is deleted.
+    func remove(_ id: String) async {
+        await calls.endIfOwned(by: id)
+        pool.tearDown(id)
+        probe.forget(id)
+        await store.remove(id)
+        if let next = store.activeId { show(next, url: nil) } else { chromeColor = .systemBackground }
+        pushCompanies()
+    }
+
+    func refs(for companyId: String) -> [[String: Any]] {
+        let refs = store.model.companyRefs(for: companyId) { [store] id in (signedOut: store.company(id)?.signedOut ?? true, needs: 0) }
+        guard let data = try? JSONEncoder().encode(refs), let json = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return [] }
+        return json
+    }
+
+    /// Every loaded page hears the new list (`tico.companies.onChange`), each with only its own entry in full.
+    func pushCompanies() {
+        pool.pushAll("companies") { [unowned self] session in refs(for: session.companyId) }
+    }
+
+    // MARK: Pages
+
+    func pageAttached(_ session: CompanySession) {
+        calls.pageAttached(session.companyId)
+    }
+
+    func themeChanged(_ companyId: String, _ color: UIColor) {
+        if companyId == pool.activeId { chromeColor = color }
+    }
+
+    /// Applies what the navigation rules decided for a page.
+    func apply(_ decision: NavDecision, from session: CompanySession) {
+        switch decision {
+        case let .switchTo(id, url):
+            show(id, url: url)
+        case let .external(url):
+            ExternalLinks.open(url)
+        case let .nativeSignIn(url):
+            signIn.start(companyId: session.companyId, prompt: NativeSignIn.prompt(fromLoginURL: url))
+        case .explainGoogle:
+            sheet = .googleInfo(companyId: session.companyId)
+        case .stay, .signIn, .block:
+            break
+        }
+    }
+
+    func presentAlert(message: String, confirm: Bool, completion: @escaping (Bool) -> Void) {
+        pageAlert = PageAlert(message: String(message.prefix(1000)), confirm: confirm, completion: completion)
+    }
+
+    // MARK: Bridge
+
+    /// One bridge message from a page the Bridge already checked (main frame, canonical origin, current document).
+    func handleBridge(op: String, args: Any?, from session: CompanySession) async throws -> Any? {
+        let me = session.companyId
+        let dict = args as? [String: Any]
+        switch op {
+        case "companies.list":
+            return refs(for: me)
+        case "companies.switchTo":
+            let id = try BridgeArgs.companyId(dict?["id"])
+            guard let target = store.company(id) else { throw BadArgument("company") }
+            let url = try BridgeArgs.switchURL(dict?["url"], callerId: me, targetId: id, origin: target.origin)
+            show(id, url: url)
+        case "companies.add":
+            sheet = .add(prefill: try BridgeArgs.serverPrefill(dict?["server"]))
+        case "companies.remove":
+            requestRemove(try BridgeArgs.companyId(dict?["id"]))
+        case "companies.reportSelf":
+            let info = try BridgeArgs.selfInfo(args)
+            store.reportSelf(me, info: info)
+            signIn.reportSelf(companyId: me, signedOut: info.signedOut)
+            pushCompanies()
+        case "setBadge":
+            // Counts on the icon wait for push notifications; the count is checked and dropped.
+            _ = try BridgeArgs.count(args)
+        case "reportCall":
+            _ = try BridgeArgs.bool(args)
+        case "signingOut":
+            await calls.endIfOwned(by: me)
+            store.setSignedOut(me, true)
+            pushCompanies()
+        case "setFilesOrigin":
+            session.filesOrigin = try BridgeArgs.filesOrigin(args, companyOrigin: session.origin)
+        case "calls.join":
+            let join = try BridgeArgs.callJoin(args)
+            try await calls.join(companyId: me, join)
+        case "calls.leave":
+            if calls.ownerCompanyId == me { await calls.leave() }
+        case "calls.setMuted":
+            let on = try BridgeArgs.bool(args)
+            if calls.ownerCompanyId == me { try await calls.setMuted(on) }
+        case "calls.showRoutes":
+            if calls.ownerCompanyId == me { calls.showRoutes() }
+        case "calls.showScreen":
+            if calls.ownerCompanyId == me { calls.showScreen() }
+        case "calls.watchLevels":
+            let on = try BridgeArgs.bool(args)
+            if calls.ownerCompanyId == me { calls.watchLevels(on) }
+        case "calls.current":
+            return calls.current(for: me)
+        case "haptic":
+            Haptics.play(try BridgeArgs.haptic(args))
+        default:
+            throw BadArgument("operation")
+        }
+        return nil
+    }
+}
