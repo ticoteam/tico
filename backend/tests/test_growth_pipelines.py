@@ -25,6 +25,7 @@ from backend import task_engine as E
 from backend import waiting_on as W
 from backend.store import H
 from backend.tests.helpers import engine as X
+from backend.tests.helpers.page_requirement import pinned_key
 from backend.tests.helpers.product_engineering_presets import legacy_pair
 
 ANA = X.ANA
@@ -91,7 +92,7 @@ def _go_live(c, row):
         "created_at) VALUES (?,?,?,?,?,?,?,?)",
         (H.new_id(), row["visit"]["id"], rid, "f-go-live", 1, "{}", row["owner_id"], H.now()),
     )
-    found = V.owe(c, "f-go-live", 1, "")
+    found = V.owe(c, "f-go-live", 1, pinned_key(c, "f-go-live", 1))
     c.execute("UPDATE page_verdicts SET verdict='met', reasons='' WHERE id=?", (found["id"],))
     return E.task(c, row["id"]), rid
 

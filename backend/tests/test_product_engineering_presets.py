@@ -28,6 +28,7 @@ from backend import task_wakes as TW
 from backend import waiting_on as W
 from backend.store import H
 from backend.tests.helpers import engine as X
+from backend.tests.helpers.page_requirement import pinned_key
 from backend.tests.helpers.product_engineering_presets import (
     EPM,
     PPM,
@@ -718,7 +719,7 @@ def test_ideas_move_into_spec_by_themselves_and_a_bots_own_idea_waits_snoozed(c)
 
 # ----------------------------------------------------------------------------- the two person sign-offs (G1)
 def _jev_passed(c, task_id, file_id, version):
-    found = V.owe(c, file_id, version, "")
+    found = V.owe(c, file_id, version, pinned_key(c, file_id, version))
     c.execute("UPDATE page_verdicts SET verdict='met', reasons='' WHERE id=?", (found["id"],))
     return E.task(c, task_id)
 

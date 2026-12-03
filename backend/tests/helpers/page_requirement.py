@@ -73,3 +73,20 @@ def _say(c, page_row, verdict, reasons="", failed=False):
 
 def _v(c, row):
     return E.task(c, row["id"])["version"]
+
+
+def judged_key(c, requirement_id, judged_against="{}"):
+    """The key a page pinned to this requirement with this `judged_against` is judged under now
+    (page_verdicts.key_now): what a test that writes Jev's verdict by hand keys it with, so the verdict counts."""
+    return V.key_now(c, {"requirement_id": requirement_id, "judged_against": judged_against})
+
+
+def pinned_key(c, file_id, version):
+    """`judged_key` of the page version's newest pin still counted: for a test that pinned it by hand and then writes
+    Jev's verdict on it by hand."""
+    found = c.execute(
+        "SELECT requirement_id, judged_against FROM requirement_pages WHERE file_id=? AND version=? "
+        "AND replaced_at IS NULL ORDER BY created_at DESC, rowid DESC LIMIT 1",
+        (file_id, int(version)),
+    ).fetchone()
+    return judged_key(c, found[0], found[1])

@@ -21,6 +21,7 @@ from backend import validate_gate as G
 from backend import waiting_on as W
 from backend.store import H
 from backend.tests.helpers import engine as X
+from backend.tests.helpers.page_requirement import pinned_key
 from backend.tests.helpers.product_engineering_presets import EPM, _answers, _team, legacy_pair
 
 ANA, BEN, PM = X.ANA, "human:ben", "bot:pm"
@@ -77,7 +78,7 @@ def _attach(c, row, file_id="f-check", version=1):
 
 
 def _jev(c, row, verdict="met", file_id="f-check", version=1):
-    found = V.owe(c, file_id, version, "")
+    found = V.owe(c, file_id, version, pinned_key(c, file_id, version))
     c.execute("UPDATE page_verdicts SET verdict=?, reasons='' WHERE id=?", (verdict, found["id"]))
     return E.task(c, row["id"])
 
