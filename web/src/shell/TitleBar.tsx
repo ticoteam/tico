@@ -1,0 +1,91 @@
+import { Fragment, type ReactNode } from 'react';
+import { isMac } from '@/actions';
+import { Avatar, type AvatarKind } from '@/kit/Avatar';
+import { FlowMark } from '@/kit/FlowMark';
+import { Icon } from '@/kit/Icon';
+import { IconButton } from '@/kit/IconButton';
+import { Menu as Drop } from '@/kit/Menu';
+import { Tooltip, TooltipGroup } from '@/kit/Tooltip';
+import type { Company } from './companies';
+import './TitleBar.css';
+
+/* The desktop's title bar (J1c, Dec 2), right of the trail on the row above the sheets (on the Mac app, beside the
+   window's buttons): search in the middle, then the companies and you. Every company's mark (only the desktop app
+   holds the list; a browser shows this one): this one with its name and the wheel to its settings, another switches
+   the window to it, and a faint + adds one (desktop only). After a hairline, your face opens your menu (you, the
+   theme, Sign out). Phones keep the menu's pick (Menu.tsx). */
+
+export interface TitleBarProps {
+  /** This company's name. */
+  company: string;
+  /** Every company, from the desktop app; null in a browser. */
+  companies: Company[] | null;
+  onSearch: () => void;
+  /** This company's settings; none for a person who may not open them. */
+  onSettings?: () => void;
+  onSwitch: (id: string) => void;
+  /** Add a company; desktop only. */
+  onAdd?: () => void;
+  me: { name: string; kind: AvatarKind; hue: number; short: string };
+  /** Your rows: you, the theme, Sign out. */
+  accountMenu?: ReactNode;
+}
+
+const initial = (name: string) => name.slice(0, 1).toUpperCase();
+
+export function TitleBar(p: TitleBarProps) {
+  const list = p.companies ?? [{ id: '', name: p.company, active: true, self: true, needs: 0 }];
+  const you = (
+    <button type="button" className="shell-me" aria-label={p.me.name} title={p.me.name}>
+      <Avatar decorative kind="person" name={p.me.name} initials={p.me.short} hue={p.me.hue} size={22} />
+    </button>
+  );
+  return (
+    <>
+      <button type="button" className="shell-search" onClick={p.onSearch} aria-label={`Search ${p.company}`} aria-keyshortcuts={isMac() ? 'Meta+K' : 'Control+K'}>
+        <Icon name="search" />
+        <span className="shell-search-text">Search {p.company}</span>
+        <kbd>{isMac() ? '⌘K' : 'Ctrl K'}</kbd>
+      </button>
+      <div className="shell-title-end">
+        <TooltipGroup>
+          <div className="shell-cos" role="group" aria-label="Companies">
+            {list.map((c) =>
+              c.self ? (
+                <Fragment key={c.id || 'here'}>
+                  <span className="co-mark is-here" aria-hidden="true">
+                    {initial(c.name)}
+                  </span>
+                  <span className="shell-co-name">{c.name}</span>
+                  {p.onSettings ? <IconButton icon="gear" label={`${c.name} settings`} size="sm" quiet className="shell-co-gear" onClick={p.onSettings} /> : null}
+                </Fragment>
+              ) : (
+                <Tooltip key={c.id} label={c.name} side="bottom">
+                  <button type="button" className="co-mark shell-co" aria-label={c.name} onClick={() => p.onSwitch(c.id)}>
+                    {initial(c.name)}
+                    {c.needs ? <FlowMark size={8} className="shell-co-needs" /> : null}
+                  </button>
+                </Tooltip>
+              ),
+            )}
+            {p.onAdd ? (
+              <Tooltip label="Add company" side="bottom">
+                <button type="button" className="shell-co-add" aria-label="Add company" onClick={p.onAdd}>
+                  <Icon name="plus" />
+                </button>
+              </Tooltip>
+            ) : null}
+          </div>
+        </TooltipGroup>
+        <span className="shell-title-rule" aria-hidden="true" />
+        {p.accountMenu ? (
+          <Drop trigger={you} side="bottom" align="end">
+            {p.accountMenu}
+          </Drop>
+        ) : (
+          you
+        )}
+      </div>
+    </>
+  );
+}

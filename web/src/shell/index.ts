@@ -15,6 +15,7 @@ export { layout, modeFor, press, forwardFor, openCount, C, SPEC, ARR, TICO_MARK 
 export type { Arrangement, ArrangementSpec, Saved, SheetId, SheetLayout, SheetState, Layout } from './layout';
 export { resetSheetSizes } from './memory';
 export { useCompanies, type Company } from './companies';
+export { TitleBar, type TitleBarProps } from './TitleBar';
 export {
   desktop,
   desktopApp,
