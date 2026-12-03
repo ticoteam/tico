@@ -140,6 +140,39 @@ describe('Search @s1209', () => {
       expect(lit()).toBe('Settings');
     });
 
+    it('lights the Team row the arrows reach, though Recent holds the same teammate', async () => {
+      // QA Owner was opened from Search before: in Search's own Recent by the same key Team lists them by
+      localStorage.setItem(
+        'tico-next:search-recent.v2',
+        JSON.stringify({ who: ME, hits: [{ key: 'bot:qa', title: 'QA Owner', run: { id: 'shell.goTo', input: { to: '/team/qa' } } }] }),
+      );
+      titleBar();
+      act(() => openSearch());
+      const field = await screen.findByRole('combobox', { name: 'Search' });
+      expect(within(screen.getByRole('group', { name: 'Recent' })).getByRole('option', { name: /QA Owner/ })).toBeTruthy();
+      fireEvent.keyDown(field, { key: 'ArrowLeft' });
+      fireEvent.keyDown(field, { key: 'ArrowLeft' });
+      const lit = document.getElementById(field.getAttribute('aria-activedescendant') ?? '')!;
+      expect(screen.getByRole('group', { name: 'Team' }).contains(lit)).toBe(true);
+      expect(lit.getAttribute('aria-selected')).toBe('true');
+    });
+
+    it('gives the one list back when the window narrows to the phone while open, keeping the field', async () => {
+      titleBar();
+      act(() => openSearch());
+      const popup = await screen.findByRole('dialog', { name: 'Search' });
+      const field = screen.getByRole('combobox', { name: 'Search' });
+      expect(popup.classList.contains('is-cols')).toBe(true);
+      act(() => {
+        document.documentElement.dataset.layout = 'cards';
+      });
+      await waitFor(() => expect(popup.classList.contains('is-cols')).toBe(false));
+      expect(popup.classList.contains('is-under')).toBe(false);
+      expect(popup.style.top).toBe('');
+      expect(await screen.findByRole('group', { name: 'Recent views' })).toBeTruthy();
+      expect(document.activeElement).toBe(field);
+    });
+
     it('on a phone keeps the one list from the top, whatever is drawn', async () => {
       document.documentElement.dataset.layout = 'cards';
       titleBar();

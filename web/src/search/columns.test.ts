@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Actor } from '@/data';
-import { columnsOf, GO_TO, isSubPage, moveIn, RECENT_COL, TEAM } from './columns';
+import { columnsOf, GO_TO, isSubPage, moveIn, RECENT_COL, TEAM, teamOf } from './columns';
 import type { SearchHit } from './define';
 
 const hit = (key: string, title: string): SearchHit => ({ key, title, run: { id: 'shell.openView', input: { to: '/' } } });
@@ -32,12 +32,12 @@ describe('Search columns with nothing typed (desktop)', () => {
     expect(go!.hits[1]!.run).toEqual({ id: 'shell.goTo', input: { to: '/tasks/eng' } });
   });
 
-  it('keeps Recent to one row a title and Team to people then agents by name, without the Assistant; empty columns go', () => {
+  it('keeps every Recent item, two tasks of one name too, and Team to people then agents by name, without the Assistant; empty columns go', () => {
     const cols = columnsOf({
       ...base,
       recent: [
         { name: 'Recent views', hits: [hit('view:a', 'Company › Strategy'), hit('view:b', 'Tasks › Engineering')] },
-        { name: 'Recent', hits: [hit('task:4', 'Company › Strategy'), hit('task:5', 'Fix login')] },
+        { name: 'Recent', hits: [hit('task:4', 'Fix login'), hit('task:5', 'Fix login')] },
       ],
       actors: [
         actor('bot:z', 'Zed', 'agent'),
@@ -47,10 +47,16 @@ describe('Search columns with nothing typed (desktop)', () => {
       ],
     });
     expect(cols.map((c) => c.name)).toEqual([RECENT_COL, GO_TO, TEAM]);
-    expect(cols[0]!.hits.map((h) => h.key)).toEqual(['view:a', 'view:b', 'task:5']);
+    expect(cols[0]!.hits.map((h) => h.key)).toEqual(['view:a', 'view:b', 'task:4', 'task:5']);
     expect(cols[2]!.hits.map((h) => h.title)).toEqual(['Bea', 'Ada', 'Zed']);
     expect(cols[2]!.hits[1]!.run.input).toEqual({ to: '/team/ada' });
     expect(columnsOf({ ...base, pages: [], pipelines: [] })).toEqual([]);
+  });
+
+  it('sorts Team once a directory read, not on every open', () => {
+    const actors = [actor('bot:z', 'Zed', 'agent'), actor('human:b', 'Bea', 'person')];
+    expect(teamOf(actors)).toBe(teamOf(actors));
+    expect(teamOf([...actors])).not.toBe(teamOf(actors));
   });
 });
 

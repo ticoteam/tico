@@ -49,12 +49,8 @@ export interface ColumnsInput {
 
 /** The columns, each with something in it: Recent, Go to, Team. */
 export function columnsOf(c: ColumnsInput): Group[] {
-  // one row a title: a view Search's Recent also holds by another address reads the same
-  const titles = new Set<string>();
-  const recent = c.recent
-    .flatMap((g) => g.hits)
-    .filter((h) => !titles.has(h.title) && !!titles.add(h.title))
-    .slice(0, RECENT_VIEWS);
+  // each place once already (empty() leaves out a Recent item that opens a view listed, Recent views a trail twice)
+  const recent = c.recent.flatMap((g) => g.hits).slice(0, RECENT_VIEWS);
 
   const go: SearchHit[] = [];
   for (const [to, title] of c.pages) {
@@ -63,25 +59,35 @@ export function columnsOf(c: ColumnsInput): Group[] {
     if (to === '/tasks') for (const p of c.pipelines) go.push(goTo(p.to ?? `/tasks/${encodeURIComponent(p.id)}`, `Tasks, ${p.name}`));
   }
 
-  // the Assistant is Tico itself, no teammate; people first, then agents, each by name
-  const mates = c.actors
-    .filter((a) => !a.assistant)
-    .toSorted((a, b) => Number(a.kind === 'agent') - Number(b.kind === 'agent') || a.name.localeCompare(b.name))
-    .map(
-      (a): SearchHit => ({
+  return [
+    { name: RECENT_COL, hits: recent },
+    { name: GO_TO, hits: go },
+    { name: TEAM, hits: teamOf(c.actors) },
+  ].filter((g) => g.hits.length);
+}
+
+const teams = new WeakMap<readonly Actor[], SearchHit[]>();
+
+/** Team's rows, made once a directory read: the Assistant is Tico itself, no teammate; people first, then agents, each
+    by name. */
+export function teamOf(actors: readonly Actor[]): SearchHit[] {
+  let rows = teams.get(actors);
+  if (!rows) {
+    rows = actors
+      .filter((a) => !a.assistant)
+      .toSorted((a, b) => Number(a.kind === 'agent') - Number(b.kind === 'agent') || a.name.localeCompare(b.name))
+      .map((a) => ({
         key: a.id,
         title: a.name,
         lead: faceOf(a),
         run: { id: 'shell.goTo', input: { to: `/team/${encodeURIComponent(a.slug ?? a.id.slice(a.id.indexOf(':') + 1))}` } },
-      }),
-    );
-
-  return [
-    { name: RECENT_COL, hits: recent },
-    { name: GO_TO, hits: go },
-    { name: TEAM, hits: mates },
-  ].filter((g) => g.hits.length);
+      }));
+    teams.set(actors, rows);
+  }
+  return rows;
 }
+
+const NO_ACTORS: readonly Actor[] = [];
 
 /** The columns from what the app holds now: no request is made (a list not read yet is left out until it is). */
 export function columnsNow(): Group[] {
@@ -97,7 +103,7 @@ export function columnsNow(): Group[] {
     pages: menuPages,
     pipelines: boards,
     shown: pageShown(modulesOff(config)),
-    actors: directory?.actors ?? [],
+    actors: directory?.actors ?? NO_ACTORS,
   });
 }
 

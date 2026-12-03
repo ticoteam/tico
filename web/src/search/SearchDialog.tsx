@@ -1,9 +1,10 @@
 import { Dialog } from '@base-ui/react/dialog';
-import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type RefObject } from 'react';
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type RefObject } from 'react';
 import { allLoaded, ctxFor, loadAllActions, registry, run, type AnyAction } from '@/actions';
 import { Avatar } from '@/kit/Avatar';
 import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
+import { useCards } from '@/kit/Popover';
 import { Skeleton } from '@/kit/Skeleton';
 import { useTopLayer } from '@/kit/Toast';
 import { Dot } from '@/tico/dot';
@@ -107,8 +108,9 @@ function Palette({ n, opened, grow }: { n: number; opened: string; grow: boolean
   // Enter pressed while the results for these words were still on their way: it acts once they are in
   const waiting = useRef<string>(undefined);
   const [drop] = useState(dropAt);
-  // under the title bar with nothing typed: Recent, Go to and Team side by side (columns.ts), read once as it opens
-  const [cols] = useState(() => (drop.under ? columnsNow() : null));
+  // the window narrowed to the phone's cards while open: the one list from the top again
+  const cards = useCards();
+  const under = drop.under && !cards;
   const [restore] = useState(searchOpener);
   const field = useRef<HTMLInputElement>(null);
   const popup = useRef<HTMLDivElement>(null);
@@ -160,6 +162,9 @@ function Palette({ n, opened, grow }: { n: number; opened: string; grow: boolean
   }, [q, from, actions]);
 
   const words = q.trim();
+  // under the title bar with nothing typed: Recent, Go to and Team side by side (columns.ts), read when the field empties
+  const blank = !words;
+  const cols = useMemo(() => (under && blank ? columnsNow() : null), [under, blank]);
   const groups = results.query === q ? results.groups : [];
   const loading = !ready || !actions || results.query !== q || results.from !== from || results.actions !== actions || !results.done;
   const ask = words && actions?.has('tico.ask') ? words : '';
@@ -175,6 +180,8 @@ function Palette({ n, opened, grow }: { n: number; opened: string; grow: boolean
   // Enter and the arrows move over these alone: the foot's buttons are buttons of their own, so words typed into the
   // field never reach Tico, and never add a task from there, unless one is pressed
   const hits = lists.flatMap((g) => g.hits);
+  // a row's id for the arrows and Enter: the same thing can be in two columns (a teammate in Recent and in Team)
+  const ids = columned ? lists.flatMap((g) => g.hits.map((h) => `${g.name}:${h.key}`)) : hits.map((h) => h.key);
   const count = hits.length;
   const starts = lists.map((_, g) => lists.slice(0, g).reduce((sum, x) => sum + x.hits.length, 0));
   const shared = sharedTitles(hits, q);
@@ -182,7 +189,7 @@ function Palette({ n, opened, grow }: { n: number; opened: string; grow: boolean
   // what Enter does with nothing picked by the arrows: open an exact match, else add a task with these words
   const opens = !!top && isExact(top, q);
   // the row lit: the one the pointer or the arrows are on, else the exact match Enter opens, else none
-  const at = hits.findIndex((hit) => hit.key === selected?.key);
+  const at = selected ? ids.indexOf(selected.key) : -1;
   const on = at >= 0 ? at : opens ? 0 : -1;
 
   const changeQuery = (value: string) => {
@@ -191,7 +198,7 @@ function Palette({ n, opened, grow }: { n: number; opened: string; grow: boolean
     waiting.current = undefined;
   };
   const select = (i: number, keys: boolean) => {
-    const key = hits[i]?.key;
+    const key = ids[i];
     setSelected(key ? { key, keys } : undefined);
   };
   const choose = (hit: SearchHit | undefined) => {
@@ -213,7 +220,7 @@ function Palette({ n, opened, grow }: { n: number; opened: string; grow: boolean
     void run('tico.ask', { text: ask }, { via: 'search' });
   };
   const enter = () => {
-    const mine = selected?.keys ? hits.find((h) => h.key === selected.key) : undefined;
+    const mine = selected?.keys ? hits[ids.indexOf(selected.key)] : undefined;
     if (mine) return choose(mine);
     if (!words) return;
     if (opens) return choose(top);
@@ -260,7 +267,7 @@ function Palette({ n, opened, grow }: { n: number; opened: string; grow: boolean
     id: `pal-${i}`,
     role: 'option',
     'aria-selected': i === on,
-    onPointerMove: () => hits[i]?.key !== selected?.key && select(i, false),
+    onPointerMove: () => ids[i] !== selected?.key && select(i, false),
     onClick: () => choose(hits[i]),
   });
 
@@ -301,9 +308,9 @@ function Palette({ n, opened, grow }: { n: number; opened: string; grow: boolean
   return (
     <Dialog.Popup
       ref={popup}
-      className={['pal is-drop', drop.under && 'is-under', drop.under && grow && 'is-grow', columned && 'is-cols'].filter(Boolean).join(' ')}
+      className={['pal is-drop', under && 'is-under', under && grow && 'is-grow', columned && 'is-cols'].filter(Boolean).join(' ')}
       aria-label={copy.label}
-      style={drop.style}
+      style={drop.under && cards ? undefined : drop.style}
       initialFocus={field}
       finalFocus={() => (!acted.current && restore?.isConnected && !restore.closest('[inert]') ? restore : false)}
     >
