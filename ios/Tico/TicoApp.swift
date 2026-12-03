@@ -1,0 +1,58 @@
+import SwiftUI
+import TicoCore
+import UIKit
+
+@main
+struct TicoApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+    @Environment(\.scenePhase) private var phase
+    @State private var app = AppModel.shared
+
+    var body: some Scene {
+        WindowGroup {
+            RootView()
+                .environment(app)
+                .onOpenURL { app.router.handle(url: $0) }
+                .onAppear { app.launch() }
+        }
+        .onChange(of: phase) { _, now in
+            if now == .active { app.foreground() }
+        }
+    }
+}
+
+final class AppDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { AppModel.shared.memoryWarning() }
+        }
+        return true
+    }
+
+    func application(_ application: UIApplication, configurationForConnecting session: UISceneSession,
+                     options: UIScene.ConnectionOptions) -> UISceneConfiguration
+    {
+        let config = UISceneConfiguration(name: nil, sessionRole: session.role)
+        config.delegateClass = SceneDelegate.self
+        return config
+    }
+}
+
+/// Quick Actions arrive through the scene: at launch in its connection options, later as an action.
+final class SceneDelegate: NSObject, UIWindowSceneDelegate {
+    func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
+        let url = options.urlContexts.first?.url
+        let item = options.shortcutItem
+        MainActor.assumeIsolated {
+            if let url { AppModel.shared.router.handle(url: url) }
+            if let item { _ = AppModel.shared.router.handle(shortcut: item) }
+        }
+    }
+
+    func windowScene(_ windowScene: UIWindowScene, performActionFor shortcutItem: UIApplicationShortcutItem,
+                     completionHandler: @escaping (Bool) -> Void)
+    {
+        let handled = MainActor.assumeIsolated { AppModel.shared.router.handle(shortcut: shortcutItem) }
+        completionHandler(handled)
+    }
+}

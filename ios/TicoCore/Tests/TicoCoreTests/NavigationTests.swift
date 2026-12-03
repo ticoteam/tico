@@ -1,0 +1,205 @@
+import TicoCore
+import XCTest
+
+/// desktop/src/main/navigation.test.ts, with the iOS changes: native sign-in, Google's refusal, a files origin on a
+/// different host.
+final class NavigationTests: XCTestCase {
+    let ctx = NavContext(origin: "https://acme.tico.team", others: [CompanyAddress(id: "cother", origin: "https://beta.tico.team")],
+                         filesOrigin: "https://files.acme.example")
+
+    func with(_ change: (inout NavContext) -> Void) -> NavContext {
+        var c = ctx
+        change(&c)
+        return c
+    }
+
+    func testStaysOnTheCompanyOriginAndStartsASignInChainAtAuthLogin() {
+        XCTAssertEqual(decideNavigation("https://acme.tico.team/tasks", ctx), .stay)
+        XCTAssertEqual(decideNavigation("https://acme.tico.team/auth/login?next=/", ctx), .signIn)
+    }
+
+    func testHandsAuthLoginToTheSystemSheetOnANativeSignInServer() {
+        let native = with { $0.nativeSignIn = true }
+        XCTAssertEqual(decideNavigation("https://acme.tico.team/auth/login?next=/&prompt=select_account", native),
+                       .nativeSignIn(url: "https://acme.tico.team/auth/login?next=/&prompt=select_account"))
+        XCTAssertEqual(decideNavigation("https://acme.tico.team/auth/sign-in", native), .stay)
+        XCTAssertEqual(decideNavigation("https://acme.tico.team/auth/callback", native), .stay)
+    }
+
+    func testKeepsTheWholeSignInChainInTheViewThenEndsItBackOnTheCompany() {
+        XCTAssertEqual(decideNavigation("https://login.provider.example/authorize", ctx), .external(url: "https://login.provider.example/authorize"))
+        XCTAssertEqual(decideNavigation("https://login.provider.example/authorize", with { $0.signingIn = true }), .stay)
+        XCTAssertEqual(decideNavigation("http://login.provider.example/authorize", with { $0.signingIn = true }), .block)
+        XCTAssertTrue(Navigation.signInOver("https://acme.tico.team/", origin: ctx.origin))
+        XCTAssertFalse(Navigation.signInOver("https://acme.tico.team.evil.example/", origin: ctx.origin))
+        XCTAssertTrue(Navigation.leftSignIn(from: "https://acme.tico.team/tasks", to: "https://acme.tico.team/flow", origin: ctx.origin))
+        XCTAssertFalse(Navigation.leftSignIn(from: "https://acme.tico.team/auth/login", to: "https://acme.tico.team/flow", origin: ctx.origin))
+    }
+
+    func testExplainsGooglesRefusalInsteadOfShowingIt() {
+        XCTAssertEqual(decideNavigation("https://accounts.google.com/o/oauth2/v2/auth", ctx), .explainGoogle)
+        XCTAssertEqual(decideNavigation("https://accounts.google.com/o/oauth2/v2/auth", with { $0.signingIn = true }), .explainGoogle)
+        XCTAssertEqual(decideNavigation("https://accounts.google.com.evil.example/", with { $0.signingIn = true }), .stay)
+    }
+
+    func testStartsSignInOnlyAtTheCloudflareAccessLoginForThisHost() {
+        XCTAssertEqual(decideNavigation("https://team.cloudflareaccess.com/cdn-cgi/access/login/acme.tico.team?kid=1", ctx), .signIn)
+        XCTAssertEqual(decideNavigation("https://team.cloudflareaccess.com/cdn-cgi/access/login/other.example", ctx),
+                       .external(url: "https://team.cloudflareaccess.com/cdn-cgi/access/login/other.example"))
+        XCTAssertEqual(decideNavigation("https://team.cloudflareaccess.com/cdn-cgi/access/logout", ctx),
+                       .external(url: "https://team.cloudflareaccess.com/cdn-cgi/access/logout"))
+        XCTAssertEqual(decideNavigation("https://team.cloudflareaccess.com/cdn-cgi/access/callback", with { $0.signingIn = true }), .stay)
+        XCTAssertEqual(decideNavigation("https://cloudflareaccess.com.evil.example/cdn-cgi/access/login/acme.tico.team", ctx),
+                       .external(url: "https://cloudflareaccess.com.evil.example/cdn-cgi/access/login/acme.tico.team"))
+    }
+
+    func testSwitchesToAnotherKnownCompanyAndNeverShowsTheFilesOriginTopLevel() {
+        XCTAssertEqual(decideNavigation("https://beta.tico.team/flow", ctx), .switchTo(companyId: "cother", url: "https://beta.tico.team/flow"))
+        XCTAssertEqual(decideNavigation("https://files.acme.example/page.html", ctx), .block)
+    }
+
+    func testStartsASignInChainOnlyAtTheExactSignInPath() {
+        for path in ["/next/auth/login", "/x/auth/login", "/auth/login/", "/auth/loginx"] {
+            XCTAssertEqual(decideNavigation("https://acme.tico.team\(path)", ctx), .stay, path)
+            XCTAssertEqual(decideNavigation("https://acme.tico.team\(path)", with { $0.nativeSignIn = true }), .stay, path)
+        }
+    }
+
+    func testKeepsCompaniesAndTheFilesOriginApartInTheMiddleOfASignInChainToo() {
+        let chain = with { $0.signingIn = true }
+        XCTAssertEqual(decideNavigation("https://beta.tico.team/", chain), .switchTo(companyId: "cother", url: "https://beta.tico.team/"))
+        XCTAssertEqual(decideNavigation("https://files.acme.example/page.html", chain), .block)
+    }
+
+    func testOpensAnotherCompanyAtALinkOnlyWhenItIsOneOfItsAppPages() {
+        for path in ["/api/v2/logout", "/auth/login?next=/", "/auth/signed-out", "/API/v2/logout", "/%61pi/v2/logout", "//api/v2/logout",
+                     "/next/..%2Fapi/v2/logout", "/next/../api/v2/logout", "/call/r1?window=1"]
+        {
+            let raw = "https://beta.tico.team\(path)"
+            XCTAssertEqual(decideNavigation(raw, ctx), .switchTo(companyId: "cother", url: nil), path)
+            XCTAssertEqual(decideNewWindow(raw, ctx), .switchTo(companyId: "cother", url: nil), path)
+            XCTAssertEqual(decideNavigation(raw, with { $0.signingIn = true }), .switchTo(companyId: "cother", url: nil), path)
+        }
+    }
+
+    func testHandsSafariHttpsAndTheSystemMailLinksOnly() {
+        XCTAssertEqual(decideNavigation("https://example.com/a", ctx), .external(url: "https://example.com/a"))
+        XCTAssertEqual(decideNavigation("mailto:a@example.com", ctx), .external(url: "mailto:a@example.com"))
+        for raw in ["http://example.com", "file:///etc/passwd", "javascript:alert(1)", "tel:123", "smb://host/share", "not a url", "tico://open?company=cother"] {
+            XCTAssertEqual(decideNavigation(raw, ctx), .block, raw)
+        }
+    }
+
+    func testGivesNoPageANewWindow() {
+        XCTAssertEqual(decideNewWindow("https://example.com/", ctx), .external(url: "https://example.com/"))
+        XCTAssertEqual(decideNewWindow("https://beta.tico.team/", ctx), .switchTo(companyId: "cother", url: "https://beta.tico.team/"))
+        XCTAssertEqual(decideNewWindow("about:blank", ctx), .block)
+        XCTAssertEqual(decideNewWindow("data:text/html,hi", ctx), .block)
+    }
+
+    func testOpensAFilesOriginPageInSafariWhenAskedForANewWindow() {
+        let page = "https://files.acme.example/visuals/tok"
+        XCTAssertEqual(decideNewWindow(page, ctx), .external(url: page))
+        XCTAssertEqual(decideNavigation(page, ctx), .block)
+    }
+
+    func testLetsTheFilesOriginAndTheVisualsRedirectLoadInFrames() {
+        XCTAssertTrue(Navigation.subframeAllowed("https://files.acme.example/visuals/tok"))
+        XCTAssertTrue(Navigation.subframeAllowed("https://acme.tico.team/visuals/tok"))
+        XCTAssertTrue(Navigation.subframeAllowed("about:srcdoc"))
+        XCTAssertFalse(Navigation.subframeAllowed("tico://open?company=cother"))
+        XCTAssertFalse(Navigation.subframeAllowed("javascript:alert(1)"))
+    }
+
+    func testTakesAFilesOriginOnlyOnAnotherHost() {
+        XCTAssertEqual(filesOrigin("https://files.acme.example", companyOrigin: ctx.origin), "https://files.acme.example")
+        XCTAssertEqual(filesOrigin("https://files.acme.example/", companyOrigin: ctx.origin), "https://files.acme.example")
+        XCTAssertNil(filesOrigin("https://acme.tico.team:8443", companyOrigin: ctx.origin))
+        XCTAssertNil(filesOrigin("https://acme.tico.team", companyOrigin: ctx.origin))
+        XCTAssertNil(filesOrigin("http://127.0.0.1:9000", companyOrigin: ctx.origin, policy: .release))
+        XCTAssertEqual(filesOrigin("http://127.0.0.1:9000", companyOrigin: "http://localhost:8765", policy: .debug), "http://127.0.0.1:9000")
+        XCTAssertNil(filesOrigin("https://u:p@files.example", companyOrigin: ctx.origin))
+    }
+
+    func testGivesTheMicrophoneToTheCompanysTopFrameOnlyWithoutNativeCalls() {
+        XCTAssertTrue(Navigation.mediaCaptureAllowed(requestingOrigin: ctx.origin, isMainFrame: true, companyOrigin: ctx.origin, nativeCalls: false))
+        XCTAssertFalse(Navigation.mediaCaptureAllowed(requestingOrigin: ctx.origin, isMainFrame: true, companyOrigin: ctx.origin, nativeCalls: true))
+        XCTAssertFalse(Navigation.mediaCaptureAllowed(requestingOrigin: ctx.origin, isMainFrame: false, companyOrigin: ctx.origin, nativeCalls: false))
+        XCTAssertFalse(Navigation.mediaCaptureAllowed(requestingOrigin: "https://files.acme.example", isMainFrame: true, companyOrigin: ctx.origin, nativeCalls: false))
+    }
+}
+
+/// desktop/src/main/address.test.ts and health.ts's classification.
+final class AddressTests: XCTestCase {
+    func testTakesACloudNameAHostOrAPastedLinkAndKeepsOnlyTheOrigin() {
+        XCTAssertEqual(checkAddress("acme", policy: .release), .ok(origin: "https://acme.tico.team"))
+        XCTAssertEqual(checkAddress(" tico.example.com ", policy: .release), .ok(origin: "https://tico.example.com"))
+        XCTAssertEqual(checkAddress("https://acme.tico.team/tasks/eng?chat=1#x", policy: .release), .ok(origin: "https://acme.tico.team"))
+        XCTAssertEqual(checkAddress("https://tico.example.com:8443", policy: .release), .ok(origin: "https://tico.example.com:8443"))
+        XCTAssertEqual(checkAddress("HTTPS://Acme.Tico.Team:443/", policy: .release), .ok(origin: "https://acme.tico.team"))
+    }
+
+    func testAllowsPlainHTTPOnlyForThisDeviceAndOnlyInADebugBuild() {
+        XCTAssertEqual(checkAddress("http://127.0.0.1:8765", policy: .debug), .ok(origin: "http://127.0.0.1:8765"))
+        XCTAssertEqual(checkAddress("http://localhost:8765/next/", policy: .debug), .ok(origin: "http://localhost:8765"))
+        XCTAssertEqual(checkAddress("http://[::1]:8765/", policy: .debug), .ok(origin: "http://[::1]:8765"))
+        XCTAssertFalse(checkAddress("http://tico.example.com", policy: .debug).isOK)
+        XCTAssertFalse(checkAddress("http://127.0.0.1:8765", policy: .release).isOK)
+        XCTAssertFalse(checkAddress("http://localhost:8765", policy: .release).isOK)
+        XCTAssertFalse(checkAddress("http://127.0.0.1.evil.example", policy: .debug).isOK)
+    }
+
+    func testRefusesOtherSchemesCredentialsAndJunk() {
+        for bad in ["", "ftp://tico.example.com", "file:///etc/passwd", "javascript:alert(1)", "https://u:p@tico.example.com", "https://", "https://a b.example"] {
+            XCTAssertFalse(checkAddress(bad, policy: .debug).isOK, bad)
+        }
+        XCTAssertFalse(checkAddress(String(repeating: "x", count: 3000), policy: .debug).isOK)
+    }
+
+    func testKnowsTheAppsOwnPages() {
+        let origin = "https://acme.tico.team"
+        XCTAssertEqual(Address.appURL(origin), "https://acme.tico.team/")
+        XCTAssertTrue(isPageUrl("https://acme.tico.team/tasks", origin: origin))
+        XCTAssertTrue(isPageUrl("https://acme.tico.team/next/tasks", origin: origin))
+        XCTAssertTrue(isPageUrl("https://ACME.tico.team:443/tasks", origin: origin))
+        XCTAssertFalse(isPageUrl("https://acme.tico.team/api/v2/logout", origin: origin))
+        XCTAssertFalse(isPageUrl("https://acme.tico.team/auth/login", origin: origin))
+        XCTAssertFalse(isPageUrl("https://acme.tico.team/x/%2e%2e/api/v2/logout", origin: origin))
+        XCTAssertFalse(isPageUrl("https://evil.example/", origin: origin))
+        XCTAssertEqual(hostOf("https://acme.tico.team:8443"), "acme.tico.team:8443")
+        XCTAssertEqual(hostOf("nonsense"), "nonsense")
+    }
+
+    func testPassesATicoHealthAnswerAndReadsItsCapabilities() {
+        let origin = "https://acme.tico.team"
+        let body = Data(#"{"ok":true,"service":"tico","native_bridge":1,"native_sign_in":true,"release":"2026.12.1"}"#.utf8)
+        XCTAssertEqual(Health.classify(origin: origin, status: 200, location: nil, body: body),
+                       .tico(ServerCapabilities(nativeBridge: 1, nativeSignIn: true, release: "2026.12.1")))
+        // an older server: no bridge, no native sign-in, a plain web page
+        let old = Data(#"{"ok":true,"service":"tico"}"#.utf8)
+        XCTAssertEqual(Health.classify(origin: origin, status: 200, location: nil, body: old), .tico(.none))
+        XCTAssertFalse(ServerCapabilities.none.bridge)
+        let odd = Data(#"{"service":"tico","native_bridge":true,"native_sign_in":1}"#.utf8)
+        XCTAssertEqual(Health.classify(origin: origin, status: 200, location: nil, body: odd), .tico(.none))
+        XCTAssertEqual(Health.classify(origin: origin, status: 302, location: "https://team.cloudflareaccess.com/cdn-cgi/access/login/acme.tico.team?kid=1", body: nil),
+                       .accessLogin)
+    }
+
+    func testFailsAnythingElse() {
+        let origin = "https://acme.tico.team"
+        XCTAssertEqual(Health.classify(origin: origin, status: 200, location: nil, body: Data(#"{"service":"other"}"#.utf8)),
+                       .failure("acme.tico.team did not answer as a Tico server."))
+        XCTAssertNotEqual(Health.classify(origin: origin, status: 302, location: "https://evil.example/cdn-cgi/access/login/x", body: nil), .accessLogin)
+        XCTAssertEqual(Health.classify(origin: origin, status: 500, location: nil, body: nil), .failure("acme.tico.team did not answer as a Tico server."))
+    }
+
+    func testFollowsADomainAliasToItsCanonicalOriginOnly() {
+        let alias = "https://old.acme.example"
+        XCTAssertEqual(Health.canonicalTarget(origin: alias, status: 308, location: "https://acme.tico.team/healthz", policy: .release), "https://acme.tico.team")
+        XCTAssertNil(Health.canonicalTarget(origin: alias, status: 302, location: "https://acme.tico.team/elsewhere", policy: .release))
+        XCTAssertNil(Health.canonicalTarget(origin: alias, status: 302, location: "http://acme.tico.team/healthz", policy: .release))
+        XCTAssertNil(Health.canonicalTarget(origin: alias, status: 302, location: "/healthz", policy: .release))
+        XCTAssertNil(Health.canonicalTarget(origin: alias, status: 200, location: "https://acme.tico.team/healthz", policy: .release))
+        XCTAssertNil(Health.canonicalTarget(origin: alias, status: 302, location: "https://u:p@acme.tico.team/healthz", policy: .release))
+    }
+}
