@@ -712,6 +712,12 @@ pub fn set_server_takes_usage_sources(sources: bool, attempts: bool, models: boo
     SERVER_USAGE_MODELS.store(models, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// A heartbeat refused a model's own week: the server was rolled back since it said it reads one. None is sent until a
+/// heartbeat answer says `subscription_usage_models` again.
+pub fn server_refused_model_weeks() {
+    SERVER_USAGE_MODELS.store(false, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// `windows` as the server takes them: each window's origin and subscription id only where the server reads them.
 pub fn windows_for_server(profile: &str, runtime: &str) -> Map<String, Value> {
     let takes = SERVER_USAGE_SOURCES.load(std::sync::atomic::Ordering::Relaxed);

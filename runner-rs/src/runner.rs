@@ -1132,6 +1132,10 @@ impl Runner {
                 // A server from before larger capacities accepts at most 32 and never hands out more turns
                 // than the runner reports, so after a rollback the runner keeps working at 32.
                 body["capacity"] = json!(32);
+            } else if e.detail.contains("model_weekly") && strip_model_weekly(body) {
+                // A server rolled back since it said it reads a model's own week: the rest of the report still goes,
+                // and none is sent until a heartbeat answer says subscription_usage_models again.
+                crate::profiles::server_refused_model_weeks();
             } else if let Some(hold) =
                 crate::readiness_extra::refused(&e.detail, &body["readiness"])
             {
@@ -1358,6 +1362,37 @@ pub(crate) fn strip_accounts(body: &mut Value) -> bool {
             any |= state.remove("account").is_some();
             any |= state.remove("five_hour").is_some();
         }
+    }
+    any
+}
+
+/// Take each model's own week (`model_weekly`) off the runtime rows and profiles; whether there was one.
+fn strip_model_weekly(body: &mut Value) -> bool {
+    let mut any = false;
+    let profiles = body["profiles"]
+        .as_array_mut()
+        .into_iter()
+        .flatten()
+        .map(|p| &mut p["runtimes"])
+        .collect::<Vec<_>>();
+    for runtimes in profiles {
+        for state in runtimes
+            .as_object_mut()
+            .into_iter()
+            .flat_map(|m| m.values_mut())
+        {
+            any |= state
+                .as_object_mut()
+                .is_some_and(|s| s.remove("model_weekly").is_some());
+        }
+    }
+    for row in body["readiness"]["runtimes"]
+        .as_object_mut()
+        .into_iter()
+        .flat_map(|m| m.values_mut())
+        .filter_map(|v| v.as_object_mut())
+    {
+        any |= row.remove("model_weekly").is_some();
     }
     any
 }
@@ -2022,6 +2057,19 @@ mod tests {
             "body.capacity: Input should be less than or equal to 32"
         ));
         assert!(!capacity_refused("body.readiness.capacity_note: bad"));
+    }
+
+    #[test]
+    fn a_server_rolled_back_loses_only_each_models_own_week() {
+        let week = json!({"used_percent": 17});
+        let mut body = json!({"readiness": {"runtimes": {"claude": {"installed": true, "weekly": week, "model_weekly": week}}},
+                              "profiles": [{"name": "acme", "runtimes": {"claude": {"weekly": week, "model_weekly": week}}}]});
+        assert!(strip_model_weekly(&mut body) && !strip_model_weekly(&mut body));
+        assert_eq!(
+            body,
+            json!({"readiness": {"runtimes": {"claude": {"installed": true, "weekly": week}}},
+                   "profiles": [{"name": "acme", "runtimes": {"claude": {"weekly": week}}}]})
+        );
     }
 
     #[test]
