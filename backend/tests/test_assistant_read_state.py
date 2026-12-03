@@ -1,12 +1,14 @@
 """A person's Assistant can clear their inbox using the same read marks as the app."""
 
+import json
+
 import pytest
 
 from backend import updates
 from backend.store import H
 from backend.tests.helpers.api import as_member, get, put, restrict
 from backend.tests.helpers.assistant import asked, assistant_turn
-from backend.tests.helpers.mcp import call
+from backend.tests.helpers.mcp import call, rpc
 from backend.tests.helpers.thread_api import new_thread, say
 
 
@@ -99,3 +101,27 @@ def test_thread_marks_follow_the_persons_membership_and_read_state(api, mark_as_
         assert get(api, f"threads/{thread}", "ben-test")["me"]["unread"] == 0
         assert get(api, f"threads/{thread}", "cara-test")["me"]["unread"] == 1
     assert get(api, f"threads/{private}", "cara-test")["me"]["unread"] == 1
+
+
+def test_read_tools_are_discoverable_from_the_persons_turn(api):
+    _, attempt = assistant_turn(api, "ben-test", "Mark my inbox items read.")
+    token = attempt["token"]
+    listing = rpc(api, "tools/list", token=token)["result"]["tools"]
+    assert {
+        "tico_changelog_mark_read",
+        "tico_message_mark_read",
+        "tico_thread_read",
+        "tico_update_mark_read",
+    } <= {tool["name"] for tool in listing}
+    assert len(json.dumps(listing).encode("utf-8")) <= 100_000
+
+    # Loading the person's Assistant chat and acknowledging their inbox are separate operations.
+    refused = get(api, "assistant", token, expected=403)
+    assert (
+        refused["error"]["detail"]
+        == "Only the person can do this, not the " + api.app.state.store.settings.assistant_name
+    )
+    with api.app.state.store.transaction() as c:
+        message = H.notice(c, "bot:ops", "human:ben", "Read this inbox item.")["id"]
+    err, result = call(api, "tico_message_mark_read", {"message_id": message}, token=token)
+    assert not err and result == {"read": True}
