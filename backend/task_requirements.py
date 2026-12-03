@@ -665,6 +665,19 @@ def _second_review(conn: "sqlite3.Connection", task: Row, requirement: Row, file
     return Standing(requirement, NOT_MET, task.get("owner_id"), line, first["id"])
 
 
+def _verdict_key(conn: "sqlite3.Connection", page: Row, requirement: Row, visit_id: str) -> str:
+    """The key `_page` reads a pin's verdict under. A pin of this visit: the check it is judged by now, so a verdict
+    given under questions or scoring since changed holds nothing and the Jev step owes it a new one
+    (page_verdicts.key_now, recheck). A pin carried from an earlier visit (brought back from Merge, `page_for`): the
+    key it was last judged under (page_verdicts.judged_key), as that visit finished with it; the Jev step never judges
+    a left visit again, so its key now would wait for ever."""
+    from . import page_verdicts as V
+
+    if str(page.get("visit_id") or visit_id) != str(visit_id):
+        return V.judged_key(page)
+    return V.key_now(conn, page, requirement)
+
+
 # The five kinds the Product and Engineering pipelines bring. Each is its own function so each lands on its own:
 # `_page` with backend/task_pages.py and Jev's verdicts (page_verdicts), the four GitHub kinds with backend/item_sources/github.py.
 # The lines each one says are in docs/dev/pipelines-v3-build.md ("Standings of the Product and Engineering kinds").
@@ -871,9 +884,7 @@ def _one_page(
             document = document_of(requirement)
             line = sentences(line, DOCUMENT_OK_HINT.format(document=document) if document else PAGE_OK_HINT)
         return Standing(requirement, NOT_MET, owner, line)
-    # Under the check the page is judged by now: a verdict given under questions or scoring since changed holds
-    # nothing, and the Jev step owes it a new one (page_verdicts.key_now, recheck).
-    verdict = V.get(conn, page["file_id"], page["version"], V.key_now(conn, page, requirement))
+    verdict = V.get(conn, page["file_id"], page["version"], _verdict_key(conn, page, requirement, visit_id))
     said = (verdict or {}).get("verdict")
     reasons = " ".join(str((verdict or {}).get("reasons") or "").split())
     if said is None:
@@ -1130,6 +1141,8 @@ def _sent_back(conn: "sqlite3.Connection", visit_id: str, requirement_id: str) -
     return {"by_id": str(found["by_id"]), "said": " ".join(str(found["notes"] or "").split())}
 
 
+# A Review is history once given: one passed under the key it was attached or last judged under counts, so a recheck
+# still pending (or sending it back under a changed check) does not erase the review of that commit.
 # The heads each met Review page was for: a page `at_head` keeps the linked PRs' newest commits as they were when it was
 # attached (`item_versions`), and it counts where Jev passed it or someone OK'd that version. The last page of each
 # visit only: a replaced one was never the review.
@@ -1138,7 +1151,7 @@ REVIEWED_SQL = (
     "JOIN requirements r ON r.id = p.requirement_id WHERE v.task_id=? AND p.replaced_at IS NULL "
     "AND json_valid(r.settings) AND json_extract(r.settings, '$.at_head') "
     "AND (EXISTS (SELECT 1 FROM page_verdicts j WHERE j.file_id = p.file_id AND j.version = p.version "
-    f"AND j.rubric_hash = {JUDGED_KEY} AND j.verdict = 'met') "
+    f"AND j.rubric_hash IN (p.rubric_hash, {JUDGED_KEY}) AND j.verdict = 'met') "
     "OR EXISTS (SELECT 1 FROM answers a WHERE a.visit_id = p.visit_id AND a.requirement_id = p.requirement_id "
     "AND a.page_version = p.version AND a.answer = 'ok' AND a.undone_at IS NULL))"
 )

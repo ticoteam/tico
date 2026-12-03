@@ -394,3 +394,106 @@ def test_a_review_passed_on_its_recheck_still_counts_as_the_review_of_its_commit
         T._push(c, 12, "bbb")
     with company.read_transaction() as c:
         assert R._new_heads(c, E.task(c, eng)) == [(f"{T.REPO}#12", "bbb")]
+
+
+def test_a_page_carried_from_a_finished_visit_is_read_under_the_key_it_was_judged_by(store, monkeypatch):
+    """A page brought back from Merge counts from the visit that finished with it (task_requirements.page_for), and the
+    Jev step never judges a finished visit again: its verdict is read under the key it was judged by, not one it can
+    never be owed. A pin of the open visit is read under its check now."""
+    row, pinned = _setup(store, pages=(QA,))
+    _jev(store, monkeypatch)
+    page = pinned[QA]
+    with store.transaction() as c:
+        requirement = R.get(c, page["requirement_id"])
+    _tighten(monkeypatch)
+    with store.read_transaction() as c:
+        assert R._verdict_key(c, page, requirement, "a later visit") == page["rubric_hash"]
+        assert V.get(c, page["file_id"], page["version"], page["rubric_hash"])["verdict"] == "met"
+        assert R._verdict_key(c, page, requirement, page["visit_id"]) == V.key_now(c, page, requirement)
+        assert R._verdict_key(c, page, requirement, page["visit_id"]) != page["rubric_hash"]
+
+
+def test_a_review_waiting_on_its_recheck_still_counts_as_the_review_of_its_commit(company):
+    """A Review page passed, then owed again because its check changed: until the new verdict comes, the pass it had is
+    still the review of the commit it was attached at."""
+    with company.transaction() as c:
+        _product, eng = T._filed_engineering(c)
+        T._move(c, eng, "engineering-build")
+        T._link_pr(c, eng, 12, "aaa")
+        T._push(c, 12, "aaa")
+        T._move(c, eng, "engineering-review-2")
+        task = E.task(c, eng)
+        rid = c.execute(
+            "SELECT id FROM requirements WHERE stage_id=? AND kind='page' AND withdrawn_at IS NULL", (task["stage_id"],)
+        ).fetchone()[0]
+        X.stub_document(c, eng, rid, "f-rev2", "bot:rev-b", 1)
+        c.execute(
+            "INSERT INTO requirement_pages (id, visit_id, requirement_id, file_id, version, item_versions, "
+            "attached_by_id, rubric_hash, created_at) VALUES (?,?,?,'f-rev2',1,?,'bot:rev-b','before',?)",
+            (H.new_id(), task["visit"]["id"], rid, json.dumps(F.heads(c, eng)), H.now()),
+        )
+        V.record(c, V.owe(c, "f-rev2", 1, "before")["id"], {"verdict": "met", "p": 0.9, "reason": "Reviewed"})
+    assert V.recheck(company) == 1
+    with company.transaction() as c:
+        T._push(c, 12, "bbb")
+    with company.read_transaction() as c:
+        assert R._new_heads(c, E.task(c, eng)) == [(f"{T.REPO}#12", "bbb")]
+
+
+def test_a_verdict_given_while_its_page_waited_on_another_key_moves_the_task_once_the_check_is_back(store, monkeypatch):
+    """A verdict recorded under the key a page had (a call already out when its check changed), then the check rolled
+    back: the page is owed that key again, finds the verdict given, and its task is nudged as when a verdict comes."""
+    row, pinned = _setup(store, pages=(QA,))
+    page = pinned[QA]
+    with pytest.MonkeyPatch.context() as strict:
+        _tighten(strict)
+        V.run(store, H.shift(H.now(), seconds=1))  # the page now waits on the stricter key
+        with store.transaction() as c:
+            first = V.get(c, page["file_id"], page["version"], page["rubric_hash"])
+            V.record(c, first["id"], {"verdict": "met", "p": 0.9, "reason": "Passed"})
+            assert "jev_verdict" not in X.events(c, row["id"])
+    V.run(store, H.shift(H.now(), seconds=1))
+    with store.read() as c:
+        assert "jev_verdict" in X.events(c, row["id"])
+    assert _standing(store, row, QA) == PASSED
+
+
+def test_a_rollback_between_the_orphan_write_and_the_recheck_leaves_the_page_due(store, monkeypatch):
+    """The Jev step puts a row off as an orphan while the check differs, and the check is back before its recheck
+    write: the row a page waits on is due again, not a day later."""
+    row, pinned = _setup(store, pages=(QA,))
+    strict = pytest.MonkeyPatch()
+    _tighten(strict)
+    recheck = V.recheck
+
+    def rolled_back_first(store_):
+        strict.undo()
+        return recheck(store_)
+
+    monkeypatch.setattr(V, "recheck", rolled_back_first)
+    V.run(store, H.shift(H.now(), seconds=1))
+    monkeypatch.setattr(V, "recheck", recheck)
+    assert len(_jev(store, monkeypatch)) == 1
+    assert _standing(store, row, QA) == PASSED
+
+
+def test_a_set_that_breaks_after_a_row_was_chosen_spends_none_of_its_tries(store, monkeypatch):
+    """The question set becomes unreadable between choosing an owed row and asking Jev: that row's tries are untouched
+    (its questions were never asked); the row owed under the unreadable set is the one that fails."""
+    row, pinned = _setup(store, pages=(QA,))
+    calls = []
+    monkeypatch.setattr(PJ, "ENGINE", _engine(calls))
+    judge = PJ.judge_many
+
+    def broken_meanwhile(store_, jobs):
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(PJ.J, "load_set", lambda name, *a, **k: {"questions": {}})
+            return judge(store_, jobs)
+
+    monkeypatch.setattr(PJ, "judge_many", broken_meanwhile)
+    V.run(store, H.shift(H.now(), seconds=1))
+    (owed,) = _verdicts(store, pinned[QA])
+    assert (owed["verdict"], owed["tries"], calls) == (None, 0, [])
+    monkeypatch.setattr(PJ, "judge_many", judge)
+    assert len(_jev(store, monkeypatch)) == 1
+    assert _standing(store, row, QA) == PASSED

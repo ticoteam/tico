@@ -222,6 +222,15 @@ def checks_of(conn: "sqlite3.Connection", file_id: str, version: int | None = No
     return [part.found for part in PJ.CHECKS[check] if part.found] if check else []
 
 
+def _due(row: Row, now: str) -> str:
+    """When an owed row is due once a pin waits on it again: when it would have been without an orphan's wait (run: no
+    open task waited on it). That is now, or the end of a failed call's retry wait, which `record` set from its
+    `updated_at` (a deferral leaves `updated_at` as it was)."""
+    tries = int(row["tries"] or 0)
+    due = _h().shift(row["updated_at"], seconds=RETRY_S[min(tries, len(RETRY_S)) - 1]) if tries else now
+    return max(due, now)
+
+
 def owe(conn: "sqlite3.Connection", file_id: str, version: int, key: str) -> Row:
     """The verdict row for a page version and rubric hash, made owed (due now) when there is none. Attaching a page calls
     it, so the Jev step finds the page without reading every requirement."""
@@ -229,12 +238,7 @@ def owe(conn: "sqlite3.Connection", file_id: str, version: int, key: str) -> Row
     H = _h()
     now = H.now()
     if found and found["verdict"] is None:
-        # Put off as an orphan (run: no open task waited on it) and attached again: due when it would have been without
-        # the orphan's wait. That is now, or the end of a failed call's retry wait, which `record` set from its
-        # `updated_at` (a deferral leaves `updated_at` as it was).
-        tries = int(found["tries"] or 0)
-        due = H.shift(found["updated_at"], seconds=RETRY_S[min(tries, len(RETRY_S)) - 1]) if tries else now
-        due = max(due, now)
+        due = _due(found, now)
         if str(found["next_try_at"] or "") > due:
             conn.execute("UPDATE page_verdicts SET next_try_at=? WHERE id=?", (due, found["id"]))
             found = get(conn, file_id, version, key)
@@ -333,10 +337,12 @@ ACTIVE_SQL = (
 
 
 def stale(conn: "sqlite3.Connection") -> list[tuple[str, str, int, str]]:
-    """The active pins whose key now (`key_now`) is not the one they were last owed a verdict under (`judged_key`), or
-    has no verdict row: (pin id, file id, version, key now). A pin attached under today's check is neither; these are
-    the pins whose check changed since (a deploy, the shared question set, a change and its rollback), and pins from
-    before the key held the questions."""
+    """The active pins whose key now (`key_now`) is not the one they were last owed a verdict under (`judged_key`), has
+    no verdict row, or has one still owed but put off as an orphan (`_due`): (pin id, file id, version, key now). A pin
+    attached under today's check is none of these; these are the pins whose check changed since (a deploy, the shared
+    question set, a change and its rollback, even one between the Jev step's orphan write and its recheck), and pins
+    from before the key held the questions."""
+    now = _h().now()
     cursor = conn.execute(ACTIVE_SQL)
     names = [d[0] for d in cursor.description]
     pins = [dict(zip(names, found, strict=True)) for found in cursor.fetchall()]
@@ -344,7 +350,9 @@ def stale(conn: "sqlite3.Connection") -> list[tuple[str, str, int, str]]:
     prime(conn, {(str(page["file_id"]), int(page["version"]), key): None for page, key in keyed})
     out: list[tuple[str, str, int, str]] = []
     for page, key in keyed:
-        if judged_key(page) != key or get(conn, str(page["file_id"]), int(page["version"]), key) is None:
+        row = get(conn, str(page["file_id"]), int(page["version"]), key)
+        put_off = row is not None and row["verdict"] is None and str(row["next_try_at"] or "") > _due(row, now)
+        if judged_key(page) != key or row is None or put_off:
             out.append((str(page["id"]), str(page["file_id"]), int(page["version"]), key))
     return out
 
@@ -353,20 +361,24 @@ def recheck(store: Any) -> int:
     """For each pin `stale` finds, in one short write that reads them again: mark the key it is now owed under
     (`judged_key`, read by JUDGED_KEY) and `owe` that key's verdict, once a key however many pins share it. `owe` makes a
     new row due now, and makes a row still owed under that key due again (one put off as an orphan while its check was
-    changed, then rolled back), keeping a failed call's back-off; a verdict already given under it is reused. The Jev
-    step judges them on its own queue (`owed`, BATCH a beat, RETRY_S). `run` calls it when its read found any, so
-    nothing is written when nothing changed. Returns how many keys were owed."""
+    changed, then rolled back), keeping a failed call's back-off; a verdict already given under it is reused, and its
+    tasks are nudged as when it was given (`_nudge`: given while they waited on another key, it moved none of them).
+    The Jev step judges the rest on its own queue (`owed`, BATCH a beat, RETRY_S). `run` calls it when its read found
+    any, so nothing is written when nothing changed. Returns how many keys were owed."""
     with store.transaction() as c:
         found = stale(c)
         keys: dict[tuple[str, int, str], None] = {}
         for pin, file_id, version, key in found:
             c.execute(
-                "UPDATE requirement_pages SET judged_against=json_set(COALESCE(judged_against, '{}'), '$.judged_key', ?) WHERE id=?",
+                "UPDATE requirement_pages SET judged_against=json_set(COALESCE(judged_against, '{}'), '$.judged_key', ?) "
+                "WHERE id=?",
                 (key, pin),
             )
             keys.setdefault((file_id, version, key), None)
         for key in keys:
-            owe(c, *key)
+            row = owe(c, *key)
+            if row["verdict"] is not None:
+                _nudge(c, row, _waiting(c, row))
     return len(keys)
 
 

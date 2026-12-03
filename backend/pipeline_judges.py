@@ -955,12 +955,15 @@ UNREADABLE = "unreadable"  # `fingerprint` of a question set that cannot be read
 MOVED = "The decision model's questions changed after this verdict was owed"
 
 
-def _moved(base: dict[str, Any], requirement: dict[str, Any], shared: dict[str, Any]) -> dict[str, Any] | None:
+def _moved(base: dict[str, Any], requirement: dict[str, Any], shared: dict[str, Any] | None) -> dict[str, Any] | None:
     """A result that records nothing when the requirement was owed under another `fingerprint` than the questions this
-    call would ask (`requirement["fingerprint"]`, set by page_verdicts' Jev step); None when it matches or none was
-    given. So a verdict is never stored under questions it was not asked."""
+    call would ask (`requirement["fingerprint"]`, set by page_verdicts' Jev step; `shared` None: the set cannot be read
+    now, which is UNREADABLE); None when it matches or none was given. So a verdict is never stored under questions it
+    was not asked, and a set that broke after a readable row was chosen spends none of that row's tries: the row owed
+    under UNREADABLE fails instead."""
     owed = requirement.get("fingerprint")
-    if owed is None or fingerprint(requirement.get("rubric"), shared) == owed:
+    now = UNREADABLE if shared is None else fingerprint(requirement.get("rubric"), shared)
+    if owed is None or now == owed:
         return None
     return {**base, "verdict": None, "p": None, "moved": True, "reason": MOVED}
 
@@ -1149,7 +1152,7 @@ def _ask(
     try:
         shared = _shared()
     except (JudgeError, OSError, ValueError) as exc:
-        return _call_failed(base, exc)
+        return _moved(base, requirement, None) or _call_failed(base, exc)
     moved = _moved(base, requirement, shared)
     if moved is not None:
         return moved
@@ -1293,10 +1296,10 @@ def judge_many(store: Any, pairs: "list[tuple[dict[str, Any], dict[str, Any]]]")
             out[n] = _ask(bases[n], requirement, attachment, None)
         elif capped:
             out[n] = _failed(bases[n], "Decide has reached the team's monthly spend cap")
-        elif shared is None:
-            out[n] = _call_failed(bases[n], unreadable or JudgeError("invalid", "no question set"))
         elif (moved := _moved(bases[n], requirement, shared)) is not None:
             out[n] = moved
+        elif shared is None:
+            out[n] = _call_failed(bases[n], unreadable or JudgeError("invalid", "no question set"))
         else:
             states[n] = _state(requirement, attachment)
             seen = json.dumps([states[n]["work"], states[n]["attachment"]], sort_keys=True, default=str)
