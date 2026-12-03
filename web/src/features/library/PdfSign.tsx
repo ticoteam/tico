@@ -6,6 +6,7 @@ import { Button } from '@/kit/Button';
 import { Dialog } from '@/kit/Dialog';
 import { IconButton } from '@/kit/IconButton';
 import { toast } from '@/kit/Toast';
+import { faultReason } from '@/live';
 import type { PdfDoc } from './pdf';
 import { PdfPages, ZoomButtons, type PageSize } from './PdfView';
 import { saveSignature, signatureQuery, signFile, versionBytes } from './queries';
@@ -265,9 +266,16 @@ export function PdfSign({
   const remove = (id: string) => setMarks((all) => all.filter((x) => x.id !== id));
 
   const save = async () => {
+    let bytes: Uint8Array;
+    try {
+      bytes = await versionBytes(target.file, target.version);
+    } catch (err) {
+      toast({ text: 'Not signed', name: `PDF didn't load · ${faultReason(err)}`, kind: 'failed' });
+      return;
+    }
     try {
       const png = signature ? Uint8Array.from(atob(signature.split(',')[1] ?? ''), (c) => c.charCodeAt(0)) : null;
-      const signed = await burnMarks(await versionBytes(target.file, target.version), marks, png);
+      const signed = await burnMarks(bytes, marks, png);
       const answer = await signFile(target.file, target.version, target.name, signed, marks);
       toast({ text: 'Signed', name: title });
       onClose(answer.version);

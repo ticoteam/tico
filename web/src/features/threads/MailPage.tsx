@@ -16,6 +16,7 @@ import { Menu, MenuItem } from '@/kit/Menu';
 import { Pill } from '@/kit/Pill';
 import { Row } from '@/kit/Row';
 import { VirtualList } from '@/kit/VirtualList';
+import { faultReason } from '@/live';
 import { faultHides, ItemHead, type ItemHeadProps, ListAndItem, PageMore, ReadFault } from '@/pagekinds';
 import { contactsOf, letterAt, letterRows, letterUnread, senderName, type Letter, type LetterRow, type Text } from './model';
 import { ChatWith, press } from './people';
@@ -123,7 +124,7 @@ export function MailPage({ box, open, view, q: words }: MailPageProps) {
             onReachEnd={more}
             renderItem={(r) => <MailRow r={r} box={current} keep={keep} selected={!reading && r.letter.thread_id === letterId} />}
           />
-          {list.isFetchNextPageError && <OlderAgain list={list} />}
+          {list.isFetchNextPageError && <OlderAgain what="Older mail" list={list} />}
         </>
       }
       open={!!letterId || !!reading}
@@ -320,10 +321,10 @@ export function MessagingPage({ open }: MessagingPageProps) {
       search={<SettledSearch label="Find a conversation" placeholder="Find a conversation" value={words} onSettle={setWords} wide />}
       listLabel="Messaging"
       list={
-        contacts.length === 0 && words ? (
-          <Empty icon="search" title="No matches" />
-        ) : (
-          <>
+        <>
+          {contacts.length === 0 && words ? (
+            <Empty icon="search" title="No matches" />
+          ) : (
             <VirtualList
               className="tl-vl"
               label="Messaging"
@@ -333,9 +334,9 @@ export function MessagingPage({ open }: MessagingPageProps) {
               onReachEnd={more}
               renderItem={(t) => <ContactRow t={t} selected={t.from === open} />}
             />
-            {list.isFetchNextPageError && <OlderAgain list={list} />}
-          </>
-        )
+          )}
+          {list.isFetchNextPageError && <OlderAgain what="More contacts" list={list} />}
+        </>
       }
       open={!!open}
       state={list.isPending ? 'loading' : faultHides(list) ? 'fault' : contacts.length === 0 && !open && !words ? 'empty' : 'ready'}
@@ -359,12 +360,23 @@ export function MessagingPage({ open }: MessagingPageProps) {
   );
 }
 
-/** Under a list whose next page failed: the press that reads it again (that page alone). */
-function OlderAgain({ list }: { list: { fetchNextPage: () => Promise<unknown>; isFetchingNextPage: boolean } }) {
+/** Under a list whose next page failed: why it failed and a way to retry that page alone. */
+function OlderAgain({ what, list }: { what: string; list: { error: unknown; fetchNextPage: () => Promise<unknown>; isFetchingNextPage: boolean } }) {
   return (
-    <Button onClick={() => list.fetchNextPage()} busy={list.isFetchingNextPage}>
-      Load more
-    </Button>
+    <>
+      <PageFailure what={what} error={list.error} />
+      <Button onClick={() => list.fetchNextPage()} busy={list.isFetchingNextPage}>
+        Load more
+      </Button>
+    </>
+  );
+}
+
+function PageFailure({ what, error }: { what: string; error: unknown }) {
+  return (
+    <div className="tl-page-fault" role="status">
+      {what} didn't load · {faultReason(error)}
+    </div>
   );
 }
 
@@ -390,6 +402,7 @@ function Texts({ from }: { from: string }) {
   if (faultHides(list)) return <ReadFault what="These texts" reads={[list]} />;
   return (
     <div className="mg-list">
+      {list.isFetchNextPageError && <PageFailure what="Older texts" error={list.error} />}
       {list.hasNextPage && (
         <Button onClick={() => list.fetchNextPage()} busy={list.isFetchingNextPage}>
           Older texts
