@@ -546,12 +546,14 @@ describe('A message that shows the Connect Google card', () => {
 });
 
 describe('mayFold', () => {
-  it('skips measuring only words that cannot reach twenty lines in the narrowest column', () => {
+  it('skips measuring only words that cannot reach forty lines in the narrowest column', () => {
     expect(mayFold('')).toBe(false);
     expect(mayFold('Ship it\n\nThen tell me')).toBe(false);
-    // one long paragraph wraps: 300 characters is 13 lines of the narrowest column
-    expect(mayFold('a'.repeat(300))).toBe(true);
-    expect(mayFold(Array.from({ length: 12 }, (_, i) => `${i}`).join('\n'))).toBe(true);
+    expect(mayFold('a'.repeat(300))).toBe(false);
+    expect(mayFold(Array.from({ length: 12 }, (_, i) => `${i}`).join('\n'))).toBe(false);
+    // one long paragraph wraps: 600 characters is 25 lines of the narrowest column
+    expect(mayFold('a'.repeat(600))).toBe(true);
+    expect(mayFold(Array.from({ length: 24 }, (_, i) => `${i}`).join('\n'))).toBe(true);
     // taller than their text: a picture, a table, a code block
     expect(mayFold('![chart](/api/files/f1)')).toBe(true);
     expect(mayFold('| a | b |\n| - | - |')).toBe(true);

@@ -111,7 +111,7 @@ function usePictures(m: ChatMessage) {
 /** Past this many characters a message is a report: Read shows it full screen as a page. */
 const LONG = 1500;
 /** Past this many lines, as drawn, a message folds at that height, with "Read all ›" opening it full screen (R1). */
-export const FOLD_LINES = 20;
+export const FOLD_LINES = 40;
 
 /** How tall FOLD_LINES lines of the element's own text are, in px (its line height; 1.5 × its size when it says
     "normal"). */
@@ -125,7 +125,7 @@ function foldHeight(el: HTMLElement): number {
 const NARROW_LINE = 24;
 /** Under this many lines counted that way, words cannot reach FOLD_LINES as drawn, headings and paragraph gaps
     included. */
-const SURE_SHORT = 12;
+const SURE_SHORT = 24;
 
 /** Whether the words could be drawn past FOLD_LINES lines, by their text alone: most messages are a few short lines
     and are never measured. A picture, a table or a code block may be taller than its text says, so it is measured. */
