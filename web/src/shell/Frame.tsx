@@ -76,12 +76,15 @@ export interface AgentBar {
 
 /* How long sheets take to move (motion.md E1-E3, then J1c's rules, Dec 2): everything under 300ms, eased out (never in),
    transform and opacity only. A change of arrangement moves in 280ms; a fold the person clicks in 200ms, its content
-   fading in to match. A fold from the keyboard ([, ], Cmd+J, Escape) is done a hundred times a day: it snaps. Off (and
-   the system's reduced motion) jumps. */
+   fading in to match. A fold from the keyboard ([, ], Cmd+J, Escape, Enter on a handle, Enter or Space on a fold
+   button) is done a hundred times a day: it snaps. Off (and the system's reduced motion) jumps. */
 const EASE_OUT = 'cubic-bezier(.23,1,.32,1)';
 const SHEET_MOVE = { ms: 280, easing: EASE_OUT, arriveMs: 200, fadeMs: 200, fadeDelayMs: 80 };
 const SHEET_FOLD = { ms: 200, easing: EASE_OUT, arriveMs: 120, fadeMs: 100, fadeDelayMs: 70 };
 const SHEET_RESET = { ms: 240, easing: EASE_OUT, arriveMs: 200, fadeMs: 200, fadeDelayMs: 80 };
+/* a button pressed with Enter or Space clicks with no count (detail 0): the keyboard's, so it snaps */
+type Via = 'click' | 'key';
+const viaOf = (e?: { detail?: number }): Via => (e && e.detail === 0 ? 'key' : 'click');
 
 /* what a tucked sheet's edge says, under its mark */
 const EDGE_NAME: Record<SheetId, string> = { tico: 'Tico', menu: 'Menu', chat: 'Chat', page: 'Page', panel: 'Panel', widgets: 'Page', stage: 'Call', side: 'Chat' };
@@ -198,7 +201,7 @@ function Drawn(p: FrameProps & { arr: Arrangement; win: ReturnType<typeof useWin
   );
 
   /* a fold control, a shortcut, or a tucked sheet's edge (layout.md 5; plan/layers.html). From the keyboard it snaps. */
-  const onPress = (id: SheetId, via: 'click' | 'key' = 'click') => {
+  const onPress = (id: SheetId, via: Via = 'click') => {
     const cur = find(id);
     if (!cur) return;
     const moved: Cause = via === 'key' ? null : 'fold';
@@ -263,7 +266,7 @@ function Drawn(p: FrameProps & { arr: Arrangement; win: ReturnType<typeof useWin
     const min = s.min ?? 0;
     const max = s.dragMax ?? min;
     const to = { ArrowLeft: s.width - step, ArrowRight: s.width + step, Home: min, End: max }[e.key];
-    if (e.key === 'Enter') onPress(s.id);
+    if (e.key === 'Enter') onPress(s.id, 'key');
     else if (e.key === 'Delete' || e.key === 'Backspace') resetOne(s.id);
     else if (e.key === 'Escape' && drag.current) endDrag(false);
     else if (to != null && s.state === 'open') setW(s.id, Math.round(Math.min(Math.max(to, min), max)));
@@ -368,7 +371,7 @@ function Drawn(p: FrameProps & { arr: Arrangement; win: ReturnType<typeof useWin
       if (!a) {
         // a sheet arriving: from 60 to the right for a second chat (E5), and a fade
         el.animate([{ transform: id === 'chat' ? 'translateX(60px)' : 'none' }, { transform: 'none' }], { duration: dur, easing });
-        el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: m.arriveMs, easing: 'cubic-bezier(.2,0,0,1)' });
+        el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: m.arriveMs, easing });
         continue;
       }
       if (a.x !== b.x) {
@@ -381,7 +384,7 @@ function Drawn(p: FrameProps & { arr: Arrangement; win: ReturnType<typeof useWin
       if (a.shut !== b.shut) {
         // tucking shows the edge; opening fades the sheet's content in at its new form (E2, E3, E4)
         const shown = b.shut ? [el.nextElementSibling].filter(e => e?.classList.contains('shell-edge') || e?.classList.contains('shell-bar')) : [...(el.firstElementChild?.children ?? [])];
-        for (const c of shown) c?.animate([{ opacity: 0 }, { opacity: 1 }], { duration: m.fadeMs, delay: b.shut ? 0 : m.fadeDelayMs, easing: 'cubic-bezier(.2,0,0,1)', fill: 'backwards' });
+        for (const c of shown) c?.animate([{ opacity: 0 }, { opacity: 1 }], { duration: m.fadeMs, delay: b.shut ? 0 : m.fadeDelayMs, easing, fill: 'backwards' });
       }
     }
   });
@@ -435,7 +438,8 @@ function Drawn(p: FrameProps & { arr: Arrangement; win: ReturnType<typeof useWin
       case 'tico':
         return p.tico;
       case 'menu':
-        return p.menu;
+        // tucked, the menu draws once, as the rail in its bar: its place keeps only the card under the bar
+        return s.state === 'open' ? p.menu : <div className="pane nav" />;
       case 'chat':
         return s.id === stretch.id ? p.page : p.chat;
       case 'panel':
@@ -458,17 +462,17 @@ function Drawn(p: FrameProps & { arr: Arrangement; win: ReturnType<typeof useWin
     peek: forward === s.id,
     folded,
     canFold: !!s.canFold,
-    toggleFold: () => onPress(s.id),
+    toggleFold: e => onPress(s.id, viaOf(e)),
     close: s.id === 'chat' && p.arr === 'chat' && !bar ? p.onCloseChat : s.id === 'panel' ? p.onClosePanel : undefined,
     tucked: [],
   });
-  const openTico = () => {
-    onPress('tico');
+  const openTico = (e?: MouseEvent) => {
+    onPress('tico', viaOf(e));
     typeToTico();
   };
   // a press on Tico's part of the bar that lands on nothing of its own opens Tico, as its edge did
   const onTicoPart = (e: MouseEvent<HTMLDivElement>) => {
-    if (e.target === e.currentTarget) openTico();
+    if (e.target === e.currentTarget) openTico(e);
   };
   /* Tico's and the menu's thin bar (J1c): Tico's Dot and what waits on you on top, the menu's folded rail below it,
      after a hairline. Each alone is its own bar in its place; both tucked, one bar on Tico's edge. */
@@ -481,7 +485,7 @@ function Drawn(p: FrameProps & { arr: Arrangement; win: ReturnType<typeof useWin
             <button className="shell-bar-dot" type="button" data-edge="tico" aria-label="Open Tico" title="Open Tico" onClick={openTico}>
               <Dot size={TICO_MARK} />
             </button>
-            {p.turns}
+            {p.turns ? <div className="shell-bar-turns">{p.turns}</div> : null}
           </div>
         ) : null}
         {menu && s.id === 'tico' ? <hr className="shell-bar-rule" /> : null}
@@ -542,7 +546,7 @@ function Drawn(p: FrameProps & { arr: Arrangement; win: ReturnType<typeof useWin
                 data-edge={id}
                 aria-label={`Open ${id === 'chat' && bar ? bar.name : NAME[id]}`}
                 title={`Open ${id === 'chat' && bar ? bar.name : NAME[id]}`}
-                onClick={() => onPress(id)}
+                onClick={e => onPress(id, viaOf(e))}
               >
                 <span className="shell-edge-mark">{mark(id)}</span>
                 <span className="shell-edge-name">{id === 'chat' && bar ? bar.name : EDGE_NAME[id]}</span>

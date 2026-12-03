@@ -93,6 +93,39 @@ describe('Frame', () => {
     expect(place('page').dataset.shut).toBe('true'); // opened by its edge for now: the page below follows the window
   });
 
+  it('draws the menu once while it is tucked: the rail in its bar, only the bare card in its place', () => {
+    resize(800); // both tucked: one bar
+    render(<Frame {...slots} arrangement="page" />);
+    expect(document.querySelectorAll('nav[aria-label="Main"]')).toHaveLength(1);
+    expect(document.querySelector('nav[aria-label="Main"]')!.closest('.shell-bar-menu')).toBeTruthy();
+    const card = document.querySelector<HTMLElement>('[data-sheet="menu"]')!;
+    expect(card.children).toHaveLength(1);
+    expect(card.firstElementChild!.className).toBe('pane nav');
+    expect(card.firstElementChild!.childElementCount).toBe(0);
+    resize(1440); // open: in its place alone, with no bar
+    expect(document.querySelectorAll('nav[aria-label="Main"]')).toHaveLength(1);
+    expect(document.querySelector('nav[aria-label="Main"]')!.closest('[data-sheet="menu"]')).toBe(document.querySelector('[data-sheet="menu"]'));
+  });
+
+  it('is flat in its styles: no tucked card or seam casts a shadow, and a short bar scrolls its faces, never its foot', async () => {
+    // Read with node's fs (tests load no CSS), and web's types leave node out.
+    const fs = (await import(/* @vite-ignore */ 'node:' + 'fs')) as { readFileSync(file: URL, encoding: 'utf8'): string };
+    const css = fs.readFileSync(new URL('./Frame.css', import.meta.url), 'utf8');
+    expect(css).toContain('.shell-place:is([data-shut],[data-under])>.pane,.shell-place:is([data-shut],[data-under])>.pk-panel-host>.pane{box-shadow:none}');
+    // a one-line rule's body: what sits between `<sel>{` at a line's start and its closing brace
+    const rule = (sel: string) => css.split('\n').find(l => l.startsWith(`${sel}{`))?.slice(sel.length + 1).replace(/\}$/, '') ?? '';
+    expect(rule('.shell-bar-turns')).toMatch(/min-height:0;.*overflow-y:auto;scrollbar-width:none/);
+    expect(rule('.shell-bar[data-bar="tico menu"]>.shell-bar-tico')).toBe('max-height:50%');
+    expect(rule('.shell-bar-menu')).toContain('min-height:0');
+  });
+
+  it('wraps what waits on you in the part of the bar that scrolls', () => {
+    resize(800);
+    render(<Frame {...slots} arrangement="page" turns={<span>turns</span>} />);
+    expect(screen.getByText('turns').parentElement?.className).toBe('shell-bar-turns');
+    expect(screen.getByRole('button', { name: 'Open Tico' }).parentElement?.className).toBe('shell-bar-tico');
+  });
+
   it('draws the title bar over the sheets: the trail first (root.test.tsx), then what the root puts beside it', () => {
     resize(1440);
     render(<Frame {...slots} arrangement="page" titleBar={<button type="button">Search Fernhill</button>} />);

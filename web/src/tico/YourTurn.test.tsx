@@ -74,12 +74,14 @@ describe('YourTurn', () => {
   });
 
   it(`shows up to ${MAX_FACES} faces, then "+N", which opens Tico (its head lists them all)`, async () => {
+    // three, as the mock draws them: a short window keeps the menu's foot under them (Frame.css lets them scroll too)
+    expect(MAX_FACES).toBe(3);
     read.count = 8;
     read.flow.mockResolvedValue(flowOf(8));
     await show();
     const list = await screen.findByRole('list', { name: 'Your turn' });
-    expect(within(list).getAllByRole('listitem')).toHaveLength(MAX_FACES);
-    fireEvent.click(screen.getByRole('button', { name: '3 more' }));
+    expect(within(list).getAllByRole('listitem')).toHaveLength(3);
+    fireEvent.click(screen.getByRole('button', { name: '5 more' }));
     expect(foldSheet).toHaveBeenCalledWith('tico', false);
   });
 
@@ -94,5 +96,21 @@ describe('YourTurn', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Which plan?' }));
     expect(foldSheet).toHaveBeenCalledWith('tico', false);
     expect(jumpTo).toHaveBeenCalledWith('room', 'm1');
+  });
+
+  it("reaches a question waiting in another chat as the strip's row does: its chat's address, then its message", async () => {
+    vi.mocked(jumpTo).mockClear();
+    read.count = 1;
+    read.flow.mockResolvedValue({
+      count: 1,
+      items: [],
+      taskless: [{ id: 'q2', kind: 'question', line: 'Which vendor?', from_id: 'bot:qa', since: '', conversation_id: 'ops', message_id: 'm7' }],
+    });
+    await show();
+    const face = await screen.findByRole('link', { name: 'Which vendor?' });
+    expect(face.getAttribute('href')).toBe('/threads/ops');
+    fireEvent.click(face);
+    expect(jumpTo).toHaveBeenCalledWith('ops', 'm7');
+    expect(foldSheet).not.toHaveBeenCalled(); // its own chat, not Tico's
   });
 });

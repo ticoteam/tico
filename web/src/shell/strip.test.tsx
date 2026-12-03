@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Frame, foldSheet } from './Frame';
-import { Sheet } from './Sheet';
+import { Sheet, SheetHead } from './Sheet';
 
 /* Tico drawn in to its bar: the Dot is one button that opens Tico, what waits on you sits under it, and a fold the
    person clicks runs fast; one from the keyboard snaps. */
@@ -21,6 +21,12 @@ const slots = {
   menu: <nav className="pane nav" aria-label="Main" />,
   page: <Sheet kind="page" label="Tasks" />,
 };
+/* Tico with its head: something in it to fade in, and its own fold button */
+const headed = (
+  <Sheet kind="tico" label="Tico">
+    <SheetHead kind="tico" title="Tico" />
+  </Sheet>
+);
 const ticoWidth = () => screen.getByRole('separator', { name: 'Resize Tico' }).getAttribute('aria-valuenow');
 
 beforeEach(() => {
@@ -80,20 +86,41 @@ describe('Tico drawn in to its edge', () => {
       return { finished: Promise.resolve() } as unknown as Animation;
     } as typeof Element.prototype.animate;
 
-    render(<Frame {...slots} arrangement="page" />);
+    render(<Frame {...slots} tico={headed} arrangement="page" />);
     act(() => foldSheet('tico', true));
     const slides = () => calls.filter(c => String(c.keys[0]?.transform).startsWith('translateX'));
     expect(slides().length).toBeGreaterThan(0);
     expect(slides().every(c => c.opts.duration === 200)).toBe(true);
 
     calls.length = 0;
-    fireEvent.click(screen.getByRole('button', { name: 'Open Tico' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open Tico' }), { detail: 1 }); // a pointer's click counts 1
     expect(slides().length).toBeGreaterThan(0);
     expect(slides().every(c => c.opts.duration === 200)).toBe(true);
     const fades = calls.filter(c => c.keys[0]?.opacity === 0);
+    expect(fades.length).toBeGreaterThan(0);
     expect(fades.every(c => Number(c.opts.duration) <= 120)).toBe(true);
-    // eased out, never in
-    expect(slides().every(c => c.opts.easing === 'cubic-bezier(.23,1,.32,1)')).toBe(true);
+    // eased out, never in: the slides and the fades on the one curve
+    expect([...slides(), ...fades].every(c => c.opts.easing === 'cubic-bezier(.23,1,.32,1)')).toBe(true);
+  });
+
+  it('snaps a fold pressed from the keyboard too: Enter on a resize handle, Enter or Space on a fold or bar button', () => {
+    level.now = 'more';
+    const calls: Keyframe[][] = [];
+    Element.prototype.animate = function (keys: Keyframe[]) {
+      calls.push(keys);
+      return { finished: Promise.resolve() } as unknown as Animation;
+    } as typeof Element.prototype.animate;
+    const shut = (id: string) => document.querySelector<HTMLElement>(`[data-sheet="${id}"]`)!.dataset.shut;
+
+    render(<Frame {...slots} tico={headed} arrangement="page" />);
+    fireEvent.keyDown(screen.getByRole('separator', { name: 'Resize Tico' }), { key: 'Enter' });
+    expect(shut('tico')).toBe('true');
+    // Enter or Space on a native button clicks it with no count (detail 0)
+    fireEvent.click(screen.getByRole('button', { name: 'Open Tico' }), { detail: 0 });
+    expect(shut('tico')).toBeUndefined();
+    fireEvent.click(screen.getByRole('button', { name: 'Fold Tico' }), { detail: 0 });
+    expect(shut('tico')).toBe('true');
+    expect(calls).toEqual([]);
   });
 
   it('snaps a fold from the keyboard ([, Cmd+J): done a hundred times a day, it does not animate', () => {

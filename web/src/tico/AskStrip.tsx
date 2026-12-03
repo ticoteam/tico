@@ -18,6 +18,12 @@ import './askStrip.css';
    question or Confirm card waits at, or the limit that holds a bot. Nothing waiting: no strip. */
 
 export const MAX_DOTS = 8;
+
+/** Pressing an ask's row (here, or its face on Tico's bar): beside its address, if any, a question waiting at a message
+    jumps to that message. */
+export function openAsk(l: AskLine): void {
+  if (l.jump) jumpTo(l.jump.chat, l.jump.message);
+}
 /** What the strip's follow keeps current (live/follow.ts): the person's task lists, and Tico's feed. */
 const FED = [['tasks', 'list'], ticoFeedQuery.queryKey];
 /** A dot and the gap after it, the button's side padding, and the room "+N" takes: the strip's own measures. */
@@ -151,7 +157,7 @@ export function AskStrip({ me, room }: { me: string; room?: string | null }) {
   const more = lines.length - shown;
   const go = (l: AskLine) => {
     setOpen(false);
-    if (l.jump) jumpTo(l.jump.chat, l.jump.message);
+    openAsk(l);
   };
   return (
     <span className="as-box" ref={box} onBlur={onBlur} onKeyDown={onKeyDown}>

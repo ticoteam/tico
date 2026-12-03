@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { useRouterState } from '@tanstack/react-router';
-import { jumpTo, ticoRoomQuery } from '@/conversation';
+import { ticoRoomQuery } from '@/conversation';
 import { useActor } from '@/data';
 import { flowQuery, useFlowListLive, useForYouCount } from '@/features/tasks/routing';
 import { Avatar } from '@/kit/Avatar';
@@ -8,16 +8,17 @@ import { FlowMark } from '@/kit/FlowMark';
 import { Link } from '@/kit/Link';
 import { Tooltip, TooltipGroup } from '@/kit/Tooltip';
 import { foldSheet } from '@/shell';
-import { askLines, type AskLine } from './AskStrip';
+import { askLines, openAsk, type AskLine } from './AskStrip';
 import './yourTurn.css';
 
 /* Tico's bar on a desktop (J1c, Dec 2), under its Dot: what waits on you, as the faces of who asks, each with the
-   amber mark on its corner. The same rows as Tico's head strip (AskStrip, For you's read, in its order), up to MAX;
-   a face opens its task over the page (`/task/<n>` opens as `?task=`), an ask's sheet, or its message in Tico's chat.
+   amber mark on its corner. The same rows as Tico's head strip (AskStrip, For you's read, in its order), up to MAX (3,
+   so a short window keeps the menu's foot); a face opens as the strip's row does (openAsk): its task over the page
+   (`/task/<n>` opens as `?task=`), an ask's sheet, or its chat at the question's message, in Tico's own chat too.
    "+N" opens Tico, whose head lists them all. Needs you's whole list is read only once something waits (its count
    first), as the Agent bar reads it. Nothing waiting: nothing drawn. */
 
-export const MAX_FACES = 5;
+export const MAX_FACES = 3;
 
 const openTico = () => {
   try {
@@ -41,12 +42,12 @@ function Face({ line }: { line: AskLine }) {
   // an item waiting in Tico's own chat: Tico opens on it
   const go = () => {
     openTico();
-    if (line.jump) jumpTo(line.jump.chat, line.jump.message);
+    openAsk(line);
   };
   return (
     <Tooltip label={label} side="right">
       {line.href ? (
-        <Link className="yt-face" href={line.href} aria-label={label}>
+        <Link className="yt-face" href={line.href} aria-label={label} onClick={() => openAsk(line)}>
           {face}
         </Link>
       ) : (

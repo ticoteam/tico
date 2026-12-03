@@ -22,11 +22,13 @@
 .shell-place[data-sheet="panel"]>.pane,.shell-place[data-sheet="panel"]>.pk-panel-host>.pane{--surface:var(--surface-page);--lift-here:var(--lift-page);box-shadow:var(--lift-here)}
 /* an open sheet after an edge starts under it: its corners hide there, its content starts where it shows */
 .shell-place[data-under]>.pane,.shell-place[data-under]>.pk-panel-host>.pane{border-left:var(--under) solid transparent}
-/* tucked: the card stays (its tone, its corners, its shadow), its content does not show; the edge over it opens it */
+/* tucked: the card stays (its tone, its corners), its content does not show; the edge over it opens it */
 .shell-place[data-shut]>.pane>*,.shell-place[data-shut]>.pk-panel-host>.pane>*{visibility:hidden}
 /* and nothing in it shows on its own: a child that sets visibility:visible (the chat's Jump to latest) would else float
    over the edge */
 .shell-place[data-shut] :is(.pane,.pk-panel-host) *{visibility:hidden}
+/* flat (J1c): a tucked card casts no shadow, nor does the open card whose edge starts under it (the seam) */
+.shell-place:is([data-shut],[data-under])>.pane,.shell-place:is([data-shut],[data-under])>.pk-panel-host>.pane{box-shadow:none}
 .shell-place[data-shut] *,.shell-place[data-shut] *::before,.shell-place[data-shut] *::after{animation-play-state:paused!important}
 .shell-edge{position:absolute;top:var(--frame-top);bottom:var(--gap-pane);width:var(--tuck-edge);
   display:flex;flex-direction:column;align-items:center;gap:var(--s-3);padding:var(--s-3h) 0 0;border:0;border-radius:var(--r-pane);border-top-left-radius:0;border-bottom-left-radius:0;background:none;color:var(--ink-2);cursor:pointer;
@@ -45,10 +47,14 @@
    what waits on you as faces), a hairline, then the menu's folded rail (Menu.tsx is-rail: its rows as icons, the faces
    that ask you, Help and the way back open at its foot). */
 .shell-bar{position:absolute;top:var(--frame-top);bottom:var(--gap-pane);width:var(--tuck-edge);display:flex;flex-direction:column;align-items:center;min-height:0}
-.shell-bar-tico{display:flex;flex-direction:column;align-items:center;gap:var(--s-1);padding:var(--s-2) 0;flex:none;width:100%}
+/* a short window (or a call's bar over the frame): the faces scroll under the Dot, with no scrollbar, and Tico's part
+   takes at most half a shared bar, so the menu's foot (Help, the way back open) always shows */
+.shell-bar-tico{display:flex;flex-direction:column;align-items:center;gap:var(--s-1);padding:var(--s-2) 0;flex:0 1 auto;min-height:0;width:100%}
+.shell-bar[data-bar="tico menu"]>.shell-bar-tico{max-height:50%}
+.shell-bar-turns{flex:0 1 auto;min-height:0;width:100%;overflow-x:hidden;overflow-y:auto;scrollbar-width:none;display:flex;flex-direction:column;align-items:center;gap:var(--s-1)}
 /* Tico alone: its part is the whole bar, and a press on it anywhere opens Tico */
-.shell-bar[data-bar="tico"]>.shell-bar-tico{flex:1;cursor:pointer}
-.shell-bar-dot{display:grid;place-items:center;width:var(--ctl);height:var(--ctl);padding:0;border:0;border-radius:var(--r-ctl);background:none;cursor:pointer;
+.shell-bar[data-bar="tico"]>.shell-bar-tico{flex:1 1 auto;cursor:pointer}
+.shell-bar-dot{flex:none;display:grid;place-items:center;width:var(--ctl);height:var(--ctl);padding:0;border:0;border-radius:var(--r-ctl);background:none;cursor:pointer;
   transition:background var(--dur-fast) var(--ease),scale var(--dur-fast) var(--ease)}
 .shell-bar-dot:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
 .shell-bar-rule{flex:none;width:var(--s-6);height:0;margin:var(--s-1) 0;border:0;border-top:1px solid var(--line)}
