@@ -420,6 +420,7 @@ class DependencyMap:
         self.commands = defaultdict(set)  # literal CLI command or MCP tool name -> defining modules
         self.command_sweeps = set()
         self._tokens = None  # built on first use by tokens()
+        self._uses = {}  # built on first use by uses()
         # Every scan needs `bare` (from all files' imports) first, so the Python files are parsed twice, one tree alive
         # at a time; the build takes no longer. Holding every tree at once peaked near 2.3 GB per map, and the
         # allocator kept it: a full merge queue VM whose four test workers each built one lost its runner (Nov 8).
@@ -903,6 +904,83 @@ class DependencyMap:
                 if any(i == module or i.startswith(module + ".") for i in imported)
             }
         found.discard(name)
+        return found
+
+    def quiet_parse(self, path):
+        """The syntax tree of a Python file, or None; unlike parse() a gone or broken file is not marked as reaching
+        everything (the name links below only add tests)."""
+        try:
+            return ast.parse((self.root / path).read_bytes()) if path.endswith(".py") else None
+        except (OSError, SyntaxError, ValueError):
+            return None
+
+    def uses(self, path):
+        """The names a Python file mentions: identifiers, attributes (`api.waking`) and the parts of dotted strings
+        (a monkeypatch target such as "backend.execution.waking")."""
+        if (found := self._uses.get(path)) is None:
+            tree = self.quiet_parse(path)
+            found = set()
+            for node in ast.walk(tree) if tree is not None else ():
+                if isinstance(node, ast.Name):
+                    found.add(node.id)
+                elif isinstance(node, ast.Attribute):
+                    found.add(node.attr)
+                elif isinstance(node, ast.Constant) and isinstance(node.value, str) and len(node.value) < 200:
+                    found.update(node.value.split("."))
+            self._uses[path] = found
+        return found
+
+    def rebinds(self, hub, name):
+        """The names `hub` takes from module `name` and binds as its own, at its top level or in a class body:
+        `from .part import x`, or `x = part.x` / `x = staticmethod(_part.x)` after `from . import part as _part`."""
+        tree, found = self.quiet_parse(hub), set()
+        if tree is None:
+            return found
+        package = str(Path(hub).parent).replace("/", ".").split(".")
+        aliases = set()
+        for node in tree.body:
+            if isinstance(node, ast.Import):
+                aliases |= {a.asname for a in node.names if a.asname and self.modules.get(a.name) == name}
+            elif isinstance(node, ast.ImportFrom):
+                base = ".".join([*(package[: len(package) - node.level + 1] if node.level else []), node.module or ""])
+                base = base.strip(".")
+                for alias in node.names:
+                    if self.modules.get(f"{base}.{alias.name}".strip(".")) == name:
+                        aliases.add(alias.asname or alias.name)
+                    elif self.modules.get(base) == name:
+                        found.add(alias.asname or alias.name)
+        if not aliases:
+            return found
+        bodies = [tree.body, *(n.body for n in tree.body if isinstance(n, ast.ClassDef))]
+        for node in (n for body in bodies for n in body):
+            if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+                taken = {
+                    n.attr
+                    for n in ast.walk(node.value)
+                    if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id in aliases
+                }
+                if taken:
+                    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                    found |= taken | {n.id for t in targets for n in ast.walk(t) if isinstance(n, ast.Name)}
+        return found
+
+    def hub_name_users(self, name):
+        """The files that run a hub which re-exports names from `name` (rebinds) and use one of them. A module split
+        out of a hub (backend/execution.py's siblings) reaches, as if they ran it directly, the hub's users that call
+        its functions through the hub, though the map stops at the hub itself: an edit there then runs what an edit to
+        that code ran before the split, restricted to the files that name it."""
+        found = set()
+        # A hub, a package initializer or a test helper selects its own direct users already; through another hub
+        # that re-exports it (app.py's `from .store import H`) it would select most of the suite.
+        if not name.endswith(".py") or "/tests/" in name or Path(name).name == "__init__.py":
+            return found
+        if is_hub(self.run_by.get(name, ())):
+            return found
+        for hub in self.run_by.get(name, ()):
+            users = self.run_by.get(hub, ())
+            if is_test(hub) or not is_hub(users) or not (bound := self.rebinds(hub, name)):
+                continue
+            found |= {user for user in users if user != name and bound & self.uses(user)}
         return found
 
     def path_readers(self, name):
@@ -1583,7 +1661,8 @@ def queue_jobs(changed):
 #   level 0: a changed test file;
 #   level 1: a file that runs (imports, names) or reads a changed file directly, uses a conftest fixture that runs it,
 #            reads the whole repository (DependencyMap.everything), or a rule above picks for it directly (owned data, a
-#            changed conftest, docs readers, a gone file's namers);
+#            changed conftest, docs readers, a gone file's namers), or runs a hub that re-exports a name the changed
+#            module defines and uses that name (DependencyMap.hub_name_users: a module split out of a hub);
 #   level 2: a file that runs a level-1 file (a test helper or a shared test module included), unless that file is a
 #            hub (more than HUB_TEST_USERS tests run it directly: backend/app.py, backend/store.py), whose closure is
 #            what made every change select hundreds of tests.
@@ -1677,6 +1756,7 @@ def reach_levels(names, depth, added=None, root=ROOT, graph=None):
             # The contract test reads every route through the app's imports (a hub, not followed within a depth) and
             # no longer reads a committed spec file, so a change to a route, its declaration or the generator names it.
             first.add("backend/tests/test_openapi_v2.py")
+        first |= graph.hub_name_users(name)  # a module split out of a hub: see hub_name_users
         if Path(name).name == "conftest.py":  # rule 2: the tests below it while they are few, and its fixtures' users
             below = graph.below(name)
             fixtures = set(graph.fixtures.get(name, {}))
@@ -1746,6 +1826,7 @@ def narrow(picked, changed, event, added=None, root=ROOT, graph=None):
             users = graph.run_by.get(name, ())
             (hub_linked if is_hub(users) else linked).update(users)
             linked.update(graph.path_readers(name))
+            linked.update(t for t in graph.hub_name_users(name) if is_test(t))
             stem = Path(name).stem
             linked.update(graph.by_base.get(f"test_{stem}.py", ()))
             linked.update(graph.by_base.get(f"{stem}_test.py", ()))
