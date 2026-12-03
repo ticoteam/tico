@@ -651,7 +651,7 @@ describe("The agent's main chat work line", () => {
     const update = (state: string, working_on: string | null, waiting: number) => {
       act(() => {
         queryClient.setQueryData<Directory>(directoryQuery.queryKey, (d) =>
-          d && withStatus(d, 'qa', { bot: 'qa', state, working_on, waiting }),
+          d && (withStatus(d, 'qa', { bot: 'qa', state, working_on, waiting }) ?? d),
         );
       });
     };
