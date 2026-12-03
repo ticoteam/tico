@@ -8,8 +8,10 @@ import { NO_SIDEBAR_SKILL, TeammateChat } from './TeammateChat';
 vi.mock('@/conversation', async () => ({
   timelineQuery: (await import('@/conversation/queries')).timelineQuery,
   useDoneLines: () => [],
-  Conversation: ({ id, mentionOnly, mentions, starters, foot }: { id: string; mentionOnly?: readonly string[]; mentions?: boolean; starters?: readonly string[]; foot?: ReactNode }) => (
+  AgentWorkLine: (await import('@/conversation/AgentWorkLine')).AgentWorkLine,
+  Conversation: ({ id, mentionOnly, mentions, starters, head, foot }: { id: string; mentionOnly?: readonly string[]; mentions?: boolean; starters?: readonly string[]; head?: ReactNode; foot?: ReactNode }) => (
     <>
+      {head}
       <div data-testid="conversation" data-mention-only={mentionOnly?.join(' ')} data-mentions={String(mentions ?? true)} data-starters={starters?.join('|')}>
         {id}
       </div>
@@ -99,6 +101,15 @@ describe('TeammateChat', () => {
     expect(asked.find((u) => u.includes('/threads/dm'))).toContain('with=bot%3A0190-ana');
     // every message reaches the agent: its box has no @ list
     expect(chat.getAttribute('data-mentions')).toBe('false');
+  });
+
+  it('shows current work on the agent’s page as soon as the chat opens', async () => {
+    const working = { ...ana, working: true, workingOn: 'Check the release', waiting: 2 };
+    queryClient.setQueryData(directoryQuery.queryKey, { actors: [pat, working], byId: { [pat.id]: pat, [ana.id]: working, ana: working } });
+    show('ana');
+    await act(async () => answerMe());
+    expect(await screen.findByText('Working on: Check the release')).toBeTruthy();
+    expect(screen.getByText('· 2 waiting')).toBeTruthy();
   });
 
   it("offers an agent's empty chat two starters", async () => {
