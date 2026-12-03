@@ -257,7 +257,12 @@ export async function leave(attempt = gen): Promise<void> {
 
 /** Back to nothing: a page that showed an ended call is gone. */
 export function forget(): void {
-  if (isActive(state)) return;
+  if (!isActive(state)) giveUp();
+}
+
+/** Out of a call this window is not in (still joining, or gone wrong): back to Join at once, the call going on without
+    me; the server told if it lists me, whether or not that reaches it. */
+export function giveUp(): void {
   const serverId = joinedOnServer;
   joinedOnServer = null;
   gen += 1;
@@ -407,9 +412,13 @@ function wire(r: Room, { DisconnectReason: Why, RoomEvent, Track }: LiveKit): vo
     .on(RoomEvent.Reconnected, () => mine() && set({ phase: 'live' }))
     .on(RoomEvent.Disconnected, (why?: DisconnectReason) => {
       if (!mine()) return;
-      joinedOnServer = null;
       // The server closed the room: the call is over for everyone, not lost.
       const over = why === Why.ROOM_DELETED;
+      // A plain drop (the network, the signal; no reason given): the server still lists me until I leave (Leave, Join
+      // again or this page going). Any reason of the server's (the room closed, me joined in another window, taken out)
+      // is its own: a leave from here would drop that other window.
+      const dropped = why === undefined || [Why.UNKNOWN_REASON, Why.SIGNAL_CLOSE, Why.CONNECTION_TIMEOUT, Why.MEDIA_FAILURE, Why.STATE_MISMATCH].includes(why);
+      if (!dropped) joinedOnServer = null;
       set({ phase: over ? 'ended' : 'lost', speaking: [], caption: null });
       teardown();
       if (over && state.callId) freshCall(state.callId);

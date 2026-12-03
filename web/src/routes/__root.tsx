@@ -371,7 +371,7 @@ function App() {
           chat={chat}
           widgets={widgets}
           chatFirst={arrangement === 'agent' && isAgent && !pagePart}
-          pageKey={arrangement === 'agent' ? `${at.path}${pagePart ? '?tab' : ''}` : undefined}
+          pageKey={arrangement === 'agent' ? `${at.path}${pagePart ? '?tab' : ''}` : arrangement === 'call' ? at.path : undefined}
           side={side}
           panel={panel ? <PanelHost /> : undefined}
           trail={trail}

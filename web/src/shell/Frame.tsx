@@ -37,7 +37,7 @@ export interface FrameProps {
   /* on a phone, a teammate's own page opens on their chat, not on the page behind it (an agent's: paradigms P12) */
   chatFirst?: boolean;
   /* the teammate's page's own address (no task open over it): another teammate's page sets the phone's card again, as
-     its own `chatFirst` says, rather than keeping the last one's */
+     its own `chatFirst` says, rather than keeping the last one's. A call's address: each call comes forward over a card */
   pageKey?: string;
   /* a call's chat, transcript and people */
   side?: ReactNode;
@@ -426,6 +426,7 @@ function Drawn(p: FrameProps & { arr: Arrangement; win: ReturnType<typeof useWin
           tucked={tucked || lip}
           chatKey={owner?.address}
           onCardChange={onCard}
+          front={p.arr === 'call' ? p.pageKey : undefined}
           labels={owner ? { chat: owner.name } : undefined}
           faces={{ ...bar.faces, ...(owner && { chat: owner.face }) }}
           onSearch={p.onSearch}

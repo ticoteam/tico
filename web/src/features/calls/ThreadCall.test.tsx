@@ -112,11 +112,12 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+const fold = vi.fn();
 function show(node: ReactNode) {
   const root = createRootRoute({
     component: () => (
       <>
-        <ActionsRoot dot={() => null} fold={() => {}} />
+        <ActionsRoot dot={() => null} fold={fold} />
         <Outlet />
       </>
     ),
@@ -171,6 +172,28 @@ describe('A thread’s call control', () => {
     const join = await screen.findByRole('button', { name: 'Join call' });
     expect(join.textContent).toContain('2');
     expect(screen.queryByRole('button', { name: 'Call' })).toBeNull();
+  });
+
+  it('on a phone, Join puts Tico’s card down so the call shows; a Meet, opening its own tab, leaves it', async () => {
+    document.documentElement.dataset.layout = 'cards';
+    vi.stubGlobal('open', vi.fn(() => ({ closed: false, opener: {}, location: { href: '' }, close: vi.fn() })));
+    try {
+      fold.mockClear();
+      queryClient.setQueryData(threadCallsQuery('th1').queryKey, list({ calls: [call({ provider: 'google_meet', join_url: 'https://meet.example.invalid/abc' })] }));
+      queryClient.setQueryData(callQuery(ID).queryKey, call({ provider: 'google_meet', join_url: 'https://meet.example.invalid/abc' }));
+      show(<ThreadCallHead thread="th1" members={['human:ana']} canPost />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Join call' }));
+      await waitFor(() => expect(sent.some((x) => x.url.endsWith('/join'))).toBe(true));
+      expect(fold).not.toHaveBeenCalled();
+      cleanup();
+      queryClient.setQueryData(threadCallsQuery('th1').queryKey, list({ calls: [call()] }));
+      queryClient.setQueryData(callQuery(ID).queryKey, call());
+      show(<ThreadCallHead thread="th1" members={['human:ana']} canPost />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Join call' }));
+      await waitFor(() => expect(fold).toHaveBeenCalledWith('tico', true));
+    } finally {
+      delete document.documentElement.dataset.layout;
+    }
   });
 
   it('a reply without its lists reads as no calls, not a crash', async () => {
