@@ -1,5 +1,5 @@
 import { infiniteQueryOptions, keepPreviousData, queryOptions, type InfiniteData } from '@tanstack/react-query';
-import { api, operation } from '@/api/client';
+import { answered, api, ApiError, operation, toError } from '@/api/client';
 import type {
   AccessAudience,
   EmailPolicyEffective,
@@ -425,9 +425,9 @@ export function saveSignature(image: string) {
 
 /** The bytes of one version, as the server keeps them. */
 export async function versionBytes(file: string, version: number): Promise<Uint8Array> {
-  const res = await fetch(`/api/v2/files/${enc(file)}/versions/${version}`, { credentials: 'same-origin' });
-  if (!res.ok) throw new ApiError(res.status, `http_${res.status}`, 'This file did not load', res.status >= 500);
-  return new Uint8Array(await res.arrayBuffer());
+  const res = await answered(fetch(`/api/v2/files/${enc(file)}/versions/${version}`, { credentials: 'same-origin' }));
+  if (!res.ok) throw await toError(res);
+  return new Uint8Array(await answered(res.arrayBuffer()));
 }
 
 /** Send the signed PDF as the next version of `file`, signed on `version`. The views of the file read it again. */
@@ -1972,7 +1972,6 @@ export const externalDocAtQuery = (id: string, revision: string) =>
 
 /* ---------------------------------------------------------------- the file viewer: bytes sent only as a download */
 
-import { answered, ApiError, toError } from '@/api/client';
 
 /** How long bytes read for a preview stay held once no viewer shows them. */
 const HELD_GC_MS = 5 * 60_000;
