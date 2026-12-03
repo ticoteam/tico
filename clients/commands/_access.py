@@ -94,6 +94,8 @@ ASSISTANT_WRITES = {
     "tico_task_answer",
     "tico_task_give",
     "tico_changelog_mark_read",
+    "tico_message_mark_read",
+    "tico_thread_read",
     "tico_assistant_propose",
     "tico_assistant_learn",
     "tico_assistant_withdraw",
