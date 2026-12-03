@@ -1,6 +1,7 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
+import type * as Actions from '@/actions';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { run } from '@/actions';
 import { queryClient } from '@/data';
@@ -9,7 +10,7 @@ import { TrackSwipe } from './TrackSwipe';
 import { byWorker, followed, swipeEnd, trackDots, type TrackRow } from './tracker';
 
 vi.mock('@/live/follow', () => ({ useFollow: vi.fn(), follow: vi.fn(() => () => {}) }));
-vi.mock('@/actions', async (orig) => ({ ...(await orig<typeof import('@/actions')>()), run: vi.fn(async () => ({ ok: true })) }));
+vi.mock('@/actions', async (orig) => ({ ...(await orig<typeof Actions>()), run: vi.fn(async () => ({ ok: true })) }));
 
 /* Tico's tracker: amber dots for what waits on the person, then a green ring for each open task they asked for that
    someone else is on; the list sorted by who is on each row, waits-on-you first; a task's row swipes to Done, and an ask

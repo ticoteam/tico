@@ -92,12 +92,7 @@ export function TrackSwipe({
       setPhase('fling');
       await new Promise((done) => setTimeout(done, FLING_MS));
     } else onStill?.(true);
-    let ok = false;
-    try {
-      ok = await s.run();
-    } catch {
-      ok = false;
-    }
+    const ok = await s.run().catch(() => false);
     if (!ok && !fly) onStill?.(false);
     if (ok) now.current.onDone?.();
     if (!live.current) return;
