@@ -25,7 +25,9 @@ describe('MessageBones', () => {
     const status = screen.getByRole('status', { name: 'Loading Tico' });
     expect(status.className).toBe('chat-body');
     expect(status.getAttribute('aria-busy')).toBe('true');
-    expect(status.querySelectorAll('.msg.is-big.is-skeleton')).toHaveLength(5);
+    expect(status.querySelectorAll('.msg.is-skeleton')).toHaveLength(5);
+    // the face sits in the name's line, as a message's does
+    expect(status.querySelectorAll('.msg.is-skeleton > .msg-main > .msg-meta > .sk-16')).toHaveLength(5);
   });
 
   it('forwards custom className to the pre-150ms placeholder', () => {

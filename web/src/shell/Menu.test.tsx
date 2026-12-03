@@ -146,7 +146,7 @@ describe('Menu', () => {
     expect(within(nav).getByRole('button', { name: 'Tico support' }).parentElement?.querySelector('.slot-n')).toBeNull();
   });
 
-  it('has no search of its own, open or folded: search is beside Tico (each page keeps its own head) @s1190', async () => {
+  it("has no search of its own, open or folded: search is the title bar's (each page keeps its own head) @s1190", async () => {
     let nav = await show();
     expect(within(nav).queryByRole('button', { name: 'Search' })).toBeNull();
     document.body.innerHTML = '';

@@ -87,6 +87,9 @@ type Via = 'click' | 'key';
 const viaOf = (e?: { detail?: number }): Via => (e && e.detail === 0 ? 'key' : 'click');
 
 /* what a tucked sheet's edge says, under its mark */
+/* the resize handle's width to the pointer (Frame.css .shell-handle), and how far it reaches past a gap or a seam */
+const HANDLE = 16;
+const HANDLE_IN = 4;
 const EDGE_NAME: Record<SheetId, string> = { tico: 'Tico', menu: 'Menu', chat: 'Chat', page: 'Page', panel: 'Panel', widgets: 'Page', stage: 'Call', side: 'Chat' };
 const EDGE_ICON = { chat: 'message', page: 'file', panel: 'panel', widgets: 'file', stage: 'call', side: 'message' } as const;
 
@@ -560,20 +563,21 @@ function Drawn(p: FrameProps & { arr: Arrangement; win: ReturnType<typeof useWin
         );
       })}
       {sheets
-        .filter((s, i) => {
-          if (s.id === stretch.id || !s.canDrag || s.x == null) return false;
-          // a handle only in a gap: between this sheet and its open neighbour on the stretching sheet's side
-          const right = i > sheets.findIndex(o => o.id === stretch.id);
-          return sheets[right ? i - 1 : i + 1]?.state === 'open';
-        })
+        .filter(s => s.id !== stretch.id && s.canDrag && s.x != null)
         .map(s => {
-          const right = sheets.indexOf(s) > sheets.findIndex(o => o.id === stretch.id);
+          const i = sheets.indexOf(s);
+          const right = i > sheets.findIndex(o => o.id === stretch.id);
           const dir = right ? -1 : 1;
           const x = s.x ?? 0;
+          // In the gap to its open neighbour on the stretching sheet's side; with that neighbour tucked (the menu's rail
+          // beside Tico) there is no gap, so the handle sits on the seam, mostly over this sheet and clear of the rail.
+          const seam = sheets[right ? i - 1 : i + 1]?.state !== 'open';
+          const left = seam ? (right ? x - HANDLE_IN : x + s.width - HANDLE + HANDLE_IN) : (right ? x - C.GAP : x + s.width) - HANDLE_IN;
           return (
             <div
               key={`h-${s.id}`}
               className={`shell-handle${dragging === s.id ? ' is-drag' : ''}`}
+              data-seam={seam ? (right ? 'start' : 'end') : undefined}
               role="separator"
               tabIndex={0}
               aria-orientation="vertical"
@@ -581,7 +585,7 @@ function Drawn(p: FrameProps & { arr: Arrangement; win: ReturnType<typeof useWin
               aria-valuenow={Math.round(s.width)}
               aria-valuemin={s.min}
               aria-valuemax={s.dragMax}
-              style={{ left: (right ? x - C.GAP : x + s.width) - 4, zIndex: top }}
+              style={{ left, zIndex: top }}
               onPointerDown={e => onDown(e, s, dir)}
               onPointerMove={onMove}
               onPointerUp={() => endDrag(true)}

@@ -145,9 +145,9 @@ export function Transcript({ meeting, room, live }: { meeting: string; room: str
         const name = actor ? nameOf(actor) : c.speaker || 'Someone';
         return (
           <div key={`${c.seq}:${c.revision ?? 0}`} className="msg ts">
-            {actor ? <Face actor={actor} size={22} /> : <Avatar kind="person" name={name} size={22} decorative />}
             <div className="msg-main">
               <div className="msg-meta">
+                {actor ? <Face actor={actor} size={16} /> : <Avatar kind="person" name={name} size={16} decorative />}
                 <b>{name}</b>
                 {c.start_ms != null && <time>{running(c.start_ms / 1000)}</time>}
               </div>

@@ -56,7 +56,7 @@ describe('Tico drawn in to its edge', () => {
     expect(Number(place.style.zIndex)).toBeGreaterThan(Number(document.querySelector<HTMLElement>('[data-sheet="menu"]')!.style.zIndex));
 
     fireEvent.click(dot as Element); // a press on the Dot, or anywhere on the edge, opens it
-    expect(ticoWidth()).toBe('300');
+    expect(ticoWidth()).toBe('450');
     expect(screen.queryByRole('button', { name: 'Open Tico' })).toBeNull();
     expect(place.hasAttribute('inert')).toBe(false);
   });
@@ -75,7 +75,7 @@ describe('Tico drawn in to its edge', () => {
     expect(screen.getByRole('button', { name: 'Open Tico' })).toBeTruthy(); // Tico stays folded
     // a press on the bar itself, off the Dot and the faces, opens Tico as its edge did
     fireEvent.click(document.querySelector('.shell-bar-tico')!);
-    expect(ticoWidth()).toBe('300');
+    expect(ticoWidth()).toBe('450');
   });
 
   it('draws in and opens about three times faster than a change of arrangement (200ms, not 620)', () => {

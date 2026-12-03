@@ -169,10 +169,11 @@ async function desktop(browser: Browser) {
     await settle(page, 1500);
     if (await page.locator('.tico.is-fold, [data-edge="tico"]').count()) await page.getByRole('button', { name: 'Open Tico' }).click();
     await settle(page, 900);
-    // open: search in Tico's head
-    const f = await pressAndLook(page, () => page.locator('[data-sheet="tico"] .tico-head').getByRole('button', { name: 'Search' }).click());
-    check(f.during === 'Search', "Tico's head: search opens with the cursor in its field", `Tico's head: the cursor was on ${f.during || 'nothing'}`);
+    // open: search in the title bar; Tico's head and the menu have none of their own
+    const f = await pressAndLook(page, () => page.locator('.shell-title').getByRole('button', { name: /^Search / }).click());
+    check(f.during === 'Search', 'the title bar: search opens with the cursor in its field', `the title bar: the cursor was on ${f.during || 'nothing'}`);
     await page.keyboard.press('Escape');
+    check(!(await page.locator('[data-sheet="tico"] .tico-head').getByRole('button', { name: 'Search' }).count()), "Tico's head has no search of its own", "Tico's head still has a search button");
     check(!(await page.locator('[data-sheet="menu"] .nav-head').getByRole('button', { name: 'Search' }).count()), 'the menu has no search of its own', 'the menu still has a search button');
   }
 

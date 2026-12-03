@@ -43,7 +43,7 @@ describe('Frame', () => {
     resize(1440);
     render(<Frame {...slots} arrangement="page" />);
     expect(screen.getByRole('main', { name: 'Tasks' })).toBeTruthy();
-    expect(handle('Tico').getAttribute('aria-valuenow')).toBe('300');
+    expect(handle('Tico').getAttribute('aria-valuenow')).toBe('450');
     expect(handle('the menu').getAttribute('aria-valuenow')).toBe('248');
     const place = (id: string) => document.querySelector<HTMLElement>(`[data-sheet="${id}"]`)!;
     expect([place('tico'), place('menu'), place('page')].map(el => el.style.zIndex)).toEqual(['3', '2', '1']); // the leftmost on top
@@ -66,7 +66,7 @@ describe('Frame', () => {
     expect([place('tico'), place('menu'), place('page')].map(el => el.style.zIndex)).toEqual(['3', '2', '1']);
 
     resize(1440);
-    expect(handle('Tico').getAttribute('aria-valuenow')).toBe('300');
+    expect(handle('Tico').getAttribute('aria-valuenow')).toBe('450');
     expect(handle('the menu').getAttribute('aria-valuenow')).toBe('248');
     expect(screen.queryByRole('button', { name: /^Open / })).toBeNull();
     expect(bars()).toEqual([]);
@@ -82,6 +82,24 @@ describe('Frame', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Open the menu' }));
     expect(bars()).toEqual([]);
     expect(handle('the menu').getAttribute('aria-valuenow')).toBe('248');
+  });
+
+  it("resizes Tico beside the menu's rail: the handle on Tico's own edge, clear of the rail's icons", () => {
+    resize(1440);
+    render(<Frame {...slots} arrangement="page" />);
+    fireEvent.keyDown(document.body, { key: '[' });
+    expect(bars()).toEqual(['menu']);
+    const h = handle('Tico');
+    expect(h.dataset.seam).toBe('end');
+    const rail = document.querySelector<HTMLElement>('.shell-bar[data-bar="menu"]')!;
+    const tico = document.querySelector<HTMLElement>('[data-sheet="tico"]')!;
+    const edge = parseFloat(tico.style.left) + parseFloat(tico.style.width);
+    expect(parseFloat(rail.style.left)).toBe(edge);
+    // 16 to the pointer, 12 of it over Tico and 4 over the rail, whose 32px icons start 6 in
+    expect(parseFloat(h.style.left)).toBe(edge - 12);
+    fireEvent.keyDown(h, { key: 'ArrowRight' });
+    expect(handle('Tico').getAttribute('aria-valuenow')).toBe('466');
+    expect(JSON.parse(localStorage.getItem(KEY) ?? '{}').tico).toBe(466);
   });
 
   /* Dec 3 (#5975): the rail's section icons open the menu through this same fold. At 1000 with the page's Agent bar
@@ -222,12 +240,12 @@ describe('Frame', () => {
     resize(1440);
     render(<Frame {...slots} arrangement="page" />);
     fireEvent.keyDown(handle('Tico'), { key: 'ArrowRight' });
-    expect(handle('Tico').getAttribute('aria-valuenow')).toBe('316');
-    expect(JSON.parse(localStorage.getItem(KEY) ?? '{}').tico).toBe(316);
+    expect(handle('Tico').getAttribute('aria-valuenow')).toBe('466');
+    expect(JSON.parse(localStorage.getItem(KEY) ?? '{}').tico).toBe(466);
     fireEvent.keyDown(handle('Tico'), { key: 'End' });
-    expect(handle('Tico').getAttribute('aria-valuenow')).toBe('480');
+    expect(handle('Tico').getAttribute('aria-valuenow')).toBe('680');
     fireEvent.doubleClick(handle('Tico'));
-    expect(handle('Tico').getAttribute('aria-valuenow')).toBe('300');
+    expect(handle('Tico').getAttribute('aria-valuenow')).toBe('450');
   });
 
   it('folds nothing for a key pressed in a layer over the sheets (a task open over the page)', () => {

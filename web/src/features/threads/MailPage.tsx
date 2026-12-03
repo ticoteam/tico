@@ -417,9 +417,9 @@ function Texts({ from }: { from: string }) {
               </div>
             )}
             <div className="msg">
-              <Avatar kind="person" name={from} className="is-out" size={28} decorative />
               <div className="msg-main">
                 <div className="msg-meta">
+                  <Avatar kind="person" name={from} className="is-out" size={16} decorative />
                   <b>{from}</b>
                   <time dateTime={t.received_at}>{clock(t.received_at)}</time>
                 </div>
