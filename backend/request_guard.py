@@ -845,6 +845,7 @@ class _Guard:
             verdict != assistant.RUN
             or not (
                 assistant.relays_calls(request.method, request.url.path)
+                or assistant.cited_inbox_read(request.method, request.url.path)
                 or await asyncio.to_thread(self.assistant_direct)
             )
         ):

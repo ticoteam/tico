@@ -297,8 +297,8 @@ def inbox(api, args):
 
 @tool(
     "tico_message_mark_read",
-    "Mark a message from your inbox as read. A runner turn does this for you; an "
-    "external agent (a Hermes profile) reads its inbox itself and acknowledges what it has handled.",
+    "Mark an inbox message read. The Assistant uses this when asked to mark the person's inbox item read. "
+    "External agents acknowledge messages they handled.",
     {"message_id": _s("The message id from tico_message_list")},
     required=("message_id",),
     writes=True,

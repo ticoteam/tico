@@ -91,6 +91,14 @@ def relays_calls(method: str, path: str) -> bool:
     return method == "POST" and path == "/api/v2/mcp"
 
 
+def cited_inbox_read(method: str, path: str) -> bool:
+    """Personal read marks that still require a valid citation when direct actions are off."""
+    return (
+        method == "POST"
+        and re.fullmatch(r"/api/v2/(?:threads/[^/]+/read(?:-all)?|messages/[^/]+/ack)", path) is not None
+    )
+
+
 def write_allowed(method, path, settings=None, body=b"", actor="", owns=None, direct=True, to_bot=None):
     """`owns(task_id, shared)` says the task is the person's alone: they own it, no bot is on it (owner, requester,
     origin) and none is delegated, so a comment or update wakes nobody; `shared` also lets bots be on it, but no other
@@ -105,10 +113,7 @@ def write_allowed(method, path, settings=None, body=b"", actor="", owns=None, di
     if path == "/api/v2/pages":
         # The page writer authenticates the request and records the person as author.
         return True
-    # Each read mark uses the signed-in actor, and the route checks what that actor can read.
-    if path in ("/api/v2/updates/read", "/api/v2/changelog/read") or re.fullmatch(
-        r"/api/v2/(?:threads/[^/]+/read(?:-all)?|messages/[^/]+/ack)", path
-    ):
+    if path in ("/api/v2/updates/read", "/api/v2/changelog/read"):
         return True
     # Saving what the person taught it (backend/learned.py checks the layer: theirs, or the company's for the owner).
     if path in (
