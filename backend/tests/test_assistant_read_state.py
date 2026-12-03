@@ -10,17 +10,22 @@ from backend.tests.helpers.api import as_member, get, post, put, restrict
 from backend.tests.helpers.assistant import asked, assistant_turn, turn_message
 from backend.tests.helpers.mcp import call, rpc
 from backend.tests.helpers.thread_api import new_thread, say
+from clients import hubtools
 
 
-@pytest.fixture(params=[False, True], ids=["direct-api", "mcp"])
+@pytest.fixture(
+    params=[(False, False), (False, True), (True, False), (True, True)],
+    ids=["direct-off-api", "direct-off-mcp", "direct-on-api", "direct-on-mcp"],
+)
 def mark_as_assistant(api, request):
     as_member(api, "ben@acme.example")
-    put(api, "access/rules", {"assistant_direct": request.param})
+    direct, over_mcp = request.param
+    put(api, "access/rules", {"assistant_direct": direct})
     _, attempt = assistant_turn(api, "ben-test", "Mark the inbox items I've reviewed as read.")
     token = attempt["token"]
 
     def mark(path, body, tool, args, expected=200):
-        if request.param:
+        if over_mcp:
             err, result = call(api, tool, args, token=token)
             assert err == (expected != 200), result
             if err:
@@ -103,7 +108,9 @@ def test_thread_marks_follow_the_persons_membership_and_read_state(api, mark_as_
     assert get(api, f"threads/{private}", "cara-test")["me"]["unread"] == 1
 
 
-def test_read_tools_are_discoverable_from_the_persons_turn(api):
+@pytest.mark.parametrize("direct", [False, True], ids=["direct-off", "direct-on"])
+def test_read_tools_are_discoverable_from_the_persons_turn(api, direct):
+    put(api, "access/rules", {"assistant_direct": direct})
     _, attempt = assistant_turn(api, "ben-test", "Mark my inbox items read.")
     token = attempt["token"]
     listing = rpc(api, "tools/list", token=token)["result"]["tools"]
@@ -203,3 +210,33 @@ def test_assistant_read_rechecks_the_instruction_in_the_write_transaction(api, m
     refused = asked(api, path, {"seq": 1}, attempt["token"], "turn", expected=403)
     assert refused["error"]["code"] == "on_behalf_of"
     assert get(api, f"threads/{thread}", "ben-test")["me"]["unread"] == 1
+
+
+@pytest.mark.parametrize("mode", ["message", "thread", "subtree"])
+def test_http_mcp_dispatch_rechecks_the_instruction_after_the_envelope(api, monkeypatch, mode):
+    put(api, "access/rules", {"assistant_direct": False})
+    _, attempt = assistant_turn(api, "ben-test", "Mark my inbox items read.")
+    cited = turn_message(api, attempt)
+    thread = new_thread(api, body="Leave this thread unread.")["id"]
+    with api.app.state.store.transaction() as c:
+        message = H.notice(c, "bot:ops", "human:ben", "Leave this message unread.")["id"]
+
+    handle = hubtools.Protocol.handle
+
+    def handle_after_edit(protocol, request):
+        assert H.DELEGATION.get()["cited"] == cited
+        with api.app.state.store.transaction() as c:
+            c.execute("UPDATE messages SET edited_at=? WHERE id=?", (H.now(), cited))
+        return handle(protocol, request)
+
+    monkeypatch.setattr(hubtools.Protocol, "handle", handle_after_edit)
+    tool, args = {
+        "message": ("tico_message_mark_read", {"message_id": message}),
+        "thread": ("tico_thread_read", {"thread": thread, "seq": 1}),
+        "subtree": ("tico_thread_read", {"thread": thread, "all": True}),
+    }[mode]
+    err, result = call(api, tool, args, token=attempt["token"])
+    assert err and result["error"] == "confirm_required", result
+    assert get(api, f"threads/{thread}", "ben-test")["me"]["unread"] == 1
+    with api.app.state.store.read() as c:
+        assert H.message(c, message)["read_at"] is None
