@@ -6,11 +6,10 @@ import { Dialog } from '@/kit/Dialog';
 import { Field } from '@/kit/Field';
 import { Swipe, type SwipeSide } from '@/kit/Swipe';
 import { toast } from '@/kit/Toast';
-import { settleNeedsYou, settleRequestGone, type ForYouRow } from './needs';
+import { settleNeedsYou, settleRequestGone, snoozableRow, type ForYouRow } from './needs';
 import { isPending } from './parts';
 import {
   resnoozeTask,
-  snoozableOf,
   snoozeForYou,
   stepRefusalOf,
   stepTask,
@@ -172,11 +171,10 @@ function MoveAnyway({ held, onClose }: { held: Held; onClose: () => void }) {
 /* ---------------------------------------------------------------- For you and Snoozed */
 
 /** For you's left: snooze this row until tomorrow, for the person alone (an ask or ❓, or a row the server says may be
-    snoozed). None for a row that may not be. */
+    snoozed). None for a row that may not be. Its run answers true once saved (Tico's tracker drops the row then). */
 export function snoozeSide(row: ForYouRow): SwipeSide | undefined {
   const id = row.request ? row.request.id : row.entry.id;
-  const may = row.request ? snoozableOf(row.request) : row.entry.snoozable === true;
-  if (!may) return undefined;
+  if (!snoozableRow(row)) return undefined;
   return {
     label: 'Snooze',
     name: 'Snooze until tomorrow',
@@ -190,6 +188,7 @@ export function snoozeSide(row: ForYouRow): SwipeSide | undefined {
       if (row.request) settleRequestGone(id);
       else settleNeedsYou({ task: row.task.id, wait: row.entry.wait });
       undoBar('Snoozed until tomorrow', () => unsnoozeForYou(id));
+      return true;
     },
   };
 }

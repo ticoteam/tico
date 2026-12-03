@@ -61,9 +61,9 @@ describe("Tico's Dot", () => {
 describe("Tico's head", () => {
   afterEach(() => closeSearch());
 
-  /* What the server answers: an open task Ana asked for with nothing asked of her, `asks` For you items on tasks, then
-     a Confirm card with no task (`card`), an empty feed and an empty chat. */
-  function serve(asks: number, card = true, more: object[] = [], seen: string[] = []) {
+  /* What the server answers: an open task Ana asked for with nothing asked of her (`follow`: QA is on it), `asks` For
+     you items on tasks, then a Confirm card with no task (`card`), an empty feed and an empty chat. */
+  function serve(asks: number, card = true, more: object[] = [], seen: string[] = [], follow = true) {
     const items = [
       ...Array.from({ length: asks }, (_, i) => ({
         id: `v1:r${i}`,
@@ -82,7 +82,7 @@ describe("Tico's head", () => {
       seen.push(u.pathname);
       const body =
         u.pathname === '/api/v2/tasks'
-          ? { tasks: u.searchParams.get('status') === 'open' ? [{ id: 'k1', number: 1, title: 'Fix the login bug', status: 'open', owner_id: 'bot:qa', requester_id: 'human:ana', updated_at: new Date().toISOString() }] : [], next_after: null }
+          ? { tasks: follow && u.searchParams.get('status') === 'open' ? [{ id: 'k1', number: 1, title: 'Fix the login bug', status: 'open', owner_id: 'bot:qa', requester_id: 'human:ana', updated_at: new Date().toISOString() }] : [], next_after: null }
           : u.pathname === '/api/v2/needs-you'
             ? { items, next: null }
             : u.pathname === '/api/v2/assistant/feed'
@@ -97,7 +97,7 @@ describe("Tico's head", () => {
     });
   }
 
-  it('has an amber dot for each thing that waits on the person and none for a task that does not, one button opening their asks', async () => {
+  it('has an amber dot for each thing that waits on the person, then a green ring for a task someone else is on, one button opening them', async () => {
     serve(2);
     const page = await show(() => <TicoSheet />, false, 'room1');
     const strip = await waitFor(() => {
@@ -105,15 +105,16 @@ describe("Tico's head", () => {
       expect(b).toBeTruthy();
       return b!;
     });
-    // the two asks and the Confirm card; the open task Ana asked for that waits on no one has no dot
+    // the two asks and the Confirm card amber; the open task Ana asked for that QA is on, a green ring after them
     expect(strip.querySelectorAll('.as-dot')).toHaveLength(3);
+    expect([...strip.querySelectorAll('i')].map((d) => d.className)).toEqual(['as-dot', 'as-dot', 'as-dot', 'as-on']);
     expect(page.querySelector('.sd-dot')).toBeNull();
     expect(page.querySelector('.tracker')).toBeNull();
     fireEvent.click(strip);
     const rows = [...page.querySelectorAll('.as-drop .as-row')];
-    // each row says what is needed, not the task's title, and opens its task
-    expect(rows.map((r) => r.querySelector('.as-line')?.textContent)).toEqual(['Approve release 0?', 'Approve release 1?', 'Make a change in Tico']);
-    expect(rows.map((r) => r.getAttribute('href'))).toEqual(['/task/100', '/task/101', null]);
+    // each ask's row says what is needed, not the task's title, and opens its task; the followed task's, its title
+    expect(rows.map((r) => r.querySelector('.as-line')?.textContent)).toEqual(['Approve release 0?', 'Approve release 1?', 'Make a change in Tico', 'Fix the login bug']);
+    expect(rows.map((r) => r.getAttribute('href'))).toEqual(['/task/100', '/task/101', null, '/task/1']);
     fireEvent.pointerDown(document.body);
     expect(page.querySelector('.as-drop')).toBeNull();
   });
@@ -165,14 +166,16 @@ describe("Tico's head", () => {
     expect(read.filter((p) => p.endsWith('/timeline'))).toHaveLength(1);
   });
 
-  it('shows at most eight dots and the rest as +N in the same button, and no strip with nothing waiting', async () => {
+  it('shows at most eight dots and the rest as +N in the same button, and no strip with nothing waiting or followed', async () => {
     serve(11);
     const page = await show(() => <TicoSheet />, false, 'room1');
     await waitFor(() => expect(page.querySelectorAll('.as .as-dot')).toHaveLength(MAX_DOTS));
-    expect(page.querySelector('.as .as-more')?.textContent).toBe('+4');
+    // 12 amber and the followed task's ring: the amber fill the eight spots
+    expect(page.querySelector('.as .as-more')?.textContent).toBe('+5');
+    expect(page.querySelector('.as .as-on')).toBeNull();
     cleanup();
     vi.unstubAllGlobals();
-    serve(0, false);
+    serve(0, false, [], [], false);
     const none = await show(() => <TicoSheet />, false, 'room1');
     await screen.findByLabelText('Message Tico');
     await waitFor(() => expect(none.querySelector('.tico-head .as-box')).toBeTruthy());
@@ -203,6 +206,7 @@ describe("Tico's head", () => {
       ['Make a change in Tico', null],
       ['Which DSN for production?', '/threads/dm1'],
       ['Ops: over its daily limit', '/company/usage?view=limits&open=ops&limit=daily'],
+      ['Fix the login bug', '/task/1'],
     ]);
     fireEvent.click(rows()[0]!);
     expect(jumps).toEqual(['room1:m-ok']);
@@ -256,7 +260,8 @@ describe("Tico's head", () => {
     serve(11);
     const page = await show(() => <TicoSheet />, false, 'room1');
     await waitFor(() => expect(page.querySelectorAll('.as .as-dot')).toHaveLength(4));
-    expect(page.querySelector('.as .as-more')?.textContent).toBe('+8');
+    // 12 amber and one followed task beyond the four shown
+    expect(page.querySelector('.as .as-more')?.textContent).toBe('+9');
   });
 
   it('offers no @ list in its box: every message reaches Tico', async () => {
