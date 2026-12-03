@@ -19,7 +19,7 @@
 .lib .read ul+p,.lib .read ol+p,.lib .read blockquote+p{margin-top:var(--s-3)}
 .lib .read blockquote{margin:var(--s-3h) 0 0;padding:var(--s-0) 0 var(--s-0) var(--s-3h);border-left:2px solid var(--line-strong)}
 .lib .read blockquote p{color:var(--ink)}
-.lib .read code,.lib .dl code{font-family:var(--font-code);font-size:var(--t-xs);padding:0 var(--s-1);border-radius:var(--r-key);background:var(--well);color:var(--ink)}
+.lib .read :not(pre)>code,.lib .dl code{font-family:var(--font-code);font-size:var(--t-xs);padding:0 var(--s-1);border-radius:var(--r-key);background:var(--well);color:var(--ink)}
 .lib .read-code{margin:var(--s-3) 0 0;padding:var(--s-3);border-radius:var(--r-ctl);background:var(--well);color:var(--ink-2);overflow-x:auto;white-space:pre}
 .lib .read-note{margin-bottom:var(--s-3h);color:var(--muted)}
 
@@ -85,7 +85,7 @@
 .lib .fv-frame{flex:1;min-width:0;min-height:0;margin:0 var(--s-3) var(--s-3);border:0;border-radius:var(--r-card);background:var(--raised);box-shadow:var(--lift-desk)}
 .lib .fv-text{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--ink-2)}
 /* text on the desk: a sheet at the reading measure, from the top (files.css .fv-paper) */
-.lib .fv-desk.is-paper{place-items:start center}
+.lib .fv-desk.is-paper{grid-template-columns:minmax(0,1fr);place-items:start center} /* the sheet keeps the desk's width, never its longest line */
 .lib .fv-paper{width:min(100%,var(--measure));padding:var(--s-10) var(--s-12) var(--s-12);border-radius:var(--r-paper);background:var(--raised);box-shadow:var(--lift-paper)}
 .lib .fv-main .table th{position:sticky;top:0;z-index:var(--z-stick);background:var(--surface);box-shadow:inset 0 -1px 0 var(--line-strong);border-bottom:0}
 .lib .fv-main .table td:first-child,.lib .fv-main .table th:first-child{padding-left:0}
