@@ -1,4 +1,7 @@
+import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { meQuery, queryClient } from '@/data';
+import { connectionChanged } from '@/data/held';
 import type { NativeCallPatch, TicoDesktop, TicoNativeCalls } from '@/desktop';
 
 // The iPhone app's engine (window.tico.calls): native code holds the room and the microphone, the page tells the
@@ -24,12 +27,15 @@ vi.mock('./queries', () => ({
   leaveCall: (...a: unknown[]) => mocks.leaveCall(...a),
 }));
 
-import { adoptNativeCall, callState, canShare, giveUp, join, leave, levelOf, prime, resetCall, setMuted, showRoutes, showScreen, watchLevels } from './session';
+import { adoptNativeCall, callState, canShare, giveUp, join, leave, levelOf, prime, resetCall, resumeNative, setMuted, showRoutes, showScreen, useCall, watchLevels } from './session';
+
+type Joined = Parameters<TicoNativeCalls['join']>[0];
+type Patch = Omit<NativeCallPatch, 'callId' | 'attempt'> & Partial<Pick<NativeCallPatch, 'callId' | 'attempt'>>;
 
 function app() {
   let push: ((p: NativeCallPatch) => void) | null = null;
   const calls = {
-    join: vi.fn(async () => undefined),
+    join: vi.fn(async (_a: Joined) => undefined),
     leave: vi.fn(async () => undefined),
     setMuted: vi.fn(async () => undefined),
     showRoutes: vi.fn(),
@@ -42,8 +48,25 @@ function app() {
     }),
   } satisfies TicoNativeCalls;
   (window as { tico?: Partial<TicoDesktop> }).tico = { version: '1.0', platform: 'ios', calls };
-  return { calls, push: (p: NativeCallPatch) => push?.(p) };
+  // A patch is about the newest join unless it names its own call and attempt.
+  const last = (): Pick<NativeCallPatch, 'callId' | 'attempt'> => {
+    const a = calls.join.mock.calls.at(-1)?.[0];
+    return { callId: a?.callId ?? '', attempt: a?.attempt ?? 0 };
+  };
+  return { calls, last, push: (p: Patch) => push?.({ ...last(), ...p }) };
 }
+
+const ME = 'human:me';
+
+function deferred<T = void>() {
+  let resolve!: (v: T) => void;
+  const promise = new Promise<T>((r) => (resolve = r));
+  return { promise, resolve };
+}
+
+const flush = async () => {
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+};
 
 const getUserMedia = vi.fn();
 
@@ -54,6 +77,8 @@ beforeEach(() => {
   mocks.joinCall.mockResolvedValue({ token: 'tok', url: 'wss://lk.invalid', call: { title: 'Weekly ops', bots: [], thread_id: null } });
   mocks.leaveCall.mockClear();
   mocks.freshCall.mockClear();
+  queryClient.clear();
+  queryClient.setQueryData(meQuery.queryKey, { id: ME, email: 'me@acme.example', role: 'person', slug: null });
   getUserMedia.mockReset();
   Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia, getDisplayMedia: vi.fn() } });
 });
@@ -73,7 +98,7 @@ describe('the native engine', () => {
   it('joins on the server, hands the app the room, and never opens LiveKit or the microphone here', async () => {
     const n = await joined(app());
     expect(mocks.joinCall).toHaveBeenCalledWith('c1');
-    expect(n.calls.join).toHaveBeenCalledWith({ callId: 'c1', url: 'wss://lk.invalid', token: 'tok', title: 'Weekly ops', muted: false });
+    expect(n.calls.join).toHaveBeenCalledWith({ callId: 'c1', url: 'wss://lk.invalid', token: 'tok', title: 'Weekly ops', muted: false, me: ME, attempt: expect.any(Number) });
     expect(callState()).toMatchObject({ callId: 'c1', phase: 'live', audioBlocked: false });
     expect(getUserMedia).not.toHaveBeenCalled();
     expect(mocks.liveKitLoaded).toBe(false);
@@ -87,8 +112,8 @@ describe('the native engine', () => {
 
   it('a page loaded again takes over the app’s call with no second join, and Leave still tells the server', async () => {
     const n = app();
-    n.calls.current.mockResolvedValue({ callId: 'c9', state: { phase: 'live', me: 'human:me', others: ['human:sam'], muted: true } });
-    expect(await adoptNativeCall()).toBe(true);
+    n.calls.current.mockResolvedValue({ callId: 'c9', attempt: 4, me: ME, state: { phase: 'live', me: ME, others: ['human:sam'], muted: true } });
+    expect(await adoptNativeCall(ME)).toBe(true);
     expect(callState()).toMatchObject({ callId: 'c9', phase: 'live', me: 'human:me', others: ['human:sam'], muted: true, audioBlocked: false });
     expect(mocks.joinCall).not.toHaveBeenCalled();
     await leave();
@@ -98,9 +123,9 @@ describe('the native engine', () => {
 
   it('adopts nothing when the app holds no call, or one already over', async () => {
     const n = app();
-    expect(await adoptNativeCall()).toBe(false);
-    n.calls.current.mockResolvedValue({ callId: 'c9', state: { phase: 'ended' } });
-    expect(await adoptNativeCall()).toBe(false);
+    expect(await adoptNativeCall(ME)).toBe(false);
+    n.calls.current.mockResolvedValue({ callId: 'c9', attempt: 4, me: ME, state: { phase: 'ended' } });
+    expect(await adoptNativeCall(ME)).toBe(false);
     expect(callState().phase).toBe('idle');
     await leave();
     expect(mocks.leaveCall).not.toHaveBeenCalled();
@@ -174,5 +199,130 @@ describe('the native engine', () => {
     expect(n.calls.showScreen).toHaveBeenCalledOnce();
     delete (window as { tico?: unknown }).tico;
     expect(() => (showRoutes(), showScreen(), watchLevels(true))).not.toThrow();
+  });
+});
+
+describe('the native engine across accounts, switches and fast presses', () => {
+  it('a call the app holds for someone else is hung up, never taken over', async () => {
+    const n = app();
+    n.calls.current.mockResolvedValue({ callId: 'c9', attempt: 4, me: 'human:sam', state: { phase: 'live', me: 'human:sam' } });
+    expect(await resumeNative(ME)).toBe(false);
+    expect(callState().phase).toBe('idle');
+    expect(n.calls.leave).toHaveBeenCalledOnce();
+    expect(mocks.leaveCall).not.toHaveBeenCalled(); // the server's membership is the other account's
+  });
+
+  it('a page that comes up signed out, or signs out, hangs up the app’s call', async () => {
+    const n = app();
+    n.calls.current.mockResolvedValue({ callId: 'c9', attempt: 4, me: ME, state: { phase: 'live', me: ME } });
+    await resumeNative(null);
+    expect(n.calls.leave).toHaveBeenCalledOnce();
+    expect(callState().phase).toBe('idle');
+
+    n.calls.leave.mockClear();
+    n.calls.current.mockResolvedValue(null);
+    await resumeNative(null);
+    expect(n.calls.leave).not.toHaveBeenCalled(); // nothing held: nothing to hang up
+
+    n.calls.current.mockResolvedValue({ callId: 'c9', attempt: 4, me: ME, state: { phase: 'live', me: ME } });
+    connectionChanged('signed-out');
+    await flush();
+    expect(n.calls.leave).toHaveBeenCalledOnce();
+  });
+
+  it('a late disconnect of the call before does not touch the one switched to', async () => {
+    const n = await joined(app(), 'cA');
+    const a = n.last();
+    const reachB = deferred<{ token: string; url: string; call: { title: string; bots: never[]; thread_id: null } }>();
+    mocks.joinCall.mockReturnValueOnce(reachB.promise);
+    const g = prime('cB');
+    const joining = join('cB', g);
+    n.push({ ...a, ended: { reason: 'dropped', byServer: false } }); // while B is still joining
+    expect(callState()).toMatchObject({ callId: 'cB', phase: 'joining' });
+    reachB.resolve({ token: 'tok', url: 'wss://lk.invalid', call: { title: '', bots: [], thread_id: null } });
+    await joining;
+    expect(callState()).toMatchObject({ callId: 'cB', phase: 'live' });
+    expect(n.last()).toMatchObject({ callId: 'cB' });
+
+    n.push({ ...a, ended: { reason: 'dropped', byServer: false } }); // and once B is live
+    n.push({ ...a, others: ['human:ghost'] });
+    expect(callState()).toMatchObject({ callId: 'cB', phase: 'live', others: [] });
+    expect(mocks.leaveCall).not.toHaveBeenCalledWith('cB');
+
+    // B's own attempt still speaks for B.
+    n.push({ others: ['human:sam'] });
+    expect(callState().others).toEqual(['human:sam']);
+    n.push({ ended: { reason: 'dropped', byServer: false } });
+    expect(callState().phase).toBe('lost');
+  });
+
+  it('an ended call the app reported while its current() answer was on the way stays ended', async () => {
+    const n = app();
+    const answer = deferred<Awaited<ReturnType<TicoNativeCalls['current']>>>();
+    n.calls.current.mockReturnValue(answer.promise);
+    const adopting = adoptNativeCall(ME);
+    await flush();
+    n.push({ callId: 'c9', attempt: 7, ended: { reason: 'room_deleted', byServer: true } });
+    answer.resolve({ callId: 'c9', attempt: 7, me: ME, state: { phase: 'live', me: ME } });
+    expect(await adopting).toBe(false);
+    expect(callState().phase).toBe('idle');
+    await leave();
+    expect(mocks.leaveCall).not.toHaveBeenCalled();
+  });
+
+  it('Join again right after Leave waits for the server to hear the leave first', async () => {
+    const n = await joined(app());
+    const heard = deferred<undefined>();
+    mocks.leaveCall.mockReturnValueOnce(heard.promise);
+    const leaving = leave();
+    const g = prime('c1');
+    const joining = join('c1', g);
+    await flush();
+    expect(mocks.leaveCall).toHaveBeenCalledWith('c1');
+    expect(mocks.joinCall).toHaveBeenCalledOnce(); // only the first join so far
+    heard.resolve(undefined);
+    await leaving;
+    await joining;
+    expect(mocks.joinCall).toHaveBeenCalledTimes(2);
+    expect(mocks.leaveCall.mock.invocationCallOrder[0]).toBeLessThan(mocks.joinCall.mock.invocationCallOrder[1] as number);
+    expect(callState()).toMatchObject({ callId: 'c1', phase: 'live' });
+    expect(n.calls.join).toHaveBeenCalledTimes(2);
+  });
+
+  it('Join for the call the page took over opens it, with no second join', async () => {
+    const n = app();
+    n.calls.current.mockResolvedValue({ callId: 'c9', attempt: 4, me: ME, state: { phase: 'live', me: ME } });
+    expect(await adoptNativeCall(ME)).toBe(true);
+    const g = prime('c9');
+    await join('c9', g);
+    expect(mocks.joinCall).not.toHaveBeenCalled();
+    expect(n.calls.join).not.toHaveBeenCalled();
+    expect(callState()).toMatchObject({ callId: 'c9', phase: 'live' });
+  });
+
+  it('levels alone never re-render the call’s screens', async () => {
+    const n = await joined(app());
+    let renders = 0;
+    renderHook(() => {
+      renders += 1;
+      return useCall();
+    });
+    const before = renders;
+    act(() => {
+      for (let i = 0; i < 10; i++) n.push({ levels: { 'human:sam': i / 10 } });
+    });
+    expect(renders).toBe(before);
+    expect(levelOf('human:sam')()).toBe(0.9);
+    act(() => n.push({ speaking: ['human:sam'] }));
+    expect(renders).toBe(before + 1);
+  });
+
+  it.each(['mic-refused', 'no-mic'] as const)('the app’s %s shows that screen, not a lost call', async (why) => {
+    const n = app();
+    n.calls.join.mockRejectedValueOnce(new Error(why));
+    await joined(n);
+    expect(callState().phase).toBe(why);
+    expect(n.calls.leave).toHaveBeenCalled();
+    expect(mocks.leaveCall).toHaveBeenCalledWith('c1');
   });
 });

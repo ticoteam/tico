@@ -3,11 +3,12 @@ own web view spends it at POST /auth/session for its session cookie (backend/oid
 
 import base64
 import hashlib
+import time
 from urllib.parse import parse_qs, urlparse
 
 import pytest
 
-from backend import cors, oidc
+from backend import oidc
 from backend.store import H, digest
 from backend.tests.helpers.oidc import provider, signin  # noqa: F401  (fixtures)
 
@@ -97,14 +98,6 @@ def test_the_code_is_single_use_bound_to_the_verifier_and_good_for_a_minute(sign
 
 def test_neither_exchange_takes_the_others_code(signin):
     signin.start(cors_origins=(FRONTEND,))
-    code = native_code(signin)
-    for origin in (oidc.NATIVE_ORIGIN, "TICO-APP"):  # no browser sends it; a script that claims it gets nothing
-        refused = signin.api.post(
-            "/auth/token", json={"code": code, "code_verifier": VERIFIER}, headers={"Origin": origin}
-        )
-        assert refused.status_code == 400
-    assert spend(signin, code).status_code == 400  # the refused try spent it
-
     began = signin.api.get(
         "/auth/login", params={"next": FRONTEND + "/", "code_challenge": CHALLENGE}, follow_redirects=False
     )
@@ -113,6 +106,18 @@ def test_neither_exchange_takes_the_others_code(signin):
     frontend_code = parse_qs(urlparse(done.headers["location"]).fragment)["tico_code"][0]
     assert spend(signin, frontend_code).status_code == 400
     assert signin.sessions() == []
+
+
+def test_the_apps_code_offered_to_the_bearer_exchange_is_refused_and_still_good_for_the_app(signin):
+    """Anyone may call /auth/token: a try there with the app's code (whatever Origin it claims) must not burn it."""
+    signin.start(cors_origins=(FRONTEND,))
+    code = native_code(signin)
+    for headers in ({"Origin": oidc.NATIVE_ORIGIN}, {"Origin": "TICO-APP"}, {"Origin": FRONTEND}, {}):
+        refused = signin.api.post("/auth/token", json={"code": code, "code_verifier": VERIFIER}, headers=headers)
+        assert refused.status_code == 400, headers
+    assert signin.sessions() == []
+    assert spend(signin, code).status_code == 303
+    assert len(signin.sessions()) == 1
 
 
 @pytest.mark.parametrize(
@@ -163,10 +168,6 @@ def test_a_form_body_is_read_and_a_big_or_odd_one_refused(signin):
     assert len(signin.sessions()) == 1
 
 
-def test_the_native_header_is_never_allowed_across_origins():
-    assert oidc.NATIVE_HEADER.lower() not in {h.lower() for h in cors.HEADERS}
-
-
 def test_an_unreachable_provider_sends_the_sheet_back_with_an_error(signin):
     signin.start(issuer="http://127.0.0.1:9/none")
     assert fragment(begin(signin)) == {"error": "unavailable"}
@@ -192,6 +193,36 @@ def test_a_refused_sign_in_sends_the_sheet_back_with_why(signin):
     assert signin.api.cookies.get("tico_login") is None
 
 
+def test_a_native_sign_in_past_its_login_window_still_goes_back_to_the_app(signin):
+    """The ten-minute login cookie ran out while the person was at the provider: the sheet still ends on the app's
+    error, never on a page it cannot leave, and the late login is still refused."""
+    proxy = signin.auth.proxy
+    began = begin(signin)
+    code, state = signin.fake.approve(began.headers["location"])
+    pending = proxy._unsign(signin.api.cookies.get(proxy.login_cookie))
+    expired = proxy._sign({**pending, "e": time.time() - 1})
+    signin.api.cookies.clear()
+    late = signin.api.get(
+        "/auth/callback",
+        params={"code": code, "state": state},
+        headers={"Cookie": proxy.login_cookie + "=" + expired},
+        follow_redirects=False,
+    )
+    assert fragment(late) == {"error": "failed"}
+    assert signin.sessions() == []
+    with signin.auth.store.read() as c:
+        assert c.execute("SELECT COUNT(*) FROM oidc_codes").fetchone()[0] == 0
+
+    forged = proxy._sign({**pending, "e": time.time() - 1})[:-2] + "xx"
+    page = signin.api.get(
+        "/auth/callback",
+        params={"code": code, "state": state},
+        headers={"Cookie": proxy.login_cookie + "=" + forged},
+        follow_redirects=False,
+    )
+    assert page.status_code != 302 and "location" not in page.headers  # an unsigned cookie earns no redirect to the app
+
+
 def test_health_names_the_native_bridge_on_the_app_host_only(signin, monkeypatch):
     answer = signin.api.get("/healthz").json()
     assert answer["native_bridge"] == 1 and answer["native_sign_in"] is True
@@ -203,3 +234,14 @@ def test_health_names_the_native_bridge_on_the_app_host_only(signin, monkeypatch
     there = signin.api.get(visuals + "/healthz")
     assert there.status_code == 200 and "native_bridge" not in there.json() and "native_sign_in" not in there.json()
     assert signin.api.get("/healthz").json()["native_bridge"] == 1
+
+
+def test_health_names_the_native_bridge_on_the_canonical_host_only(signin):
+    signin.start(public_url="https://tico.acme.example")
+    for host in ("tico.acme.example", "TICO.acme.example", "tico.acme.example:443"):
+        answer = signin.api.get("/healthz", headers={"Host": host}).json()
+        assert answer["native_bridge"] == 1 and answer["native_sign_in"] is True, host
+    for host in ("old.acme.example", "tico.acme.example:8443", "127.0.0.1:8765"):
+        answer = signin.api.get("/healthz", headers={"Host": host}).json()
+        assert answer["ok"] is True, host
+        assert "native_bridge" not in answer and "native_sign_in" not in answer, host

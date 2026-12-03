@@ -26,6 +26,10 @@ export interface NativeCallState {
   screen?: string | null;
 }
 export type NativeCallPatch = NativeCallState & {
+  /** The call and the page's attempt at it (join's) this patch is about: the page drops a patch for any other, so a
+      late event of an earlier call or attempt never lands on the one now on screen. */
+  callId: string;
+  attempt: number;
   /** Voice levels 0..1 by identity, at most ten times a second and only while watchLevels(true). */
   levels?: Record<string, number>;
   /** The call is over here. byServer: the server closed the room. Otherwise `reason` is 'dropped' for a lost network
@@ -37,7 +41,10 @@ export type NativeCallPatch = NativeCallState & {
 /** The iPhone app's call: native code owns the room, the microphone and the audio session; the page keeps every call
     screen and still tells the server it joined and left. */
 export interface TicoNativeCalls {
-  join(a: { callId: string; url: string; token: string; title: string; muted: boolean }): Promise<void>;
+  /** `me` is the signed-in actor the call is for, `attempt` the page's number for this join (it only grows): native
+      code keeps both and returns them from current() and on every patch. Rejects with an Error whose message is
+      'mic-refused' or 'no-mic' when the microphone cannot be had. */
+  join(a: { callId: string; url: string; token: string; title: string; muted: boolean; me: string; attempt: number }): Promise<void>;
   leave(): Promise<void>;
   setMuted(on: boolean): Promise<void>;
   /** The system's audio route picker, in place of the browser's microphone list. */
@@ -45,8 +52,9 @@ export interface TicoNativeCalls {
   /** The shared screen, full screen in a native sheet. */
   showScreen(): void;
   watchLevels(on: boolean): void;
-  /** The call native code holds for this company, after the page loaded again. */
-  current(): Promise<{ callId: string; state: NativeCallState } | null>;
+  /** The call native code holds for this company, after the page loaded again, with the actor and attempt it was
+      joined for. */
+  current(): Promise<{ callId: string; attempt: number; me: string | null; state: NativeCallState } | null>;
   onState(cb: (patch: NativeCallPatch) => void): () => void;
 }
 

@@ -13,7 +13,7 @@ import type { DisconnectReason, LocalTrackPublication, Participant, RemotePartic
 import type { Call } from '@/api/schema';
 import { ticoRoomQuery } from '@/conversation';
 import { nativeCalls, type NativeCallPatch, type NativeCallState, type TicoNativeCalls } from '@/desktop';
-import { onConnectionStatus, queryClient } from '@/data';
+import { meQuery, onConnectionStatus, queryClient } from '@/data';
 import { callKeys, clearStage, freshCall, joinCall, leaveCall } from './queries';
 
 type LiveKit = typeof LiveKitModule;
@@ -102,9 +102,26 @@ let joinedOnServer: string | null = null;
 let gen = 0;
 /** Generation currently being joined or active, so duplicate join() calls for the same start return early. */
 let joinGen = -1;
+/** The native call and attempt this page is in (the iPhone app): the app's events for any other are dropped. */
+let active: { callId: string; attempt: number } | null = null;
 let sink: HTMLElement | null = null;
 /** The shared screen coming in (one at a time: the stage shows the newest). */
 let screenTrack: RemoteTrack | null = null;
+/** The server's /leave still on its way, by call: a join of that call waits for it, so the server never takes an older
+    leave after a newer join (Leave, then Join again from the Calendar at once). */
+const leaving = new Map<string, Promise<void>>();
+
+/** Tells the server I left `callId` (after `first`, when given), whether or not that reaches it. */
+function tellLeft(callId: string, first?: Promise<unknown>): Promise<void> {
+  const sent = first ? first.then(() => leaveCall(callId)) : leaveCall(callId);
+  const told: Promise<void> = sent
+    .catch(() => undefined)
+    .finally(() => {
+      if (leaving.get(callId) === told) leaving.delete(callId);
+    });
+  leaving.set(callId, told);
+  return told;
+}
 
 export const callState = () => state;
 export function useCall(): CallState {
@@ -134,7 +151,7 @@ export function prime(callId: string | null): number {
   // Joining another call hangs up this one, and the server hears it.
   const prevServer = joinedOnServer ?? (state.callId && (state.phase === 'live' || state.phase === 'reconnecting') ? state.callId : null);
   joinedOnServer = null;
-  if (prevServer && prevServer !== callId) void leaveCall(prevServer).catch(() => undefined);
+  if (prevServer && prevServer !== callId) void tellLeft(prevServer);
   teardown();
   gen += 1;
   const g = gen;
@@ -142,6 +159,7 @@ export function prime(callId: string | null): number {
   if (n) {
     // The app asks for the microphone itself, before its own connect timer starts.
     if (prevServer || isActive(state)) void n.leave().catch(() => undefined);
+    active = null;
     set({ ...IDLE, callId, phase: 'joining' });
     return g;
   }
@@ -217,12 +235,14 @@ export async function join(callId: string, g: number): Promise<void> {
   let serverId: string | null = null;
   const ownsRoom = () => g === gen && room === r;
   try {
+    await leaving.get(callId);
+    if (!ownsRoom()) return;
     const j = await joinCall(callId);
     if (g !== gen) {
       // Overtaken after the server marked us joined: tell it, unless a newer start is joining this same call.
       // That newer start owns the membership now, so its leave() tells the server.
       if (state.callId === callId && isActive(state)) joinedOnServer = callId;
-      else void leaveCall(callId).catch(() => undefined);
+      else void tellLeft(callId);
       return;
     }
     serverId = callId;
@@ -254,7 +274,7 @@ export async function join(callId: string, g: number): Promise<void> {
     joinedOnServer = null;
     set({ phase: 'lost' });
     teardown();
-    if (serverId) void leaveCall(serverId).catch(() => undefined);
+    if (serverId) void tellLeft(serverId);
   }
 }
 
@@ -266,9 +286,11 @@ export async function leave(attempt = gen): Promise<void> {
   gen += 1;
   teardown();
   const n = native();
+  active = null;
   set({ phase: 'ended', speaking: [], caption: null, sharing: false, screen: null, chat: null });
-  if (n) await n.leave().catch(() => undefined);
-  if (serverId) await leaveCall(serverId).catch(() => undefined);
+  // The app hangs up first; the server's leave is on record at once, so a join that follows waits for it.
+  const out = n ? n.leave().catch(() => undefined) : Promise.resolve();
+  await (serverId ? tellLeft(serverId, out) : out);
 }
 
 /** Back to nothing: a page that showed an ended call is gone. */
@@ -285,8 +307,9 @@ export function giveUp(): void {
   teardown();
   const n = native();
   if (n && isActive(state)) void n.leave().catch(() => undefined);
+  active = null;
   set(IDLE);
-  if (serverId) void leaveCall(serverId).catch(() => undefined);
+  if (serverId) void tellLeft(serverId);
 }
 
 /** The phone's lip and the bar: the other of what it is now. */
@@ -499,6 +522,10 @@ function wire(r: Room, { DisconnectReason: Why, RoomEvent, Track }: LiveKit): vo
 const nativeLevels = new Map<string, number>();
 let offNative: (() => void) | null = null;
 let wiredTo: TicoNativeCalls | null = null;
+/** The page's attempt numbers, which only grow, across reloads too (the app may still hold an older page's call). */
+let attempts = Date.now();
+/** The highest attempt the app said had ended: a current() answer read before that news cannot bring it back. */
+let endedAttempt = -1;
 
 /** The app's call engine, listened to once: null in a browser and the desktop app. */
 function native(): TicoNativeCalls | null {
@@ -530,6 +557,9 @@ function fromNative(s: NativeCallState): Partial<CallState> {
 }
 
 function onNative(patch: NativeCallPatch): void {
+  if (patch.ended && typeof patch.attempt === 'number') endedAttempt = Math.max(endedAttempt, patch.attempt);
+  // Only the call and attempt on screen: a late event of the call before (a switch) or of a superseded join is old news.
+  if (!active || patch.callId !== active.callId || patch.attempt !== active.attempt) return;
   if (patch.levels) for (const [id, level] of Object.entries(patch.levels)) nativeLevels.set(id, level);
   if (!isActive(state)) return;
   if (patch.ended) {
@@ -537,58 +567,102 @@ function onNative(patch: NativeCallPatch): void {
     // knows already, so Leave sends nothing. A plain drop ('dropped') leaves me listed until I leave.
     if (patch.ended.byServer || patch.ended.reason !== 'dropped') joinedOnServer = null;
     gen += 1;
+    active = null;
     nativeLevels.clear();
     set({ phase: patch.ended.byServer ? 'ended' : 'lost', speaking: [], caption: null, screen: null });
     if (patch.ended.byServer && state.callId) freshCall(state.callId);
     return;
   }
   const next = fromNative(patch);
+  // Levels alone (ten times a second) are read by levelOf, not drawn from the store: no one re-renders for them.
+  if (!Object.keys(next).length) return;
   const before = state.others;
   set(next);
   if (next.others && next.others.join() !== before.join() && state.callId) freshCall(state.callId);
+}
+
+/** The app refused the microphone, or has none: the same screens as the web engine's. */
+function micPhase(e: unknown): Phase | null {
+  const why = typeof e === 'object' && e !== null ? ((e as { code?: unknown }).code ?? (e as { message?: unknown }).message) : e;
+  return why === 'mic-refused' || why === 'no-mic' ? why : null;
 }
 
 async function nativeJoin(n: TicoNativeCalls, callId: string, g: number): Promise<void> {
   set({ callId });
   let serverId: string | null = null;
   try {
+    await leaving.get(callId);
+    if (g !== gen) return;
     const j = await joinCall(callId);
     if (g !== gen) {
       if (state.callId === callId && isActive(state)) joinedOnServer = callId;
-      else void leaveCall(callId).catch(() => undefined);
+      else void tellLeft(callId);
       return;
     }
     serverId = callId;
     joinedOnServer = callId;
     if (!j.token || !j.url) throw new Error('no_token');
-    await n.join({ callId, url: j.url, token: j.token, title: j.call?.title ?? '', muted: state.muted });
+    // The app keeps whom the call is for: a page loaded again takes it over only for that person (adoptNativeCall).
+    const who = await queryClient.ensureQueryData(meQuery);
+    if (g !== gen) return;
+    attempts = Math.max(attempts, endedAttempt) + 1;
+    const attempt = attempts;
+    active = { callId, attempt };
+    await n.join({ callId, url: j.url, token: j.token, title: j.call?.title ?? '', muted: state.muted, me: who.id, attempt });
     if (g !== gen) return;
     set({ phase: state.phase === 'joining' ? 'live' : state.phase, startedAt: state.startedAt ?? Date.now(), audioBlocked: false, chat: chatOf(j.call) });
-  } catch {
+  } catch (e) {
     if (g !== gen) return;
     serverId ??= joinedOnServer;
     joinedOnServer = null;
     gen += 1;
-    set({ phase: 'lost' });
+    active = null;
+    set({ phase: micPhase(e) ?? 'lost' });
     void n.leave().catch(() => undefined);
-    if (serverId) void leaveCall(serverId).catch(() => undefined);
+    if (serverId) void tellLeft(serverId);
   }
 }
 
 /** A page loaded again while the app still holds this company's call (the system unloaded it, the phone was locked):
-    the page takes the call over where it is, with no second join, and a later Leave still tells the server. */
-export async function adoptNativeCall(): Promise<boolean> {
+    the page takes the call over where it is, with no second join, and a later Leave still tells the server. Only the
+    person it was joined for takes it: a call held for whoever was signed in before is hung up, never shown. */
+export async function adoptNativeCall(actor: string): Promise<boolean> {
   const n = native();
   if (!n) return false;
   const g = gen;
   const now = await n.current().catch(() => null);
   if (!now || g !== gen || isActive(state)) return false;
+  if ((now.me ?? now.state.me) !== actor) {
+    void n.leave().catch(() => undefined);
+    return false;
+  }
+  // The app said this attempt ended while its answer was on the way: the room is gone.
+  if (now.attempt <= endedAttempt) return false;
   const held = { phase: 'live' as Phase, startedAt: Date.now(), ...fromNative(now.state) };
   if (!isActive({ ...state, ...held })) return false;
   joinedOnServer = now.callId;
+  attempts = Math.max(attempts, now.attempt);
+  active = { callId: now.callId, attempt: now.attempt };
   gen += 1;
+  // Join from the Calendar for this call opens its page; it does not join it again.
+  joinGen = gen;
   set({ ...IDLE, callId: now.callId, ...held, audioBlocked: false });
   return true;
+}
+
+/** Signed out with the app still in a call (the page came up signed out, or the session ended): it hangs up, so no
+    call outlives its person into the next sign-in. */
+async function dropNativeCall(): Promise<void> {
+  const n = native();
+  if (!n) return;
+  const now = await n.current().catch(() => null);
+  if (now && isActive({ ...state, phase: 'live', ...fromNative(now.state) })) await n.leave().catch(() => undefined);
+}
+
+/** The page's start in the iPhone app, once the server said who is signed in: their call is taken over, anyone
+    else's (or any call at all, signed out) is hung up. */
+export function resumeNative(actor: string | null): Promise<unknown> {
+  return actor ? adoptNativeCall(actor) : dropNativeCall();
 }
 
 /** The call page is on screen: the app sends voice levels only while it is (a phone's battery). */
@@ -622,11 +696,24 @@ function teardown(): void {
   }
 }
 
-if (typeof window !== 'undefined' && nativeCalls()) void adoptNativeCall();
+/** Who is signed in, asked of the server now (not a cached answer): null when no one is. */
+async function verifiedActor(): Promise<string | null> {
+  try {
+    return (await queryClient.fetchQuery({ ...meQuery, staleTime: 0 })).id;
+  } catch (e) {
+    if ((e as { status?: unknown } | null)?.status === 401) return null;
+    throw e;
+  }
+}
 
-// Signing out (401 session expiry) tears down any active call and live microphone immediately.
+if (typeof window !== 'undefined' && nativeCalls()) void verifiedActor().then(resumeNative, () => undefined);
+
+// Signing out (401 session expiry) tears down any active call and live microphone immediately, and a call the app
+// holds that this page never took over.
 onConnectionStatus((s) => {
-  if (s === 'signed-out' && isActive(state)) void leave();
+  if (s !== 'signed-out') return;
+  if (isActive(state)) void leave();
+  else void dropNativeCall();
 });
 
 // Closing the window hangs up; nothing asks first. Moving between pages does not (CallBar keeps the call). In the
@@ -646,6 +733,9 @@ export function resetCall(): void {
   offNative?.();
   offNative = null;
   wiredTo = null;
+  active = null;
+  endedAttempt = -1;
+  leaving.clear();
   nativeLevels.clear();
   state = IDLE;
 }

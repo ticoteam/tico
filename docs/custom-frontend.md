@@ -105,11 +105,12 @@ your app                       Tico                              identity provid
 Tico stores only a hash of the session. Removing a human from the roster ends their sessions.
 
 The iPhone app uses the same flow with one fixed `next`, `tico://signin`, which no frontend can claim. Its code is
-bound to the app rather than an origin, so `POST /auth/token` never accepts it; the app's own web view spends it at
-`POST /auth/session` (with the header `Tico-Native-Sign-In: 1`, which no other site's page can send) for that web
-view's session cookie. A sign-in that cannot finish returns to the app as `tico://signin#error=unavailable`,
-`#error=not_on_roster` or `#error=failed`, never as a page. `GET /healthz` says `"native_bridge": 1` (and
-`"native_sign_in": true` with the built-in sign-in) so the app knows the server supports it.
+bound to the app rather than an origin, so `POST /auth/token` never accepts it (and a try there leaves it unspent); the
+app's own web view spends it at `POST /auth/session` (with the header `Tico-Native-Sign-In: 1`, which no other site's
+page can send) for that web view's session cookie. A sign-in that cannot finish returns to the app as `tico://signin#error=unavailable`,
+`#error=not_on_roster` or `#error=failed`, never as a page, even when the ten-minute login window ran out. On the
+server's own address (`TICO_PUBLIC_URL`, not an alias or the files address) `GET /healthz` says `"native_bridge": 1`
+(and `"native_sign_in": true` with the built-in sign-in) so the app knows the server supports it.
 
 On the wire, in a browser with `fetch`, that is:
 

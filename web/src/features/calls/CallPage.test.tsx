@@ -766,7 +766,7 @@ describe('The iPhone app’s call', () => {
     const { t, calls } = fakeIPhone();
     show();
     await joined();
-    expect(calls.join).toHaveBeenCalledWith({ callId: ROOM, url: 'wss://example.invalid', token: 'test-token', title: 'Pricing review', muted: false });
+    expect(calls.join).toHaveBeenCalledWith({ callId: ROOM, url: 'wss://example.invalid', token: 'test-token', title: 'Pricing review', muted: false, me: 'human:me', attempt: expect.any(Number) });
     expect(getUserMedia).not.toHaveBeenCalled();
     expect(lk.rooms).toHaveLength(0);
     expect(screen.queryByRole('button', { name: 'Open in a small window' })).toBeNull();

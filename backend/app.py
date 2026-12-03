@@ -8,7 +8,7 @@ from dataclasses import replace
 import re
 import sqlite3
 from contextlib import asynccontextmanager
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 import anyio
 from fastapi import FastAPI, Request
@@ -1838,6 +1838,27 @@ def _on_visual_host(settings, request):
     return bool(settings.visual_origin) and host == visuals.hostname(settings.visual_origin)
 
 
+def _on_app_host(settings, request):
+    """Whether the request came to the app's own address, settings.public_url: one Host header with its hostname
+    (any case, a trailing dot dropped) and its port (a default port the same as none). An alias
+    (TICO_DOMAIN_ALIASES), the visual address and any other name the server answers on are not it."""
+    hosts = request.headers.getlist("host")
+    canonical = urlsplit(settings.public_url)
+    if len(hosts) != 1 or not canonical.hostname:
+        return False
+    default = 443 if canonical.scheme == "https" else 80
+    try:
+        incoming = urlsplit("//" + hosts[0])
+        port = incoming.port
+        if incoming.username is not None or incoming.password is not None or incoming.netloc != hosts[0]:
+            return False
+        return (incoming.hostname or "").rstrip(".") == canonical.hostname.rstrip(".") and (
+            port if port is not None else default
+        ) == (canonical.port if canonical.port is not None else default)
+    except ValueError:
+        return False
+
+
 def _register_environment(app, settings, store):
     # Liveness reads the database on its own two threads: when slow handlers hold every worker in the shared
     # pool, a probe queued behind them would time out and mark a working server unhealthy.
@@ -1858,9 +1879,9 @@ def _register_environment(app, settings, store):
             "environment_id": settings.environment_id,
         }
         # The iPhone app gives a page its bridge only on a server that names it, and signs in through the system sheet
-        # (backend/oidc.py SESSION_PATH) only where OIDC is on. Never on the visual address: an author's page there
-        # must not be taken for the app.
-        if not _on_visual_host(settings, request):
+        # (backend/oidc.py SESSION_PATH) only where OIDC is on. Only on the app's own address: an author's page on the
+        # visual address, or a page on an alias whose cookies are not the app's, must not be taken for the app.
+        if _on_app_host(settings, request) and not _on_visual_host(settings, request):
             answer["native_bridge"] = 1
             if isinstance(request.app.state.auth.proxy, oidc.Oidc):
                 answer["native_sign_in"] = True

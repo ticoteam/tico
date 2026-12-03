@@ -289,7 +289,7 @@ class Oidc:
         body = _b64(json.dumps(payload, separators=(",", ":")).encode())
         return body + "." + _b64(hmac.new(self.secret, body.encode(), hashlib.sha256).digest())
 
-    def _unsign(self, value):
+    def _unsign(self, value, allow_expired=False):
         body, _, mac = str(value or "").partition(".")
         good = _b64(hmac.new(self.secret, body.encode(), hashlib.sha256).digest())
         if not body or not hmac.compare_digest(mac, good):
@@ -298,7 +298,9 @@ class Oidc:
             payload = json.loads(_unb64(body))
         except ValueError:
             raise SignInError("login cookie is unreadable") from None
-        if not isinstance(payload, dict) or float(payload.get("e", 0)) < time.time():
+        if not isinstance(payload, dict):
+            raise SignInError("login cookie is unreadable")
+        if not allow_expired and float(payload.get("e", 0)) < time.time():
             raise SignInError("login expired")
         return payload
 
@@ -737,17 +739,23 @@ class Oidc:
         return code
 
     def native_attempt(self, cookie):
-        """Whether the pending login in `cookie` is the iPhone app's: its failures go back to the app, not to a page."""
+        """Whether the pending login in `cookie` is the iPhone app's: its failures go back to the app, not to a page.
+        An expired cookie still counts (its signature is checked, its deadline is not): it only says where the failure
+        goes, and finish() still refuses the login."""
         try:
-            pending = self._unsign(cookie)
+            pending = self._unsign(cookie, allow_expired=True)
         except SignInError:
             return False
         return pending.get("x") == NATIVE_NEXT and bool(pending.get("c"))
 
     def redeem_code(self, c, code, verifier, origin, previous=""):
         """A session for the code, once: (session id, person) or None. The code is spent whether or not the rest checks
-        out. `previous` is a session id the caller already held, dropped with the new one."""
+        out, except the iPhone app's code offered anywhere but its own exchange: anyone may call /auth/token, and
+        doing so must not burn the app's sign-in. `previous` is a session id the caller already held, dropped with the
+        new one."""
         row = c.execute("SELECT * FROM oidc_codes WHERE code_hash=?", (digest(code),)).fetchone()
+        if row and row["origin"] == NATIVE_ORIGIN and origin.lower() != NATIVE_ORIGIN:
+            return None
         if row:
             c.execute("DELETE FROM oidc_codes WHERE code_hash=?", (digest(code),))
         good = _b64(hashlib.sha256(verifier.encode()).digest()) if VERIFIER.fullmatch(verifier) else ""
