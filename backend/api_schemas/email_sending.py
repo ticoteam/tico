@@ -1,12 +1,63 @@
 # pyright: strict
 """The answers of the Email sending routes (backend/openapi_v2.py gathers them)."""
 
+from typing import Any
+
 from ..api_contract import ref
 from ._base import SCHEMAS, items, obj
 
+# A policy's settings (backend/modules/channels/mail/email_sending.py DEFAULTS), with the values update_policy allows.
+_SETTINGS: dict[str, Any] = {
+    "mode": {"enum": ["on_their_own", "ask_first", "never"]},
+    "what": {"enum": ["replies_only", "replies_and_new"]},
+    "to": {"enum": ["anyone", "known_addresses", "internal"]},
+    "daily_cap": "i",
+    "mailbox_daily_cap": "i",
+    "company_daily_cap": "i",
+    "max_outside_recipients": "i",
+    "pacing_seconds": "i",
+    "undo_seconds": "i",
+    "ask_new_address": "b",
+    "ask_attachments": "b",
+    "ask_many_recipients": "b",
+    "ask_outside_cc": "b",
+    "ask_legal_money": "b",
+    "ask_lint": "b",
+    "second_review": "b",
+    "blocked_recipients": items("s"),
+    "owner_handles": items("s"),
+    "who_can_ok": {"enum": ["bot_managers", "inbox_admins", "named_people"]},
+    "approvers": items("s"),
+}
+_LAYER: dict[str, Any] = {"enum": ["company", "inbox", "bot"]}
+
 SCHEMAS.update(
     {
-        "EmailSendingPolicy": obj({"company": "o", "inbox": "o", "bot": "o", "effective": "o"}),
+        # One layer as saved (email_sending.policy_view): only the settings it sets, each absent one inherited; empty
+        # when the layer saved nothing.
+        "EmailPolicySaved": obj({**_SETTINGS, "updated_at": "s", "updated_by": "s"}, required=[]),
+        # What applies once the company, inbox and bot layers are combined (email_sending.effective): every setting.
+        "EmailPolicyEffective": obj(
+            {
+                **_SETTINGS,
+                "recipient_rules": items(obj({"value": "s", "source": _LAYER})),
+                "approval_rules": items(obj({"value": "s", "approvers": items("s"), "source": _LAYER})),
+                "sources": {
+                    "type": "object",
+                    "additionalProperties": _LAYER,
+                    "description": "the layer each setting comes from",
+                },
+                "company_restrictions_set": "b",
+            }
+        ),
+        "EmailSendingPolicy": obj(
+            {
+                "company": ref("EmailPolicySaved"),
+                "inbox": ref("EmailPolicySaved"),
+                "bot": ref("EmailPolicySaved"),
+                "effective": ref("EmailPolicyEffective"),
+            }
+        ),
         "EmailSend": obj(
             {
                 "id": "s",

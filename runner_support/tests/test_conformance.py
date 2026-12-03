@@ -1,5 +1,5 @@
 """The runner's contract: the Rust `tico-runner run` (runner-rs/), run as a real process against a real listening API,
-with fake `claude`, `codex`, `gemini`, `agy`, `muse`, `pi`, `cursor-agent` and `grok` executables first on PATH
+with fake `claude`, `codex`, `gemini`, `agy`, `muse`, `pi`, `cursor-agent`, `grok` and `copilot` executables first on PATH
 (runner_support/tests/conformance/). Every scenario runs on every harness, and checks the result through the server: the claim, the streamed events, the completion and its Idempotency-Keys, granted
 credentials and their redaction, session resume, and recovery after the runner is killed mid-turn.
 
@@ -8,6 +8,7 @@ Slow: it builds the release binary once per session (cargo) and starts runner pr
 import json
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -211,10 +212,10 @@ def test_a_chat_turn_streams_completes_and_resumes_its_own_thread_only(api, comp
     attempt = computer.attempts()[-1]
     assert attempt["state"] == "completed" and attempt["result"]["outcome"] == "completed"
     kinds = [e["kind"] for e in computer.events(attempt["id"])]
-    # cursor-agent's stream-json has whole messages only; Grok Build reports no token usage.
-    assert "message" in kinds and ("delta" in kinds or computer.harness == "cursor")
+    # Grok Build, cursor-agent and Copilot report no token usage over ACP.
+    assert "message" in kinds and "delta" in kinds
     assert {f"started:{attempt['id']}", f"complete:{attempt['id']}"} <= computer.keys()
-    if computer.harness != "grok":
+    if computer.harness not in ("grok", "cursor", "copilot"):
         usage = attempt["result"].get("usage") or {}
         assert usage.get("output_tokens") == 2 and usage.get("runtime") == computer.runtime
 
@@ -228,7 +229,7 @@ def test_a_chat_turn_streams_completes_and_resumes_its_own_thread_only(api, comp
     # Only this harness's own calls: the runner's background Codex usage read logs to the same file at any moment.
     calls = (
         computer.prompts()
-        if computer.harness in ("claude", "pi", "cursor", "grok")
+        if computer.harness in ("claude", "pi", "cursor", "grok", "gemini", "copilot")
         else [c for c in computer.calls() if c["harness"] == computer.harness]
     )
     if computer.harness == "claude":
@@ -237,29 +238,58 @@ def test_a_chat_turn_streams_completes_and_resumes_its_own_thread_only(api, comp
         assert calls[1]["pid"] == calls[0]["pid"] and session_named(calls[1]) == session
         assert calls[-1]["pid"] != calls[0]["pid"]
         assert "--resume" not in calls[-1]["argv"] and session not in calls[-1]["argv"]
-    elif computer.harness == "gemini":
-        session = calls[0]["argv"][calls[0]["argv"].index("--session-id") + 1]
-        assert calls[1]["argv"][calls[1]["argv"].index("--resume") + 1] == session
-        assert "--resume" not in calls[-1]["argv"] and session not in calls[-1]["argv"]
     elif computer.harness == "antigravity":
         # The follow-up goes on in the agy kept for the thread, in its conversation; another thread begins its own.
         assert calls[0]["resumed"] is None and calls[1]["pid"] == calls[0]["pid"]
         assert calls[1]["conversation"] == calls[0]["conversation"]
         assert calls[-1]["pid"] != calls[0]["pid"] and calls[-1]["resumed"] is None
         assert (calls[-1]["model"], calls[-1]["level"]) == ("gemini-4-neon", "high")
-    elif computer.harness in ("pi", "cursor"):
-        # Pi's session id and Cursor's chat id are the thread: its turns name the first one, another thread its own.
-        option = "--session-id" if computer.harness == "pi" else "--resume"
-        named = [call["argv"][call["argv"].index(option) + 1] for call in calls]
+    elif computer.harness == "pi":
+        # Pi's session id is the thread: its turns name the first one, another thread its own.
+        named = [call["argv"][call["argv"].index("--session-id") + 1] for call in calls]
         assert len(calls) == 3 and named[0] == named[1] != named[2]
-        if computer.harness == "pi":
-            assert calls[0]["env"]["OPENROUTER_API_KEY"] == GRANTED_KEYS["pi"][2]
-            assert calls[0]["argv"][calls[0]["argv"].index("--model") + 1] == "moonshotai/kimi-k3"
-    elif computer.harness == "grok":
-        # The next turn loads the ACP session the first made; a tool permission Grok asks for is always allowed.
+        assert calls[0]["env"]["OPENROUTER_API_KEY"] == GRANTED_KEYS["pi"][2]
+        assert calls[0]["argv"][calls[0]["argv"].index("--model") + 1] == "moonshotai/kimi-k3"
+    elif computer.harness in ("grok", "gemini", "cursor", "copilot"):
+        # On the generic ACP host the next turn loads the session the first made; another thread has its own.
         assert len(calls) == 3 and calls[0]["session"] == calls[1]["session"] != calls[2]["session"]
         assert any(c.get("method") == "session/load" and c["session"] == calls[0]["session"] for c in computer.calls())
-        assert calls[0]["permission"] == {"outcome": "selected", "optionId": "always"}
+        if computer.harness == "grok":
+            # A tool permission Grok asks for is allowed once, never always: an always outlives the turn.
+            assert calls[0]["permission"] == {"outcome": "selected", "optionId": "once"}
+            # Launched as T3 Code launches Grok: model and effort set on each session, not on the command line.
+            assert "-m" not in calls[0]["argv"] and "--reasoning-effort" not in calls[0]["argv"]
+            models = [
+                (c["session"], c["model"], c["effort"])
+                for c in computer.calls()
+                if c.get("method") == "session/set_model"
+            ]
+            assert (calls[0]["session"], "grok-4.6", "high") in models and (
+                calls[2]["session"],
+                "grok-4.6",
+                "high",
+            ) in models
+            inits = [c for c in computer.calls() if c.get("method") == "initialize"]
+            assert inits and all(c["meta"] == {"clientType": "extension"} for c in inits)
+        elif computer.harness == "gemini":
+            assert calls[0]["argv"][calls[0]["argv"].index("--model") + 1] == "gemini-3.8-flash"
+        elif computer.harness == "copilot":
+            # The registry's `copilot --acp`, on Copilot's own auto model, with no built-in MCP servers or history sync.
+            assert calls[0]["argv"] == [
+                "--acp",
+                "--model",
+                "auto",
+                "--no-auto-update",
+                "--disable-builtin-mcps",
+                "--sync-session=off",
+            ]
+            env = calls[0]["env"]
+            assert (env["COPILOT_AUTO_UPDATE"], env["COPILOT_DISABLE_LOGIN_SHELL_ENV"]) == ("false", "1")
+            # The bot's own token and its own Copilot home, never the operator's ~/.copilot.
+            assert env["COPILOT_GITHUB_TOKEN"] == GRANTED_KEYS["copilot"][2]
+            assert env["COPILOT_HOME"].endswith("/copilot/ops") and "/.copilot" not in env["COPILOT_HOME"]
+        else:
+            assert calls[0]["argv"][calls[0]["argv"].index("--model") + 1] == "auto"
     elif computer.harness == "musecode":
         # Each thread's turns name the one Muse session Tico made for it; the launcher never updates itself.
         named = [call["argv"][call["argv"].index("--session-id") + 1] for call in calls]
@@ -453,7 +483,7 @@ def test_a_person_clearing_the_chat_starts_a_new_provider_thread_and_without_one
     assert third and third != first, (first, third)
     calls = computer.prompts()
     assert "Remember the Acme code word" not in calls[-1]["prompt"], "the cleared history stays out of the new thread"
-    if computer.harness in ("claude", "gemini"):
+    if computer.harness == "claude":
         argv = calls[-1]["argv"]
         assert "--resume" not in argv and argv[argv.index("--session-id") + 1] == third
     elif computer.harness == "codex":
@@ -468,6 +498,10 @@ def test_a_person_clearing_the_chat_starts_a_new_provider_thread_and_without_one
         # A new epoch is a new thread: its turn begins a conversation of its own, not a resume of the old.
         assert calls[1]["conversation"] == calls[0]["conversation"] != calls[-1]["conversation"]
         assert calls[-1]["resumed"] is None
+    elif computer.harness in ("grok", "gemini", "cursor", "copilot"):
+        # On the generic ACP host the new epoch's turn is on a new session, never a load of the old one.
+        assert calls[-1]["session"] == third != calls[0]["session"]
+        assert not any(c.get("method") == "session/load" and c["session"] == third for c in computer.calls())
 
 
 @pytest.mark.parametrize("harness", ["claude", "codex"])
@@ -561,8 +595,10 @@ def test_a_second_message_resumes_the_session(api, computer):
         assert [a["result"]["usage"]["output_tokens"] for a in tokens.values()] == [2, 2]
         assert "reply with the word ok" not in calls[1]["prompt"] and "and once more" in calls[1]["prompt"]
     else:
-        session = calls[0]["argv"][calls[0]["argv"].index("--session-id") + 1]
-        assert calls[1]["argv"][calls[1]["argv"].index("--resume") + 1] == session
+        # The second turn loads the ACP session the first made, in the bot's own Gemini home and settings.
+        assert calls[1]["session"] == calls[0]["session"]
+        assert any(c.get("method") == "session/load" and c["session"] == calls[0]["session"] for c in computer.calls())
+        assert [a["result"]["usage"]["output_tokens"] for a in tokens.values()] == [2, 2]
         assert calls[0]["env"]["GEMINI_API_KEY"] == "gemini-synthetic-fixture-key-5531"
         settings = json.loads(Path(calls[0]["env"]["GEMINI_CLI_SYSTEM_SETTINGS_PATH"]).read_text())
         assert settings["security"]["auth"]["selectedType"] == "gemini-api-key"
@@ -626,7 +662,7 @@ def test_a_runner_killed_mid_turn_files_the_turn_as_interrupted_when_it_restarts
 
 
 def running_with_text(computer):
-    # A delta, or for cursor-agent (whole messages only) a message.
+    # A delta, or a whole message.
     return next(
         (
             a
@@ -1315,15 +1351,16 @@ def test_a_task_turn_works_in_its_own_worktree_with_the_tasks_repo_and_pushes_it
     )
 
     def certified():
-        # Each config change is a full readiness pass, which inspects the computer's worktrees. The pause paces the
-        # checks, so each one gets a pass to finish before the next change starts another.
+        # Each config change is a full readiness pass, which inspects the computer's worktrees. Checks half a second
+        # apart give each pass time to finish before the next change starts another, and none starts once it is ready.
         with api.app.state.store.transaction() as c:
-            BS.update(c, 'ops', {'touched': time.monotonic()})
             row = c.execute("SELECT state, detail FROM task_links WHERE id=?", (link["link_id"],)).fetchone()
-        time.sleep(0.5)
-        return row["state"] == "present" and json.loads(row["detail"])["checkout_state"] == "ready"
+            ready = row["state"] == "present" and json.loads(row["detail"])["checkout_state"] == "ready"
+            if not ready:
+                BS.update(c, 'ops', {'touched': time.monotonic()})
+        return ready
 
-    until(certified, "the attached worktree reported ready", timeout=60)
+    until(certified, "the attached worktree reported ready", timeout=60, every=0.5)
 
     post(api, "chat/ops", {"text": "REMEMBER what the build taught you", "refs": {"task": task["id"]}})
     second = until(
@@ -1400,8 +1437,8 @@ def test_a_completed_turn_publishes_the_bots_report_as_a_tico_file(api, computer
     assert until(published, "the published file") == [("acme.md", "document")]
 
 
-def test_python_m_runner_run_is_the_rust_runner_and_says_so_in_readiness(api, live, tmp_path, rust_binary):
-    """What launchd, systemd (`python -m runner run`, forwarded) and the image start: `python -m runner_support run` with
+def test_python_m_runner_support_run_is_the_rust_runner_and_says_so_in_readiness(api, live, tmp_path, rust_binary):
+    """What launchd, systemd and the image start: `python -m runner_support run` with
     no engine setting execs the Rust runner, which reports its engine and build, and follows the server's release (it
     reports one)."""
     machine = Computer(api, live, tmp_path, "claude", rust_binary, shim=True, env={"TICO_RUNNER_BIN": str(rust_binary)})
@@ -1418,6 +1455,32 @@ def test_python_m_runner_run_is_the_rust_runner_and_says_so_in_readiness(api, li
         assert re.search(r"Tico runner \S+ \(rust\) started", machine.output.read_text())
     finally:
         machine.stop()
+
+
+@pytest.mark.parametrize("harness", ["claude"])
+def test_a_runner_whose_github_fetch_hangs_still_sends_its_first_heartbeat(api, computer, tmp_path):
+    """On a server that names no release (this one) the runner checks its checkout against GitHub's main. GitHub was slow,
+    the heartbeat waited for that `git fetch` and came 30 s late, past start's wait (#4704). Here the fetch waits until the
+    test lets it go, and the first heartbeat must arrive while it still waits."""
+    held, release = tmp_path / "fetch-held", tmp_path / "fetch-release"
+    # First on the runner's PATH (Computer's bin folder): only the fetch of main waits, at most a minute; the rest is git.
+    (tmp_path / "bin" / "git").write_text(
+        "#!/bin/sh\n"
+        'case " $* " in *" fetch --quiet origin main "*)\n'
+        f"  echo $$ > '{held}'; i=0\n"
+        f"  while [ ! -e '{release}' ] && [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); done; exit 0;;\n"
+        "esac\n"
+        f"exec '{shutil.which('git')}' \"$@\"\n"
+    )
+    (tmp_path / "bin" / "git").chmod(0o755)
+    try:
+        computer.start()
+        # The heartbeat came while the fetch was still waiting: it never waits on GitHub.
+        pid = int(until(lambda: held.exists() and held.read_text().strip(), "the runner's fetch of main"))
+        os.kill(pid, 0)  # raises ProcessLookupError once the fetch has ended
+        assert not release.exists()
+    finally:
+        release.touch()
 
 
 @pytest.mark.parametrize("harness", ["grok"])

@@ -6,10 +6,10 @@ import shutil
 import signal
 import subprocess
 import sys
-import time
 from pathlib import Path
 import pytest
 from backend.tests.helpers.api import assign, get, post, runner, settled
+from backend.tests.helpers.wait import wait_for
 from runner_support import engine
 from backend import bot_settings as BS
 
@@ -29,6 +29,7 @@ MODELS = {
     "pi": "kimi-k3",
     "cursor": "cursor-auto",
     "grok": "grok-4.6",
+    "copilot": "copilot-auto",
 }
 
 
@@ -42,6 +43,7 @@ FAKE_PROGRAMS = {
     "pi": "pi",
     "cursor-agent": "cursor",
     "grok": "grok",
+    "copilot": "copilot",
 }
 
 
@@ -49,6 +51,7 @@ FAKE_PROGRAMS = {
 GRANTED_KEYS = {
     "gemini": ("Gemini", "GEMINI_API_KEY", "gemini-synthetic-fixture-key-5531"),
     "pi": ("OpenRouter", "OPENROUTER_API_KEY", "openrouter-synthetic-fixture-key-7702"),
+    "copilot": ("GitHub Copilot", "COPILOT_GITHUB_TOKEN", "copilot-synthetic-fixture-token-3307"),
 }
 
 
@@ -79,14 +82,8 @@ def rust_binary(tmp_path_factory):
     return binary
 
 
-def until(check, what, timeout=30.0):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        value = check()
-        if value:
-            return value
-        time.sleep(0.05)
-    raise AssertionError(f"timed out waiting for {what}")
+def until(check, what, timeout=30.0, every=0.05):
+    return wait_for(check, what, seconds=timeout, every=every)
 
 
 class Computer:
@@ -113,7 +110,7 @@ class Computer:
                 },
             )
         if harness in GRANTED_KEYS:
-            # The Gemini CLI and Pi sign in with the bot's own key; readiness wants it granted.
+            # The Gemini CLI, Pi and Copilot sign in with the bot's own key; readiness wants it granted.
             from backend.tests.helpers.credentials import create, setup
 
             setup(api)
@@ -200,7 +197,7 @@ class Computer:
 
     def start(self):
         command = (
-            [sys.executable, "-m", "runner", "--config", str(self.config), "run"]
+            [sys.executable, "-m", "runner_support", "--config", str(self.config), "run"]
             if self.shim
             else [str(self.binary), "--config", str(self.config), "run"]
         )
@@ -283,7 +280,7 @@ class Computer:
             return {r[0] for r in c.execute("SELECT key FROM idempotency")}
 
 
-@pytest.fixture(params=["claude", "codex", "gemini", "antigravity", "musecode", "pi", "cursor", "grok"])
+@pytest.fixture(params=["claude", "codex", "gemini", "antigravity", "musecode", "pi", "cursor", "grok", "copilot"])
 def harness(request):
     return request.param
 

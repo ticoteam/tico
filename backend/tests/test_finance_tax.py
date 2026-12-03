@@ -4,13 +4,13 @@ who may read the workpapers. Card payments stay out of the 1099 cash total, and 
 import pytest
 
 from backend import hubdb as H
-from backend.finance import actions as FA
-from backend.finance import reads as FR
-from backend.finance import tax as FT
-from backend.finance.actions import FinanceError
-from backend.finance.context import load
-from backend.finance.core import tax as T
-from backend.finance.store import banking as SK
+from backend.modules.finance.finance import actions as FA
+from backend.modules.finance.finance import reads as FR
+from backend.modules.finance.finance import tax as FT
+from backend.modules.finance.finance.actions import FinanceError
+from backend.modules.finance.finance.context import load
+from backend.modules.finance.finance.core import tax as T
+from backend.modules.finance.finance.store import banking as SK
 from backend.tests.helpers.finance_fixtures import (
     AT,
     OWNER,

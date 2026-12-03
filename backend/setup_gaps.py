@@ -25,11 +25,15 @@ import sqlite3
 from collections.abc import Callable
 from typing import Any
 
+from fastapi import Request
+
+from . import api_routing
 from . import groups as groups_
 from . import hubdb as H_
 from . import page_owners
 from . import views as views_
 from .api_contract import api_v2
+from .deps import Injected
 from .getting_started import MARKET_TASK
 from .librarian import LIBRARIAN
 
@@ -81,8 +85,16 @@ def _filled(body: object) -> bool:
     return any(values)
 
 
+# A Market page someone wrote, as Market reads its pages (backend/modules/market/market.py, narrative pages): a live Core doc, or a row
+# an older release left in market_pages with no Core doc.
+MARKET_PAGE_WRITTEN = (
+    "SELECT 1 FROM market_docs m JOIN docs d ON d.id=m.doc_id WHERE d.archived=0 AND m.seeded=0 "
+    "UNION ALL SELECT 1 FROM market_pages WHERE seeded=0 AND id NOT IN (SELECT page_id FROM market_docs)"
+)
+
+
 def _market(c: sqlite3.Connection) -> bool:
-    if _one(c, "SELECT 1 FROM entities WHERE status='active'") or _one(c, "SELECT 1 FROM market_pages WHERE seeded=0"):
+    if _one(c, "SELECT 1 FROM entities WHERE status='active'") or _one(c, MARKET_PAGE_WRITTEN):
         return False
     return not _one(
         c,
@@ -155,25 +167,26 @@ def read(c: sqlite3.Connection, auth: Any, who: Any) -> list[Row]:
     return out
 
 
-def install(app: Any, store: Any, auth: Any) -> None:
-    from fastapi import Request
+router = api_routing.router()
 
-    @app.get(
-        "/api/v2/setup/gaps",
-        **api_v2(
-            "Needs you",
-            "getSetupGaps",
-            "What of the company's setup still waits on a person, one row per area (market, strategy, goals, org, tools, "
-            "budget), most important first: `needs` (still empty, and you are the owner or an admin; a bot reads the "
-            "company's state), the `bot` that asks for it and fills it in, and the page to open (`href`). The `setup` "
-            "event says when to read it again",
-            "SetupGaps",
-        ),
-    )
-    def setup_gaps(request: Request) -> Row:  # pyright: ignore[reportUnusedFunction]
-        """What of the company's setup still waits on a person, area by area, and the bot that asks for each."""
-        who = request.state.identity
-        if who.role != "bot":
-            views.human_only(who)
-        with store.read() as c:
-            return {"areas": read(c, auth, who)}
+
+@router.get(
+    "/api/v2/setup/gaps",
+    **api_v2(
+        "Needs you",
+        "getSetupGaps",
+        "What of the company's setup still waits on a person, one row per area (market, strategy, goals, org, tools, "
+        "budget), most important first: `needs` (still empty, and you are the owner or an admin; a bot reads the "
+        "company's state), the `bot` that asks for it and fills it in, and the page to open (`href`). The `setup` "
+        "event says when to read it again",
+        "SetupGaps",
+    ),
+)
+def setup_gaps(request: Request, deps: Injected) -> Row:
+    """What of the company's setup still waits on a person, area by area, and the bot that asks for each."""
+    who = request.state.identity
+    if who.role != "bot":
+        views.human_only(who)
+    store: Any = deps.store
+    with store.read() as c:
+        return {"areas": read(c, deps.auth, who)}

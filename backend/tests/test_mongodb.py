@@ -9,13 +9,13 @@ import datetime
 import json
 import shutil
 import subprocess
-import time
 import types
 import uuid
 
 import pytest
 
 from backend.tests.helpers.databases import FakeHub, workspace
+from backend.tests.helpers.wait import wait_for
 from clients import dbmongo as M
 from clients import dbquery as D
 from clients.tico import APIError
@@ -240,22 +240,27 @@ def mongo():
             .split(":")[-1]
             .strip()
         )
-        admin = None
-        for _ in range(90):
-            candidate = None
+
+        def answering():
+            """A client whose ping was answered, in a list; one that was not is closed here, not left to the garbage
+            collector."""
+            candidate = pymongo.MongoClient(
+                f"mongodb://root:admin-pw@127.0.0.1:{port}/?authSource=admin", serverSelectionTimeoutMS=1500
+            )
             try:
-                candidate = pymongo.MongoClient(
-                    f"mongodb://root:admin-pw@127.0.0.1:{port}/?authSource=admin", serverSelectionTimeoutMS=1500
-                )
                 candidate.admin.command("ping")
-                admin = candidate
-                break
             except pymongo.errors.PyMongoError:
-                if candidate is not None:
-                    candidate.close()  # a client that did not answer is closed here, not left to the garbage collector
-                time.sleep(1)
-        else:
-            pytest.fail(f"mongo did not come up in 90 s (container {name})")
+                candidate.close()
+                return None
+            return [candidate]
+
+        (admin,) = wait_for(
+            answering,
+            f"mongo answering a ping (container {name})",
+            seconds=180,
+            every=1,
+            ignoring=(pymongo.errors.PyMongoError,),
+        )
         app = admin["app"]
         app.orders.insert_many(
             [

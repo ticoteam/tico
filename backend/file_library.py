@@ -24,9 +24,12 @@ import json
 import logging
 import secrets
 import sqlite3
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
-from fastapi import Request
+from fastapi import FastAPI, Request
 
+from . import api_routing
 from . import file_details
 from . import html_convert
 from . import manual
@@ -35,6 +38,11 @@ from . import names
 from . import visuals
 from .store import H, Problem
 from .api_contract import api_v2
+
+if TYPE_CHECKING:
+    from .auth import Auth
+    from .files import Files
+    from .store import Store
 
 LOG = logging.getLogger("tico.files")
 
@@ -155,8 +163,10 @@ def scan(c, select, where, params, limit, cursor, keep, budget=None, *, cursor_k
         clauses = list(where)
         args = list(params)
         if position:
-            clauses.append("(f.last_activity_at<? OR (f.last_activity_at=? AND f.id<?))")
-            args += [position[0], position[0], position[1]]
+            # A row value seeks the ordered index (bot_files_recent, bot_files_active_recent) to the cursor; the OR form
+            # stepped through every newer row first. Both columns are NOT NULL, so the two say the same.
+            clauses.append("(f.last_activity_at, f.id) < (?, ?)")
+            args += [position[0], position[1]]
         sql = (
             select
             + (" WHERE " + " AND ".join(clauses) if clauses else "")
@@ -304,7 +314,7 @@ def backfill(store, blobs, limit=BACKFILL_BATCH):
         adopt_attachments(c, store.settings, limit)
     with store.read() as c:
         todo = c.execute(
-            "SELECT f.id,f.title,f.locator,f.url,f.current_version,v.mime,v.size,v.digest FROM bot_files f "
+            "SELECT f.id,f.locator,f.url,f.current_version,v.mime,v.size,v.digest FROM bot_files f "
             "LEFT JOIN file_text_state s ON s.file_id=f.id "
             "LEFT JOIN bot_file_versions v ON v.file_id=f.id AND v.version=f.current_version "
             "WHERE f.state<>'deleted' AND (s.file_id IS NULL OR s.version<>f.current_version) "
@@ -323,13 +333,14 @@ def backfill(store, blobs, limit=BACKFILL_BATCH):
                     text = extract(mime, blobs.get(r["digest"]))
                 except Exception:
                     LOG.warning("file %s: its text could not be read for search", r["id"], exc_info=True)
-        found.append((r["id"], r["current_version"], r["title"], text))
+        found.append((r["id"], r["current_version"], text))
     if found:
         with store.transaction() as c:
-            for fid, version, title, text in found:
-                now = c.execute("SELECT current_version,state FROM bot_files WHERE id=?", (fid,)).fetchone()
+            for fid, version, text in found:
+                # The title as it is now: a rename while the bytes were read had no index row to retitle yet.
+                now = c.execute("SELECT current_version,state,title FROM bot_files WHERE id=?", (fid,)).fetchone()
                 if now and now["current_version"] == version and now["state"] != "deleted":
-                    index(c, fid, version, title, text)
+                    index(c, fid, version, now["title"], text)
     return len(found)
 
 
@@ -512,15 +523,16 @@ class Library:
                 )
             from .files import prime_visible
 
-            cache, out = {}, []
+            cache, out, texts = {}, [], {}
             weights = {t: 1.0 for t in tokens}
             for start in range(0, len(candidates), SCAN_CHUNK):
                 chunk = candidates[start : start + SCAN_CHUNK]
                 prime_visible(c, chunk)
-                for r in chunk:
-                    if not self.files.visible(c, who, r, cache):
-                        continue
-                    text = r["text"] or ""
+                shown = [r for r in chunk if self.files.visible(c, who, r, cache)]
+                if tokens:
+                    texts.update(file_texts(c, [r["id"] for r in shown]))
+                for r in shown:
+                    text = texts.get(r["id"], "")
                     title_words, body = set(manual._words(r["title"] or "")), text.casefold()
                     have = [t for t in tokens if manual._hits(title_words, t) or manual._stem(t) in body]
                     if tokens and not have:
@@ -555,7 +567,7 @@ class Library:
                         "updated_at": r["last_activity_at"],
                         "url": r["url"] if r["locator"] == "remote_link" else None,
                         "page": r["page_cadence"] is not None,
-                        "excerpt": excerpt(r["text"] or "", tokens),
+                        "excerpt": excerpt(texts.get(r["id"], ""), tokens),
                         "score": round(score, 3),
                         **({"page_marks": page_marks[r["id"]]} if r["id"] in page_marks else {}),
                         **(self.page_info(c, who, r) if r["page_cadence"] is not None else {}),
@@ -581,7 +593,9 @@ class Library:
     def candidates(c, tokens, kind_sql="1", kind_args=(), *, bot="", every=False):
         """Rows whose title or text match, best match first, at most SCAN_MAX: FTS5 when the build has it, else
         titles alone. `bot` keeps one bot's files; `every` wants every word (a list narrowed as it is typed, the bot's
-        Files), never the looser any-word match a question in a sentence falls back to."""
+        Files), never the looser any-word match a question in a sentence falls back to. Each row's `text` is '': the
+        ranking sort would otherwise carry every match's whole document, so a caller reads the few it needs with
+        file_texts."""
         if bot:
             kind_sql, kind_args = "(" + kind_sql + ") AND f.bot_id=?", (*kind_args, bot)
         select = (
@@ -593,7 +607,7 @@ class Library:
             from .docs import Docs
 
             query = select.format(
-                text="file_text.text",
+                text="''",
                 # FTS drives the search: otherwise an IN filter may put a complete MATCH inside every file lookup.
                 source="file_text CROSS JOIN file_text_state s ON s.doc=file_text.rowid "
                 "CROSS JOIN bot_files f ON f.id=s.file_id LEFT JOIN pages p ON p.file_id=f.id",
@@ -640,6 +654,24 @@ class Library:
         result = self.files.write(request, who, {"id": fid, "delete": True}, work)
         drain(self.store, self.files.blobs)
         return result
+
+
+def file_texts(c, ids):
+    """{file id: its indexed text} for `ids`, read by row id; a file without indexed text is left out."""
+    if not ids or not has_fts(c):
+        return {}
+    from .hubdb import chunks
+
+    found = {}
+    for part in chunks(ids):
+        found.update(
+            c.execute(
+                "SELECT s.file_id,file_text.text FROM file_text_state s CROSS JOIN file_text "
+                "ON file_text.rowid=s.doc WHERE s.file_id IN (" + ",".join("?" * len(part)) + ")",
+                part,
+            ).fetchall()
+        )
+    return found
 
 
 # The Library's `tag=` filter: files carrying one tag (its id; an unknown tag's '' keeps none).
@@ -716,6 +748,18 @@ def purge_rows(c, actor, row):
         "UPDATE bot_files SET title='Deleted file',state='deleted',archived=1,url=NULL,current_version=0,"
         "identity=?,last_activity_at=? WHERE id=?",
         ("deleted:" + fid, now, fid),
+    )
+    # Its tasks' document approvals drop it and list it again while its links and pins still name them; a requirement
+    # it was attached to stops waiting on it (page_verdicts.WAITING_SQL).
+    from . import task_pages
+    from .files import list_again
+
+    task_pages.submit_linked(c, fid, None, actor)
+    list_again(c, fid, own=True)
+    c.execute(
+        "UPDATE requirement_pages SET replaced_at=? WHERE file_id=? AND replaced_at IS NULL "
+        "AND visit_id IN (SELECT id FROM visits WHERE left_at IS NULL)",
+        (now, fid),
     )
     release_blobs(c, blob_ids, now)
     unindex(c, fid)
@@ -888,127 +932,161 @@ def backfill_live(store, blobs, after="", limit=20):
     return rows[-1]["id"] if len(rows) == limit else ""
 
 
-def loop(store, blobs, stop, interval=60):
-    """Index and purge in bounded passes beside the server, until `stop` is set."""
-    if stop.wait(5):
-        return
-    live_after = ""
-    while True:
-        try:
-            for _ in range(20):  # at most 2,000 files a minute
-                if stop.is_set() or not backfill(store, blobs):
-                    break
-            for _ in range(5):
-                if stop.is_set():
-                    break
-                live_after = backfill_live(store, blobs, live_after)
-                if not live_after:
-                    break
-            drain(store, blobs)
-        except Exception:
-            LOG.warning("Library files pass failed; trying again", exc_info=True)
-        if stop.wait(interval):
-            return
+FIRST_WAIT = 5  # seconds from the start to the first pass
 
 
-def install_library(app, store, auth, files):
-    """GET /api/v2/files and /api/v2/files/search must be registered before media.py's GET /api/v2/files/{bid}."""
+def periodic(store, blobs, stop, interval=60):
+    """Index and purge in bounded passes beside the server (backend/loops.py): the first FIRST_WAIT seconds after the
+    start, then every `interval`; a failed pass is logged and the next one tries again. `stop` (set on the lifespan's
+    way out) ends the indexing part way."""
+    from .loops import Periodic
+
+    pass_ = Passes(store, blobs, stop).one_pass
+    return Periodic("file_library", pass_, every=interval, first_wait=FIRST_WAIT, on_error=_failed)
+
+
+class Passes:
+    """One pass of Library files, and the page-live cursor it leaves the next."""
+
+    def __init__(self, store, blobs, stop):
+        self.store, self.blobs, self.stop = store, blobs, stop
+        self.live_after = ""
+
+    def one_pass(self):
+        store, blobs, stop = self.store, self.blobs, self.stop
+        for _ in range(20):  # at most 2,000 files a minute
+            if stop.is_set() or not backfill(store, blobs):
+                break
+        for _ in range(5):
+            if stop.is_set():
+                break
+            self.live_after = backfill_live(store, blobs, self.live_after)
+            if not self.live_after:
+                break
+        drain(store, blobs)
+
+
+def _failed(exc):
+    LOG.warning("Library files pass failed; trying again", exc_info=exc)
+
+
+@dataclass(frozen=True)
+class Services:
+    """What this app's library routes use, set by `wire` (files.wire calls it)."""
+
+    library: Library
+
+
+def wire(app: FastAPI, store: "Store", auth: "Auth", files: "Files") -> Library:
+    """The app's Library, made after the app's Files (files.wire). create_app includes `router` before media.py's
+    GET /api/v2/files/{bid}, which would otherwise take /api/v2/files and /api/v2/files/search."""
     library = Library(app, store, auth, files)
     app.state.library = library
-
-    @app.get(
-        "/api/v2/files",
-        **api_v2(
-            "Files",
-            "listFiles",
-            "Library › Files: every file the caller may see, newest activity first, filtered by kind, bot, team, task, tag, date, pinned or archived; paged and byte-capped, no totals",
-            "FileLibrary",
-        ),
-    )
-    def listing(
-        request: Request,
-        kind: str = "",
-        bot: str = "",
-        team: str = "",
-        task: str = "",
-        linked: str = "",
-        role: str = "",
-        writer: str = "",
-        tag: str = "",
-        since: str = "",
-        until: str = "",
-        pinned: bool = False,
-        archived: bool = False,
-        limit: int = 50,
-        cursor: str = "",
-    ):
-        """Library › Files: every file the caller may see, newest activity first. Paged and byte-capped; no totals."""
-        return library.listing(
-            request.state.identity,
-            kind=kind,
-            bot=bot,
-            team=team,
-            task=task,
-            linked=linked,
-            role=role,
-            writer=writer,
-            tag=tag[:200],
-            since=since,
-            until=until,
-            pinned=pinned,
-            archived=archived,
-            limit=max(1, min(limit, LIST_MAX)),
-            cursor=cursor,
-        )
-
-    @app.get(
-        "/api/v2/files/search",
-        **api_v2(
-            "Files",
-            "searchFiles",
-            "Search the files the caller may read by title and text, filtered by kind or tag, best first with an excerpt; a tag alone lists its files",
-            "FileSearch",
-        ),
-    )
-    def search(
-        request: Request,
-        q: str = "",
-        limit: int = 20,
-        kind: str = "",
-        linked: str = "",
-        role: str = "",
-        writer: str = "",
-        tag: str = "",
-        page_kind: str = "",
-        stale: bool = False,
-    ):
-        """Search the files the caller may read by title and text, filtered by kind or tag, best first with an excerpt;
-        a tag alone lists its files, newest first."""
-        return library.search(
-            request.state.identity,
-            q[:500],
-            max(1, min(limit, SEARCH_MAX)),
-            kind=kind,
-            linked=linked,
-            role=role,
-            writer=writer,
-            tag=tag[:200],
-            page_kind=page_kind,
-            stale=stale,
-        )
-
-    @app.delete(
-        "/api/v2/files/{fid}",
-        **api_v2(
-            "Files",
-            "deleteFile",
-            "The owner deletes a file for good: every version's bytes leave storage; activity keeps who and when",
-            "FileDeleted",
-        ),
-    )
-    async def delete(request: Request, fid: str):
-        """The owner deletes a file for good: every version's bytes leave storage. Its activity keeps that it was
-        deleted, by whom and when."""
-        return await asyncio.to_thread(library.delete, request, fid)
-
+    app.state.file_library_services = Services(library=library)
     return library
+
+
+def _library(request: Request) -> Library:
+    services: Services = request.app.state.file_library_services
+    return services.library
+
+
+router = api_routing.router()
+
+
+@router.get(
+    "/api/v2/files",
+    **api_v2(
+        "Files",
+        "listFiles",
+        "Library › Files: every file the caller may see, newest activity first, filtered by kind, bot, team, task, tag, date, pinned or archived; paged and byte-capped, no totals",
+        "FileLibrary",
+    ),
+)
+def listing(
+    request: Request,
+    kind: str = "",
+    bot: str = "",
+    team: str = "",
+    task: str = "",
+    linked: str = "",
+    role: str = "",
+    writer: str = "",
+    tag: str = "",
+    since: str = "",
+    until: str = "",
+    pinned: bool = False,
+    archived: bool = False,
+    limit: int = 50,
+    cursor: str = "",
+):
+    """Library › Files: every file the caller may see, newest activity first. Paged and byte-capped; no totals."""
+    return _library(request).listing(
+        request.state.identity,
+        kind=kind,
+        bot=bot,
+        team=team,
+        task=task,
+        linked=linked,
+        role=role,
+        writer=writer,
+        tag=tag[:200],
+        since=since,
+        until=until,
+        pinned=pinned,
+        archived=archived,
+        limit=max(1, min(limit, LIST_MAX)),
+        cursor=cursor,
+    )
+
+
+@router.get(
+    "/api/v2/files/search",
+    **api_v2(
+        "Files",
+        "searchFiles",
+        "Search the files the caller may read by title and text, filtered by kind or tag, best first with an excerpt; a tag alone lists its files",
+        "FileSearch",
+    ),
+)
+def search(
+    request: Request,
+    q: str = "",
+    limit: int = 20,
+    kind: str = "",
+    linked: str = "",
+    role: str = "",
+    writer: str = "",
+    tag: str = "",
+    page_kind: str = "",
+    stale: bool = False,
+):
+    """Search the files the caller may read by title and text, filtered by kind or tag, best first with an excerpt;
+    a tag alone lists its files, newest first."""
+    return _library(request).search(
+        request.state.identity,
+        q[:500],
+        max(1, min(limit, SEARCH_MAX)),
+        kind=kind,
+        linked=linked,
+        role=role,
+        writer=writer,
+        tag=tag[:200],
+        page_kind=page_kind,
+        stale=stale,
+    )
+
+
+@router.delete(
+    "/api/v2/files/{fid}",
+    **api_v2(
+        "Files",
+        "deleteFile",
+        "The owner deletes a file for good: every version's bytes leave storage; activity keeps who and when",
+        "FileDeleted",
+    ),
+)
+async def delete(request: Request, fid: str):
+    """The owner deletes a file for good: every version's bytes leave storage. Its activity keeps that it was
+    deleted, by whom and when."""
+    return await asyncio.to_thread(_library(request).delete, request, fid)

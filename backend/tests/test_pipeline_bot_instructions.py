@@ -407,7 +407,7 @@ def test_a_page_of_its_own_light_colours_needs_dark_values_too(tmp_path):
     tool.build(draft, tmp_path / "page.html")
     good = (tmp_path / "page.html").read_text()
     assert tool.problems_in(good, "screen-spec") == []
-    light_only = "colours are light-only"
+    light_only = "colours are hardcoded"
     styled = good.replace("</style>", ".card{background:#fff;color:#1d1d1f;border:1px solid #e5e5e5}\n</style>", 1)
     assert any(light_only in p for p in tool.problems_in(styled, "screen-spec"))
     inline = good.replace('<section id="scope">', '<section id="scope"><p style="color:rgb(34, 34, 34)">x</p>', 1)
@@ -417,11 +417,15 @@ def test_a_page_of_its_own_light_colours_needs_dark_values_too(tmp_path):
     dark = styled.replace(
         "</style>", "@media (prefers-color-scheme: dark){.card{background:#111;color:#eee}}\n</style>", 1
     )
-    assert not any(light_only in p for p in tool.problems_in(dark, "screen-spec"))
+    assert any(light_only in p for p in tool.problems_in(dark, "screen-spec"))
     picture = good.replace(
         "</style>", ".hero{background:url(data:image/png;base64,iVBORw0KGgo=) no-repeat}\n</style>", 1
     )
     assert tool.problems_in(picture, "screen-spec") == []
+    prefixed = "<p><strong>Verdict: Pass</strong></p>\n" + good
+    assert any("<!doctype html>" in p for p in tool.problems_in(prefixed, "screen-spec"))
+    undef = good.replace("</style>", ".x{color:var(--missing-tok)}\n</style>", 1)
+    assert any("--missing-tok" in p for p in tool.problems_in(undef, "screen-spec"))
 
 
 def test_each_page_is_a_title_one_line_contents_and_short_sections(tmp_path):

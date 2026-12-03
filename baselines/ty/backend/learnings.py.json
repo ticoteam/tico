@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "backend/learnings.py": [
+      {
+        "rule": "no-matching-overload",
+        "startColumn": 11,
+        "endColumn": 30,
+        "lineCount": 1
+      }
+    ]
+  }
+}

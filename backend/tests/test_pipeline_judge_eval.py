@@ -628,3 +628,139 @@ def test_openrouter_comparison_checks_paid_pinned_typed_answers(monkeypatch):
     payload["usage"]["cost"] = 0
     with pytest.raises(J.JudgeError, match="paid"):
         ask("today", questions)
+
+
+def test_the_replay_asks_a_stages_own_bar_as_the_server_does_and_compares_the_verdicts(tmp_path, monkeypatch):
+    """Task #4976: the replay asked the preset's text and CHECKS, so it could not measure a bar with an added paragraph.
+    With `--rubric`, each page is asked the server's questions for the stage's text (the added paragraph as one more
+    part), an answer is kept under those questions, and `compare` reads the verdict the server would give now."""
+    import json
+    from pathlib import Path
+
+    from backend import pipeline_settings as PS
+    from evals.pipeline_judge import rebuild as R
+
+    (tmp_path / "pages").mkdir()
+    (tmp_path / "tasks").mkdir()
+    (tmp_path / "pages" / "file-a@1.json").write_text(json.dumps({"text": "Two reviews at d34ae47."}))
+    (tmp_path / "tasks" / "t.json").write_text(json.dumps({"title": "T", "body": "", "version": 1, "links": []}))
+    (tmp_path / "bar.txt").write_text(PS.REVIEW_RUBRIC + "\n\nA bug with no Product spec is reviewed against its task.")
+    row = {
+        "verdict_id": "v",
+        "check": "Two reviews",
+        "file_id": "file-a",
+        "page_version": "1",
+        "task_id": "t",
+        "verdict": "unsure",
+    }
+    asked = []
+
+    def tico(*args):
+        questions = json.loads(Path(args[args.index("--questions-file") + 1]).read_text())
+        asked.append(sorted(questions))
+        return {"answers": {q: {"noul": 0.1 if q == "part_added" else 0.9} for q in questions}}
+
+    monkeypatch.setattr(R, "_tico", tico)
+    try:
+        R.main(
+            [
+                "ask",
+                "--labels",
+                str(_labels(tmp_path, row)),
+                "--cache",
+                str(tmp_path),
+                "--rubric",
+                f"two_reviews={tmp_path / 'bar.txt'}",
+            ]
+        )
+        assert asked == [
+            sorted(
+                ["part_two", "part_names", "part_maker", "part_commit", "part_checked", "part_findings", "part_added"]
+            )
+        ]
+        result = R.compare([row], tmp_path, {})
+        assert result["checks"]["two_reviews"]["moves"] == {"unsure -> not_met": 1}
+        assert "added paragraph" in result["changed"][0]["reason"]
+        assert (
+            R.verdict_at(
+                "two_reviews",
+                dict.fromkeys(["two", "names", "maker", "commit", "checked", "findings"], 0.9),
+                0.5,
+                added="x",
+            )
+            == "unsure"
+        ), "the added part unanswered is unsure, never met"
+    finally:
+        R.RUBRICS.clear()
+        R.RUBRICS.update(R.RUBRIC_OF)
+    assert R.compare([row], tmp_path, {})["checks"]["two_reviews"]["unanswered"] == 1, "the preset's text is asked anew"
+
+
+def _labels(tmp_path, row):
+    import csv
+
+    path = tmp_path / "labels.csv"
+    with path.open("w", newline="") as out:
+        writer = csv.DictWriter(out, fieldnames=list(row))
+        writer.writeheader()
+        writer.writerow(row)
+    return path
+
+
+def test_the_replay_gives_the_servers_verdict_for_a_page_jev_did_not_see_whole(tmp_path):
+    """Review 1 on #5624: `compare` read the verdict from the parts alone, so a page cut at TEXT_CHARS, or a met on a
+    task whose request was cut at SPEC_CHARS, counted as met where the server says unsure (pipeline_judges._finish)."""
+    import json
+
+    from backend import pipeline_judges as P
+    from evals.pipeline_judge import rebuild as R
+
+    (tmp_path / "pages").mkdir()
+    (tmp_path / "tasks").mkdir()
+    (tmp_path / "answers").mkdir()
+    (tmp_path / "pages" / "file-a@1.json").write_text(json.dumps({"text": "Two reviews. " * (P.TEXT_CHARS // 10)}))
+    (tmp_path / "pages" / "file-b@1.json").write_text(json.dumps({"text": "Two reviews at d34ae47."}))
+    short = {"title": "T", "body": "", "version": 1, "links": []}
+    (tmp_path / "tasks" / "t.json").write_text(json.dumps(short))
+    (tmp_path / "tasks" / "u.json").write_text(json.dumps(short | {"request": {"text": "x" * (P.SPEC_CHARS + 1)}}))
+    good = dict.fromkeys(["two", "names", "maker", "commit", "checked", "findings"], 0.95)
+    rows = []
+    for verdict_id, file_id, task_id in (
+        ("cut-page", "file-a", "t"),
+        ("cut-spec", "file-b", "u"),
+        ("whole", "file-b", "t"),
+    ):
+        row = {
+            "verdict_id": verdict_id,
+            "check": "Two reviews",
+            "file_id": file_id,
+            "page_version": "1",
+            "task_id": task_id,
+            "verdict": "met",
+        }
+        check, state = R.state_of(row, tmp_path, None)
+        key = R._key(row, None, R._questions_of(check, state), R.RUBRICS[check])
+        (tmp_path / "answers" / f"{key}.json").write_text(json.dumps({"parts": good}))
+        rows.append(row)
+    result = R.compare(rows, tmp_path, {})
+    assert result["checks"]["two_reviews"]["now"] == {"met": 1, "unsure": 2}
+    reasons = {c["verdict_id"]: c["reason"] for c in result["changed"]}
+    assert set(reasons) == {"cut-page", "cut-spec"}
+    assert reasons["cut-spec"] == P.SPEC_CUT
+
+
+def test_the_replay_refuses_a_bar_the_server_would_not_read_as_that_check(tmp_path):
+    """CodeRabbit on #5624: a `--rubric` text the server asks whole was scored against the check's parts. It is refused."""
+    import pytest
+
+    from evals.pipeline_judge import rebuild as R
+
+    (tmp_path / "bar.txt").write_text("Two people reviewed it.")
+    try:
+        with pytest.raises(SystemExit):
+            R.main(
+                ["compare", "--labels", str(tmp_path / "none.csv"), "--rubric", f"two_reviews={tmp_path / 'bar.txt'}"]
+            )
+    finally:
+        R.RUBRICS.clear()
+        R.RUBRICS.update(R.RUBRIC_OF)

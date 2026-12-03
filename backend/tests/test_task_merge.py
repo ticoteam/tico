@@ -234,3 +234,48 @@ def test_whoever_cannot_read_the_kept_task_is_not_listed(api):
         ).fetchone()
 
     read(api, check)
+
+
+def test_merge_checks_and_comment_do_not_leak_bound_ok_private_line(api):
+    from backend import task_asks
+
+    secret_line = "Approve $99,500 wire transfer to Acme Holdings"
+    kept = task(api, "Q4 vendor payment", owner="ops", token="cara-test")
+    dup = task(api, "Duplicate Q4 vendor payment", owner="ops", token="cara-test")
+
+    def add_bound_ok(c):
+        task_asks.ask_ok(
+            c,
+            "bot:ops",
+            "human:ben",
+            secret_line,
+            shows="Wire $99,500 to Acme Holdings",
+            subject="email_send:acme-1",
+            content={"amount": 99500, "to": "Acme Holdings"},
+            task_id=dup["id"],
+        )
+
+    write(api, add_bound_ok)
+
+    # Cara owns both tasks (can merge them) but is NOT a party to the bound OK (asked by ops of ben):
+    # checks() must hide the secret line behind PRIVATE_LINE.
+    cara_checks = get(api, f"tasks/{dup['id']}/merge?into={kept['id']}", token="cara-test")
+    assert secret_line not in json.dumps(cara_checks)
+    assert task_asks.PRIVATE_LINE in cara_checks["moves"]["asks"]
+
+    # Ana (owner/admin, so a party to the bound OK) sees the real line in checks().
+    ana_checks = get(api, f"tasks/{dup['id']}/merge?into={kept['id']}", token="ana-test")
+    assert secret_line in ana_checks["moves"]["asks"]
+
+    # Merging (even as Ana, who IS a party!) must NEVER copy the bound OK's private line into the public chat
+    # comment on kept task B.
+    done = post(api, f"tasks/{dup['id']}/merge", {"into": kept["id"]}, token="ana-test")
+    assert secret_line not in done["note"]
+    assert task_asks.PRIVATE_LINE in done["note"]
+
+    def check_public_comments(c):
+        bodies = [m["body"] for m in H.task_comments(c, kept["id"]) if m["kind"] == "say"]
+        assert all(secret_line not in b for b in bodies)
+        assert any(task_asks.PRIVATE_LINE in b for b in bodies)
+
+    read(api, check_public_comments)

@@ -176,6 +176,9 @@ pub fn unrepeatable(harness: &str, frame: &Value) -> Value {
             f["params"]["cwd"] = json!("<any>");
             f["params"]["config"] = json!("<any>");
         }
+        "codex" if f["method"] == "turn/start" && f["params"].get("cwd").is_some() => {
+            f["params"]["cwd"] = json!("<any>");
+        }
         _ => {}
     }
     f
@@ -612,6 +615,19 @@ mod record {
                 turns: vec![(
                     "Run the shell command `sleep 6` with the Bash tool, then reply with one short line.",
                     vec![(tool("sleep 6"), s(1), json!({"steer": "Also end your reply with the word banana."}))],
+                )],
+                until: vec![],
+                bad_login: false,
+            },
+            // A steer ("next") while a foreground command runs: the command ends with its output kept, and the model
+            // reads the steer after it. The value is random, so an answer that names it read the command's output.
+            Plan {
+                harness: "claude",
+                name: "steer-during-test-output",
+                about: "a steer while a foreground command runs: the command finishes and the answer uses its output",
+                turns: vec![(
+                    r#"Run this exact shell command with the Bash tool, in the foreground: `sleep 8; echo "REPLAYVALUE-$(od -An -N4 -tx4 /dev/urandom | tr -d ' ')"`. Then reply with one short line."#,
+                    vec![(tool("REPLAYVALUE"), s(2), json!({"steer": "In your reply, quote the exact REPLAYVALUE line the command printed."}))],
                 )],
                 until: vec![],
                 bad_login: false,

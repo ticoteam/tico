@@ -72,6 +72,9 @@ def resolved_registry(projects, registry_dir):
     return entries
 
 
+FILE_COMMANDS = ("inspect", "snapshot", "checkpoint", "compact", "restore", "backup")  # copy or check the file only
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -164,6 +167,12 @@ def main(argv=None):
     storage.add_argument("--blob-dir", type=Path)
     storage.add_argument("--blob-bucket")
     args = parser.parse_args(argv)
+    if args.command not in FILE_COMMANDS:
+        from . import api_routing
+
+        # A command that runs Core reaches the modules as the server does, through their hooks (backend/channel_hooks.py:
+        # Mail's access for a person added or an owner email changed; the modules' sealed columns for vault-rotate).
+        api_routing.register_modules()
     if args.command == "vault-rotate":
         from .vault_rotate import run
 
@@ -198,7 +207,7 @@ def main(argv=None):
         entries = resolved_registry(args.projects, store.settings.registry_dir)
         store.seed(entries=entries)
         store.enqueue_existing()
-        report = {"database": str(args.database), "bots": len(entries)}
+        report = {"database": str(args.database), "bots": len(entries), "modules": store.module_boot}
         with store.read() as c:
             report["bots_by_operator"] = bots_by_operator(c)
     elif args.command == "hosting-enrollment":
@@ -234,7 +243,7 @@ def main(argv=None):
         repo = repo_reference(args.repo)
         with store.transaction() as c:
             bot = (H.resolve_bot(c, args.bot) or {}).get("id", args.bot)
-            row = c.execute(BS.ONE_SQL, (bot,)).fetchone()
+            row = BS.one(c, bot)
             if not row:
                 raise SystemExit("Unknown bot: " + args.bot)
             config = {**json.loads(row["config"] or "{}"), "repo": repo}

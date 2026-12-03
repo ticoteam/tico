@@ -12,6 +12,8 @@ import unittest
 import urllib.error
 from pathlib import Path
 
+import pytest
+
 from clients import judge as J
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -66,8 +68,7 @@ class Contract(unittest.TestCase):
 
 class Sets(unittest.TestCase):
     def test_registry_overrides_are_validated_and_explicit_roots_stay_authoritative(self):
-        import os, tempfile
-        from unittest import mock
+        import tempfile
 
         with tempfile.TemporaryDirectory() as registry:
             directory = Path(registry) / "questions"
@@ -78,9 +79,8 @@ class Sets(unittest.TestCase):
                 custom["version"] += 1
                 path = directory / (name + ".json")
                 path.write_text(json.dumps(custom))
-                with mock.patch.dict(
-                    os.environ, {"TICO_REGISTRY_DIR": registry}
-                ):  # double: the OS environment, read per call
+                with pytest.MonkeyPatch.context() as patch:
+                    patch.setenv("TICO_REGISTRY_DIR", registry)  # double: the OS environment, read per call
                     self.assertEqual(J.load_set(name)["label"], f"{name}@{custom['version']}")
                     self.assertEqual(J.load_set(name, root=J.QUESTIONS_DIR)["label"], original["label"])
                 self.assertEqual(J.load_set(name, registry_dir=registry)["questions"], custom["questions"])
@@ -113,7 +113,6 @@ class Sets(unittest.TestCase):
 
     def test_registry_symlinks_and_nonfiles_never_read_outside_or_fall_back(self):
         import os, tempfile
-        from unittest import mock
 
         cases = ("file-link", "registry-link", "invalid-json")
         for case in cases:

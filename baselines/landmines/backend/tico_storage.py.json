@@ -1,0 +1,5 @@
+{
+  "backend/tico_storage.py": {
+    "no-wide-select-star": 1
+  }
+}

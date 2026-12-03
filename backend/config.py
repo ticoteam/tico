@@ -166,7 +166,7 @@ def slack_credentials(settings=None):
     (`{"bot_token","app_token","team_id","app_id"}`), read the way `_secret` reads the decisions keys.
 
     Only `python -m backend.slack_gateway` calls this: the API process never holds a Slack token. Unset, the
-    tokens are empty and the gateway uses the ones sealed by Tools > Slack (`backend/slack_app.py`); they are
+    tokens are empty and the gateway uses the ones sealed by Tools > Slack (`backend/modules/channels/slack/slack_app.py`); they are
     never read from the environment or a file. `team_id` and `app_id` from `SLACK_TEAM_ID`/`SLACK_APP_ID` win
     over the secret's, so the workspace the gateway will accept events from is fixed in the reviewed server
     configuration.
@@ -229,11 +229,6 @@ class Settings:
     # visual page sits apart from the app's cookies. Empty: the fallback (backend/visuals.py mode), where the app's
     # own address serves pictures, video and audio as media only and pages and SVG open in the file viewer.
     visual_origin: str = ""
-    # The Company page's own address and the folder its public files are written to (backend/company_page).
-    reader_origin: str = ""
-    # The domain a page's own address sits under when the install has no reader origin of its own: <slug>.<page domain>.
-    page_domain: str = ""
-    company_page_dir: str = ""
     runner_url: str = ""
     screen_relay_url: str = ""
     screen_relay_key: str = field(default="", repr=False)
@@ -295,7 +290,8 @@ class Settings:
     trusted_proxies: tuple[str, ...] = ("127.0.0.1/32", "::1/128")
     lease_seconds: int = 90
     scheduler_enabled: bool = False
-    # The flight recorder (backend/flight.py): request, process and database history in this database. On unless
+    # The flight recorder (backend/flight.py): request, process and database history in <stem>.flight.db beside this
+    # database. On unless
     # TICO_FLIGHT_RECORDER=0; off by default here so tests opt in.
     flight_recorder: bool = False
     blob_dir: Path | None = None
@@ -385,7 +381,7 @@ class Settings:
     credential_kms_access_key_id: str = ""
     credential_kms_secret_access_key: str = field(default="", repr=False)
     credential_kms_region: str = ""
-    # The Slack gateway (backend/slack_gateway.py): off unless the server configuration says so.
+    # The Slack gateway (backend/modules/channels/slack/slack_gateway.py): off unless the server configuration says so.
     # The thresholds are the routing rules in docs/slack-gateway.md; the tokens are read by
     # `slack_credentials()` in the gateway process only.
     slack_gateway_enabled: bool = False
@@ -395,18 +391,18 @@ class Settings:
     slack_route_threshold: float = 0.6
     slack_ask_threshold: float = 0.5
     slack_max_recipients: int = 3
-    # Link previews (backend/slack_unfurl.py): task links on these hosts, besides the server's own, get a preview in
+    # Link previews (backend/modules/channels/slack/slack_unfurl.py): task links on these hosts, besides the server's own, get a preview in
     # Slack, whose button opens `slack_open_url` ("{id}" is the task id; default the task in the web app).
     slack_unfurl_hosts: tuple = ()
     slack_open_label: str = "Open in Tico"
     slack_open_url: str = ""
     # Test-only identities are injected in memory, never enabled through HTTP or an env flag.
     test_identities: dict = field(default_factory=dict, repr=False)
-    # `python -m backend.demo`: sample data, no bots, no outbound calls (backend/demo.py). A public
+    # `python -m backend.demo`: sample data, no bots, no outbound calls (backend/modules/demo/demo.py). A public
     # demo is one someone put on a non-loopback address on purpose; it is read-only.
     demo: bool = False
     demo_public: bool = False
-    # The demo's own build (backend/demo_seed.py): its app runs with `demo` off so it takes the seed's writes, and like
+    # The demo's own build (backend/modules/demo/demo_seed.py): its app runs with `demo` off so it takes the seed's writes, and like
     # the demo it asks no decision model. The seed's provider keys are made up, so a call is a refused key or a timeout,
     # whichever the network gives, and two builds of one date would differ (test_demo_company's same-date test).
     demo_build: bool = False
@@ -448,10 +444,6 @@ class Settings:
         from .visuals import check_origin
 
         self.visual_origin = check_origin(self)
-        if self.reader_origin:  # most installs have none, and this import brings the whole sign-in stack
-            from .company_page.reader_app import check_origin as check_reader_origin
-
-            self.reader_origin = check_reader_origin(self)
         self.auth_proxy = self.auth_proxy.strip().lower()
         from . import cors
 
@@ -475,7 +467,7 @@ class Settings:
         # Admins (backend/auth.py sync_access follows a transfer and the Admins list).
         self.credential_admins_follow_owner = not _emails(",".join(self.credential_admins))
         self.credential_admins = _emails(",".join(self.credential_admins)) or tuple(filter(None, [self.owner_email]))
-        # A public demo is that session on purpose: it is read-only (backend/demo.py).
+        # A public demo is that session on purpose: it is read-only (backend/modules/demo/demo.py).
         if self.local_owner_token_file and not self.loopback and not (self.demo and self.demo_public):
             raise RuntimeError(
                 "Local owner sign-in mints its own session and is only safe on loopback; "
@@ -593,9 +585,6 @@ class Settings:
                 os.environ.get("TICO_PUBLIC_URL") or "http://127.0.0.1:" + os.environ.get("TICO_PORT", "8765")
             ).rstrip("/"),
             visual_origin=os.environ.get("TICO_VISUAL_ORIGIN", "").strip(),
-            reader_origin=os.environ.get("TICO_READER_ORIGIN", "").strip(),
-            page_domain=os.environ.get("TICO_PAGE_DOMAIN", "").strip().strip("."),
-            company_page_dir=os.environ.get("TICO_COMPANY_PAGE_DIR", "").strip(),
             owner_name=os.environ.get("TICO_OWNER_NAME", "").strip(),
             compose_project=os.environ.get("TICO_COMPOSE_PROJECT", "tico"),
             server_network=os.environ.get("TICO_SERVER_NETWORK", "tico_default"),

@@ -15,6 +15,7 @@ import { MarketTab, spendOf } from './MarketPage';
 import { OrgTab } from './OrgPage';
 import { Face, Go, NameOf, readState, usdShort, useDo } from './parts';
 import { brandProposalsQuery, brandQuery, brandVersionQuery, marketSpendQuery, strategyQuery, strategyVersionQuery, strategyVersionsQuery, type Brand, type BrandBody, type BrandProposal, type VersionRow } from './queries';
+import type { StrategySections } from '@/api/schema';
 import { STRATEGY_TABS, type StrategyTab } from './routing';
 import './company.css';
 
@@ -83,7 +84,7 @@ function VersionPick({ rows, shown, action, inline = false }: { rows: readonly V
 
 // ---------------------------------------------------------------- Strategy: the page the Strategy owner keeps
 
-const PARTS: [string, string][] = [
+const PARTS: [Exclude<keyof StrategySections, 'extra'>, string][] = [
   ['serve', 'Who we serve'],
   ['sell', 'What we sell, and for how much'],
   ['proof', 'How we know they want it'],

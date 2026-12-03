@@ -1,5 +1,6 @@
-/* shell/phone/phone.css: the phone, three rows. The page with the cards that stand over it (an open chat < the menu <
-   Tico) in one place; under it the dock (what holds the bottom: a task's decision); under that the bar of icons. A card
+/* shell/phone/phone.css: the phone, four rows. The page with the cards that stand over it (an open chat < the menu <
+   Tico) in one place; under it the dock (what holds the bottom: a task's decision); under that the offline bar while
+   offline; under that the bar of icons. A card
    up fills the first row, under the status bar; the others wait out of sight.
 
    State on .phone (React):  data-card="none|tico|menu|chat"
@@ -11,7 +12,7 @@
 html:has(.phone),html:has(.phone) body{height:100%;overflow:hidden;overscroll-behavior:none}
 
 .phone{position:fixed;left:0;right:0;top:0;height:100dvh;overflow:clip;background:var(--ground);isolation:isolate;color:var(--ink);overscroll-behavior:none;
-  display:grid;grid-template-rows:minmax(0,1fr) auto auto;grid-template-columns:minmax(0,1fr);
+  display:grid;grid-template-rows:minmax(0,1fr) auto auto auto;grid-template-columns:minmax(0,1fr);
   --sat:env(safe-area-inset-top,0px);
   --sab:max(env(safe-area-inset-bottom,0px),8px);
   --tabbar:calc(var(--sab) + 56px);   /* the bar of icons, with the home indicator's room under it */
@@ -44,9 +45,11 @@ html:has(.phone),html:has(.phone) body{height:100%;overflow:hidden;overscroll-be
 .phone>.ph-dock{grid-row:2;grid-column:1;position:relative;z-index:calc(var(--z-tico) + 1)}
 .phone>.ph-dock:empty,.phone:is([data-card="tico"],[data-card="menu"])>.ph-dock{display:none}
 .phone>.ph-dock>.dock{display:flex;padding-bottom:8px}
+/* the app's one offline bar, right above the bar of icons (kit/OfflineBar's slot) */
+.phone>.ph-offline{grid-row:3;grid-column:1;position:relative;z-index:calc(var(--z-tico) + 1);padding:0 12px}
 
 /* ---------- the bar: Search · Tico · Company · Agent, icons only ---------- */
-.phone>.tabbar{grid-row:3;grid-column:1;position:relative;z-index:calc(var(--z-tico) + 1);height:var(--tabbar);padding:0 calc(env(safe-area-inset-right,0px) + 12px) var(--sab) calc(env(safe-area-inset-left,0px) + 12px);
+.phone>.tabbar{grid-row:4;grid-column:1;position:relative;z-index:calc(var(--z-tico) + 1);height:var(--tabbar);padding:0 calc(env(safe-area-inset-right,0px) + 12px) var(--sab) calc(env(safe-area-inset-left,0px) + 12px);
   display:flex;align-items:center;justify-content:space-around;gap:4px;background:var(--raised);--surface:var(--raised);border-top:1px solid var(--line)}
 .phone .tab{width:52px;height:44px;border:0;border-radius:12px;background:none;display:grid;place-items:center;padding:0;color:var(--muted);cursor:pointer;-webkit-tap-highlight-color:transparent;
   transition:background var(--dur-fast) var(--ease),color var(--dur-fast) var(--ease)}
@@ -79,8 +82,7 @@ html:has(.phone),html:has(.phone) body{height:100%;overflow:hidden;overscroll-be
 
 /* the menu */
 .phone .m-head{flex:none;height:60px;display:flex;align-items:center;gap:2px;padding:6px 6px 0 14px}
-/* stylelint-disable-next-line color-no-hex -- mask */
-.phone .m-scroll{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;touch-action:pan-y;scrollbar-width:none;padding-bottom:18px;-webkit-mask-image:linear-gradient(#000 calc(100% - 22px),transparent);mask-image:linear-gradient(#000 calc(100% - 22px),transparent)}
+.phone .m-scroll{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;touch-action:pan-y;scrollbar-width:none;padding-bottom:18px}
 .phone .m-scroll .nav-item{font-size:15px}
 .phone .m-scroll .nav-kid{height:40px;font-size:var(--t-base)}
 .phone .tree-row,.phone .tree-team{height:44px;font-size:15px}
@@ -102,8 +104,6 @@ html:has(.phone),html:has(.phone) body{height:100%;overflow:hidden;overscroll-be
 .phone[data-typing]{transform:translateY(var(--vv-top))}
 .phone[data-typing]{padding-bottom:var(--kb)}
 .phone[data-typing]>.tabbar,.phone:is([data-typing="tico"],[data-typing="menu"],[data-typing="chat"])>.ph-dock{display:none}
-/* typing to Tico, the latest messages keep the room over the box: the tracker's row and the chips fold away */
-.phone[data-typing="tico"] .ly-tico .tracker,.phone[data-typing="tico"] .ly-tico .qchips{display:none}
 .phone[data-typing] :is(.ly-tico .chat-foot,.dock){padding-bottom:8px}
 .phone[data-typing="chat"] .ly-chat .chat-body{padding-bottom:8px}
 .phone[data-typing="page"] .chat-page>.chat-foot{padding-bottom:8px}

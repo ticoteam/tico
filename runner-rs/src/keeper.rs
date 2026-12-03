@@ -109,6 +109,7 @@ impl Inputs {
 
 /// One kept session.
 struct Kept {
+    id: u64,
     thread: String,
     key: Inputs,
     used: Instant,
@@ -219,6 +220,7 @@ pub struct Keeper {
     ended: Arc<tokio::sync::Notify>,
     /// Stops `put` set off, joined when the runner stops (`prune` with `close`).
     stopping: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    next_id: std::sync::atomic::AtomicU64,
 }
 
 impl Keeper {
@@ -235,6 +237,7 @@ impl Keeper {
             state: Arc::default(),
             ended: Arc::default(),
             stopping: Mutex::new(Vec::new()),
+            next_id: std::sync::atomic::AtomicU64::new(1),
         }
     }
 
@@ -246,7 +249,7 @@ impl Keeper {
     /// The session kept for `thread`, lent `token`, when it was started with `key`, is within its time and still runs;
     /// any other is stopped and None comes back.
     pub async fn take<S: Session>(&self, thread: &str, key: &Inputs, token: &str) -> Option<S> {
-        let mut kept = self.settled(thread).await?;
+        let (mut kept, _ending) = self.settled(thread).await?;
         let changed = kept.key.changed(key);
         let due = self.due(&mut kept, Instant::now());
         let by = tokio::time::Instant::now() + INTERRUPT_WAIT;
@@ -277,6 +280,17 @@ impl Keeper {
     /// Keep `session`, started with `key`, for `thread`'s next turn, with `held` until it goes: its token blanked,
     /// parked until then. One already kept for the thread is stopped; one whose token cannot be blanked is not kept.
     pub async fn put<S: Session>(&self, thread: &str, key: Inputs, session: S, held: Option<Held>) {
+        let _ = self.put_tracked(thread, key, session, held).await;
+    }
+
+    /// Like `put`, returning the kept entry's unique id when parked (or `None` if `lend("")` failed and it was stopped).
+    pub async fn put_tracked<S: Session>(
+        &self,
+        thread: &str,
+        key: Inputs,
+        session: S,
+        held: Option<Held>,
+    ) -> Option<u64> {
         let kill = session.kill();
         if !session.lend("") {
             stopped(
@@ -285,12 +299,16 @@ impl Keeper {
                 tokio::time::Instant::now() + INTERRUPT_WAIT,
             )
             .await;
-            return;
+            return None;
         }
+        let id = self
+            .next_id
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let background = session.background();
         let (wanted, parked) = oneshot::channel();
         let task = tokio::spawn(Box::new(session).park(parked));
         let kept = Kept {
+            id,
             thread: thread.to_string(),
             key,
             used: Instant::now(),
@@ -303,6 +321,7 @@ impl Keeper {
         };
         // Stopped off the turn's path: the turn that gave this one back does not wait on others' stops.
         self.end_later(self.take_out(Instant::now(), false, Some(kept)));
+        Some(id)
     }
 
     /// `prune` without waiting: the runner's periodic one (Runner::keeper_loop). Its stops are joined at shutdown.
@@ -342,8 +361,15 @@ impl Keeper {
     }
 
     /// The session kept for `thread`, taken out once none of the thread's stops is still running: a new session for it
-    /// never runs beside an old one. The count is checked and the session taken out under one lock.
-    async fn settled(&self, thread: &str) -> Option<Kept> {
+    /// never runs beside an old one. The count is checked, the session taken out and an `Ending` registered under one
+    /// lock, so the caller's own stop of it (`release`, or `take` turning one down) holds back every other
+    /// `take`/`release` of the thread until it has ended.
+    async fn settled(&self, thread: &str) -> Option<(Kept, Ending)> {
+        self.settled_if(thread, None).await
+    }
+
+    /// `settled`, taking the kept session out only while it is entry `id` (when given): a newer one stays kept.
+    async fn settled_if(&self, thread: &str, id: Option<u64>) -> Option<(Kept, Ending)> {
         loop {
             let mut ended = std::pin::pin!(self.ended.notified());
             // Registered before the check: a stop ending between the check and the wait still wakes it.
@@ -351,7 +377,17 @@ impl Keeper {
             {
                 let mut state = lock(&self.state);
                 if !state.ending.contains_key(thread) {
-                    return state.kept.remove(thread);
+                    if id.is_some_and(|id| state.kept.get(thread).is_none_or(|k| k.id != id)) {
+                        return None;
+                    }
+                    let kept = state.kept.remove(thread)?;
+                    *state.ending.entry(thread.to_string()).or_default() += 1;
+                    let ending = Ending {
+                        thread: thread.to_string(),
+                        state: self.state.clone(),
+                        ended: self.ended.clone(),
+                    };
+                    return Some((kept, ending));
                 }
             }
             ended.await;
@@ -360,9 +396,19 @@ impl Keeper {
 
     /// Stop the session kept for `thread`, if any, once any stop set off for it has ended.
     pub async fn release(&self, thread: &str) {
-        if let Some(kept) = self.settled(thread).await {
+        if let Some((kept, _ending)) = self.settled(thread).await {
             kept.end().await;
         }
+    }
+
+    /// Stop the session kept for `thread` only while it is still entry `id` (`put_tracked`): an attempt that lost its
+    /// lease never stops a newer session parked for the thread since. Whether it stopped one.
+    pub async fn release_if(&self, thread: &str, id: u64) -> bool {
+        let Some((kept, _ending)) = self.settled_if(thread, Some(id)).await else {
+            return false;
+        };
+        kept.end().await;
+        true
     }
 
     /// Whether `k` is past its time as of `now`: unused for `idle`, unless pinned by background work (then checked
@@ -448,6 +494,9 @@ mod tests {
         stuck_stop: bool,
         /// How long its stop takes, and that it has ended.
         stop_for: Duration,
+        /// Told when its stop begins, and the stop then waits for `stop_hold`.
+        stop_entered: Option<Arc<tokio::sync::Notify>>,
+        stop_hold: Option<Arc<tokio::sync::Notify>>,
         stopped: Arc<AtomicBool>,
         killed: Arc<AtomicUsize>,
         dropped: Arc<AtomicBool>,
@@ -485,6 +534,12 @@ mod tests {
                 self.stops.fetch_add(1, Ordering::SeqCst);
                 if self.stuck_stop {
                     std::future::pending::<()>().await;
+                }
+                if let Some(entered) = &self.stop_entered {
+                    entered.notify_one();
+                }
+                if let Some(hold) = &self.stop_hold {
+                    hold.notified().await;
                 }
                 tokio::time::sleep(self.stop_for).await;
                 self.stopped.store(true, Ordering::SeqCst);
@@ -693,6 +748,7 @@ mod tests {
         lock(&k.state).kept.insert(
             "thread-1".into(),
             Kept {
+                id: 99,
                 thread: "thread-1".into(),
                 key: key("a"),
                 used: Instant::now(),
@@ -819,5 +875,81 @@ mod tests {
         k.put("thread-e", key("a"), Fake::default(), None).await;
         k.prune(true).await;
         assert_eq!((k.count(), killed.load(Ordering::SeqCst)), (0, 1));
+    }
+
+    #[tokio::test]
+    async fn release_if_never_evicts_a_newer_session_for_the_same_thread() {
+        let k = keeper();
+        let first = Fake::default();
+        let id1 = k
+            .put_tracked("thread-1", key("a"), first, None)
+            .await
+            .expect("parked first");
+        // Second attempt takes first, finishes, and parks a newer session on the same thread.
+        let taken = k.take::<Fake>("thread-1", &key("a"), "tok").await;
+        assert!(taken.is_some());
+        let second = Fake::default();
+        let second_stops = second.stops.clone();
+        let id2 = k
+            .put_tracked("thread-1", key("a"), second, None)
+            .await
+            .expect("parked second");
+        assert_ne!(id1, id2);
+        // Stale release_if(id1) must not evict or stop the newer session (id2).
+        assert!(!k.release_if("thread-1", id1).await);
+        assert_eq!((k.count(), second_stops.load(Ordering::SeqCst)), (1, 0));
+        // Matching release_if(id2) stops it cleanly.
+        assert!(k.release_if("thread-1", id2).await);
+        assert_eq!((k.count(), second_stops.load(Ordering::SeqCst)), (0, 1));
+    }
+
+    /// A `take` that comes while `release` or a `take` turning a session down is stopping the thread's old session
+    /// waits for that stop to end: a new session never starts beside it.
+    #[tokio::test]
+    async fn release_and_cold_fallback_take_block_concurrent_take_until_stop_finishes() {
+        let k = Arc::new(keeper());
+        // The thread's old session goes through `release`, then through a `take` with other start inputs.
+        for (thread, cold) in [("thread-1", false), ("thread-2", true)] {
+            let (entered, hold) = (
+                Arc::new(tokio::sync::Notify::new()),
+                Arc::new(tokio::sync::Notify::new()),
+            );
+            let mut f = Fake::default();
+            f.stop_entered = Some(entered.clone());
+            f.stop_hold = Some(hold.clone());
+            let stopped = f.stopped.clone();
+            k.put(thread, key("a"), f, None).await;
+            let k1 = k.clone();
+            let stopping = tokio::spawn(async move {
+                if cold {
+                    assert!(k1.take::<Fake>(thread, &key("b"), "t").await.is_none());
+                } else {
+                    k1.release(thread).await;
+                }
+            });
+            entered.notified().await;
+            let k2 = k.clone();
+            let (old, waiter_stopped) = (stopped.clone(), stopped.clone());
+            let waiter = tokio::spawn(async move {
+                let got: Option<Fake> = k2.take(thread, &key("b"), "t").await;
+                (got.is_none(), waiter_stopped.load(Ordering::SeqCst))
+            });
+            for _ in 0..50 {
+                tokio::task::yield_now().await;
+            }
+            assert!(
+                !waiter.is_finished(),
+                "take returned while the old session was stopping ({thread})"
+            );
+            assert!(!old.load(Ordering::SeqCst));
+            hold.notify_one();
+            let (none, was_stopped) = waiter.await.unwrap();
+            stopping.await.unwrap();
+            assert!(none);
+            assert!(
+                was_stopped,
+                "take returned before the old session's stop ended ({thread})"
+            );
+        }
     }
 }

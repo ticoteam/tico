@@ -8,14 +8,21 @@ import type * as LiveKitModule from 'livekit-client';
 import type { DisconnectReason, LocalTrackPublication, Participant, RemoteParticipant, RemoteTrack, Room, TranscriptionSegment } from 'livekit-client';
 import type { Call } from '@/api/schema';
 import { ticoRoomQuery } from '@/conversation';
-import { queryClient } from '@/data';
+import { onConnectionStatus, queryClient } from '@/data';
 import { callKeys, clearStage, freshCall, joinCall, leaveCall } from './queries';
 
 type LiveKit = typeof LiveKitModule;
 let lk: LiveKit | null = null;
 let loading: Promise<LiveKit> | null = null;
 /** LiveKit, loaded once. A page that may start a call can call it early so the first press finds it ready. */
-export const loadLiveKit = (): Promise<LiveKit> => (loading ??= import('livekit-client').then((m) => (lk = m)));
+export const loadLiveKit = (): Promise<LiveKit> =>
+  (loading ??= import('livekit-client').then(
+    (m) => (lk = m),
+    (err) => {
+      loading = null;
+      throw err;
+    },
+  ));
 
 export type Phase = 'idle' | 'joining' | 'live' | 'reconnecting' | 'lost' | 'ended' | 'mic-refused' | 'no-mic';
 
@@ -27,7 +34,7 @@ export interface CallState {
   me: string | null;
   /** Everyone else in the room, in the order they came: people (their actor ids). */
   others: string[];
-  /** The call's agents speak through one participant of their own (backend/call_media.py RECORDER_PREFIX); its level is theirs. */
+  /** The call's agents speak through one participant of their own (backend/modules/channels/calls/call_media.py RECORDER_PREFIX); its level is theirs. */
   voice: string | null;
   speaking: string[];
   mutedIds: string[];
@@ -82,8 +89,14 @@ let room: Room | null = null;
 let ready: Promise<Room | null> | null = null;
 let mic: Promise<MediaStream> | null = null;
 let stream: MediaStream | null = null;
+let microphoneReady = false;
+let muteRequest = 0;
+/** Call id the server has already marked us joined to (even before LiveKit connects), so leave() tells the server. */
+let joinedOnServer: string | null = null;
 /** Bumped by every prime and leave, so a join that was overtaken stops at its next step. */
 let gen = 0;
+/** Generation currently being joined or active, so duplicate join() calls for the same start return early. */
+let joinGen = -1;
 let sink: HTMLElement | null = null;
 /** The shared screen coming in (one at a time: the stage shows the newest). */
 let screenTrack: RemoteTrack | null = null;
@@ -111,10 +124,12 @@ const savedMic = (): string | null => {
 };
 
 /** First thing in the press: a room, the microphone asked for, sound unlocked. */
-export function prime(callId: string | null): void {
-  if (callId && callId === state.callId && isActive(state)) return;
+export function prime(callId: string | null): number {
+  if (callId && callId === state.callId && isActive(state)) return gen;
   // Joining another call hangs up this one, and the server hears it.
-  if (state.callId && (state.phase === 'live' || state.phase === 'reconnecting')) void leaveCall(state.callId).catch(() => undefined);
+  const prevServer = joinedOnServer ?? (state.callId && (state.phase === 'live' || state.phase === 'reconnecting') ? state.callId : null);
+  joinedOnServer = null;
+  if (prevServer && prevServer !== callId) void leaveCall(prevServer).catch(() => undefined);
   teardown();
   gen += 1;
   const g = gen;
@@ -133,83 +148,148 @@ export function prime(callId: string | null): void {
   // The browser cancels the call's own voice from the microphone (a phone's speaker is loud): without it Tico hears
   // itself, answers itself, and cuts itself off as if the person spoke.
   const audio: MediaTrackConstraints = { echoCancellation: true, noiseSuppression: true, autoGainControl: true, ...(deviceId ? { deviceId } : {}) };
-  mic = md?.getUserMedia ? md.getUserMedia({ audio }) : Promise.reject(new DOMException('No microphone', 'NotFoundError'));
-  mic.catch(() => undefined);
+  const requested = md?.getUserMedia ? md.getUserMedia({ audio }) : Promise.reject(new DOMException('No microphone', 'NotFoundError'));
+  mic = requested;
+  // If leave() or a newer prime() overtakes getUserMedia before it resolves, stop its tracks so the mic never leaks.
+  // Granted while this start is still current, it is the call's stream at once: teardown() stops it even when the
+  // start ends (sign-out, a failed LiveKit load) before join() reads it.
+  void requested.then(
+    (s) => {
+      if (g !== gen) s.getTracks().forEach((t) => t.stop());
+      else stream = s;
+    },
+    () => undefined,
+  );
   set({ ...IDLE, callId, phase: 'joining', deviceId });
+  return g;
 }
 
 /** A call started from a press has its id now: the page it opens on knows it is this one. */
-export function claim(callId: string): void {
+export function claim(callId: string, attempt: number): boolean {
+  if (attempt !== gen || !isActive(state)) return false;
   if (state.phase === 'joining' && !state.callId) set({ callId });
+  return state.callId === callId;
 }
 
 /** After prime(): the server's token, the room, my microphone in it. */
-export async function join(callId: string): Promise<void> {
-  const g = gen;
+export async function join(callId: string, g: number): Promise<void> {
+  if (g !== gen || joinGen === g) return;
+  joinGen = g;
   const m = mic;
   const r = ready ? await ready : null;
   if (g !== gen) return;
   if (!r || !m || !lk) {
     if (m) set({ callId, phase: 'lost' });
+    gen += 1;
+    teardown();
     return;
   }
-  const { Track } = lk;
+  const { LocalAudioTrack, Track } = lk;
   set({ callId });
+  let s: MediaStream;
   try {
-    stream = await m;
+    s = await m;
   } catch (e) {
     if (g !== gen) return;
     const name = e instanceof DOMException ? e.name : '';
     set({ phase: name === 'NotFoundError' || name === 'OverconstrainedError' ? 'no-mic' : 'mic-refused' });
     return teardown();
   }
+  if (g !== gen) {
+    s.getTracks().forEach((t) => t.stop());
+    return;
+  }
+  stream = s;
+  let serverId: string | null = null;
+  const ownsRoom = () => g === gen && room === r;
   try {
     const j = await joinCall(callId);
-    if (g !== gen) return;
+    if (g !== gen) {
+      // Overtaken after the server marked us joined: tell it, unless a newer start is joining this same call.
+      // That newer start owns the membership now, so its leave() tells the server.
+      if (state.callId === callId && isActive(state)) joinedOnServer = callId;
+      else void leaveCall(callId).catch(() => undefined);
+      return;
+    }
+    serverId = callId;
+    joinedOnServer = serverId;
     if (!j.token || !j.url) throw new Error('no_token');
     await r.connect(j.url, j.token);
-    if (g !== gen) return void r.disconnect();
-    const track = stream.getAudioTracks()[0];
-    if (track) await r.localParticipant.publishTrack(track, { source: Track.Source.Microphone });
-    if (g !== gen) return;
+    if (!ownsRoom()) return void r.disconnect();
+    const track = s.getAudioTracks()[0];
+    if (track) {
+      // LiveKit's wrapper owns both the track's enabled flag and the mute status sent to the room.
+      const audio = new LocalAudioTrack(track, undefined, true);
+      if (state.muted) await audio.mute();
+      if (!ownsRoom()) return;
+      await r.localParticipant.publishTrack(audio, { source: Track.Source.Microphone });
+      // A press during publication can silence the input immediately. Sync LiveKit's mute status once published.
+      while (ownsRoom() && audio.isMuted !== state.muted) {
+        await (state.muted ? audio.mute() : audio.unmute());
+      }
+      if (!ownsRoom()) return;
+      track.enabled = !state.muted;
+    }
+    microphoneReady = true;
     set({ phase: 'live', me: r.localParticipant.identity, startedAt: Date.now(), audioBlocked: !r.canPlaybackAudio, chat: chatOf(j.call) });
     people(r);
     void devices();
   } catch {
     if (g !== gen) return;
+    serverId ??= joinedOnServer;
+    joinedOnServer = null;
     set({ phase: 'lost' });
     teardown();
+    if (serverId) void leaveCall(serverId).catch(() => undefined);
   }
 }
 
 /** Hang up: out of the room, and the server told. */
-export async function leave(): Promise<void> {
-  const id = state.callId;
-  const was = state.phase === 'live' || state.phase === 'reconnecting';
+export async function leave(attempt = gen): Promise<void> {
+  if (attempt !== gen) return;
+  const serverId = joinedOnServer ?? (state.callId && (state.phase === 'live' || state.phase === 'reconnecting') ? state.callId : null);
+  joinedOnServer = null;
   gen += 1;
   teardown();
   set({ phase: 'ended', speaking: [], caption: null, sharing: false, screen: null, chat: null });
-  if (id && was) await leaveCall(id).catch(() => undefined);
+  if (serverId) await leaveCall(serverId).catch(() => undefined);
 }
 
 /** Back to nothing: a page that showed an ended call is gone. */
 export function forget(): void {
-  if (isActive(state)) return;
+  if (!isActive(state)) giveUp();
+}
+
+/** Out of a call this window is not in (still joining, or gone wrong): back to Join at once, the call going on without
+    me; the server told if it lists me, whether or not that reaches it. */
+export function giveUp(): void {
+  const serverId = joinedOnServer;
+  joinedOnServer = null;
   gen += 1;
   teardown();
   set(IDLE);
+  if (serverId) void leaveCall(serverId).catch(() => undefined);
 }
 
 /** The phone's lip and the bar: the other of what it is now. */
 export const toggleMute = (): Promise<void> => setMuted(!state.muted);
 
 export async function setMuted(on: boolean): Promise<void> {
-  if (!room) return;
+  if (!isActive(state)) return;
+  const r = room;
+  const g = gen;
+  const request = ++muteRequest;
   set({ muted: on });
+  if (g !== gen || room !== r || request !== muteRequest) return;
+  if (!microphoneReady) {
+    const track = stream?.getAudioTracks()[0];
+    if (on && track) track.enabled = false;
+    return;
+  }
   try {
-    await room.localParticipant.setMicrophoneEnabled(!on);
+    await r?.localParticipant.setMicrophoneEnabled(!on);
   } catch {
-    set({ muted: !on });
+    if (g === gen && room === r && request === muteRequest) set({ muted: !on });
   }
 }
 
@@ -274,8 +354,12 @@ export async function shareScreen(on: boolean): Promise<boolean> {
     if (e instanceof DOMException && e.name === 'NotAllowedError') return false;
     throw e;
   }
+  if (room !== r) {
+    await r.localParticipant.setScreenShareEnabled(false, { audio: false }).catch(() => undefined);
+    return false;
+  }
   // Only now is the track out: the stage that shows it to me (attachScreen) finds it the moment it draws.
-  if (room === r) set({ sharing: true });
+  set({ sharing: true });
   return true;
 }
 
@@ -330,6 +414,11 @@ function wire(r: Room, { DisconnectReason: Why, RoomEvent, Track }: LiveKit): vo
       if (!mine()) return;
       // The server closed the room: the call is over for everyone, not lost.
       const over = why === Why.ROOM_DELETED;
+      // A plain drop (the network, the signal; no reason given): the server still lists me until I leave (Leave, Join
+      // again or this page going). Any reason of the server's (the room closed, me joined in another window, taken out)
+      // is its own: a leave from here would drop that other window.
+      const dropped = why === undefined || [Why.UNKNOWN_REASON, Why.SIGNAL_CLOSE, Why.CONNECTION_TIMEOUT, Why.MEDIA_FAILURE, Why.STATE_MISMATCH].includes(why);
+      if (!dropped) joinedOnServer = null;
       set({ phase: over ? 'ended' : 'lost', speaking: [], caption: null });
       teardown();
       if (over && state.callId) freshCall(state.callId);
@@ -344,8 +433,8 @@ function wire(r: Room, { DisconnectReason: Why, RoomEvent, Track }: LiveKit): vo
       if (mine() && text) set({ caption: { who: p?.identity ?? '', text } });
     })
     .on(RoomEvent.TrackSubscribed, (t: RemoteTrack, _pub: unknown, p?: RemoteParticipant) => {
+      if (!mine()) return;
       if (t.kind === Track.Kind.Video && t.source === Track.Source.ScreenShare) {
-        if (!mine()) return;
         screenTrack = t;
         set({ screen: p?.identity ?? '' });
         return;
@@ -381,21 +470,33 @@ function teardown(): void {
   room = null;
   ready = null;
   mic = null;
+  microphoneReady = false;
   stream?.getTracks().forEach((t) => t.stop());
   stream = null;
   screenTrack = null;
+  sink?.replaceChildren();
   levels.clear();
-  if (r) void r.disconnect();
+  if (r) {
+    r.removeAllListeners?.();
+    void r.disconnect();
+  }
 }
+
+// Signing out (401 session expiry) tears down any active call and live microphone immediately.
+onConnectionStatus((s) => {
+  if (s === 'signed-out' && isActive(state)) void leave();
+});
 
 // Closing the window hangs up; nothing asks first. Moving between pages does not (CallBar keeps the call).
 if (typeof window !== 'undefined')
   window.addEventListener('pagehide', () => {
-    if (room) void leave();
+    if (isActive(state) || room) void leave();
   });
 
 /** Tests: start clean. */
 export function resetCall(): void {
+  joinedOnServer = null;
+  joinGen = -1;
   gen += 1;
   teardown();
   state = IDLE;

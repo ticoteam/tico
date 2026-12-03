@@ -81,11 +81,22 @@ _RESET_RE = re.compile(
 )
 # An API's own words with a timestamp: "Your usage window resets at 2026-10-19T00:00:00Z".
 _WINDOW_RE = re.compile(r"usage window resets at (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)", re.I)
+# The runner's words for an Antigravity quota or rate limit whose reset it read (runner-rs hosts/antigravity.rs):
+# "...(QUOTA_EXHAUSTED); it resets at <stamp>".
+_RUNNER_RESET_RE = re.compile(r"; it resets at (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)")
+# What makes a retry hint (the runner's reset, retryDelay, "Resets in") a usage limit's: Google's quota or rate-limit
+# status in the same text. A reset alone names no limit (a 503 or 500 may carry RetryInfo too), and any reset this
+# module reads makes the text a limit (run_failures.is_limit), which holds the login for every bot on it.
+_LIMITED_RE = re.compile(r"\b(?:QUOTA_EXHAUSTED|RESOURCE_EXHAUSTED)\b|\b(?:Error|HTTP|code) 429\b")
 # Antigravity's quota refusal, a Google API error: "...metadata:map[quotaResetDelay:3600s
 # quotaResetTimeStamp:2026-11-09T01:05:00Z] reason:QUOTA_EXHAUSTED". The timestamp wins; a delay (a Go duration such as
 # 1h2m3.5s) counts from the hit. Both are bounded, so a long or odd notice costs nothing and falls back to the backoff.
+# With no quota delay, a plain rate limit's google.rpc.RetryInfo (retryDelay:30s), then Antigravity 1.5's message
+# ("... Resets in 4m42s."), as T3 Code's AntigravityTurnOutcome reads them.
 _QUOTA_STAMP_RE = re.compile(r"\bquotaResetTimeStamp:(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z)")
-_QUOTA_DELAY_RE = re.compile(r"\bquotaResetDelay:((?:\d{1,9}(?:\.\d{1,9})?(?:ns|us|µs|ms|h|m|s)){1,6})(?![\w.])")
+_GO_DURATION = r"((?:\d{1,9}(?:\.\d{1,9})?(?:ns|us|µs|ms|h|m|s)){1,6})(?!\w|\.\d)"
+_QUOTA_DELAY_RE = re.compile(rf"\bquotaResetDelay:{_GO_DURATION}")
+_RETRY_DELAY_RES = tuple(re.compile(rf"\b{words}{_GO_DURATION}") for words in ("retryDelay:", "Resets in "))
 _GO_PART_RE = re.compile(r"(\d{1,9}(?:\.\d{1,9})?)(ns|us|µs|ms|h|m|s)")
 _GO_SECONDS = {"ns": 1e-9, "us": 1e-6, "µs": 1e-6, "ms": 1e-3, "s": 1, "m": 60, "h": 3600}
 
@@ -94,6 +105,16 @@ _GO_SECONDS = {"ns": 1e-9, "us": 1e-6, "µs": 1e-6, "ms": 1e-3, "s": 1, "m": 60,
 # subscription, usually because a payment is past due · Pay or renew at https://claude.ai/settings/billing". Every turn
 # on that login fails the same way until someone pays, whichever bot runs it, so it holds the login, never the bot.
 _PAYMENT_RE = re.compile(r"can.?t use your claude subscription|payment is past due", re.I)
+_CREDIT_RE = re.compile(
+    r"\b(?:insufficient credits|credit balance is too low|api_error_402)\b|"
+    r"\b(?:http|api error|status|code)[: ]+402\b|\b402 payment required\b",
+    re.I,
+)
+
+
+def credit_refusal(notice):
+    """A provider refused the request because its credit balance is too low."""
+    return bool(_CREDIT_RE.search(str(notice or "")))
 
 
 def payment(notice):
@@ -108,7 +129,12 @@ _REFUSED_RE = re.compile(r"\bAPI Error: 4(?!29)\d\d\b|does not support this mode
 def capacity(notice):
     """Whether a limit notice is a provider's temporary model capacity, not a login's quota or plan."""
     notice = str(notice or "")
-    return bool(_CAPACITY_RE.search(notice)) and not _QUOTA_RE.search(notice) and not gateway.run_code(notice)
+    return (
+        bool(_CAPACITY_RE.search(notice))
+        and not _QUOTA_RE.search(notice)
+        and not gateway.run_code(notice)
+        and not credit_refusal(notice)
+    )
 
 
 def _iso(at):
@@ -262,13 +288,24 @@ def reset_from_text(text, hit):
     """The reset a limit notice names in words, as a UTC datetime, or None. A time with no date is its next
     occurrence after `hit`, unless that is most of a day away: then the time named has just passed."""
     hit = H.parse_ts(hit) if isinstance(hit, str) else hit
-    stamped = _WINDOW_RE.search(text or "") or _QUOTA_STAMP_RE.search(text or "")
-    if stamped and hit and (at := H.parse_ts(stamped[1])):
-        return at  # one that does not parse falls through to the delay
-    delay = _QUOTA_DELAY_RE.search(text or "")
-    if delay and hit:
+    text = text or ""
+    limited = bool(_LIMITED_RE.search(text))
+    stamped = (
+        _WINDOW_RE.search(text) or _QUOTA_STAMP_RE.search(text) or (limited and _RUNNER_RESET_RE.search(text)) or None
+    )
+    at = H.parse_ts(stamped[1]) if stamped and hit else None  # one that does not parse falls through to the delay
+    if at and hit < at <= hit + timedelta(seconds=LIMIT_RESET_MAX):
+        return at
+    # The quota's own delay first, then a retry's; one of no time or too far off gives way to the next, and any usable
+    # one to a stamp already past or too far off.
+    delays = [_QUOTA_DELAY_RE, *(_RETRY_DELAY_RES if limited else ())]
+    found = [delay for pattern in delays if (delay := pattern.search(text))]
+    for delay in found if hit else ():
         seconds = sum(float(n) * _GO_SECONDS[unit] for n, unit in _GO_PART_RE.findall(delay[1]))
-        return hit + timedelta(seconds=seconds) if 0 < seconds <= LIMIT_RESET_MAX else None
+        if 0 < seconds <= LIMIT_RESET_MAX:
+            return hit + timedelta(seconds=seconds)
+    if at or found:
+        return at  # a stamp out of reach is still the notice's reset: believable() turns it away
     match = _RESET_RE.search(text or "")
     if not match or not hit:
         return None
@@ -310,19 +347,31 @@ def believable(reset, hit):
 
 
 def record(
-    c, runner_id, profile, runtime, hit, reset=None, attempt_id=None, bot=None, error="", until=None, named=False
+    c,
+    runner_id,
+    profile,
+    runtime,
+    hit,
+    reset=None,
+    attempt_id=None,
+    bot=None,
+    error="",
+    until=None,
+    named=False,
+    busy=None,
 ):
     """Save a hold on the login after a turn ended on its usage limit at `hit`, and return it. A hold still saved
     means no turn has worked on the login since, so this limit is the next in a row. A hold keeps every turn off the
     login, even when the bot's work went on to finish on a fallback: the next turn goes straight there. A capacity
     notice holds for CAPACITY_WAIT and keeps the quota streak as it was: a busy provider says nothing of the plan.
     `until`: the end the caller worked out itself (the Gateway's waits, `gateway_until`), in place of a reset or the
-    backoff; `named` when that end is one the provider gave, as a reset is."""
+    backoff; `named` when that end is one the provider gave, as a reset is. `busy`: whether the harness's own fields
+    said a busy model (True) or the login's quota (False); None reads it from `error`'s words."""
     old = get(c, runner_id, profile, runtime)
-    if payment(error) and until is None:
+    if (payment(error) or credit_refusal(error)) and until is None:
         # Not the usage backoff: the plan works again the moment it is paid, so it is tried again soon.
         until = H.shift(hit, seconds=PAYMENT_WAIT)
-    busy = capacity(error) and until is None
+    busy = (capacity(error) if busy is None else busy) and until is None
     if busy:
         reset = H.shift(hit, seconds=CAPACITY_WAIT)
     at = believable(reset, hit) if until is None else None
@@ -413,6 +462,32 @@ def try_now(c, runner_id, profile, runtime, now=None):
             "probe_at": hold.get("probe_at") if live else None,
         },
     )
+
+
+FULL_PCT = 99.5  # a window at or over this is at its limit (agent_subscriptions._usage blocks a plan there)
+
+
+def after_reading(c, subscription_id, runtime, asked_at, top, weekly_only=False, now=None):
+    """A plan's usage was read without a turn (claude_login.usage_result, subscription_refresh.plan_report), from a read
+    asked at `asked_at`; `top` is its most-used window's percent. A read asked after the hold began says where the plan
+    stands now: a plan refused for its billing that answers again was paid, and a plan held on its usage limit whose
+    windows are all below FULL_PCT has room again (its window reset early, or it was upgraded). Either way the hold ends
+    as Try now ends it (`try_now`): one probe turn, and the cut-short window back if that turn meets the limit again.
+    `weekly_only`: the read has the week alone, so it ends only a weekly hold. Returns whether it ended the hold."""
+    login = subscription_login(subscription_id)
+    hold = get(c, "", login, runtime)
+    if not hold or asked_at < (hold.get("since") or ""):
+        return False  # one asked before the limit was met says nothing of the plan since
+    error = hold.get("error") or ""
+    if not payment(error):
+        kind = window(error)
+        if hold.get("capacity") or not kind.startswith("plan usage limit") or top is None or top >= FULL_PCT:
+            return False
+        if weekly_only and "weekly" not in kind:
+            return False
+    before = hold.get("until") or ""
+    try_now(c, "", login, runtime, now)
+    return before > (now or H.now())
 
 
 def probing(c, hold, now=None):
@@ -559,8 +634,16 @@ def turn_steps(c, attempt_id, runtime, result):
     if limited:
         steps[-1][2] = True
         said = str(field(result, "text") or "")
-        if not steps[-1][1] and payment(said):
+        if not steps[-1][1] and (payment(said) or credit_refusal(said)):
             steps[-1][1] = said  # a runner that named the billing refusal only in the turn's summary
+        notice = steps[-1][1]
+        failure = field(result, "failure")
+        if (
+            failure
+            and field(failure, "code") == "api_error_402"
+            and not (gateway_notice(notice) or credit_refusal(notice) or payment(notice))
+        ):
+            steps[-1][1] = "api_error_402"
     return steps
 
 
@@ -606,7 +689,7 @@ def window(notice):
         return "Tico AI Gateway rate limit"
     if capacity(notice):
         return CAPACITY_KIND
-    if BILLING_LIMIT_RE.search(notice or ""):
+    if credit_refusal(notice) or BILLING_LIMIT_RE.search(notice or ""):
         return "API quota or billing limit"
     if _REFUSED_RE.search(notice or ""):
         return f"{REFUSED_KIND} ({' '.join(notice.split())[:160]})"
@@ -827,8 +910,15 @@ def after_turn(
                     c, runner_id, login, rt, hit, None, attempt_id, bot, error=notice or "", until=until, named=True
                 )
             else:
-                reset = reset_from_text(notice, hit) or (body.limit_resets_at if last else None)
-                hold = record(c, runner_id, login, rt, hit, reset, attempt_id, bot, error=notice or "")
+                # The turn's typed failure (`failure`) is the last step's: its kind and its reset decide over words.
+                typed = getattr(body, "failure", None) if last else None
+                if typed is not None and typed.kind == "usage_limit":
+                    reset = body.limit_resets_at or reset_from_text(notice, hit)
+                    busy = typed.capacity
+                else:
+                    reset = reset_from_text(notice, hit) or (body.limit_resets_at if last else None)
+                    busy = None
+                hold = record(c, runner_id, login, rt, hit, reset, attempt_id, bot, error=notice or "", busy=busy)
                 if given and payment(notice) and not hold.get("item"):
                     # A plan refused for its billing: its owner gets one Needs-you item, however many bots wait on it.
                     from .model_subscriptions import payment_item

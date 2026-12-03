@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useState } from 'react';
-import { Outline } from '@/conversation';
+import { Outline, StatusDots } from '@/conversation';
 import { ThreadCallHead } from '@/features/calls/exports';
 import { taskDetailQuery } from '@/features/task/exports';
 import { Count } from '@/kit/Count';
@@ -11,7 +11,7 @@ import { MenuItem, MenuRule } from '@/kit/Menu';
 import { ItemHead, PageMore } from '@/pagekinds';
 import { Browse } from './Browse';
 import { AddPeople, Members } from './Members';
-import { isDm, othersOf } from './model';
+import { isDm, othersOf, tasksAgentOf } from './model';
 import { Face, press, useMe, useTitle } from './people';
 import { threadQuery } from './queries';
 import { Settings } from './Settings';
@@ -29,6 +29,7 @@ export function ThreadHead({ id }: { id: string }) {
   const people = t ? othersOf(t, me) : [];
   const manage = t?.me?.can_manage !== false;
   const other = t && isDm(t) ? people[0] : undefined;
+  const tasksOf = tasksAgentOf(t, me);
 
   const more = (
     <PageMore>
@@ -48,6 +49,7 @@ export function ThreadHead({ id }: { id: string }) {
         title={title}
         target={`thread:${id}`}
         lead={other ? <Face actor={other} /> : undefined}
+        status={tasksOf && <StatusDots who={tasksOf} />}
         actions={
           t && (
             <>

@@ -12,17 +12,23 @@ Provider usage holds follow the provider across computers.
 
 import base64
 import json
+from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, cast
+import sqlite3
+from contextlib import AbstractContextManager
 
+from fastapi import FastAPI, Request
 from pydantic import Field, SecretStr
 
+from . import api_routing
 from . import bot_settings as BS
 from . import hubdb as H, plan_exits
-from .credentials import SERVICE, keep_service
-from .models import Contract, ID
+from .credentials import SERVICE, Vault, keep_service
+from .deps import Injected
+from .models import Contract, Empty, ID
 from .store import Problem, encode, readiness_document
-from .api_contract import KEYLESS, api_v2, error
+from .api_contract import KEYLESS, api_v2, error, ref
 
 STATUSES = ("new", "working", "needs_reconnect")
 MAX_SUBSCRIPTIONS = 200
@@ -1068,6 +1074,8 @@ def _usage(c, sub, ctx=None):
     capacity = hold.get("capacity")
     if spec.get("billing") == "api":
         usage = {"window": None, "used_pct": None, "cost_usd_month": round(float(ctx["costs"].get(sub["id"]) or 0), 2)}
+    elif hold and not capacity and (fresh := _fresh_usage(c, sub, spec.get("runtime", ""), ctx, hold)):
+        usage = fresh
     elif active and not capacity:
         kind = login_holds.window(hold.get("error"))
         window = "week" if "weekly" in kind else "5h" if "5-hour" in kind else None
@@ -1082,6 +1090,54 @@ def _usage(c, sub, ctx=None):
     if active:
         usage["capacity_until" if capacity else "quota_hold_until"] = until
     return usage
+
+
+def _fresh_usage(c, sub, runtime, ctx, hold):
+    """A held plan's usage from readings taken since its hold began, when every one is below the limit
+    (login_holds.FULL_PCT) and the window it was held on is among them: its window reset early or the plan was
+    upgraded, so the view shows the reading rather than the hold's 100%. None when no such reading says so; an older
+    reading, from before the limit was met, says nothing."""
+    from . import login_holds
+
+    start = H.parse_ts(hold.get("since"))
+    if start is None:
+        return None
+    windows = []
+    _plan_usage(c, sub, runtime, ctx, windows)
+    fresh = [w for w in windows if w[4] >= start]
+    shown = [w for w in fresh if w[0] != "model"]
+    kind = login_holds.window(hold.get("error"))
+    held = "week" if "weekly" in kind else "5h" if "5-hour" in kind else None
+    if not shown or max(w[2] for w in fresh) >= login_holds.FULL_PCT:
+        return None
+    if held and not any(w[0] == held for w in shown):
+        return None
+    label, _, used, ends, _ = max(shown, key=lambda w: (w[2], w[4]))
+    weeks = [w for w in shown if w[0] == "week"]
+    week = max(weeks, key=lambda w: w[4]) if weeks else None
+    return {
+        "window": label,
+        "used_pct": used,
+        "cost_usd_month": None,
+        "resets_at": ends.isoformat(),
+        **({"weekly_resets_at": week[3].isoformat(), "weekly_used_pct": week[2]} if week else {}),
+    }
+
+
+def try_now(c, actor, sub):
+    """A person asked to try a held plan now (Try now on its row): its hold ends as Try now ends any login's
+    (login_holds.try_now): one probe turn, and the cut-short window back if it meets the limit again. Returns the plan's
+    view; a plan with no hold standing is left as it is."""
+    from . import login_holds
+
+    runtime = (KINDS.get(sub["kind"]) or {}).get("runtime")
+    if not runtime:
+        raise Problem("unavailable", "Only a plan is held on its usage limit", 409)
+    login = login_holds.subscription_login(sub["id"])
+    if (login_holds.get(c, "", login, runtime).get("until") or "") > H.now():
+        login_holds.try_now(c, "", login, runtime)
+        H.event(c, actor, "subscription.try_now", sub["id"], {"runtime": runtime})
+    return view(c, row(c, sub["id"]))
 
 
 def _reason(text):
@@ -1364,8 +1420,10 @@ def _plan_usage(c, sub, runtime, ctx, windows=None):
                     windows.append(
                         ("model", model["model"], own["used_percent"], _at(model["resets_at"]), _at(reported))
                     )
+    credits = claude_login.reset_credits(meta, since) if sub["kind"] == "claude_login" else None
     extra = {
         **({"models": models} if models else {}),
+        **({"reset_credits": credits} if credits else {}),
         **({"near": True} if (sub["kind"] == "claude_login" or route) and claude_login.near(meta) else {}),
     }
     if best:
@@ -1374,19 +1432,24 @@ def _plan_usage(c, sub, runtime, ctx, windows=None):
         # the most used.
         week = {"weekly_resets_at": weekly[3], "weekly_used_pct": weekly[0]} if weekly else {}
         return {"window": label, "used_pct": used, "cost_usd_month": None, "resets_at": resets, **week, **extra}
+
+    def reason(text):
+        # A plan with no percentage to show still shows the reset credits its last read found.
+        return {**_reason(text), **({"reset_credits": credits} if credits else {})}
+
     if percent_missing:
-        return _reason("No percentage from the plan")
+        return reason("No percentage from the plan")
     if route:
-        return _reason(
+        return reason(
             "Waiting for the exit's first usage reading"
             if route.runner_id and model_login._online(plan_exits.selected(c, sub, exits))
             else "Waiting for the plan's exit computer"
         )
     if outside:
-        return _reason("No usage reported since this subscription was added")
+        return reason("No usage reported since this subscription was added")
     if not any(model_login._online(runners[g["runner_id"]]) for g in readers):
-        return _reason("Its computers are offline")
-    return _reason("Waiting for a computer to report")
+        return reason("Its computers are offline")
+    return reason("Waiting for a computer to report")
 
 
 def payment_item(c, sid):
@@ -1705,7 +1768,7 @@ def assignments(c, settings=None, *, who=None, auth=None):
                 members = owners[runtime].get(owner, [])
                 payments = []
                 for p in picks:
-                    row = c.execute(BS.ONE_SQL, (p["bot"],)).fetchone()
+                    row = BS.one(c, p["bot"])
                     config = providers.fill(record, follow(c, p["bot"], H._json(row[0], {}) or {})) if row else {}
                     payments.append(
                         agent_subscriptions.resolve(
@@ -2600,7 +2663,7 @@ def bot_runtimes(c, settings, bot):
     from . import providers
     from .shared_bots import follow
 
-    found = c.execute(BS.ONE_SQL, (bot,)).fetchone()
+    found = BS.one(c, bot)
     config = json.loads(found["config"] or "{}") if found else {}
     return _runtimes_of(providers.fill(providers.load(c, settings), follow(c, bot, config)))
 
@@ -2939,15 +3002,27 @@ def _direct_payer(c, runner_id, given, sub):
     return plan_exits.matches(plan_exits.for_turn(c, sub, runner_id), runner_id, given["exit_generation"])
 
 
-def _lease_value(c, vault, given, sub):
+def _lease_value(c, vault, given, sub, delivery="claim"):
     if not (value := open_payer(c, vault.cipher, sub)):
         return None
     payload = delivered(sub["kind"], value)
-    if sub["kind"] == plan_exits.CODEX_KIND and given["exit_generation"] is not None:
-        if not plan_exits.carries(given, sub) or not (access := codex_access(value)):
+    if sub["kind"] == plan_exits.CODEX_KIND:
+        # No turn can rotate a ChatGPT plan's refresh token: it works once, and a second use may revoke the login for
+        # every computer on the plan. One computer at a time refreshes it (claude_login._refreshes); a turn gets the
+        # access token alone, and its Codex asks the runner for the next one (runner-rs codex_plans.rs). A login kept
+        # for `codex` commands in another runtime's turn is the file without its refresh token, marked just refreshed
+        # so the CLI does not try to renew it.
+        if given["exit_generation"] is not None and not plan_exits.carries(given, sub):
             return None
-        # A managed turn can sign in but cannot rotate the plan's refresh token.
-        payload["value"] = json.dumps({"tokens": access, "auth_mode": "chatgptAuthTokens"})
+        if delivery == "shell":
+            login = json.loads(value)
+            login["tokens"] = {**login["tokens"], "refresh_token": ""}
+            login["last_refresh"] = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+            payload["value"] = json.dumps(login, separators=(",", ":"))
+        elif access := codex_access(value):
+            payload["value"] = json.dumps({"tokens": access, "auth_mode": "chatgptAuthTokens"})
+        else:
+            return None
     return {
         "id": sub["id"],
         "runtime": given["runtime"],
@@ -2977,7 +3052,7 @@ def claim_credential(c, vault, runner_id, attempt_id, delivery="claim"):
         or (delivery == "shell" and not for_shell(c, sub, runner_id))
     ):
         return None
-    return _lease_value(c, vault, given, sub)
+    return _lease_value(c, vault, given, sub, delivery)
 
 
 def legacy_credential(c, vault, who):
@@ -3447,215 +3522,294 @@ def connected(c, vault, settings, auth, who, login_id, body):
     return {"state": state, "message": message}
 
 
-def install(app, store, auth, mutate, settings):
-    from fastapi import Request
+@dataclass(frozen=True)
+class Services:
+    vault: Vault
 
-    from .models import Empty
 
-    from . import plan_exits
+def wire(app: FastAPI) -> None:
+    """The vault the routes seal with, kept on the app where the old install call stood."""
+    app.state.model_subscriptions_services = Services(vault=app.state.vault)
 
-    vault = app.state.vault
-    plan_exits.install(app, store, auth, mutate)
 
-    @app.get(
-        "/api/v2/model-subscriptions",
-        **api_v2(
-            "Model subscriptions",
-            "listModelSubscriptions",
-            "Saved subscriptions and the kinds that can be added",
-            "ModelSubscriptionList",
-        ),
+def _services(request: Request) -> Services:
+    return request.app.state.model_subscriptions_services
+
+
+router = api_routing.router()
+
+
+@router.get(
+    "/api/v2/model-subscriptions",
+    **api_v2(
+        "Model subscriptions",
+        "listModelSubscriptions",
+        "Saved subscriptions and the kinds that can be added",
+        "ModelSubscriptionList",
+        responses={
+            "403": error("forbidden: only a person reads the company's subscriptions"),
+        },
+    ),
+)
+def list_subscriptions(request: Request, deps: Injected):
+    store = deps.store
+    auth = deps.auth
+    settings = deps.settings
+    from .agent_subscriptions import can_assign, for_removal
+
+    who = request.state.identity
+    auth.domain(who)
+    _reader(who)
+    with store.read() as c:
+        subscriptions = listed(c, settings)
+        removal = {}
+        for sub in subscriptions:
+            sub["can_remove"] = _may_manage_provider(auth, who, sub)
+            if sub["can_remove"]:
+                removal[sub["id"]] = {bot for bot, _ in for_removal(c, sub)}
+        bots = {agent["id"] for sub in subscriptions for agent in sub["agents"]}
+        bots.update(bot for affected in removal.values() for bot in affected)
+        access = auth.bot_accesses(c, who, sorted(bots)) if bots else {}
+        assignable = {}
+        for sub in subscriptions:
+            owner = sub["owner_id"]
+            if owner not in assignable:
+                assignable[owner] = can_assign(auth, who, owner)
+                if owner and assignable[owner]:
+                    try:
+                        owner_of(c, owner)
+                    except Problem:
+                        assignable[owner] = False
+            sub["can_assign"] = assignable[owner]
+            if sub["can_remove"]:
+                sub["removal_agents"] = sum(access[bot]["read"] for bot in removal[sub["id"]])
+            else:
+                sub["preview"] = ""
+                if sub["status_detail"]:
+                    sub["status_detail"] = "The provider refused it"
+            sub["agents"] = [agent for agent in sub["agents"] if access[agent["id"]]["read"]]
+        return {
+            "subscriptions": subscriptions,
+            "kinds": kinds(),
+            "connect": connect_ready(c),
+            "plan_exits": (
+                plan_exits.listed(c, auth, who)
+                if any(sub["owner_id"] and owned(sub["kind"]) for sub in subscriptions)
+                else []
+            ),
+        }
+
+
+@router.post(
+    "/api/v2/model-subscriptions",
+    **api_v2(
+        "Model subscriptions",
+        "addModelSubscription",
+        "Save a plan or API key in your pool. Owners and admins can specify another person. The value is required and never returned.",
+        "ModelSubscription",
+        responses={
+            "403": error(
+                'forbidden: a person saves their own subscription; a bot, Agent Ops, support or a run saves none'
+            ),
+        },
+    ),
+)
+def add(request: Request, body: SubscriptionWrite, deps: Injected):
+    auth = deps.auth
+    settings = deps.settings
+    vault = _services(request).vault
+    who = request.state.identity
+    _person_secret(who)
+
+    def authorize(c, actor):
+        auth.sync_access(c)
+        _default_owner(c, auth, actor, body)
+
+    return vault.change(
+        who,
+        request.url.path,
+        request.headers.get("idempotency-key"),
+        body,
+        authorize,
+        lambda c: save(c, vault, settings, auth, who, body),
     )
-    def list_subscriptions(request: Request):
-        from .agent_subscriptions import can_assign, for_removal
 
-        who = request.state.identity
-        auth.domain(who)
-        _reader(who)
-        with store.read() as c:
-            subscriptions = listed(c, settings)
-            removal = {}
-            for sub in subscriptions:
-                sub["can_remove"] = _may_manage_provider(auth, who, sub)
-                if sub["can_remove"]:
-                    removal[sub["id"]] = {bot for bot, _ in for_removal(c, sub)}
-            bots = {agent["id"] for sub in subscriptions for agent in sub["agents"]}
-            bots.update(bot for affected in removal.values() for bot in affected)
-            access = auth.bot_accesses(c, who, sorted(bots)) if bots else {}
-            assignable = {}
-            for sub in subscriptions:
-                owner = sub["owner_id"]
-                if owner not in assignable:
-                    assignable[owner] = can_assign(auth, who, owner)
-                    if owner and assignable[owner]:
-                        try:
-                            owner_of(c, owner)
-                        except Problem:
-                            assignable[owner] = False
-                sub["can_assign"] = assignable[owner]
-                if sub["can_remove"]:
-                    sub["removal_agents"] = sum(access[bot]["read"] for bot in removal[sub["id"]])
-                else:
-                    sub["preview"] = ""
-                    if sub["status_detail"]:
-                        sub["status_detail"] = "The provider refused it"
-                sub["agents"] = [agent for agent in sub["agents"] if access[agent["id"]]["read"]]
-            return {
-                "subscriptions": subscriptions,
-                "kinds": kinds(),
-                "connect": connect_ready(c),
-                "plan_exits": (
-                    plan_exits.listed(c, auth, who)
-                    if any(sub["owner_id"] and owned(sub["kind"]) for sub in subscriptions)
-                    else []
-                ),
-            }
 
-    @app.post(
-        "/api/v2/model-subscriptions",
-        **api_v2(
-            "Model subscriptions",
-            "addModelSubscription",
-            "Save a plan or API key in your pool. Owners and admins can specify another person. The value is required and never returned.",
-            "ModelSubscription",
-        ),
-    )
-    def add(request: Request, body: SubscriptionWrite):
-        who = request.state.identity
+# Declared before `/{sid}`. It carries no value: that comes from the computer, to the route below.
+@router.post("/api/v2/model-subscriptions/connect")
+def start_connect(request: Request, body: SubscriptionConnect, deps: Injected):
+    auth = deps.auth
+    mutate = deps.mutate
+    settings = deps.settings
+    who = request.state.identity
+    _person_secret(who)
+    return mutate(request, body, lambda c: connect(c, settings, auth, who, body))
+
+
+@router.post(
+    "/api/v2/model-subscriptions/{sid}",
+    **api_v2(
+        "Model subscriptions",
+        "changeModelSubscription",
+        "Rename, set a plan's live-turn limit or reconnect a subscription as its owner or an admin. A reconnect answers 409 "
+        "`confirm_restart` while runs would stop unless `confirm` is true",
+        "ModelSubscription",
+        responses={
+            "403": error("forbidden: only the provider's owner or an admin manages it"),
+            "404": error("not_found: no such subscription"),
+            "409": {
+                "description": "confirm_restart: runs would stop; error says how many, send again with confirm. "
+                "account: another plan holds this Claude account. exit_platform: the plan's exit computer cannot "
+                "refresh a full Claude login",
+                "content": {"application/json": {"schema": {"anyOf": [ref("ConfirmRestartProblem"), ref("Problem")]}}},
+            },
+        },
+    ),
+)
+def change(request: Request, sid: str, body: SubscriptionWrite, deps: Injected):
+    auth = deps.auth
+    settings = deps.settings
+    vault = _services(request).vault
+    who = request.state.identity
+    _reader(who)
+    if body.secret is not None:
         _person_secret(who)
 
-        def authorize(c, actor):
-            auth.sync_access(c)
-            _default_owner(c, auth, actor, body)
-
-        return vault.change(
-            who,
-            request.url.path,
-            request.headers.get("idempotency-key"),
-            body,
-            authorize,
-            lambda c: save(c, vault, settings, auth, who, body),
-        )
-
-    # Declared before `/{sid}`. It carries no value: that comes from the computer, to the route below.
-    @app.post("/api/v2/model-subscriptions/connect")
-    def start_connect(request: Request, body: SubscriptionConnect):
-        who = request.state.identity
-        _person_secret(who)
-        return mutate(request, body, lambda c: connect(c, settings, auth, who, body))
-
-    @app.post(
-        "/api/v2/model-subscriptions/{sid}",
-        **api_v2(
-            "Model subscriptions",
-            "changeModelSubscription",
-            "Rename, set a plan's live-turn limit or reconnect a subscription as its owner or an admin. A reconnect answers 409 "
-            "`confirm_restart` while runs would stop unless `confirm` is true",
-            "ModelSubscription",
-        ),
+    return vault.change(
+        who,
+        request.url.path,
+        request.headers.get("idempotency-key"),
+        body,
+        lambda c, actor: _manage_provider(c, auth, actor, sid),
+        lambda c: save(c, vault, settings, auth, who, body, sid),
     )
-    def change(request: Request, sid: str, body: SubscriptionWrite):
-        who = request.state.identity
-        _reader(who)
-        if body.secret is not None:
-            _person_secret(who)
 
-        return vault.change(
-            who,
-            request.url.path,
-            request.headers.get("idempotency-key"),
-            body,
-            lambda c, actor: _manage_provider(c, auth, actor, sid),
-            lambda c: save(c, vault, settings, auth, who, body, sid),
-        )
 
-    @app.delete(
-        "/api/v2/model-subscriptions/{sid}",
-        **api_v2(
-            "Model subscriptions",
-            "removeModelSubscription",
-            "Remove a subscription as its owner or an admin. "
-            "Returns 409 `confirm_restart` if runs would stop without `confirm=1`",
-            "ModelSubscriptionDeleted",
-        ),
-    )
-    def delete(request: Request, sid: str, confirm: bool = False):
-        who = request.state.identity
+@router.delete(
+    "/api/v2/model-subscriptions/{sid}",
+    **api_v2(
+        "Model subscriptions",
+        "removeModelSubscription",
+        "Remove a subscription as its owner or an admin. "
+        "Returns 409 `confirm_restart` if runs would stop without `confirm=1`",
+        "ModelSubscriptionDeleted",
+        responses={
+            "403": error("forbidden: only the provider's owner or an admin manages it"),
+            "404": error("not_found: no such subscription"),
+            "409": {
+                "description": "confirm_restart: runs would stop or agents lose their Paid by; error says how many, send again with confirm",
+                "content": {"application/json": {"schema": ref("ConfirmRestartProblem")}},
+            },
+        },
+    ),
+)
+def delete(request: Request, sid: str, deps: Injected, confirm: bool = False):
+    auth = deps.auth
+    mutate = deps.mutate
+    settings = deps.settings
+    who = request.state.identity
 
-        def work(c):
-            _manage_provider(c, auth, who, sid)
-            return remove(c, settings, who, sid, confirm, auth=auth)
+    def work(c):
+        _manage_provider(c, auth, who, sid)
+        return remove(c, settings, who, sid, confirm, auth=auth)
 
-        return mutate(request, Empty(), work)
+    return mutate(request, Empty(), work)
 
-    # Ask for the plan’s current usage windows (subscription_refresh.request_plan_read).
-    @app.post("/api/v2/model-subscriptions/{sid}/usage-refresh")
-    def refresh_usage(request: Request, sid: str):
-        from . import subscription_refresh as SR
 
-        who = request.state.identity
+# Ask for the plan’s current usage windows (subscription_refresh.request_plan_read).
+@router.post("/api/v2/model-subscriptions/{sid}/usage-refresh")
+def refresh_usage(request: Request, sid: str, deps: Injected):
+    auth = deps.auth
+    mutate = deps.mutate
+    from . import subscription_refresh as SR
 
-        def work(c):
-            _manage_provider(c, auth, who, sid)
-            return SR.request_plan_read(c, sid, who.actor)
+    who = request.state.identity
 
-        return mutate(request, Empty(), work)
+    def work(c):
+        _manage_provider(c, auth, who, sid)
+        return SR.request_plan_read(c, sid, who.actor)
 
-    @app.get(
-        "/api/v2/computer-subscriptions",
-        **api_v2(
-            "Model subscriptions",
-            "listComputerSubscriptions",
-            "Read-only compatibility view of the Paid by choices of agents on each computer, per AI tool",
-            "ComputerSubscriptionList",
-        ),
-    )
-    def computer_subscriptions(request: Request):
-        who = request.state.identity
-        auth.domain(who)
-        _reader(who)
-        with store.read() as c:
-            return assignments(c, settings, who=who, auth=auth)
+    return mutate(request, Empty(), work)
 
-    @app.put(
-        "/api/v2/computer-subscriptions",
-        status_code=410,
-        deprecated=True,
-        **api_v2(
-            "Model subscriptions",
-            "setComputerSubscription",
-            "Use PUT /api/v2/bots/{bot}/subscriptions",
-            responses={"410": error("The computer picker moved to the agent's Paid by")},
-            idempotency=KEYLESS,
-        ),
-    )
-    def set_computer_subscription(request: Request):
-        auth.domain(request.state.identity)
-        raise Problem("gone", "Set the agent's Paid by with PUT /api/v2/bots/{bot}/subscriptions", 410)
 
-    # Not through `mutate`: a value is kept in no request receipt, as for the refresh below.
-    @app.post("/api/v2/runner-logins/{lid}/subscription")
-    def connect_value(request: Request, lid: str, body: SubscriptionConnected):
-        who = request.state.identity
-        with store.transaction() as c:
-            if (
-                who.role != "runner"
-                or not c.execute("SELECT 1 FROM runners WHERE id=? AND revoked_at IS NULL", (who.runner_id,)).fetchone()
-            ):
-                raise Problem("forbidden", "Only a registered computer may send this", 403)
-            return connected(c, vault, settings, auth, who, lid, body)
+# End a held plan's usage-limit hold now, as Reconnect does (try_now): one probe turn decides.
+@router.post("/api/v2/model-subscriptions/{sid}/try-now")
+def try_plan_now(request: Request, sid: str, deps: Injected):
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
 
-    @app.post("/api/v2/runner-model-subscription-refresh")
-    def refresh(request: Request, body: SubscriptionRefresh):
-        who = request.state.identity
-        with store.transaction() as c:
-            if (
-                who.role != "runner"
-                or not c.execute("SELECT 1 FROM runners WHERE id=? AND revoked_at IS NULL", (who.runner_id,)).fetchone()
-            ):
-                raise Problem("forbidden", "Only a registered computer may send this", 403)
-            return refreshed(c, vault, who, body)
+    def work(c):
+        sub = _manage_provider(c, auth, who, sid)
+        return try_now(c, who.actor, sub)
 
-    from . import claude_login
+    return mutate(request, Empty(), work)
 
-    claude_login.install(app, store)
+
+@router.get(
+    "/api/v2/computer-subscriptions",
+    **api_v2(
+        "Model subscriptions",
+        "listComputerSubscriptions",
+        "Read-only compatibility view of the Paid by choices of agents on each computer, per AI tool",
+        "ComputerSubscriptionList",
+    ),
+)
+def computer_subscriptions(request: Request, deps: Injected):
+    store = deps.store
+    auth = deps.auth
+    settings = deps.settings
+    who = request.state.identity
+    auth.domain(who)
+    _reader(who)
+    with store.read() as c:
+        return assignments(c, settings, who=who, auth=auth)
+
+
+@router.put(
+    "/api/v2/computer-subscriptions",
+    status_code=410,
+    deprecated=True,
+    **api_v2(
+        "Model subscriptions",
+        "setComputerSubscription",
+        "Use PUT /api/v2/bots/{bot}/subscriptions",
+        responses={"410": error("The computer picker moved to the agent's Paid by")},
+        idempotency=KEYLESS,
+    ),
+)
+def set_computer_subscription(request: Request, deps: Injected):
+    auth = deps.auth
+    auth.domain(request.state.identity)
+    raise Problem("gone", "Set the agent's Paid by with PUT /api/v2/bots/{bot}/subscriptions", 410)
+
+
+# Not through `mutate`: a value is kept in no request receipt, as for the refresh below.
+@router.post("/api/v2/runner-logins/{lid}/subscription")
+def connect_value(request: Request, lid: str, body: SubscriptionConnected, deps: Injected):
+    store = deps.store
+    auth = deps.auth
+    settings = deps.settings
+    vault = _services(request).vault
+    who = request.state.identity
+    with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
+        if (
+            who.role != "runner"
+            or not c.execute("SELECT 1 FROM runners WHERE id=? AND revoked_at IS NULL", (who.runner_id,)).fetchone()
+        ):
+            raise Problem("forbidden", "Only a registered computer may send this", 403)
+        return connected(c, vault, settings, auth, who, lid, body)
+
+
+@router.post("/api/v2/runner-model-subscription-refresh")
+def refresh(request: Request, body: SubscriptionRefresh, deps: Injected):
+    store = deps.store
+    vault = _services(request).vault
+    who = request.state.identity
+    with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
+        if (
+            who.role != "runner"
+            or not c.execute("SELECT 1 FROM runners WHERE id=? AND revoked_at IS NULL", (who.runner_id,)).fetchone()
+        ):
+            raise Problem("forbidden", "Only a registered computer may send this", 403)
+        return refreshed(c, vault, who, body)

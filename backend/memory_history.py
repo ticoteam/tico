@@ -15,15 +15,19 @@ readable by the reader, else the update shows without its source.
 import json
 import re
 from datetime import timezone
+from typing import cast
+import sqlite3
 
 from fastapi import Request
 from pydantic import Field
 
+from . import api_routing
 from . import bot_settings as BS
 from . import models as M
 from . import read_cache
 from . import rooms
 from . import task_privacy as privacy
+from .deps import Injected
 from .shared_bots import copies, declared, source_of
 from .store import H, Problem, repo_url
 from .views import human_only
@@ -272,91 +276,103 @@ def source(c, auth, who, attempt):
     }
 
 
-def install_memory_history(app, store, auth, mutate):
-    @app.post("/api/v2/bots/{bot}/memory/report")
-    def report(request: Request, bot: str, body: MemoryReport):
-        """The computer running a bot reports commits that changed its memory/ or knowledge/."""
-        who = request.state.identity
-        if who.role != "runner":
-            raise Problem("forbidden", "Only the computer running a bot reports its memory history", 403)
-        return mutate(
-            request,
-            body,
-            lambda c: {
-                "recorded": record(
-                    c, who, (H.resolve_bot(c, bot) or {}).get("id", bot), body, store.settings.assistant_bot
-                )
-            },
-        )
+router = api_routing.router()
 
-    @app.get("/api/v2/bots/{bot}/memory")
-    def history(request: Request, bot: str, before: str = "", limit: int = PAGE, include_documents: bool = True):
-        """Newest first. `unseen` counts updates after the reader last opened the history."""
-        who = request.state.identity
-        human_only(who)
-        with store.read() as c:
-            bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
-            if not H.bot(c, bot):
-                raise Problem("not_found", "Bot not found", 404)
-            auth.require_read(c, who, bot)
-            limit = max(1, min(limit, 50))
-            visible, values = shown(c, store.settings.assistant_bot)
-            rows = c.execute(
-                f"SELECT * FROM bot_memory_updates WHERE bot=? AND (?='' OR committed_at<?) AND {visible} "
-                "ORDER BY committed_at DESC, sha LIMIT ?",
-                (bot, before, before, *values, limit + 1),
-            ).fetchall()
-            row = c.execute("SELECT seen_at FROM bot_memory_seen WHERE actor=? AND bot=?", (who.actor, bot)).fetchone()
-            # Before a first visit, only the last few days count as new, not years of history reported at once.
-            seen, column = (
-                (row["seen_at"], "reported_at") if row else (H.shift(H.now(), days=-NEW_DAYS), "committed_at")
-            )
-            unseen = c.execute(
+
+@router.post("/api/v2/bots/{bot}/memory/report")
+def report(request: Request, deps: Injected, bot: str, body: MemoryReport):
+    """The computer running a bot reports commits that changed its memory/ or knowledge/."""
+    store = deps.store
+    mutate = deps.mutate
+    who = request.state.identity
+    if who.role != "runner":
+        raise Problem("forbidden", "Only the computer running a bot reports its memory history", 403)
+    return mutate(
+        request,
+        body,
+        lambda c: {
+            "recorded": record(c, who, (H.resolve_bot(c, bot) or {}).get("id", bot), body, store.settings.assistant_bot)
+        },
+    )
+
+
+@router.get("/api/v2/bots/{bot}/memory")
+def history(
+    request: Request, deps: Injected, bot: str, before: str = "", limit: int = PAGE, include_documents: bool = True
+):
+    """Newest first. `unseen` counts updates after the reader last opened the history."""
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    human_only(who)
+    with store.read() as c:
+        bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
+        if not H.bot(c, bot):
+            raise Problem("not_found", "Bot not found", 404)
+        auth.require_read(c, who, bot)
+        limit = max(1, min(limit, 50))
+        visible, values = shown(c, store.settings.assistant_bot)
+        rows = c.execute(
+            f"SELECT * FROM bot_memory_updates WHERE bot=? AND (?='' OR committed_at<?) AND {visible} "
+            "ORDER BY committed_at DESC, sha LIMIT ?",
+            (bot, before, before, *values, limit + 1),
+        ).fetchall()
+        row = c.execute("SELECT seen_at FROM bot_memory_seen WHERE actor=? AND bot=?", (who.actor, bot)).fetchone()
+        # Before a first visit, only the last few days count as new, not years of history reported at once.
+        seen, column = (row["seen_at"], "reported_at") if row else (H.shift(H.now(), days=-NEW_DAYS), "committed_at")
+        unseen = cast(
+            sqlite3.Row,
+            c.execute(
                 f"SELECT count(*) FROM bot_memory_updates WHERE bot=? AND {column}>? AND {visible}",
                 (bot, seen, *values),
-            ).fetchone()[0]
-            base = commit_base(c, bot, store.settings.github_owner)
-            # Only a commit that reached the shared repository has an address to open.
-            updates = [
-                {
-                    "sha": r["sha"],
-                    "subject": r["subject"],
-                    "author": r["author"],
-                    "when": r["committed_at"],
-                    "files": json.loads(r["files"]),
-                    "diff": r["diff"],
-                    "truncated": bool(r["truncated"]),
-                    "shared": bool(r["shared"]),
-                    "new": r[column] > seen,
-                    "url": f"{base}/commit/{r['sha']}" if base and r["shared"] else None,
-                    "source": source(c, auth, who, r["attempt_id"]),
-                }
-                for r in rows[:limit]
-            ]
-            return {
-                "updates": updates,
-                "unseen": unseen,
-                "documents": documents(c, bot, store.settings.assistant_bot) if include_documents else {},
-                "document_status": document_status(c, bot, store.settings.assistant_bot),
-                "next_before": rows[limit - 1]["committed_at"] if len(rows) > limit else None,
+            ).fetchone(),
+        )[0]
+        base = commit_base(c, bot, store.settings.github_owner)
+        # Only a commit that reached the shared repository has an address to open.
+        updates = [
+            {
+                "sha": r["sha"],
+                "subject": r["subject"],
+                "author": r["author"],
+                "when": r["committed_at"],
+                "files": json.loads(r["files"]),
+                "diff": r["diff"],
+                "truncated": bool(r["truncated"]),
+                "shared": bool(r["shared"]),
+                "new": r[column] > seen,
+                "url": f"{base}/commit/{r['sha']}" if base and r["shared"] else None,
+                "source": source(c, auth, who, r["attempt_id"]),
             }
+            for r in rows[:limit]
+        ]
+        return {
+            "updates": updates,
+            "unseen": unseen,
+            "documents": documents(c, bot, store.settings.assistant_bot) if include_documents else {},
+            "document_status": document_status(c, bot, store.settings.assistant_bot),
+            "next_before": rows[limit - 1]["committed_at"] if len(rows) > limit else None,
+        }
 
-    @app.post("/api/v2/bots/{bot}/memory/seen")
-    def seen(request: Request, bot: str, body: M.Empty):
-        """The reader opened the history: later reports count as unseen."""
-        who = request.state.identity
-        with store.read() as c:
-            bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
 
-        def work(c):
-            if not H.bot(c, bot):
-                raise Problem("not_found", "Bot not found", 404)
-            auth.require_read(c, who, bot)
-            c.execute(
-                "INSERT INTO bot_memory_seen(actor,bot,seen_at) VALUES(?,?,?) "
-                "ON CONFLICT(actor,bot) DO UPDATE SET seen_at=excluded.seen_at",
-                (who.actor, bot, H.now()),
-            )
-            return {"ok": True}
+@router.post("/api/v2/bots/{bot}/memory/seen")
+def seen(request: Request, deps: Injected, bot: str, body: M.Empty):
+    """The reader opened the history: later reports count as unseen."""
+    store = deps.store
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+    with store.read() as c:
+        bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
 
-        return mutate(request, body, work)
+    def work(c):
+        if not H.bot(c, bot):
+            raise Problem("not_found", "Bot not found", 404)
+        auth.require_read(c, who, bot)
+        c.execute(
+            "INSERT INTO bot_memory_seen(actor,bot,seen_at) VALUES(?,?,?) "
+            "ON CONFLICT(actor,bot) DO UPDATE SET seen_at=excluded.seen_at",
+            (who.actor, bot, H.now()),
+        )
+        return {"ok": True}
+
+    return mutate(request, body, work)

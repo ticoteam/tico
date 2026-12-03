@@ -2,7 +2,8 @@ import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useState } from 'react';
 import { refusal, run } from '@/actions';
-import { configQuery, meQuery, useActor } from '@/data';
+import { copyText } from '@/lib/clipboard';
+import { clearHeld, configQuery, forgetRecentViews, meQuery, useActor } from '@/data';
 import { tellDesktopSigningOut } from '@/desktop';
 import { Avatar } from '@/kit/Avatar';
 import { Button } from '@/kit/Button';
@@ -15,21 +16,22 @@ import { Segmented } from '@/kit/Segmented';
 import { Select } from '@/kit/Select';
 import { toast } from '@/kit/Toast';
 import type { MotionChoice } from '@/motion';
-import { Section } from '@/pagekinds';
+import { ReadFault, Section } from '@/pagekinds';
 import { THEME_KEY, usePref, type Theme } from '@/prefs';
 import { Repositories, TeamIcon } from './Company';
 import { CompanyName } from './CompanyName';
 import { AllTokens, EXPIRES } from './CompanyTokens';
 import { TicoSection } from './Desktop';
 import { NoticeSwitch } from './Notices';
+import { leavingQuery, movesAnything, otherLines, removeLabel } from './leaving';
 import { Joining, LeftPeople } from './People';
 import { ScreeningMore, SupportAccess } from './SecurityMore';
 import { Foot, Line, SwitchLine, Verb, act, useAgentFaces, useFaces } from './parts';
 import {
   accessQuery,
+  assistantOksQuery,
   supportAccessQuery,
   type AccessFull,
-  type ScreeningFull,
   directorySyncQuery,
   humansQuery,
   pageOwnersQuery,
@@ -43,6 +45,7 @@ import {
   type DirectorySynced,
   type DirectoryView,
   type PageOwnerRow,
+  type ScreenDoor,
   type ScreenMode,
 } from './queries';
 
@@ -81,10 +84,46 @@ export function General() {
           </Facts>
         </Section>
       )}
+      <AssistantOks />
       {pages.length > 0 && <PageOwners pages={pages} canChange={owners.data?.canChange === true} />}
       {access.data && <Repositories admin={access.data.you === 'owner' || access.data.you === 'admin'} owner={access.data.you === 'owner'} />}
       <TicoSection version={c?.version} update={c?.update} owner={me.data?.role === 'owner'} />
     </>
+  );
+}
+
+/** Your Assistant gives OKs for you when you tell it to (backend/assistant_oks.py): off until your own click turns it
+    on. Anyone acting for you (your Assistant, Agent Ops, a personal token) sees it and cannot change it (may_change). */
+function AssistantOks() {
+  const oks = useQuery(assistantOksQuery);
+  // One write at a time: the switch waits for the server's answer, so a quick on and off is sent in that order.
+  const [saving, setSaving] = useState(false);
+  if (!oks.data) {
+    return oks.isError ? (
+      <Section name="Assistant" target="setting:assistant">
+        <ReadFault what="Assistant" reads={[oks]} inline />
+      </Section>
+    ) : null;
+  }
+  const change = (on: boolean) => {
+    setSaving(true);
+    void act('settings.assistantGivesOks', { on }).finally(() => setSaving(false));
+  };
+  return (
+    <Section name="Assistant" target="setting:assistant">
+      <Facts label="Assistant">
+        <SwitchLine
+          label="Give OKs for me when I tell you to"
+          wrap
+          checked={oks.data.gives_oks}
+          disabled={!oks.data.may_change || saving}
+          onChange={change}
+        />
+        <div className="fact set-sw">
+          <p className="set-cmd-note">Stage OKs and approval pages only. Sends, money, files and access always need your own click.</p>
+        </div>
+      </Facts>
+    </Section>
   );
 }
 
@@ -203,6 +242,8 @@ function EmailDialog({ p, onClose }: { p: AccessPerson; onClose: () => void }) {
     // This browser signed in with the old address: a proxy session signs in again as the new one.
     if ((me.data as { proxy_session?: boolean } | undefined)?.proxy_session) {
       await tellDesktopSigningOut();
+      clearHeld();
+      forgetRecentViews();
       window.location.assign('/api/v2/logout');
     } else window.location.assign('/');
   };
@@ -278,30 +319,84 @@ function PersonOpen({ p, mayEdit, youOwn, ownerName }: { p: AccessPerson; mayEdi
       )}
       {handing === 'owner' && <OwnerDialog p={p} ownerName={ownerName} onClose={() => setHanding(null)} />}
       {handing === 'email' && <EmailDialog p={p} onClose={() => setHanding(null)} />}
-      <Dialog
-        open={confirm}
-        onOpenChange={setConfirm}
-        alert
-        title={`Remove ${p.name}?`}
-        description="They can no longer sign in. Their tasks and messages stay."
-        actions={
-          <>
-            <Button variant="quiet" onClick={() => setConfirm(false)}>
-              Cancel
-            </Button>
-            <Button
-              variant="primary"
-              onClick={() => {
-                setConfirm(false);
-                void act('settings.removePerson', { person: p.id });
-              }}
-            >
-              Remove
-            </Button>
-          </>
-        }
-      />
+      {confirm && <RemoveDialog p={p} onClose={() => setConfirm(false)} />}
     </>
+  );
+}
+
+/** Remove, saying first what else it does (backend/leaving.py): the plans that go and the bots that lose their model,
+    then the reports, the waits, the message bot and the groups. A person with nothing to move sees the plain dialog. */
+function RemoveDialog({ p, onClose }: { p: AccessPerson; onClose: () => void }) {
+  const seen = useQuery(leavingQuery(p.id));
+  // Only a list read for this opening counts: a cached one from an earlier opening may name plans or bots that have
+  // changed since, so while a fresh read is in flight the dialog shows nothing from it and Remove stays off.
+  const fresh = seen.isSuccess && !seen.isFetching;
+  const v = fresh ? seen.data : undefined;
+  const moves = movesAnything(v);
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => !open && onClose()}
+      alert
+      title={`Remove ${p.name}?`}
+      description={moves ? 'They can no longer sign in. This also happens:' : 'They can no longer sign in. Their tasks and messages stay.'}
+      actions={
+        <>
+          <Button variant="quiet" onClick={onClose}>
+            Cancel
+          </Button>
+          {seen.isError && (
+            <Button variant="quiet" onClick={() => void seen.refetch()} disabled={seen.isFetching}>
+              Try again
+            </Button>
+          )}
+          <Button
+            variant="primary"
+            // Remove waits for the list: the person removing someone sees what goes before it goes.
+            disabled={!fresh}
+            onClick={() => {
+              onClose();
+              void act('settings.removePerson', { person: p.id });
+            }}
+          >
+            {removeLabel(v)}
+          </Button>
+        </>
+      }
+    >
+      {seen.isError && (
+        <p role="alert" data-testid="leaving-error">
+          Could not load what removing {p.name} moves, so Remove is off. Try again.
+        </p>
+      )}
+      {v && moves && (
+        <div className="leaving" data-testid="leaving">
+          {v.plans.map((plan) => (
+            <p key={plan.id || plan.kind}>
+              <b>{plan.kind === 'pool' ? `${p.name}'s pooled plans are removed.` : `${plan.name} (${plan.kind} plan, ${p.name}'s login) is removed.`}</b>
+              {plan.bots.length > 0 && (
+                <>
+                  {' '}
+                  {plan.bots.length === 1 ? '1 bot loses its model: ' : `${plan.bots.length} bots lose their model: `}
+                  {plan.bots.map((b, i) => (
+                    <span key={b.id}>
+                      {i > 0 && ', '}
+                      <Link to="/settings/$section" params={{ section: 'agents' }} search={{ open: b.slug }} onClick={onClose}>
+                        {b.name}
+                      </Link>
+                    </span>
+                  ))}
+                  .
+                </>
+              )}
+            </p>
+          ))}
+          {otherLines(v, p.name).map((line) => (
+            <p key={line}>{line}</p>
+          ))}
+        </div>
+      )}
+    </Dialog>
   );
 }
 
@@ -393,22 +488,41 @@ const KEY_FIELDS: Record<'google' | 'entra', [keyof DirectoryCredentials, string
 
 function DirectorySync() {
   const sync = useQuery({ ...directorySyncQuery, retry: false });
-  return sync.data ? <SyncForm key={sync.data.revision} v={sync.data} /> : null;
+  // A new SCIM token is shown once: it lives here, above SyncForm's revision key, and nowhere else.
+  const [token, setToken] = useState<string | null>(null);
+  if (!sync.data) return null;
+  return (
+    <>
+      <SyncForm key={sync.data.revision} v={sync.data} onToken={setToken} />
+      <Dialog
+        open={token != null}
+        onOpenChange={(o) => !o && setToken(null)}
+        title="Directory token"
+        description="Copy it now. It is not shown again."
+        actions={
+          <Button variant="primary" onClick={() => setToken(null)}>
+            Done
+          </Button>
+        }
+      >
+        <code className="fs-code">{token}</code>
+      </Dialog>
+    </>
+  );
 }
 
-function SyncForm({ v }: { v: DirectoryView }) {
+function SyncForm({ v, onToken }: { v: DirectoryView; onToken: (token: string) => void }) {
   const [source, setSource] = useState<DirectorySource>(v.source);
   const [cred, setCred] = useState<DirectoryCredentials>({});
-  // A new SCIM token is shown once: it lives here, in this component's state, and nowhere else.
-  const [token, setToken] = useState<string | null>(null);
   const [preview, setPreview] = useState<DirectoryPreview | null>(null);
   const [reviewed, setReviewed] = useState(false);
   const [busy, setBusy] = useState(false);
-  const keyed = source === 'google' || source === 'entra' ? source : null;
-  const asking = keyed && !v.credentials[keyed]?.configured ? KEY_FIELDS[keyed] : [];
+  const fieldsFor = (to: DirectorySource) => ((to === 'google' || to === 'entra') && !v.credentials[to]?.configured ? KEY_FIELDS[to] : []);
+  const asking = fieldsFor(source);
   const typed = asking.every(([k]) => (cred[k] ?? '').trim());
 
   const save = async (to: DirectorySource) => {
+    const fields = fieldsFor(to);
     setBusy(true);
     const r = await run(
       'settings.saveDirectory',
@@ -419,24 +533,26 @@ function SyncForm({ v }: { v: DirectoryView }) {
         groups: v.filter.groups,
         orgUnits: v.filter.org_units,
         domains: v.filter.domains,
-        ...(asking.length && to ? { credentials: Object.fromEntries(asking.map(([k]) => [k, (cred[k] ?? '').trim()])) } : {}),
+        ...(fields.length ? { credentials: Object.fromEntries(fields.map(([k]) => [k, (cred[k] ?? '').trim()])) } : {}),
       },
       { via: 'click' },
     );
     setBusy(false);
+    if (!r.ok) setSource(v.source);
     toast(r.ok ? { text: r.did ?? 'Saved', kind: 'done' } : refusal(r, "Couldn't save"));
   };
-  // A source that needs a key saves once the key is typed; the others save as they are picked.
+  // A source that needs a key (or a first SCIM token) waits until it is set; the others save as they are picked.
   const pick = (to: DirectorySource) => {
     setSource(to);
-    const needsKey = (to === 'google' || to === 'entra') && !v.credentials[to]?.configured;
-    if (!needsKey) void save(to);
+    const needsSetup = fieldsFor(to).length > 0 || (to === 'scim' && !v.scim.enabled);
+    if (!needsSetup) void save(to);
   };
   const makeToken = async () => {
     const r = await run('settings.scimToken', {}, { via: 'click' });
     const made = r.ok ? (r.out as { token?: string } | undefined)?.token : undefined;
-    if (made) setToken(made);
-    else toast(refusal(r, "Couldn't make a token"));
+    if (!made) return toast(refusal(r, "Couldn't make a token"));
+    onToken(made);
+    if (v.source !== 'scim') await save('scim');
   };
   const look = async () => {
     const r = await run('settings.previewDirectory', {}, { via: 'click' });
@@ -472,7 +588,7 @@ function SyncForm({ v }: { v: DirectoryView }) {
         {v.source && (
           <Line label="Last sync">
             {last}
-            <Verb onClick={() => void look()}>Sync now</Verb>
+            {v.source !== 'scim' && <Verb onClick={() => void look()}>Sync now</Verb>}
           </Line>
         )}
       </Facts>
@@ -495,40 +611,25 @@ function SyncForm({ v }: { v: DirectoryView }) {
         </div>
       )}
       <Dialog
-        open={token != null}
-        onOpenChange={(o) => !o && setToken(null)}
-        title="Directory token"
-        description="Copy it now. It is not shown again."
+        open={Boolean(p)}
+        onOpenChange={(o) => !o && setPreview(null)}
+        title="Sync now"
+        description={p ? `${p.adds.length} join, ${p.updates.length} change, ${p.restores.length} come back, ${p.leaves.length} leave.` : ''}
         actions={
-          <Button variant="primary" onClick={() => setToken(null)}>
-            Done
-          </Button>
+          <>
+            <Button variant="quiet" onClick={() => setPreview(null)}>
+              Cancel
+            </Button>
+            <Button variant="primary" busy={busy} disabled={!any || (needs && !reviewed)} onClick={() => apply()}>
+              Apply
+            </Button>
+          </>
         }
       >
-        <code className="fs-code">{token}</code>
+        {/* who loses their sign-in is the part to check by name */}
+        {p && p.leaves.length > 0 && <p className="fact-dim set-leaves">{p.leaves.map((r) => r.email).join(', ')}</p>}
+        {p && needs && <Checkbox label="I checked this list" checked={reviewed} onCheckedChange={setReviewed} />}
       </Dialog>
-      {p && (
-        <Dialog
-          open
-          onOpenChange={(o) => !o && setPreview(null)}
-          title="Sync now"
-          description={`${p.adds.length} join, ${p.updates.length} change, ${p.restores.length} come back, ${p.leaves.length} leave.`}
-          actions={
-            <>
-              <Button variant="quiet" onClick={() => setPreview(null)}>
-                Cancel
-              </Button>
-              <Button variant="primary" busy={busy} disabled={!any || (needs && !reviewed)} onClick={() => apply()}>
-                Apply
-              </Button>
-            </>
-          }
-        >
-          {/* who loses their sign-in is the part to check by name */}
-          {p.leaves.length > 0 && <p className="fact-dim set-leaves">{p.leaves.map((r) => r.email).join(', ')}</p>}
-          {needs && <Checkbox label="I checked this list" checked={reviewed} onCheckedChange={setReviewed} />}
-        </Dialog>
-      )}
     </Section>
   );
 }
@@ -568,6 +669,14 @@ function Tokens() {
     setLabel('');
     // The secret is shown once, here, and never read back.
     setShown((r.out as { token?: string } | undefined)?.token ?? null);
+  };
+  const copyShown = async (text: string, close: boolean) => {
+    const ok = await copyText(text);
+    if (!ok) {
+      toast({ text: "Couldn't copy to clipboard", kind: 'failed' });
+      return;
+    }
+    if (close) setShown(null);
   };
   return (
     <Section
@@ -656,17 +765,10 @@ function Tokens() {
         description="Copy it now. It is not shown again."
         actions={
           <>
-            <Button variant="quiet" onClick={() => navigator.clipboard?.writeText(line)}>
+            <Button variant="quiet" onClick={() => line && void copyShown(line, false)}>
               Copy line
             </Button>
-            <Button
-              variant="primary"
-              icon="copy"
-              onClick={() => {
-                if (shown) void navigator.clipboard?.writeText(shown);
-                setShown(null);
-              }}
-            >
+            <Button variant="primary" icon="copy" onClick={() => shown && void copyShown(shown, true)}>
               Copy
             </Button>
           </>
@@ -754,10 +856,10 @@ export function Security() {
   const screening = useQuery(screeningQuery);
   const support = useQuery(supportQuery);
   const letIn = useQuery({ ...supportAccessQuery, retry: false });
-  const v = screening.data as ScreeningFull | undefined;
+  const v = screening.data;
   if (!v) return null;
   // One choice for every door but mail, which has its own.
-  const others = Object.keys(v.modes).filter((d) => d !== 'mail');
+  const others = (Object.keys(v.modes) as ScreenDoor[]).filter((d) => d !== 'mail');
   return (
     <>
       <Section name="Screening" target="setting:screening">

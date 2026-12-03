@@ -1,7 +1,7 @@
 """Helpers that other tests share, moved out of test_finance_tab.py so they import no test file."""
 
-from backend.finance import actions as FA
-from backend.finance.store import banking as SK
+from backend.modules.finance.finance import actions as FA
+from backend.modules.finance.finance.store import banking as SK
 from backend.tests.helpers.finance_fixtures import AT, OWNER, account, act
 
 

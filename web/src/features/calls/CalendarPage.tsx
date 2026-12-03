@@ -56,6 +56,7 @@ import {
 import { PeoplePick } from './PeoplePick';
 import { joinNow, LiveMark, press, refsOf, useCards, useNow, useTicoMeet, Who } from './parts';
 import { eventsQuery, findEventsQuery, liveCallsQuery, meetingsQuery, type Meeting, type Review } from './queries';
+import './threadCall.css';
 import './calls.css';
 
 const HOUR = 56;
@@ -106,9 +107,9 @@ export function CalendarPage() {
 
   const panel =
     open?.kind === 'event' ? (
-      <EventPanel id={open.id} event={openEvent} pending={eventsPending} now={now} onClose={close} />
+      <EventPanel key={open.id} id={open.id} event={openEvent} pending={eventsPending} now={now} onClose={close} />
     ) : open?.kind === 'meeting' ? (
-      <MeetingPanel id={open.id} onClose={close} />
+      <MeetingPanel key={open.id} id={open.id} onClose={close} />
     ) : undefined;
 
   const find = view === 'list' && <ListFind q={search.q ?? ''} onFind={(q) => void navigate({ to: '/calendar', search: at({ q: q || undefined }), replace: true })} />;

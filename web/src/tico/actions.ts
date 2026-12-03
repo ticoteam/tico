@@ -6,7 +6,7 @@ import { needsSetup } from '@/features/start/routing';
 import { fromPage, pageAt } from '@/shell/pageOwner';
 import { ticoPowerQuery, turnOnTico } from './queries';
 
-/* Handing words to Tico: search's last row, and anything else that asks Tico on the person's behalf. Tico does not
+/* Handing words to Tico: search's Ask Tico button, and anything else that asks Tico on the person's behalf. Tico does not
    ask itself, so it is kept from Tico. While Tico is off, its sheet opens on the off state and nothing is sent; while
    the owner's first run is owed (no plan yet), it opens on that and nothing is sent either. */
 export const ask = defineAction({

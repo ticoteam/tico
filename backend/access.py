@@ -311,9 +311,9 @@ def _save_roster(c, roster):
         "INSERT INTO registry_metadata VALUES('people',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
         (json.dumps(roster, sort_keys=True),),
     )
-    from .finance import actions as FA
+    from . import org_hooks
 
-    FA.revalidate_org(c)  # Finance's view grants follow the org chart at once (spec 7.5)
+    org_hooks.changed(c)  # Finance's view grants follow the org chart at once (spec 7.5)
     from . import people_mirror
 
     people_mirror.changed()  # the Tico account gets the sign-in list again (backend/people_mirror.py)
@@ -408,10 +408,12 @@ def add_person(c, actor, roster, *, name, email, title="", team="", reports_to="
     _sync_human(c, row)
     _allow(c, email)
     H.event(c, actor, event, row["id"], {"email": email})
-    # A personal mailbox awaiting this address becomes theirs; joining never connects one (backend/mailbox_access.py).
-    from . import mailbox_access
+    # A personal mailbox awaiting this address becomes theirs (backend/modules/channels/mail/mailbox_access.py). Joining
+    # connects one only when the company's Workspace key already covers their address: the server watches it then.
+    from . import channel_hooks, google_workspace
 
-    mailbox_access.link_person(c, row["id"], email)
+    channel_hooks.mail().link_person(c, row["id"], email)
+    google_workspace.ensure_mailboxes(c, [row])
     return {**roster, "people": [*roster["people"], row]}, row
 
 
@@ -502,6 +504,10 @@ def check_may_add(c, settings, who_person, role, email, domains_):
 def leave(c, people, row, *, actor=H.TICO_ACTOR, settings=None):
     """Take one person off the chart: end their tokens, sessions and providers and move their reports up.
     Mutates `people` (the caller's list) and returns the person's new row."""
+    from . import leaving
+
+    # What moves, kept so Restore can move the reports back and say which plans went (backend/leaving.py).
+    kept = leaving.record(c, people, row)
     row = {**row, "hidden": True}
     # Their API tokens outlive a browser session by up to a year.
     c.execute("UPDATE human_tokens SET revoked_at=? WHERE human=? AND revoked_at IS NULL", (H.now(), row["id"]))
@@ -509,10 +515,18 @@ def leave(c, people, row, *, actor=H.TICO_ACTOR, settings=None):
     from . import model_subscriptions
 
     model_subscriptions.owner_left(c, settings, actor, H.human_actor(row["id"]))
+    from . import webhooks
+
+    # Their endpoints delivered what they could read: they go off, and what waited is canceled.
+    webhooks.owner_gone(c, H.human_actor(row["id"]), "Its owner left")
+    from . import issue_sync
+
+    issue_sync.owner_gone(c, H.human_actor(row["id"]))  # a sync they answered for passes to someone still here
     # Their reports move up to their manager rather than falling off the chart.
     for j, other in enumerate(people):
         if other.get("reports_to") == row["id"]:
             people[j] = {**other, "reports_to": row.get("reports_to") or ""}
+    H.event(c, actor, leaving.LEFT, row["id"], kept)
     return row
 
 
@@ -526,12 +540,12 @@ def join_on_sign_in(c, email):
 
 def assign_message_bot(c, roster, row, body):
     """Name `row`'s message bot, and the address it reads for them when that is not their own email. This is the
-    one thing that gives a bot a grant on that mailbox (backend/mailbox_access.py message_bot_changed), so
+    one thing that gives a bot a grant on that mailbox (backend/modules/channels/mail/mailbox_access.py message_bot_changed), so
     it is an owner's or admin's word: a bot cannot claim a mailbox by describing itself in its own repository."""
-    from . import inbox_isolation, mailbox_access, routines
+    from . import channel_hooks, inbox_isolation, routines
 
     old_bot = row.get("inbox_bot") or None
-    old_address = mailbox_access.message_bot_mailbox(c, row, old_bot) if old_bot else ""
+    old_address = channel_hooks.mail().message_bot_mailbox(c, row, old_bot) if old_bot else ""
     bot = row.get("inbox_bot") if body.inbox_bot is None else P._clean(body.inbox_bot)
     bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
     if bot:
@@ -556,8 +570,8 @@ def assign_message_bot(c, roster, row, body):
         raise Problem("mailbox", "Name the message bot that reads it (inbox_bot) too", 422)
     else:
         row = {**row, "inbox_bot": None}
-    # The grant that lets the bot use the mailbox (backend/mailbox_access.py); a bot replaced loses its own.
-    mailbox_access.message_bot_changed(c, row, old_bot, old_address, row.get("inbox_bot") or None)
+    # The grant that lets the bot use the mailbox (backend/modules/channels/mail/mailbox_access.py); a bot replaced loses its own.
+    channel_hooks.mail().message_bot_changed(c, row, old_bot, old_address, row.get("inbox_bot") or None)
     return row
 
 
@@ -584,12 +598,25 @@ def edit_person(c, actor, roster, pid, body, access, owner_email):
     admins = list(access["admins"])
     if row["email"] != old_email and old_email in admins:
         admins = [row["email"] if e == old_email else e for e in admins]
+    people = list(roster["people"])
     if body.left is False and row.get("hidden"):
+        from . import leaving
+
         row["hidden"], changed["restored"] = False, True
+        # Their reports come back, except those moved by hand since; the plans that went are named, not restored.
+        changed["back"] = leaving.restore(c, people, pid)
     if body.sign_in is not None:
         if row["email"] and row["email"] == owner_email:
             raise Problem("owner", "The owner can always sign in", 409)
         row["sign_in"], changed["sign_in"] = bool(body.sign_in), bool(body.sign_in)
+        if not body.sign_in:
+            from . import webhooks
+
+            # As when someone leaves: their endpoints go off and what waited is canceled (turned on again by hand).
+            webhooks.owner_gone(c, H.human_actor(pid), "Its owner's sign-in was turned off")
+            from . import issue_sync
+
+            issue_sync.owner_gone(c, H.human_actor(pid))
     role = (
         body.role
         if body.role is not None
@@ -613,7 +640,7 @@ def edit_person(c, actor, roster, pid, body, access, owner_email):
         row["add_people"] = None if body.add_people == "default" else bool(body.add_people)
         changed["add_people"] = body.add_people
     row = P._person(row)
-    _save_roster(c, {**roster, "people": [row if p["id"] == pid else p for p in roster["people"]]})
+    _save_roster(c, {**roster, "people": [row if p["id"] == pid else p for p in people]})
     _sync_human(c, row)
     return row, admins, changed
 
@@ -777,13 +804,13 @@ def _keep_mailbox(c, person, address):
     from . import routines
 
     bot = person.get("inbox_bot")
-    found = c.execute(BS.ONE_SQL, (bot,)).fetchone() if bot else None
+    found = BS.one(c, bot) if bot else None
     if found and not routines.declared_mailbox(json.loads(found["config"] or "{}")):
         routines.set_declared_mailbox(c, bot, address)
 
 
 def _follow_address(c, pid, old, new):
-    """Meetings filed for a person by address (backend/meetings.py filed_for), a meeting delivery they asked for and a
+    """Meetings filed for a person by address (backend/modules/channels/calls/meetings.py filed_for), a meeting delivery they asked for and a
     Granola sync, which acts as the address it was connected with: all follow the person when the address changes."""
     c.execute(
         "UPDATE meetings SET owner=?, metadata=CASE WHEN lower(json_extract(metadata,'$.owner'))=? "

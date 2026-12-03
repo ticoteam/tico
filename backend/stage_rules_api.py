@@ -18,17 +18,27 @@ rule reads to its caller.
   edited on the Automations page, as before.
 """
 
-from typing import Any, Literal
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from fastapi import Request
 from pydantic import Field
 
+from . import api_routing
 from . import hubdb as _hubdb
 from . import pipeline_settings as _pipeline_settings
 from . import stage_rules as _stage_rules
 from .models import Contract
 from .store import Problem
 from .api_contract import api_v2
+from .deps import Injected
+
+if TYPE_CHECKING:
+    import sqlite3
+    from contextlib import AbstractContextManager
+
+    from .auth import Auth
+    from .store import Store
 
 # Modules not yet strict: read through Any, as backend/stage_rules.py does.
 H: Any = _hubdb
@@ -294,174 +304,215 @@ def groups(c: Any, auth: Any, who: Any) -> Row:
     }
 
 
-def install(app: Any, store: Any, auth: Any, mutate: Any) -> None:
-    def fresh(who: Any, rule_id: str) -> Row:
-        with store.read() as c:
-            return view(c, who.actor, _row(c, rule_id))
+def _read(store: "Store") -> "AbstractContextManager[sqlite3.Connection]":
+    return cast("AbstractContextManager[sqlite3.Connection]", store.read())
 
-    @app.get(
-        "/api/v2/rule-groups",
-        **api_v2(
-            "Rules",
-            "getRuleGroups",
-            "The Rules page's groups with a count each (Company, Outside, Pipelines and stages, Due, Wakes, Automations on tasks, Built in, Suggested), and the Wakes, Automations on tasks and Built in rows",
-        ),
-    )
-    def rule_groups(request: Request) -> Row:  # pyright: ignore[reportUnusedFunction]
-        """The Rules page's groups with a count each: Company, Outside, Pipelines and stages, Due, Wakes, Automations
-        on tasks, Built in and Suggested; and the Wakes, Automations on tasks and Built in rows."""
-        who: Any = request.state.identity
-        auth.domain(who)
-        with store.read() as c:
-            return groups(c, auth, who)
 
-    @app.get(
-        "/api/v2/stage-rules",
-        **api_v2(
-            "Rules",
-            "listStageRules",
-            "Stage rules; with pipeline (and stage) the ones that apply there, most specific first, and the built-in behaviours (read-only). status active, suggested, retired or any; mine: the caller's own",
-        ),
-    )
-    def stage_rules_list(
-        request: Request,
-        pipeline: str | None = None,
-        stage: str | None = None,
-        status: Literal["active", "suggested", "retired", "any"] = "active",
-        mine: bool = False,
-    ) -> Row:  # pyright: ignore[reportUnusedFunction]
-        """The stage rules. With `pipeline` (and `stage`), only those that apply there: that stage's, the whole
-        pipeline's and the company's, most specific first. `status` active (default), suggested, retired or any; `mine`
-        only those the caller wrote or suggested. `built_in` lists the behaviours in code, read-only."""
-        who: Any = request.state.identity
-        auth.domain(who)
-        with store.read() as c:
-            return listing(c, who.actor, pipeline, stage, status, mine)
+def _fresh(store: "Store", who: Any, rule_id: str) -> Row:
+    with _read(store) as c:
+        return view(c, who.actor, _row(c, rule_id))
 
-    @app.get("/api/v2/stage-rules/{rule_id}", **api_v2("Rules", "getStageRule", "One stage rule, with its cost"))
-    def stage_rules_show(request: Request, rule_id: str) -> Row:  # pyright: ignore[reportUnusedFunction]
-        """One stage rule: On, When, If, Then, what it costs, and whether the caller may change it."""
-        who: Any = request.state.identity
-        auth.domain(who)
-        with store.read() as c:
-            return view(c, who.actor, _row(c, rule_id))
 
-    @app.post(
-        "/api/v2/stage-rules",
-        **api_v2(
-            "Rules",
-            "addStageRule",
-            "Add a stage rule (On, When, If, Then); a bot's is a suggestion a person accepts or skips",
-        ),
-    )
-    def stage_rules_add(request: Request, body: StageRuleFields) -> Row:  # pyright: ignore[reportUnusedFunction]
-        """Add a stage rule. A person who may change the pipeline adds it in force; a bot's is a suggestion that a
-        person accepts or skips."""
-        who: Any = request.state.identity
-        auth.domain(who)
+router = api_routing.router()
 
-        def work(c: Any) -> Row:
-            fields = _checked(c, body.model_dump())
-            fields.setdefault("pipeline_id", "")
-            _stages_ok(c, fields["pipeline_id"], fields.get("stages"))
-            if not fields.get("name"):
-                raise Problem("invalid", "A rule needs a name.", 422)
-            if not H.is_bot(who.actor):
-                _refuse_unless(c, who.actor, fields["pipeline_id"])
-            return {"id": SR.add(c, who.actor, fields)["id"]}
 
-        made: Row = mutate(request, body, work)
-        return fresh(who, made["id"])
+@router.get(
+    "/api/v2/rule-groups",
+    **api_v2(
+        "Rules",
+        "getRuleGroups",
+        "The Rules page's groups with a count each (Company, Outside, Pipelines and stages, Due, Wakes, Automations on tasks, Built in, Suggested), and the Wakes, Automations on tasks and Built in rows",
+        "RuleGroups",
+    ),
+)
+def rule_groups(request: Request, deps: Injected) -> Row:
+    """The Rules page's groups with a count each: Company, Outside, Pipelines and stages, Due, Wakes, Automations
+    on tasks, Built in and Suggested; and the Wakes, Automations on tasks and Built in rows."""
+    store = deps.store
+    auth = deps.auth
+    who: Any = request.state.identity
+    auth.domain(who)  # pyright: ignore[reportUnknownMemberType]
+    with _read(store) as c:
+        return groups(c, auth, who)
 
-    @app.post(
-        "/api/v2/stage-rules/{rule_id}",
-        **api_v2(
-            "Rules", "editStageRule", "Change a stage rule against the revision read; a bot's change is a suggestion"
-        ),
-    )
-    def stage_rules_edit(request: Request, rule_id: str, body: StageRuleEdit) -> Row:  # pyright: ignore[reportUnusedFunction]
-        """Change a stage rule: only the fields sent, against the `revision` read. A bot's change is a suggestion that
-        replaces the rule once a person accepts it."""
-        who: Any = request.state.identity
-        auth.domain(who)
 
-        def work(c: Any) -> Row:
-            row = _row(c, rule_id)
-            if row.get("retired_at"):
-                raise Problem("conflict", "This rule is retired.", 409)
-            if row["revision"] != body.revision:
-                raise Problem("conflict", "The rule changed since you read it. Read it again.", 409)
-            fields = _checked(c, body.model_dump())
-            pid = fields.get("pipeline_id", row["pipeline_id"])
-            stages = fields["stages"] if "stages" in fields else row["stages"]
-            _stages_ok(c, pid, stages)
-            if not H.is_bot(who.actor):
-                _refuse_unless(c, who.actor, row["pipeline_id"])
-                _refuse_unless(c, who.actor, pid)
-            return {"id": SR.edit(c, who.actor, rule_id, fields, body.revision)["id"]}
+@router.get(
+    "/api/v2/stage-rules",
+    **api_v2(
+        "Rules",
+        "listStageRules",
+        "Stage rules; with pipeline (and stage) the ones that apply there, most specific first, and the built-in behaviours (read-only). status active, suggested, retired or any; mine: the caller's own",
+        "StageRuleList",
+    ),
+)
+def stage_rules_list(
+    request: Request,
+    deps: Injected,
+    pipeline: str | None = None,
+    stage: str | None = None,
+    status: Literal["active", "suggested", "retired", "any"] = "active",
+    mine: bool = False,
+) -> Row:
+    """The stage rules. With `pipeline` (and `stage`), only those that apply there: that stage's, the whole
+    pipeline's and the company's, most specific first. `status` active (default), suggested, retired or any; `mine`
+    only those the caller wrote or suggested. `built_in` lists the behaviours in code, read-only."""
+    store = deps.store
+    auth = deps.auth
+    who: Any = request.state.identity
+    auth.domain(who)  # pyright: ignore[reportUnknownMemberType]
+    with _read(store) as c:
+        return listing(c, who.actor, pipeline, stage, status, mine)
 
-        made: Row = mutate(request, body, work)
-        return fresh(who, made["id"])
 
-    def decide(request: Request, rule_id: str, body: StageRuleDecide, action: str) -> Row:
-        who: Any = request.state.identity
-        auth.domain(who)
-        bot = not H.is_human(who.actor)
-        if bot and action != "retire":
-            raise Problem("forbidden", "A bot suggests rules; a person accepts or skips them.", 403)
+@router.get("/api/v2/stage-rules/{rule_id}", **api_v2("Rules", "getStageRule", "One stage rule, with its cost"))
+def stage_rules_show(request: Request, rule_id: str, deps: Injected) -> Row:
+    """One stage rule: On, When, If, Then, what it costs, and whether the caller may change it."""
+    store = deps.store
+    auth = deps.auth
+    who: Any = request.state.identity
+    auth.domain(who)  # pyright: ignore[reportUnknownMemberType]
+    with _read(store) as c:
+        return view(c, who.actor, _row(c, rule_id))
 
-        def work(c: Any) -> Row:
-            row = _row(c, rule_id)
-            if body.revision is not None and row["revision"] != body.revision:
-                raise Problem("conflict", "The rule changed since you read it. Read it again.", 409)
-            if row.get("retired_at"):
-                raise Problem("conflict", "This rule is retired.", 409)
-            if action == "retire" and row["status"] != "active":
-                raise Problem("conflict", "Only a rule in force is retired; skip a suggestion.", 409)
-            if action in ("accept", "skip") and row["status"] != "suggested":
-                raise Problem("conflict", "This rule is not a suggestion.", 409)
-            if not bot:
-                _refuse_unless(c, who.actor, row["pipeline_id"])
-            old = _replaced(c, row) if action == "accept" else None
-            if old is not None:
-                # Accepting rewrites or retires the rule it names: the person must be one who may change that rule
-                # too, or a pipeline's manager could take a company rule (or another pipeline's) for their own.
-                _refuse_unless(c, who.actor, old["pipeline_id"])
-                if old.get("retired_at"):
-                    raise Problem("conflict", "The rule this suggestion changes is retired; skip it.", 409)
-                if (old.get("updated_at") or "") > (row.get("created_at") or ""):
-                    raise Problem(
-                        "conflict", "The rule changed after the bot suggested this; skip it and ask again.", 409
-                    )
-            if action == "retire":
-                # A bot's retire is a suggestion to retire it, a person's takes it out of force.
-                return {"id": SR.retire(c, who.actor, rule_id, body.why)["id"]}
-            # Accepting a suggested change answers with the rule it changed.
-            return {"id": getattr(SR, action)(c, who.actor, rule_id)["id"]}
 
-        done: Row = mutate(request, body, work)
-        return fresh(who, done["id"])
+@router.post(
+    "/api/v2/stage-rules",
+    **api_v2(
+        "Rules",
+        "addStageRule",
+        "Add a stage rule (On, When, If, Then); a bot's is a suggestion a person accepts or skips",
+        "StageRuleView",
+    ),
+)
+def stage_rules_add(request: Request, body: StageRuleFields, deps: Injected) -> Row:
+    """Add a stage rule. A person who may change the pipeline adds it in force; a bot's is a suggestion that a
+    person accepts or skips."""
+    store = deps.store
+    auth = deps.auth
+    mutate = deps.mutate
+    who: Any = request.state.identity
+    auth.domain(who)  # pyright: ignore[reportUnknownMemberType]
 
-    @app.post(
-        "/api/v2/stage-rules/{rule_id}/retire", **api_v2("Rules", "retireStageRule", "Retire a stage rule in force")
-    )
-    def stage_rules_retire(request: Request, rule_id: str, body: StageRuleDecide) -> Row:  # pyright: ignore[reportUnusedFunction]
-        """Retire a stage rule in force: it stops applying, and stays readable with status=retired. A bot's retire is
-        a suggestion to retire it, which a person accepts or skips."""
-        return decide(request, rule_id, body, "retire")
+    def work(c: Any) -> Row:
+        fields = _checked(c, body.model_dump())
+        fields.setdefault("pipeline_id", "")
+        _stages_ok(c, fields["pipeline_id"], fields.get("stages"))
+        if not fields.get("name"):
+            raise Problem("invalid", "A rule needs a name.", 422)
+        if not H.is_bot(who.actor):
+            _refuse_unless(c, who.actor, fields["pipeline_id"])
+        return {"id": SR.add(c, who.actor, fields)["id"]}
 
-    @app.post(
-        "/api/v2/stage-rules/{rule_id}/accept",
-        **api_v2("Rules", "acceptStageRule", "A person accepts a bot's suggested stage rule or change"),
-    )
-    def stage_rules_accept(request: Request, rule_id: str, body: StageRuleDecide) -> Row:  # pyright: ignore[reportUnusedFunction]
-        """A person accepts a bot's suggestion: a new rule comes into force, a change replaces the rule it names."""
-        return decide(request, rule_id, body, "accept")
+    made: Row = mutate(request, body, work)
+    return _fresh(store, who, made["id"])
 
-    @app.post(
-        "/api/v2/stage-rules/{rule_id}/skip",
-        **api_v2("Rules", "skipStageRule", "A person skips a suggested stage rule"),
-    )
-    def stage_rules_skip(request: Request, rule_id: str, body: StageRuleDecide) -> Row:  # pyright: ignore[reportUnusedFunction]
-        """A person skips a bot's suggestion: it is set aside and nothing changes."""
-        return decide(request, rule_id, body, "skip")
+
+@router.post(
+    "/api/v2/stage-rules/{rule_id}",
+    **api_v2(
+        "Rules",
+        "editStageRule",
+        "Change a stage rule against the revision read; a bot's change is a suggestion",
+        "StageRuleView",
+    ),
+)
+def stage_rules_edit(request: Request, rule_id: str, body: StageRuleEdit, deps: Injected) -> Row:
+    """Change a stage rule: only the fields sent, against the `revision` read. A bot's change is a suggestion that
+    replaces the rule once a person accepts it."""
+    store = deps.store
+    auth = deps.auth
+    mutate = deps.mutate
+    who: Any = request.state.identity
+    auth.domain(who)  # pyright: ignore[reportUnknownMemberType]
+
+    def work(c: Any) -> Row:
+        row = _row(c, rule_id)
+        if row.get("retired_at"):
+            raise Problem("conflict", "This rule is retired.", 409)
+        if row["revision"] != body.revision:
+            raise Problem("conflict", "The rule changed since you read it. Read it again.", 409)
+        fields = _checked(c, body.model_dump())
+        pid = fields.get("pipeline_id", row["pipeline_id"])
+        stages = fields["stages"] if "stages" in fields else row["stages"]
+        _stages_ok(c, pid, stages)
+        if not H.is_bot(who.actor):
+            _refuse_unless(c, who.actor, row["pipeline_id"])
+            _refuse_unless(c, who.actor, pid)
+        return {"id": SR.edit(c, who.actor, rule_id, fields, body.revision)["id"]}
+
+    made: Row = mutate(request, body, work)
+    return _fresh(store, who, made["id"])
+
+
+def _decide(
+    store: "Store",
+    auth: "Auth",
+    mutate: Callable[..., Any],
+    request: Request,
+    rule_id: str,
+    body: StageRuleDecide,
+    action: str,
+) -> Row:
+    who: Any = request.state.identity
+    auth.domain(who)  # pyright: ignore[reportUnknownMemberType]
+    bot = not H.is_human(who.actor)
+    if bot and action != "retire":
+        raise Problem("forbidden", "A bot suggests rules; a person accepts or skips them.", 403)
+
+    def work(c: Any) -> Row:
+        row = _row(c, rule_id)
+        if body.revision is not None and row["revision"] != body.revision:
+            raise Problem("conflict", "The rule changed since you read it. Read it again.", 409)
+        if row.get("retired_at"):
+            raise Problem("conflict", "This rule is retired.", 409)
+        if action == "retire" and row["status"] != "active":
+            raise Problem("conflict", "Only a rule in force is retired; skip a suggestion.", 409)
+        if action in ("accept", "skip") and row["status"] != "suggested":
+            raise Problem("conflict", "This rule is not a suggestion.", 409)
+        if not bot:
+            _refuse_unless(c, who.actor, row["pipeline_id"])
+        old = _replaced(c, row) if action == "accept" else None
+        if old is not None:
+            # Accepting rewrites or retires the rule it names: the person must be one who may change that rule
+            # too, or a pipeline's manager could take a company rule (or another pipeline's) for their own.
+            _refuse_unless(c, who.actor, old["pipeline_id"])
+            if old.get("retired_at"):
+                raise Problem("conflict", "The rule this suggestion changes is retired; skip it.", 409)
+            if (old.get("updated_at") or "") > (row.get("created_at") or ""):
+                raise Problem("conflict", "The rule changed after the bot suggested this; skip it and ask again.", 409)
+        if action == "retire":
+            # A bot's retire is a suggestion to retire it, a person's takes it out of force.
+            return {"id": SR.retire(c, who.actor, rule_id, body.why)["id"]}
+        # Accepting a suggested change answers with the rule it changed.
+        return {"id": getattr(SR, action)(c, who.actor, rule_id)["id"]}
+
+    done: Row = mutate(request, body, work)
+    return _fresh(store, who, done["id"])
+
+
+@router.post(
+    "/api/v2/stage-rules/{rule_id}/retire",
+    **api_v2("Rules", "retireStageRule", "Retire a stage rule in force", "StageRuleView"),
+)
+def stage_rules_retire(request: Request, rule_id: str, body: StageRuleDecide, deps: Injected) -> Row:
+    """Retire a stage rule in force: it stops applying, and stays readable with status=retired. A bot's retire is
+    a suggestion to retire it, which a person accepts or skips."""
+    return _decide(deps.store, deps.auth, deps.mutate, request, rule_id, body, "retire")
+
+
+@router.post(
+    "/api/v2/stage-rules/{rule_id}/accept",
+    **api_v2("Rules", "acceptStageRule", "A person accepts a bot's suggested stage rule or change", "StageRuleView"),
+)
+def stage_rules_accept(request: Request, rule_id: str, body: StageRuleDecide, deps: Injected) -> Row:
+    """A person accepts a bot's suggestion: a new rule comes into force, a change replaces the rule it names."""
+    return _decide(deps.store, deps.auth, deps.mutate, request, rule_id, body, "accept")
+
+
+@router.post(
+    "/api/v2/stage-rules/{rule_id}/skip",
+    **api_v2("Rules", "skipStageRule", "A person skips a suggested stage rule", "StageRuleView"),
+)
+def stage_rules_skip(request: Request, rule_id: str, body: StageRuleDecide, deps: Injected) -> Row:
+    """A person skips a bot's suggestion: it is set aside and nothing changes."""
+    return _decide(deps.store, deps.auth, deps.mutate, request, rule_id, body, "skip")

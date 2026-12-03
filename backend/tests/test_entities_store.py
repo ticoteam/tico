@@ -10,7 +10,7 @@ included), a `me` note hides its entity from everyone but its author, and a sens
 import pytest
 
 from backend import hubdb as H
-from backend import mailbox_access as MA
+from backend.modules.channels.mail import mailbox_access as MA
 from backend.entities import store as ES
 from backend.entities import visible as V
 from backend.tests.helpers.api import get, headers  # noqa: F401

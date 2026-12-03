@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "backend/company_file/actions.py": [
+      {
+        "rule": "missing-union-attribute",
+        "startColumn": 48,
+        "endColumn": 69,
+        "lineCount": 1
+      }
+    ]
+  }
+}

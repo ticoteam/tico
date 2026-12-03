@@ -252,7 +252,7 @@ export function joinOf(o: CalendarOccurrence): JoinWay | null {
   const inApp = /\/call\/([0-9a-f-]{32,36})(?:[/?#]|$)/i.exec(o.meeting_url ?? '');
   if (inApp) return { call: inApp[1] as string };
   if (o.meeting_url) return { url: o.meeting_url };
-  // A Tico call's event is named by the call's id without its dashes (backend/calls.py).
+  // A Tico call's event is named by the call's id without its dashes (backend/modules/channels/calls/calls.py).
   const hex = o.can.join && o.home === 'tico' ? /^[0-9a-f]{32}$/i.exec(o.event_id ?? '') : null;
   if (hex) {
     const h = hex[0];

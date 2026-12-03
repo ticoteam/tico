@@ -1,32 +1,21 @@
-"""The channel read, the segment read and the channel alert (backend/growth_brief.py, task #288). Acme, a home-cleaning
+"""The channel read, the segment read and the channel alert (backend/modules/growth/growth_brief.py, task #288). Acme, a home-cleaning
 company, runs SEO with its SEO bot (`ops` here) as owner. Each test names the spec criterion it checks."""
 
 import time
 from datetime import date, timedelta
 
-from backend import growth_brief as B
+from backend.modules.growth import growth_brief as B
 from backend import hubdb as H
 from backend.tests.helpers.api import get, headers, post, put
 from backend.tests.helpers.company import bot
+from backend.tests.helpers.growth_sizes import AC2_SECONDS, ac2_grow, ac2_one_of_each, seo
+from backend.tests.helpers.task_privacy_reads import traced_get
 
 
 def patch(api, path, body, token="ana-test", expected=200):
     r = api.patch("/api/v2/" + path, json=body, headers=headers(token))
     assert r.status_code == expected, r.text
     return r.json()
-
-
-def seo(api, owner="ops", target=True, **more):
-    """Channel `seo` owned by the bot, its KPI linked to a goal (green at 10,000+, red under 9,000)."""
-    kpi = post(api, "kpis", {"name": "Organic clicks", "unit": "", "cadence": "monthly"})["kpi"]
-    if target:
-        goal = post(api, "goals", {"title": "Grow organic traffic", "owner": "company"})["goal"]
-        post(api, f"goals/{goal['id']}/kpis", {"kpi_id": kpi["id"], "kind": "maintain", "min": 9000})
-    body = {"slug": "seo", "name": "SEO", "stage": "scaling", "budget_month": 2000, "input_kpi_id": kpi["id"], **more}
-    if owner:
-        body["owner_ref"] = owner
-    post(api, "growth/channels", body)
-    return kpi
 
 
 def log(api, kpi, value, ago=1):
@@ -48,7 +37,7 @@ def push(api, src, text):
 
 
 def fail(api, src, error="403 from the export"):
-    from backend import growth_sync as GS
+    from backend.modules.growth import growth_sync as GS
 
     with api.app.state.store.transaction() as c:
         GS.run(c, "human:ana", H._one(c, "SELECT * FROM gtm_sources WHERE id=?", (src["id"],)), error=error)
@@ -126,22 +115,21 @@ def test_ac1_ac2_the_owner_reads_kpi_months_changes_tests_and_sources_in_one_cal
     assert "RED" in text and "8,100" in text
 
 
-def test_ac2_the_read_stays_under_a_second_at_24_months_20_channels_200_tasks(api):
-    seo(api)
-    for i in range(19):
-        post(api, "growth/channels", {"slug": f"ch-{i}", "name": f"Channel {i}"})
-    for n in range(24):
-        y, m = 2025 + (n // 12), n % 12 + 1
-        put(api, "growth/cohorts", {"channel": "seo", "month": f"{y}-{m:02d}", "spend": 100 + n, "new_customers": 9})
-    with api.app.state.store.transaction() as c:
-        for i in range(200):
-            H.task_create(
-                c, "human:ana", f"Idea {i}", "", "human:ana", labels=["channel:seo"], deduplicate=False, lint=False
-            )
-    started = time.perf_counter()
-    out = get(api, "growth/channels/seo")
-    assert time.perf_counter() - started < 1.0
+def test_ac2_the_read_does_no_more_work_at_24_months_20_channels_200_tasks(api):
+    """AC-2: the read at 24 months, 20 channels and 200 tasks runs as many statements as at one of each, and answers
+    inside AC-2's own budget of a second. The budget is a kept timing assert (a spec's limit, not a guessed wait);
+    scripts/benchmark_growth.py times the same data over several rounds."""
+    ac2_one_of_each(api)
+    get(api, "growth/channels/seo")  # each count after a read like it, so a warm cache counts the same in both
+    _, small = traced_get(api, "growth/channels/seo", "ana-test")
+    ac2_grow(api)
+    get(api, "growth/channels/seo")
+    out, large = traced_get(api, "growth/channels/seo", "ana-test")
+    assert 0 < large == small, (small, large)
     assert len(out["months"]) == 6
+    started = time.perf_counter()
+    get(api, "growth/channels/seo")
+    assert time.perf_counter() - started < AC2_SECONDS, "AC-2: the channel read answers inside a second"
 
 
 def test_ac3_ac4_no_kpi_says_how_to_link_one_and_no_target_says_whose_it_is(api):
@@ -401,7 +389,7 @@ def test_a_failing_alert_check_never_undoes_the_reading(api, monkeypatch):
 
 # ----------------------------------------------------------------------------- the segment read
 def test_ac16_a_segment_shows_six_months_and_one_under_the_minimum_counts_only(api, monkeypatch):
-    from backend import growth_computed as GX
+    from backend.modules.growth import growth_computed as GX
     from backend.tests.helpers.growth_computed import TODAY, as_csv, customer
 
     monkeypatch.setattr(GX, "today", lambda conf: TODAY)

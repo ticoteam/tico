@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { asksOf, byDay, conversationsOf, letterRows, outsideOf, senderName, titleOf, toPage, type Letter, type Thread } from './model';
+import { asksOf, byDay, conversationsOf, letterRows, outsideOf, readOnlyOf, senderName, titleOf, toPage, type Letter, type Thread } from './model';
 
 const at = (min: number) => new Date(Date.UTC(2026, 0, 1, 12, min)).toISOString();
 const row = (id: string, min: number, extra: Partial<Thread> = {}): Thread => ({
@@ -68,30 +68,26 @@ describe('names', () => {
 });
 
 describe('what asks you', () => {
-  it('is a thread Catch up\'s count names as a mention, or a person\'s DM not read; an agent\'s DM only when named; never a task', () => {
-    const dm = row('d1', 3, { audience: 'personal', dm_with: [{ actor: 'human:me' }, { actor: 'human:ana' }], me: { unread: 1 } });
-    const read = row('d2', 4, { audience: 'personal', dm_with: [{ actor: 'human:jo' }], me: { unread: 0 } });
-    const agent = row('d3', 5, { audience: 'personal', dm_with: [{ actor: 'bot:gm' }], me: { unread: 4 } });
-    const quiet = row('q1', 7);
-    const a = asksOf(
-      {
-        mentions: [
-          { id: 'h1', audience: 'home' },
-          { id: 'k1', audience: 'members', task_id: 'k1' },
-          { id: 'k2', audience: 'task' },
-          { id: 'd4', audience: 'personal', with: 'bot:qa' },
-        ],
-      },
-      [dm, read, quiet, agent],
-      'human:me',
-    );
+  it('is a thread Catch up\'s count names as a mention, or a DM from a person it names; an agent\'s DM only when named; never a task', () => {
+    const a = asksOf({
+      mentions: [
+        { id: 'h1', audience: 'home' },
+        { id: 'k1', audience: 'members', task_id: 'k1' },
+        { id: 'k2', audience: 'task' },
+        { id: 'd4', audience: 'personal', with: 'bot:qa' },
+      ],
+      dms: [
+        { id: 'd1', with: 'human:ana' },
+        { id: 'd3', with: 'bot:gm' },
+      ],
+    });
     expect([...a.threads].sort()).toEqual(['d1', 'd4', 'h1']);
     expect([...a.mates].sort()).toEqual(['bot:qa', 'human:ana']);
   });
 
   it('names every thread the count says mentions you, past the 20 a page of cards held', () => {
     const mentions = Array.from({ length: 25 }, (_, i) => ({ id: `t${i}`, audience: 'members' as const }));
-    expect(asksOf({ mentions }, [], 'human:me').threads.size).toBe(25);
+    expect(asksOf({ mentions }).threads.size).toBe(25);
   });
 });
 
@@ -111,5 +107,16 @@ describe('Team and Threads', () => {
     expect(outsideOf(row('s2', 1, members(['human:me', 'slack:C1'])))).toEqual({ handler: undefined });
     expect(outsideOf(row('s3', 1, { ...members(['slack:C1', 'bot:gm']), audience: 'home', home: { actor: 'group:g1' } }))).toBeUndefined();
     expect(outsideOf(row('s4', 1, members(['human:me', 'bot:fin'])))).toBeUndefined();
+  });
+});
+
+describe('read only', () => {
+  it('says why the box is gone: archived, an agent only its manager directs, or plainly read only; nothing when one may post', () => {
+    expect(readOnlyOf(row('a', 1, { me: { can_post: true } }))).toBeNull();
+    expect(readOnlyOf(row('a', 1))).toBeNull();
+    expect(readOnlyOf(undefined)).toBeNull();
+    expect(readOnlyOf(row('a', 1, { me: { can_post: false }, archived_at: at(2) }))).toBe('Archived · read only');
+    expect(readOnlyOf(row('h', 1, { audience: 'home', home: { actor: 'bot:build' }, me: { can_post: false } }), 'Builder')).toBe('Only its manager can direct Builder');
+    expect(readOnlyOf(row('m', 1, { audience: 'meeting', me: { can_post: false } }))).toBe('Read only');
   });
 });

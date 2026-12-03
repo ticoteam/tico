@@ -1,4 +1,4 @@
-"""Finance's ad spend (backend/finance/ad_import.py, store/ads.py): the import reads Google Ads' and Meta's daily spend
+"""Finance's ad spend (backend/modules/finance/finance/ad_import.py, store/ads.py): the import reads Google Ads' and Meta's daily spend
 per campaign through fake platforms (never the network), a restated day overwrites (a later run reads the last 30 days
 again), one import per ad account (two tools may share a platform, never an account), a refused login asks to
 reconnect, and the default key picker takes one whole set of keys.
@@ -14,8 +14,8 @@ from typing import Any
 import pytest
 
 from backend.credentials import Vault
-from backend.finance import ad_import as AI
-from backend.finance.store import ads as SA
+from backend.modules.finance.finance import ad_import as AI
+from backend.modules.finance.finance.store import ads as SA
 from backend.store import Store
 from backend.tests.helpers.finance_fixtures import AT, OWNER, books, finance_template, store  # noqa: F401  (fixtures)
 from backend.tests.helpers.finance_ad_spend import FakeNet, http, key, meta, setup_import, tool
@@ -175,8 +175,8 @@ def test_an_account_two_logins_see_is_imported_once(books: Store):
 
 
 def test_switching_on_a_tool_whose_account_another_import_reads_is_refused(books: Store):
-    from backend.finance import ads
-    from backend.finance.core.errors import CONFLICT, FinanceError
+    from backend.modules.finance.finance import ads
+    from backend.modules.finance.finance.core.errors import CONFLICT, FinanceError
 
     a, net_a = meta_login(books, "meta-a", {"111": [{"campaign_id": "c1", "spend": "10", "date_start": "2026-10-02"}]})
     c_, net_c = meta_login(books, "meta-c", {"111": [{"campaign_id": "c1", "spend": "10", "date_start": "2026-10-02"}]})
@@ -564,8 +564,8 @@ def test_meta_tokens_are_found_by_any_of_their_names(books: Store, env: str, nam
 
 
 def test_a_slot_takes_only_its_own_variable_or_a_key_on_the_tool(books: Store):
-    from backend.finance import ads as FAds
-    from backend.finance.core.errors import FinanceError
+    from backend.modules.finance.finance import ads as FAds
+    from backend.modules.finance.finance.core.errors import FinanceError
 
     tool(books, "google-ads", "google-ads")
     key(books, "right", "Google Ads · GOOGLE_ADS_CLIENT_ID", "GOOGLE_ADS_CLIENT_ID", "v")
@@ -619,9 +619,9 @@ def test_a_slot_takes_only_its_own_variable_or_a_key_on_the_tool(books: Store):
 
 # ------------------------------------------------------------------------------------------------ the API
 def _api_setup(api: Any) -> Store:
-    from backend.finance import actions as FA
-    from backend.finance.core.ledger import Account
-    from backend.finance.store import ledger as SL
+    from backend.modules.finance.finance import actions as FA
+    from backend.modules.finance.finance.core.ledger import Account
+    from backend.modules.finance.finance.store import ledger as SL
 
     store = api.app.state.store
     with store.transaction() as c:

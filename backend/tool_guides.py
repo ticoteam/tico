@@ -21,12 +21,17 @@ Never a credential value: access is a level, how a run reaches the tool and its 
 
 import json
 import re
+import sqlite3
+from collections.abc import Callable
+from contextlib import AbstractContextManager
+from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any, NamedTuple, cast
 
 import yaml
 from fastapi import Query, Request
 
+from . import api_routing
 from . import config as _config
 from . import default_read as DR
 from . import tool_access as _TA
@@ -44,6 +49,7 @@ from .models import BotToolGuideNote, Empty, ToolGuideWrite
 from .store import H as _H
 from .store import Problem as _Problem
 from .store import encode as _encode
+from .deps import Injected
 
 # The store and the neighbours used below are not strictly typed: they are used through Any here (as
 # backend/access_requests.py does).
@@ -738,145 +744,185 @@ def unlist_tool(c: Any, who: Any, auth: Any, admins: Any, bot: str, slug: str) -
     return {"bot": bot, "slug": slug, "note": "", "listed": False}
 
 
-def install(app: Any, store: Any, auth: Any, mutate: Any, requester: Any = None) -> None:
-    """The registry's routes. `requester` maps Agent Ops with no on-behalf-of header to the person it works for (as
-    backend/bot_tools.py does)."""
+@dataclass(frozen=True)
+class Services:
+    requester: Callable[..., Any] | None  # create_app's as_requester
 
-    def acting(c: Any, who: Any) -> Any:
-        return requester(c, who) if requester else who
 
-    def admins() -> Any:
-        vault = getattr(app.state, "vault", None)
-        return vault.admins if vault is not None else ()
+def wire(app: Any, requester: Callable[..., Any] | None = None) -> None:
+    """The registry's routes' services. `requester` maps Agent Ops with no on-behalf-of header to the person it works
+    for (as backend/bot_tools.py does)."""
+    app.state.tool_guides_services = Services(requester=requester)
 
-    @app.get(
-        "/api/v2/tool-guides",
-        **api_v2(
-            "Tools",
-            "listToolGuides",
-            "The Tools registry: shipped guides, the company's guides and built tools, and every vendor in Tools you "
-            "may see, most used first; filter by words, category, origin or an agent's tools",
-            ToolGuideList,
-        ),
-    )
-    def tool_guides(
-        request: Request,
-        q: str = Query("", max_length=200),
-        category: str = Query("", max_length=40),
-        origin: str = Query("", pattern=r"^(vendor|built)?$"),
-        bot: str = Query("", max_length=80),
-        limit: int = Query(LIST_MAX, ge=1, le=LIST_MAX),
-        cursor: str = Query("", max_length=20),
-    ) -> Any:
-        who = request.state.identity
-        auth.domain(who)
-        with store.read() as c:
-            return list_page(c, who, auth, admins(), q, category, origin, bot, limit, cursor)
 
-    @app.get(
-        "/api/v2/tool-guides/{slug}",
-        **api_v2(
-            "Tools",
-            "getToolGuide",
-            "One tool's guide, how you reach each of its Tools rows (a level, the variables' names, never a value, and "
-            "the command that asks for access when you have none), the agents that list or use it and its learnings",
-            ToolGuideDetail,
-        ),
-    )
-    def tool_guide(request: Request, slug: str) -> Any:
-        who = request.state.identity
-        auth.domain(who)
-        with store.read() as c:
-            return detail(c, who, auth, admins(), slug)
+def _services(request: Request) -> Services:
+    services: Services = request.app.state.tool_guides_services
+    return services
 
-    @app.put(
-        "/api/v2/tool-guides/{slug}",
-        **api_v2(
-            "Tools",
-            "writeToolGuide",
-            "Write or change a tool's guide, only the fields sent (anyone signed in; audited). A new slug that is no "
-            "vendor is a tool built here, which needs a summary and instructions. Never a key: name its variable",
-            ToolGuide,
-        ),
-    )
-    def write_tool_guide(request: Request, slug: str, body: ToolGuideWrite) -> Any:
-        who = request.state.identity
 
-        def work(c: Any) -> Any:
-            return write(c, acting(c, who), auth, admins(), slug, body)
+def _acting(request: Request, c: Any, who: Any) -> Any:
+    requester = _services(request).requester
+    return requester(c, who) if requester else who
 
-        return mutate(request, body, work)
 
-    @app.delete(
-        "/api/v2/tool-guides/{slug}",
-        **api_v2(
-            "Tools",
-            "archiveToolGuide",
-            "Archive a guide (its owner, the Tools Owner, the Tools page's owner or a credential admin); the vendor's "
-            "Tools rows stay, with no guide",
-            ToolGuideArchived,
-        ),
-    )
-    def archive_tool_guide(request: Request, slug: str) -> Any:
-        who = request.state.identity
+def _admins(request: Request) -> Any:
+    vault = getattr(request.app.state, "vault", None)
+    return vault.admins if vault is not None else ()
 
-        def work(c: Any) -> Any:
-            return archive(c, acting(c, who), auth, admins(), slug)
 
-        return mutate(request, Empty(), work)
+router = api_routing.router()
 
-    @app.get(
-        "/api/v2/bots/{bot}/tool-guides",
-        **api_v2(
-            "Bots",
-            "listBotToolGuides",
-            "The tools an agent lists with its notes, the ones it holds in Tools and the ones it used in the last 30 "
-            "days, each with how it reaches it and how often",
-            BotToolGuideList,
-        ),
-    )
-    def bot_tool_guides(
-        request: Request,
-        bot: str,
-        limit: int = Query(LIST_MAX, ge=1, le=LIST_MAX),
-        cursor: str = Query("", max_length=20),
-    ) -> Any:
-        who = request.state.identity
-        auth.domain(who)
-        with store.read() as c:
-            return list_for_bot(c, who, auth, admins(), bot, limit, cursor)
 
-    @app.put(
-        "/api/v2/bots/{bot}/tool-guides/{slug}",
-        **api_v2(
-            "Bots",
-            "listBotToolGuide",
-            "Put a tool on an agent's list with what it uses it for (the agent, anyone who manages it, Agent Ops, the "
-            "Assistant for them)",
-            BotToolGuideListed,
-        ),
-    )
-    def list_bot_tool(request: Request, bot: str, slug: str, body: BotToolGuideNote) -> Any:
-        who = request.state.identity
+@router.get(
+    "/api/v2/tool-guides",
+    **api_v2(
+        "Tools",
+        "listToolGuides",
+        "The Tools registry: shipped guides, the company's guides and built tools, and every vendor in Tools you "
+        "may see, most used first; filter by words, category, origin or an agent's tools",
+        ToolGuideList,
+    ),
+)
+def tool_guides(
+    request: Request,
+    deps: Injected,
+    q: str = Query("", max_length=200),
+    category: str = Query("", max_length=40),
+    origin: str = Query("", pattern=r"^(vendor|built)?$"),
+    bot: str = Query("", max_length=80),
+    limit: int = Query(LIST_MAX, ge=1, le=LIST_MAX),
+    cursor: str = Query("", max_length=20),
+) -> Any:
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    auth.domain(who)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.domain
+    with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:
+        return list_page(c, who, auth, _admins(request), q, category, origin, bot, limit, cursor)
 
-        def work(c: Any) -> Any:
-            return list_tool(c, acting(c, who), auth, admins(), bot, slug, body)
 
-        return mutate(request, body, work)
+@router.get(
+    "/api/v2/tool-guides/{slug}",
+    **api_v2(
+        "Tools",
+        "getToolGuide",
+        "One tool's guide, how you reach each of its Tools rows (a level, the variables' names, never a value, and "
+        "the command that asks for access when you have none), the agents that list or use it and its learnings",
+        ToolGuideDetail,
+    ),
+)
+def tool_guide(request: Request, slug: str, deps: Injected) -> Any:
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    auth.domain(who)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.domain
+    with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:
+        return detail(c, who, auth, _admins(request), slug)
 
-    @app.delete(
-        "/api/v2/bots/{bot}/tool-guides/{slug}",
-        **api_v2(
-            "Bots",
-            "unlistBotToolGuide",
-            "Take a tool off an agent's list; what it holds in Tools is not touched",
-            BotToolGuideListed,
-        ),
-    )
-    def unlist_bot_tool(request: Request, bot: str, slug: str) -> Any:
-        who = request.state.identity
 
-        def work(c: Any) -> Any:
-            return unlist_tool(c, acting(c, who), auth, admins(), bot, slug)
+@router.put(
+    "/api/v2/tool-guides/{slug}",
+    **api_v2(
+        "Tools",
+        "writeToolGuide",
+        "Write or change a tool's guide, only the fields sent (anyone signed in; audited). A new slug that is no "
+        "vendor is a tool built here, which needs a summary and instructions. Never a key: name its variable",
+        ToolGuide,
+    ),
+)
+def write_tool_guide(request: Request, slug: str, body: ToolGuideWrite, deps: Injected) -> Any:
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
 
-        return mutate(request, Empty(), work)
+    def work(c: Any) -> Any:
+        return write(c, _acting(request, c, who), auth, _admins(request), slug, body)
+
+    return mutate(request, body, work)
+
+
+@router.delete(
+    "/api/v2/tool-guides/{slug}",
+    **api_v2(
+        "Tools",
+        "archiveToolGuide",
+        "Archive a guide (its owner, the Tools Owner, the Tools page's owner or a credential admin); the vendor's "
+        "Tools rows stay, with no guide",
+        ToolGuideArchived,
+    ),
+)
+def archive_tool_guide(request: Request, slug: str, deps: Injected) -> Any:
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+
+    def work(c: Any) -> Any:
+        return archive(c, _acting(request, c, who), auth, _admins(request), slug)
+
+    return mutate(request, Empty(), work)
+
+
+@router.get(
+    "/api/v2/bots/{bot}/tool-guides",
+    **api_v2(
+        "Bots",
+        "listBotToolGuides",
+        "The tools an agent lists with its notes, the ones it holds in Tools and the ones it used in the last 30 "
+        "days, each with how it reaches it and how often",
+        BotToolGuideList,
+    ),
+)
+def bot_tool_guides(
+    request: Request,
+    bot: str,
+    deps: Injected,
+    limit: int = Query(LIST_MAX, ge=1, le=LIST_MAX),
+    cursor: str = Query("", max_length=20),
+) -> Any:
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    auth.domain(who)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.domain
+    with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:
+        return list_for_bot(c, who, auth, _admins(request), bot, limit, cursor)
+
+
+@router.put(
+    "/api/v2/bots/{bot}/tool-guides/{slug}",
+    **api_v2(
+        "Bots",
+        "listBotToolGuide",
+        "Put a tool on an agent's list with what it uses it for (the agent, anyone who manages it, Agent Ops, the "
+        "Assistant for them)",
+        BotToolGuideListed,
+    ),
+)
+def list_bot_tool(request: Request, bot: str, slug: str, body: BotToolGuideNote, deps: Injected) -> Any:
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+
+    def work(c: Any) -> Any:
+        return list_tool(c, _acting(request, c, who), auth, _admins(request), bot, slug, body)
+
+    return mutate(request, body, work)
+
+
+@router.delete(
+    "/api/v2/bots/{bot}/tool-guides/{slug}",
+    **api_v2(
+        "Bots",
+        "unlistBotToolGuide",
+        "Take a tool off an agent's list; what it holds in Tools is not touched",
+        BotToolGuideListed,
+    ),
+)
+def unlist_bot_tool(request: Request, bot: str, slug: str, deps: Injected) -> Any:
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+
+    def work(c: Any) -> Any:
+        return unlist_tool(c, _acting(request, c, who), auth, _admins(request), bot, slug)
+
+    return mutate(request, Empty(), work)

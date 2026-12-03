@@ -1,5 +1,0 @@
-{
-  "backend/tests/helpers/call_media.py": {
-    "no-fixed-sleep-py": 1
-  }
-}

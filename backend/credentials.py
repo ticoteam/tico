@@ -12,20 +12,28 @@ import logging
 import os
 import sqlite3
 import threading
+from collections.abc import Callable
+from contextlib import AbstractContextManager
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-from fastapi import Request
+from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from pydantic import ConfigDict, Field, SecretStr
 
+from . import api_routing
 from . import providers
 from . import tool_access as TA
 from . import tool_services
 from .auth import validate_identity
+from .deps import Injected, of
 from .models import Contract, ID
 from .store import H, Problem, encode
+
+if TYPE_CHECKING:
+    from .store import Store
 
 CONTEXT = {'application': 'tico-credentials'}
 # The registry_metadata markers of `python -m backend.manage vault-rotate` (backend/vault_rotate.py): when every secret
@@ -62,7 +70,7 @@ LOGIN = 'login'
 # run only as a proxy token.
 OAUTH = 'oauth'
 # A secret the server itself uses: sealed here, never listed, granted, revealed or handed to a run (`Vault.row` answers
-# 404 for one). The Slack app's tokens (backend/slack_app.py), each Settings > Providers subscription's value
+# 404 for one). The Slack app's tokens (backend/modules/channels/slack/slack_app.py), each Settings > Providers subscription's value
 # (backend/model_subscriptions.py), the Tico AI Gateway key and install secret (backend/gateway_connection.py) and the
 # Tico company server key (backend/company_server.py).
 SERVICE = 'service'
@@ -273,7 +281,7 @@ def permitted(c, who, credential, admins):
 
 def usable(c, who, credential, admins):
     """Whether `who` may put this credential to use, so that Tico sends its value somewhere for them (a Finance
-    connection, backend/finance/store/tico.py `may_use_credential`). It is the rule GET /api/v2/credentials lists by.
+    connection, backend/modules/finance/finance/store/tico.py `may_use_credential`). It is the rule GET /api/v2/credentials lists by.
     A person may use a credential they may reveal (`permitted`: a grant, or a credential administrator) or one they
     stored for a bot (`owned`), never a key of a tool they may not see. A bot may use what it holds a grant to
     (`effective_grant`), not a default read: the proxy holds those to reads, and this sends the key itself. A website
@@ -435,7 +443,7 @@ def _kind(row):
 
 def legacy_key(path):
     """A key file an install sealed secrets with before TICO_CREDENTIAL_KMS_KEY was set (github-app.key, and slack.key
-    for the move of an older server's row, backend/slack_app.py `_move_old`): its 32 bytes, or None when it is
+    for the move of an older server's row, backend/modules/channels/slack/slack_app.py `_move_old`): its 32 bytes, or None when it is
     absent or not a key. Read only: a read never makes a key file."""
     try:
         data = Path(path).read_bytes()
@@ -776,7 +784,7 @@ class CredentialCipher:
         return self._open(c, row)
 
     def open_service(self, c, row):
-        """A service row's sealed value (the Slack app's tokens, backend/slack_app.py), and nothing else's."""
+        """A service row's sealed value (the Slack app's tokens, backend/modules/channels/slack/slack_app.py), and nothing else's."""
         if _kind(row) != SERVICE:
             raise Problem('not_found', 'Credential not found', 404)
         return self._open(c, row)
@@ -1285,668 +1293,726 @@ def _is_id(c, cipher, row):
         return False
 
 
-def install_credentials(app, store, delegate=None, propose=None):
+@dataclass(frozen=True)
+class Services:
+    """What the credential routes keep from where their old install stood: the app's Vault, built there, and create_app's
+    delegated-identity check and card proposer (either may be None)."""
+
+    vault: Vault
+    delegate: Callable[..., Any] | None
+    propose: Callable[..., Any] | None
+
+
+def wire(
+    app: FastAPI, store: Store, delegate: Callable[..., Any] | None = None, propose: Callable[..., Any] | None = None
+) -> None:
+    """The app's Vault, made here once (app.state.vault and the store's credential_vault), and the routes' Services."""
     vault = app.state.vault = Vault(store, auth=getattr(app.state, 'auth', None))
-    store.credential_vault = vault
+    store.credential_vault = vault  # pyright: ignore[reportAttributeAccessIssue] - set on the Store here, as the old install did
+    app.state.credentials_services = Services(vault=vault, delegate=delegate, propose=propose)
 
-    def migration_runner(c, who):
-        if (
-            who.role != 'runner'
-            or not c.execute('SELECT 1 FROM runners WHERE id=? AND revoked_at IS NULL', (who.runner_id,)).fetchone()
-        ):
-            raise Problem('forbidden', 'Only a registered Computer may migrate its bots\' credentials', 403)
 
-    @app.get('/api/v2/runner-credential-migration')
-    def pending_migration(request: Request):
-        who = request.state.identity
-        with store.read() as c:
-            migration_runner(c, who)
-            pending = set(
-                json.loads(
-                    c.execute('SELECT value FROM registry_metadata WHERE key=?', (FILE_MIGRATION,)).fetchone()[0]
-                )
-            )
-            row = c.execute('SELECT value FROM registry_metadata WHERE key=?', (HUB_MIGRATION,)).fetchone()
-            pending |= set(json.loads(row[0])) if row else set()
-            return {
-                'bots': [
-                    r[0]
-                    for r in c.execute('SELECT bot FROM assignments WHERE runner_id=?', (who.runner_id,))
-                    if r[0] in pending
-                ]
-            }
+def _services(request: Request) -> Services:
+    services: Services = request.app.state.credentials_services
+    return services
 
-    @app.get('/api/v2/runner-credential-grants')
-    def runner_grants(request: Request):
-        who = request.state.identity
-        # One snapshot, so the company-wide reads (the default-read tools and their keys, each key's tool, the bots'
-        # grants) are read once for all of the computer's bots, not once per bot (backend/read_cache.py).
-        with store.read_transaction() as c:
-            migration_runner(c, who)
-            bots = {r[0]: [] for r in c.execute('SELECT bot FROM assignments WHERE runner_id=?', (who.runner_id,))}
-            stored = c.execute(
-                "SELECT id,env,kind,tool_id FROM credentials WHERE ciphertext IS NOT NULL AND env!='' AND kind!='login'"
-            ).fetchall()
-            from . import tool_settings
 
-            prime_granted(c, ['bot:' + bot for bot in bots])
-            helds = [granted(c, 'bot:' + bot) for bot in bots]
-            for (bot, names), held, settings in zip(
-                bots.items(), helds, tool_settings.names_each(c, helds), strict=True
-            ):
-                if bot == H.RELATIONSHIP_WORKER:
-                    explicit = explicitly_granted(c, 'bot:' + bot)
-                    names.extend(r['env'] for r in stored if r['id'] in explicit and relationship_model_key(r))
-                    continue
-                names.extend(r['env'] for r in stored if r['id'] in held)
-                names.extend(n for n in settings if n not in names)
-            return {'bots': bots}
+router = api_routing.router()
 
-    @app.post('/api/v2/runner-credential-migration')
-    def migrate_credentials(request: Request, body: CredentialMigration):
-        from clients.access_entry import RESERVED_ENV, RESERVED_PREFIXES
 
-        who = request.state.identity
-        with store.transaction() as c:
-            migration_runner(c, who)
-            bot = (H.resolve_bot(c, body.bot) or {}).get('id', body.bot)
-            if not c.execute('SELECT 1 FROM assignments WHERE runner_id=? AND bot=?', (who.runner_id, bot)).fetchone():
-                raise Problem('forbidden', 'That bot is not on this Computer', 403)
-            pending = json.loads(
-                c.execute('SELECT value FROM registry_metadata WHERE key=?', (FILE_MIGRATION,)).fetchone()[0]
-            )
-            row = c.execute('SELECT value FROM registry_metadata WHERE key=?', (HUB_MIGRATION,)).fetchone()
-            hub_pending = json.loads(row[0]) if row else []
-            if bot not in pending and bot not in hub_pending:
-                return {'migrated': True}
-            first = bot in pending
-            subject = 'bot:' + bot
-            # The keys come from files on this Computer, so its owner brought them over: they are its adder and may
-            # remove it, the same as a key they added by hand. The grant and event still name the Computer.
-            owner = c.execute('SELECT owner_id FROM runners WHERE id=?', (who.runner_id,)).fetchone()
-            adder = 'human:' + owner[0] if owner and owner[0] else None
-            label = (H.bot(c, bot) or {}).get('slug') or bot
-            from . import api_tools, tool_settings
+def _migration_runner(c, who):
+    if (
+        who.role != 'runner'
+        or not c.execute('SELECT 1 FROM runners WHERE id=? AND revoked_at IS NULL', (who.runner_id,)).fetchone()
+    ):
+        raise Problem('forbidden', 'Only a registered Computer may migrate its bots\' credentials', 403)
 
-            def keep(item):
-                """The variable as a key the bot is granted: one credential per value, shared by grant."""
-                value, gid, now = item.value.get_secret_value(), H.new_id(), H.now()
-                # Bots on one computer often hold the same value (one Slack token, one AWS profile): it becomes ONE
-                # credential, shared by grant, never a copy per bot. Never on a key of an Only listed tool.
-                shared = same_value(c, vault.cipher, item.env, value)
-                if shared:
-                    c.execute(
-                        'INSERT INTO credential_grants(id,credential_id,subject,granted_by,created_at) VALUES(?,?,?,?,?)',
-                        (gid, shared, subject, who.actor, now),
-                    )
-                    H.event(
-                        c,
-                        who.actor,
-                        'credential.migrated',
-                        shared,
-                        {'env': item.env, 'bot': bot, 'grant': gid, 'shared': True},
-                    )
-                    api_tools.ensure_tool(c, who, shared, from_computer=True, value=value)
-                    return
-                cid = H.new_id()
-                ciphertext, nonce = vault.cipher.encrypt(c, cid, value)
-                taken = c.execute('SELECT 1 FROM credentials WHERE name=?', (item.env,)).fetchone()
-                c.execute(
-                    'INSERT INTO credentials(id,name,kind,env,preview,ciphertext,nonce,source,created_at,updated_at,updated_by,'
-                    'created_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
-                    (
-                        cid,
-                        f'{item.env} ({label})' if taken else item.env,
-                        item.kind,
-                        item.env,
-                        '••••••',
-                        ciphertext,
-                        nonce,
-                        'Computer migration',
-                        now,
-                        now,
-                        who.actor,
-                        adder,
-                    ),
-                )
+
+@router.get('/api/v2/runner-credential-migration')
+def pending_migration(request: Request, deps: Injected):
+    store = deps.store
+    who = request.state.identity
+    with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:
+        _migration_runner(c, who)
+        pending = set(
+            json.loads(c.execute('SELECT value FROM registry_metadata WHERE key=?', (FILE_MIGRATION,)).fetchone()[0])
+        )
+        row = c.execute('SELECT value FROM registry_metadata WHERE key=?', (HUB_MIGRATION,)).fetchone()
+        pending |= set(json.loads(row[0])) if row else set()
+        return {
+            'bots': [
+                r[0]
+                for r in c.execute('SELECT bot FROM assignments WHERE runner_id=?', (who.runner_id,))
+                if r[0] in pending
+            ]
+        }
+
+
+@router.get('/api/v2/runner-credential-grants')
+def runner_grants(request: Request, deps: Injected):
+    store = deps.store
+    who = request.state.identity
+    # One snapshot, so the company-wide reads (the default-read tools and their keys, each key's tool, the bots'
+    # grants) are read once for all of the computer's bots, not once per bot (backend/read_cache.py).
+    with cast("AbstractContextManager[sqlite3.Connection]", store.read_transaction()) as c:
+        _migration_runner(c, who)
+        bots = {r[0]: [] for r in c.execute('SELECT bot FROM assignments WHERE runner_id=?', (who.runner_id,))}
+        stored = c.execute(
+            "SELECT id,env,kind,tool_id FROM credentials WHERE ciphertext IS NOT NULL AND env!='' AND kind!='login'"
+        ).fetchall()
+        from . import tool_settings
+
+        prime_granted(c, ['bot:' + bot for bot in bots])
+        helds = [granted(c, 'bot:' + bot) for bot in bots]
+        for (bot, names), held, settings in zip(bots.items(), helds, tool_settings.names_each(c, helds), strict=True):
+            if bot == H.RELATIONSHIP_WORKER:
+                explicit = explicitly_granted(c, 'bot:' + bot)
+                names.extend(r['env'] for r in stored if r['id'] in explicit and relationship_model_key(r))
+                continue
+            names.extend(r['env'] for r in stored if r['id'] in held)
+            names.extend(n for n in settings if n not in names)
+        return {'bots': bots}
+
+
+@router.post('/api/v2/runner-credential-migration')
+def migrate_credentials(request: Request, body: CredentialMigration, deps: Injected):
+    store = deps.store
+    vault = _services(request).vault
+    from clients.access_entry import RESERVED_ENV, RESERVED_PREFIXES
+
+    who = request.state.identity
+    with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
+        _migration_runner(c, who)
+        bot = (H.resolve_bot(c, body.bot) or {}).get('id', body.bot)
+        if not c.execute('SELECT 1 FROM assignments WHERE runner_id=? AND bot=?', (who.runner_id, bot)).fetchone():
+            raise Problem('forbidden', 'That bot is not on this Computer', 403)
+        pending = json.loads(
+            c.execute('SELECT value FROM registry_metadata WHERE key=?', (FILE_MIGRATION,)).fetchone()[0]
+        )
+        row = c.execute('SELECT value FROM registry_metadata WHERE key=?', (HUB_MIGRATION,)).fetchone()
+        hub_pending = json.loads(row[0]) if row else []
+        if bot not in pending and bot not in hub_pending:
+            return {'migrated': True}
+        first = bot in pending
+        subject = 'bot:' + bot
+        # The keys come from files on this Computer, so its owner brought them over: they are its adder and may
+        # remove it, the same as a key they added by hand. The grant and event still name the Computer.
+        owner = c.execute('SELECT owner_id FROM runners WHERE id=?', (who.runner_id,)).fetchone()
+        adder = 'human:' + owner[0] if owner and owner[0] else None
+        label = (H.bot(c, bot) or {}).get('slug') or bot
+        from . import api_tools, tool_settings
+
+        def keep(item):
+            """The variable as a key the bot is granted: one credential per value, shared by grant."""
+            value, gid, now = item.value.get_secret_value(), H.new_id(), H.now()
+            # Bots on one computer often hold the same value (one Slack token, one AWS profile): it becomes ONE
+            # credential, shared by grant, never a copy per bot. Never on a key of an Only listed tool.
+            shared = same_value(c, vault.cipher, item.env, value)
+            if shared:
                 c.execute(
                     'INSERT INTO credential_grants(id,credential_id,subject,granted_by,created_at) VALUES(?,?,?,?,?)',
-                    (gid, cid, subject, who.actor, now),
+                    (gid, shared, subject, who.actor, now),
                 )
-                H.event(c, who.actor, 'credential.migrated', cid, {'env': item.env, 'bot': bot, 'grant': gid})
-                api_tools.ensure_tool(c, who, cid, from_computer=True, value=value)  # already in use from the computer
-
-            later = []
-            for item in body.credentials:
-                if not first and not item.env.startswith('HUB_'):
-                    continue  # the bot migrated before: only the HUB_ keys 0.2.30 could not take
-                if item.env in RESERVED_ENV or item.env.startswith(RESERVED_PREFIXES):
-                    raise Problem('env', 'A Computer setting cannot be granted as a Credential', 422)
-                # Even a revoked grant wins over an old file: migration never resurrects access.
-                if c.execute(
-                    'SELECT 1 FROM credentials v JOIN credential_grants g ON g.credential_id=v.id '
-                    'WHERE v.env=? AND g.subject=?',
-                    (item.env, subject),
-                ).fetchone():
-                    continue
-                # A write key of an ads, payments or CRM vendor stays a key, policy first: never taken for a setting.
-                if (
-                    item.kind != 'file'
-                    and not tool_services.protected(tool_services.match(env=item.env) or '')
-                    and tool_settings.is_setting(item.env, item.value.get_secret_value())
-                ):
-                    later.append(item)  # after the keys: a setting goes on a tool one of them is a key of
-                    continue
-                keep(item)
-            for item in later:
-                if not tool_settings.import_for_bot(c, who, bot, item.env, item.value.get_secret_value()):
-                    keep(item)
-            if first:
-                pending.remove(bot)
-                c.execute('UPDATE registry_metadata SET value=? WHERE key=?', (encode(pending), FILE_MIGRATION))
-            if bot in hub_pending:
-                hub_pending.remove(bot)
-                c.execute('UPDATE registry_metadata SET value=? WHERE key=?', (encode(hub_pending), HUB_MIGRATION))
-            return {'migrated': True}
-
-    def acting(request, body, message_id=None):
-        """For "Add to credentials" / "Do this for me": the caller, or the person
-        whose message to Agent Ops asked for this, checked with that person's own rights."""
-        who = request.state.identity
-        message_id = message_id or getattr(body, 'on_behalf_of', None)
-        if not message_id:
-            return who
-        if delegate is None:
-            raise Problem('forbidden', 'Delegated credential changes are not enabled', 403)
-        with store.transaction() as c:
-            person = delegate(c, who, message_id)
-            H.event(
-                c,
-                who.actor,
-                'credential.change_delegated',
-                request.url.path,
-                {'on_behalf_of': person.actor, 'message_id': message_id},
+                H.event(
+                    c,
+                    who.actor,
+                    'credential.migrated',
+                    shared,
+                    {'env': item.env, 'bot': bot, 'grant': gid, 'shared': True},
+                )
+                api_tools.ensure_tool(c, who, shared, from_computer=True, value=value)
+                return
+            cid = H.new_id()
+            ciphertext, nonce = vault.cipher.encrypt(c, cid, value)
+            taken = c.execute('SELECT 1 FROM credentials WHERE name=?', (item.env,)).fetchone()
+            c.execute(
+                'INSERT INTO credentials(id,name,kind,env,preview,ciphertext,nonce,source,created_at,updated_at,updated_by,'
+                'created_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+                (
+                    cid,
+                    f'{item.env} ({label})' if taken else item.env,
+                    item.kind,
+                    item.env,
+                    '••••••',
+                    ciphertext,
+                    nonce,
+                    'Computer migration',
+                    now,
+                    now,
+                    who.actor,
+                    adder,
+                ),
             )
-        return person
+            c.execute(
+                'INSERT INTO credential_grants(id,credential_id,subject,granted_by,created_at) VALUES(?,?,?,?,?)',
+                (gid, cid, subject, who.actor, now),
+            )
+            H.event(c, who.actor, 'credential.migrated', cid, {'env': item.env, 'bot': bot, 'grant': gid})
+            api_tools.ensure_tool(c, who, cid, from_computer=True, value=value)  # already in use from the computer
 
-    @app.get('/api/v2/credentials')
-    def inventory(request: Request, on_behalf_of: str = ''):
-        # Metadata only (names, bot key names, grants; never a secret), so Agent Ops can find the
-        # credential a person asked it to grant (no manual steps).
-        who = acting(request, None, on_behalf_of) if on_behalf_of else request.state.identity
-        with store.read() as c:
-            if who.role == 'bot' and not on_behalf_of and str(who.actor).startswith('bot:'):
-                # A bot sees the names and env names of what it is granted or may remove, with no preview or grants.
-                ids = granted(c, who.actor)
-                mine = []
-                for row in c.execute(
-                    "SELECT * FROM credentials WHERE kind NOT IN ('login','service') ORDER BY lower(name),id"
-                ):
-                    remove = adder_may_remove(c, who, row, vault.admins, vault.auth)
-                    if remove or row['id'] in ids:
-                        mine.append(
-                            {k: v for k, v in vault.brief(row).items() if k != 'preview'}
-                            | {'can_reveal': False, 'can_remove': remove, 'grants': []}
-                            | ({'tool_id': row['tool_id']} if remove else {})
-                        )
-                return {
-                    'credentials': mine,
-                    'can_manage': False,
-                    'people': [],
-                    'bots': [],
-                    'computers': [],
-                    'configured': vault.configured,
-                    'key_storage': vault.cipher.storage,
-                }
-            if who.role not in ('human', 'owner'):
-                raise Problem(
-                    'forbidden', ask_admin_detail(c, vault.admins, 'share credentials, or grant you access to one'), 403
-                )
-            admin = administrator(c, who, vault.admins)
-            open_vault = can_open(c, who, vault.admins)
-            rows, added, own = [], False, owned(c, who)
-            from . import api_tools
+        later = []
+        for item in body.credentials:
+            if not first and not item.env.startswith('HUB_'):
+                continue  # the bot migrated before: only the HUB_ keys 0.2.30 could not take
+            if item.env in RESERVED_ENV or item.env.startswith(RESERVED_PREFIXES):
+                raise Problem('env', 'A Computer setting cannot be granted as a Credential', 422)
+            # Even a revoked grant wins over an old file: migration never resurrects access.
+            if c.execute(
+                'SELECT 1 FROM credentials v JOIN credential_grants g ON g.credential_id=v.id '
+                'WHERE v.env=? AND g.subject=?',
+                (item.env, subject),
+            ).fetchone():
+                continue
+            # A write key of an ads, payments or CRM vendor stays a key, policy first: never taken for a setting.
+            if (
+                item.kind != 'file'
+                and not tool_services.protected(tool_services.match(env=item.env) or '')
+                and tool_settings.is_setting(item.env, item.value.get_secret_value())
+            ):
+                later.append(item)  # after the keys: a setting goes on a tool one of them is a key of
+                continue
+            keep(item)
+        for item in later:
+            if not tool_settings.import_for_bot(c, who, bot, item.env, item.value.get_secret_value()):
+                keep(item)
+        if first:
+            pending.remove(bot)
+            c.execute('UPDATE registry_metadata SET value=? WHERE key=?', (encode(pending), FILE_MIGRATION))
+        if bot in hub_pending:
+            hub_pending.remove(bot)
+            c.execute('UPDATE registry_metadata SET value=? WHERE key=?', (encode(hub_pending), HUB_MIGRATION))
+        return {'migrated': True}
 
-            hidden = api_tools.hidden_keys(c, who, vault.admins, vault.auth)  # keys of tools this person may not see
-            # A website account is listed on its website tool (backend/website_tools.py), never here.
+
+def _acting(request: Request, body, message_id=None):
+    """For "Add to credentials" / "Do this for me": the caller, or the person
+    whose message to Agent Ops asked for this, checked with that person's own rights."""
+    store, delegate = of(request).store, _services(request).delegate
+    who = request.state.identity
+    message_id = message_id or getattr(body, 'on_behalf_of', None)
+    if not message_id:
+        return who
+    if delegate is None:
+        raise Problem('forbidden', 'Delegated credential changes are not enabled', 403)
+    with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
+        person = delegate(c, who, message_id)
+        H.event(
+            c,
+            who.actor,
+            'credential.change_delegated',
+            request.url.path,
+            {'on_behalf_of': person.actor, 'message_id': message_id},
+        )
+    return person
+
+
+@router.get('/api/v2/credentials')
+def inventory(request: Request, deps: Injected, on_behalf_of: str = ''):
+    # Metadata only (names, bot key names, grants; never a secret), so Agent Ops can find the
+    # credential a person asked it to grant (no manual steps).
+    store = deps.store
+    vault = _services(request).vault
+    who = _acting(request, None, on_behalf_of) if on_behalf_of else request.state.identity
+    with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:
+        if who.role == 'bot' and not on_behalf_of and str(who.actor).startswith('bot:'):
+            # A bot sees the names and env names of what it is granted or may remove, with no preview or grants.
+            ids = granted(c, who.actor)
+            mine = []
             for row in c.execute(
                 "SELECT * FROM credentials WHERE kind NOT IN ('login','service') ORDER BY lower(name),id"
             ):
-                if row['id'] in hidden:
-                    continue
-                # A credential this person added is listed for sharing (its grants too), never revealed unless granted.
-                mine = row['id'] in own
-                revealable = open_vault and permitted(c, who, row['id'], vault.admins)
-                remove = admin or adder_may_remove(c, who, row, vault.admins, vault.auth)
-                if not (revealable or mine):
-                    if remove:
-                        rows.append(
-                            {k: row[k] for k in ('id', 'name', 'kind', 'env', 'tool_id')}
-                            | {
-                                'stored': row['ciphertext'] is not None,
-                                'can_reveal': False,
-                                'can_remove': True,
-                                'remove_only': True,
-                                'grants': [],
-                            }
-                        )
-                    continue
-                added |= mine
-                # tool_id: the API tool that holds it as a key, so Tools lists it on that tool, not as a loose key.
-                item = (
-                    vault.brief(row)
-                    | {'can_reveal': revealable, 'can_remove': remove, 'tool_id': row['tool_id']}
-                    | last_used(c, row['id'])
-                )
-                item['grants'] = [
-                    dict(g)
-                    | {
-                        'can_revoke': admin
-                        or TA.may_change_access(
-                            c, who, TA.key(row['id'], g), action=TA.REVOKE, admins=vault.admins, auth=vault.auth
-                        )
-                    }
-                    for g in c.execute(
-                        'SELECT id,subject,granted_by,parent_id,created_at FROM credential_grants WHERE credential_id=? AND revoked_at IS NULL',
-                        (row['id'],),
+                remove = adder_may_remove(c, who, row, vault.admins, vault.auth)
+                if remove or row['id'] in ids:
+                    mine.append(
+                        {k: v for k, v in vault.brief(row).items() if k != 'preview'}
+                        | {'can_reveal': False, 'can_remove': remove, 'grants': []}
+                        | ({'tool_id': row['tool_id']} if remove else {})
                     )
-                    if effective_grant(c, row['id'], g['subject'])
-                    and (admin or mine or g['subject'] == who.actor or g['granted_by'] == who.actor)
-                ]
-                rows.append(item)
-            if not rows and not open_vault:
-                raise Problem(
-                    'forbidden', ask_admin_detail(c, vault.admins, 'share credentials, or grant you access to one'), 403
-                )
-            people = [dict(r) for r in c.execute('SELECT id,name,email FROM humans ORDER BY name')] if admin else []
-            bots = [
-                dict(r)
-                for r in c.execute(
-                    'SELECT b.id AS id,b.slug AS slug,b.display_name AS name,bc.owner_id FROM bots b JOIN bot_config bc ON bc.bot=b.id ORDER BY b.display_name'
-                )
-                if admin
-                or r['owner_id'] == H.actor_id(who.actor)
-                or (added and TA.manages(c, who, 'bot:' + r['id'], vault.auth))
-            ]
-            # The computers a model key is shared with by name (Settings > Computers, "Shared with"), named on its grants.
-            computers = (
-                [dict(r) for r in c.execute("SELECT id,label FROM runners ORDER BY lower(label),id")] if admin else []
-            )
             return {
-                'credentials': rows,
-                'can_manage': admin,
-                'people': people,
-                'bots': bots,
-                'computers': computers,
+                'credentials': mine,
+                'can_manage': False,
+                'people': [],
+                'bots': [],
+                'computers': [],
                 'configured': vault.configured,
                 'key_storage': vault.cipher.storage,
             }
-
-    @app.post('/api/v2/credentials')
-    def create(request: Request, body: CredentialWrite):
-        who = acting(request, body)
-        return vault.change(
-            who,
-            request.url.path,
-            request.headers.get('idempotency-key'),
-            body,
-            lambda c, w: TA.require(c, w, TA.key(), action=TA.CREATE, admins=vault.admins, auth=vault.auth),
-            lambda c: vault.write(c, who, body),
-        )
-
-    @app.post('/api/v2/credentials/{cid}')
-    def update(request: Request, cid: str, body: CredentialWrite):
-        # On a person's behalf only the name and bot key name may change: never the secret.
-        if body.on_behalf_of and body.secret is not None:
-            raise Problem('forbidden', 'A stored secret is changed only by a credential administrator', 403)
-        who = acting(request, body)
-        return vault.change(
-            who,
-            request.url.path,
-            request.headers.get('idempotency-key'),
-            body,
-            lambda c, w: TA.require(c, w, TA.key(), action=TA.EDIT, admins=vault.admins, auth=vault.auth),
-            lambda c: vault.write(c, who, body, cid),
-        )
-
-    @app.post('/api/v2/credentials/{cid}/grants')
-    def grant(request: Request, cid: str, body: CredentialGrant):
-        who = acting(request, body)
-        from .tools_delegation import DELEGATE_VIAS
-
-        if body.subject == COMPUTERS:
-            raise Problem('subject', MODELS_FOR_COMPUTERS, 422)
-        if who.via in DELEGATE_VIAS and not who.confirmed and propose:
-            # Agent Ops giving a bot a stored credential for a credential administrator who asked in chat runs at once, as
-            # them: their own rights allow it, and a bot only ever gets what is explicitly granted to it. Anyone else is
-            # refused here in plain words (backend/tool_access.py); a click stays for a person's access, every computer's,
-            # and a holder passing on what they were granted.
-            with store.transaction() as c:
-                validate_identity(c, who)
-                found = TA.require(c, who, TA.key(cid), body.subject, TA.GRANT, admins=vault.admins, auth=vault.auth)
-                if not body.subject.startswith('bot:') or found.parent:
-                    name = vault.row(c, cid)['name']
-                    if who.via != 'botops':
-                        # The Tools Owner gives bots keys for the person who asked; anyone else's access is their tap.
-                        raise Problem(
-                            'forbidden',
-                            f"Giving {body.subject} the stored credential {name} is the person's own tap in Tools: "
-                            'open the key and add them under Who can use it',
-                            403,
-                            extra={'fix': 'Add them under Who can use it', 'link': '#/tools/keys?show=credentials'},
-                        )
-                    return propose(
-                        c,
-                        who,
-                        'POST',
-                        request.url.path,
-                        {'subject': body.subject},
-                        f"Give {body.subject} the stored credential {name}",
-                    )
-        return vault.change(
-            who,
-            request.url.path,
-            request.headers.get('idempotency-key'),
-            body,
-            lambda c, w: TA.require(c, w, TA.key(cid), body.subject, TA.GRANT, admins=vault.admins, auth=vault.auth),
-            lambda c: vault.grant(c, who, cid, body.subject),
-        )
-
-    @app.post('/api/v2/credentials/{cid}/grants/{gid}/revoke')
-    def revoke(request: Request, cid: str, gid: str):
-        who = request.state.identity
-        with store.transaction() as c:
-            validate_identity(c, who)
-            require_seen(c, who, cid, vault.admins)
-            row = c.execute(
-                'SELECT subject,granted_by FROM credential_grants WHERE id=? AND credential_id=?', (gid, cid)
-            ).fetchone()
-            if not row:
-                TA.require(c, who, TA.key(), action=TA.REVOKE, admins=vault.admins, auth=vault.auth)
-                raise Problem('not_found', 'Grant not found', 404)
-            TA.require(c, who, TA.key(cid, row), action=TA.REVOKE, admins=vault.admins, auth=vault.auth)
-            c.execute(
-                'UPDATE credential_grants SET revoked_at=coalesce(revoked_at,?),revoked_by=? WHERE id=?',
-                (H.now(), who.actor, gid),
+        if who.role not in ('human', 'owner'):
+            raise Problem(
+                'forbidden', ask_admin_detail(c, vault.admins, 'share credentials, or grant you access to one'), 403
             )
-            from .agent_subscriptions import revoke_parent
+        admin = administrator(c, who, vault.admins)
+        open_vault = can_open(c, who, vault.admins)
+        rows, added, own = [], False, owned(c, who)
+        from . import api_tools
 
-            revoke_parent(c, who.actor, gid)
-            H.event(c, who.actor, 'credential.revoked', cid, {'grant': gid, 'subject': row['subject']})
-            if vault.row(c, cid)['kind'] == LOGIN:
-                from .website_tools import _close
-
-                _close(cid)
-            return {'ok': True}
-
-    @app.delete('/api/v2/credentials/{cid}')
-    def delete(request: Request, cid: str):
-        who = request.state.identity
-        with store.transaction() as c:
-            validate_identity(c, who)
-            from . import api_tools
-
-            if not TA.admin(c, who, vault.admins):
-                candidate = c.execute('SELECT * FROM credentials WHERE id=? AND kind!=?', (cid, SERVICE)).fetchone()
-                if candidate is None or not adder_may_remove(c, who, candidate, vault.admins, vault.auth):
-                    TA.require(c, who, TA.key(), action=TA.DELETE, admins=vault.admins, auth=vault.auth)
-                elif candidate['kind'] == LOGIN:
-                    from .website_tools import delete_account
-
-                    return delete_account(c, who, candidate['tool_id'], cid, vault.admins, vault.auth)
-            elif api_tools.key_hidden(c, who, cid, vault.admins, vault.auth):
-                raise Problem('not_found', 'Credential not found', 404)
-            TA.person_only(c, who, TA.key(cid))  # Rule P, on the key itself
-            api_tools.refuse_finance_key(c, [cid])  # a Finance source still reads it (409 key_in_use)
-            row = vault.row(c, cid)
-            from .model_subscriptions import before_delete
-
-            before_delete(c, who, cid)
-            grants = c.execute('DELETE FROM credential_grants WHERE credential_id=?', (cid,)).rowcount
-            c.execute('DELETE FROM credentials WHERE id=?', (cid,))
-            api_tools.key_gone(c, who, row, grants)  # credential.deleted keeps its last name, and its tool's event
-            if row['kind'] == LOGIN:
-                from .website_tools import _close
-
-                _close(cid)
-            return {'deleted': True, 'id': cid}
-
-    @app.post('/api/v2/credentials/{cid}/reveal')
-    def reveal(request: Request, cid: str):
-        with store.transaction() as c:
-            return vault.reveal(c, request.state.identity, cid)
-
-    @app.get('/api/v2/credential-runtime')
-    def runtime(request: Request, subscription_runtime: Literal["claude", "codex", "cursor", "musecode"] | None = None):
-        from . import relationship_runs, tool_proxy
-        from .providers import MODEL_KEY_NAMES
-
-        who = request.state.identity
-        if who.role != 'bot':
-            raise Problem('forbidden', 'An active bot run is required', 403)
-        with store.transaction() as c:
-            validate_identity(c, who)
-            from . import model_subscriptions
-
-            subscriptions = []
-            if who.attempt_id and (
-                payer := c.execute(
-                    "SELECT s.delivery FROM attempt_subscriptions s JOIN attempts a ON a.id=s.attempt_id "
-                    "WHERE s.attempt_id=? AND s.runtime=a.handed_runtime AND s.delivery IN ('','agent','legacy') "
-                    "AND (? IS NULL OR s.runtime=?)",
-                    (who.attempt_id, subscription_runtime, subscription_runtime),
-                ).fetchone()
-            ):
-                if payer["delivery"] == "legacy" and (legacy := model_subscriptions.legacy_credential(c, vault, who)):
-                    subscriptions.append(legacy)
-                else:
-                    request.app.state.execution.return_payer_claim(c, who.runner_id, who.attempt_id)
-                    return JSONResponse(
-                        {"error": "payer_wait", "detail": model_subscriptions.PAYER_UNAVAILABLE}, status_code=409
+        hidden = api_tools.hidden_keys(c, who, vault.admins, vault.auth)  # keys of tools this person may not see
+        # A website account is listed on its website tool (backend/website_tools.py), never here.
+        for row in c.execute("SELECT * FROM credentials WHERE kind NOT IN ('login','service') ORDER BY lower(name),id"):
+            if row['id'] in hidden:
+                continue
+            # A credential this person added is listed for sharing (its grants too), never revealed unless granted.
+            mine = row['id'] in own
+            revealable = open_vault and permitted(c, who, row['id'], vault.admins)
+            remove = admin or adder_may_remove(c, who, row, vault.admins, vault.auth)
+            if not (revealable or mine):
+                if remove:
+                    rows.append(
+                        {k: row[k] for k in ('id', 'name', 'kind', 'env', 'tool_id')}
+                        | {
+                            'stored': row['ciphertext'] is not None,
+                            'can_reveal': False,
+                            'can_remove': True,
+                            'remove_only': True,
+                            'grants': [],
+                        }
                     )
-            values = []
-            relationship = who.actor == relationship_runs.ACTOR
-            explicit = explicitly_granted(c, who.actor)
-            held = explicit if relationship else granted(c, who.actor)
-            # A proxied tool's key stays here: the run gets a token for the proxy instead (backend/tool_proxy.py).
-            proxied = {} if relationship else tool_proxy.proxied_tools(c)
-            # A website account never reaches a run: its browser commands type it (backend/website_tools.py).
-            for row in c.execute(RUN_ROWS):
-                if row['ciphertext'] is not None and row['id'] in held:
-                    if (
-                        not relationship
-                        and model_env(row['name'], row['kind'], row['env']) in MODEL_KEY_NAMES
-                        and row['tool_id'] is None
-                    ):
-                        continue  # Computer runtime providers reach a turn only through Paid by.
-                    if relationship and not relationship_model_key(row):
-                        continue
-                    tool, way = held_at_read(c, proxied, row, who.actor, vault.cipher)
-                    if way == 'skip':
-                        continue
-                    if tool is not None:
-                        values.append(
-                            tool_proxy.runtime_item(
-                                c,
-                                vault,
-                                store.settings,
-                                row,
-                                tool,
-                                who.actor,
-                                attempt=who.attempt_id,
-                                agent=bool(who.agent),
-                            )
-                        )
-                        record_use(
-                            c,
-                            who.actor,
-                            'credential.proxied',
-                            row['id'],
-                            {'attempt': who.attempt_id or None, 'tool': tool['id']},
-                            windowed=bool(who.attempt_id),
-                        )
-                        continue
-                    if row['id'] in explicit:
-                        value = vault.reveal(c, who, row['id'], delivered=True)
-                    else:
-                        # A key the bot reads by default (backend/default_read.py) is a Read key: its value goes to
-                        # the run as a granted one's does, and never to a reveal.
-                        value = {'id': row['id'], 'value': vault.cipher.decrypt(c, row)}
-                        record_use(
-                            c,
-                            who.actor,
-                            'credential.revealed',
-                            row['id'],
-                            {'attempt': who.attempt_id or None, 'default_read': True},
-                            windowed=bool(who.attempt_id),
-                        )
-                    values.append(
-                        {'id': row['id'], 'name': row['name'], 'env': row['env'], 'kind': row['kind'], **value}
+                continue
+            added |= mine
+            # tool_id: the API tool that holds it as a key, so Tools lists it on that tool, not as a loose key.
+            item = (
+                vault.brief(row)
+                | {'can_reveal': revealable, 'can_remove': remove, 'tool_id': row['tool_id']}
+                | last_used(c, row['id'])
+            )
+            item['grants'] = [
+                dict(g)
+                | {
+                    'can_revoke': admin
+                    or TA.may_change_access(
+                        c, who, TA.key(row['id'], g), action=TA.REVOKE, admins=vault.admins, auth=vault.auth
                     )
-            if relationship:
-                return {'credentials': values}
-            # Never the Tico AI Gateway's key: a run reaches it through its runner (runner-gateway-credentials below).
-            # Each held key of an MCP tool brings its server, with no bot.yaml entry (backend/mcp_connect.py).
-            from .mcp_connect import runtime_servers
-
-            servers = runtime_servers(c, values)
-            # The settings of each tool it holds a key of (backend/tool_settings.py): plain values, after the keys.
-            from . import tool_settings
-
-            values += tool_settings.runtime_items(c, held, {v['env'] for v in values if v.get('env')})
-            return {
-                'credentials': values,
-                **({'subscriptions': subscriptions} if subscriptions else {}),
-                **({'mcp_servers': servers} if servers else {}),
-                **({'subscription_activated': False} if subscription_runtime else {}),
-            }
-
-    @app.get('/api/v2/runner-gateway-credentials')
-    def gateway_credentials(request: Request, attempt: str):
-        """The Tico AI Gateway's key and URL for a run on a Tico model, to the computer running it and to nothing else.
-        The run itself never holds the key; its runner relays its calls (runner-rs/src/gateway_relay.rs)."""
-        who = request.state.identity
-        if who.role != 'runner':
-            raise Problem('forbidden', 'Only a registered computer may ask for this', 403)
-        with store.transaction() as c:
-            if not c.execute('SELECT 1 FROM runners WHERE id=? AND revoked_at IS NULL', (who.runner_id,)).fetchone():
-                raise Problem('forbidden', 'Only a registered computer may ask for this', 403)
-            row = c.execute('SELECT runner_id,state FROM attempts WHERE id=?', (attempt,)).fetchone()
-            if not row or row['runner_id'] != who.runner_id:
-                raise Problem('forbidden', 'That run is not on this Computer', 403)
-            if row['state'] not in ('leased', 'running'):
-                raise Problem('stale_lease', 'That run has ended', 409)
-            from .gateway_connection import run_credentials_for
-
-            return {'credentials': run_credentials_for(c, vault, store.settings, who, attempt)}
-
-    @app.get('/api/v2/runner-watcher-credentials')
-    def watcher_credentials(request: Request, bot: str):
-        who = request.state.identity
-
-        def placed(c):
-            migration_runner(c, who)
-            if not c.execute(
-                'SELECT 1 FROM assignments a JOIN bots b ON b.id=a.bot '
-                'WHERE a.runner_id=? AND a.bot=? AND b.state=\'active\'',
-                (who.runner_id, bot),
-            ).fetchone():
-                raise Problem('forbidden', 'That active bot is not on this Computer', 403)
-
-        # Most watchers hold no credential: answer those from a read, so the poll never queues for the write lock.
-        # Sending a value records it, so that and its checks run in one write transaction, as before.
-        with store.read_transaction() as c:
-            bot = (H.resolve_bot(c, bot) or {}).get('id', bot)
-            placed(c)
-            held = granted(c, 'bot:' + bot)
-            if not any(
-                row['id'] in held
-                for row in c.execute(
-                    "SELECT id FROM credentials WHERE ciphertext IS NOT NULL AND env!='' AND kind!='login'"
+                }
+                for g in c.execute(
+                    'SELECT id,subject,granted_by,parent_id,created_at FROM credential_grants WHERE credential_id=? AND revoked_at IS NULL',
+                    (row['id'],),
                 )
-            ):
-                from . import tool_settings
+                if effective_grant(c, row['id'], g['subject'])
+                and (admin or mine or g['subject'] == who.actor or g['granted_by'] == who.actor)
+            ]
+            rows.append(item)
+        if not rows and not open_vault:
+            raise Problem(
+                'forbidden', ask_admin_detail(c, vault.admins, 'share credentials, or grant you access to one'), 403
+            )
+        people = [dict(r) for r in c.execute('SELECT id,name,email FROM humans ORDER BY name')] if admin else []
+        bots = [
+            dict(r)
+            for r in c.execute(
+                'SELECT b.id AS id,b.slug AS slug,b.display_name AS name,bc.owner_id FROM bots b JOIN bot_config bc ON bc.bot=b.id ORDER BY b.display_name'
+            )
+            if admin
+            or r['owner_id'] == H.actor_id(who.actor)
+            or (added and TA.manages(c, who, 'bot:' + r['id'], vault.auth))
+        ]
+        # The computers a model key is shared with by name (Settings > Computers, "Shared with"), named on its grants.
+        computers = (
+            [dict(r) for r in c.execute("SELECT id,label FROM runners ORDER BY lower(label),id")] if admin else []
+        )
+        return {
+            'credentials': rows,
+            'can_manage': admin,
+            'people': people,
+            'bots': bots,
+            'computers': computers,
+            'configured': vault.configured,
+            'key_storage': vault.cipher.storage,
+        }
 
-                return {'credentials': tool_settings.runtime_items(c, held)}
-        with store.transaction() as c:
-            placed(c)
-            values = []
-            held = granted(c, 'bot:' + bot)
-            from . import tool_proxy
 
-            proxied = tool_proxy.proxied_tools(c)
-            for row in c.execute(RUN_ROWS):
-                if row['ciphertext'] is not None and row['env'] and row['id'] in held:
-                    tool, way = held_at_read(c, proxied, row, 'bot:' + bot, vault.cipher)
-                    if way == 'skip':
-                        continue
-                    if tool is not None:
-                        values.append(
-                            tool_proxy.runtime_item(
-                                c, vault, store.settings, row, tool, 'bot:' + bot, runner=who.runner_id
-                            )
-                        )
-                        record_use(
-                            c,
-                            who.actor,
-                            'credential.proxied',
-                            row['id'],
-                            {'bot': bot, 'runner': who.runner_id, 'use': 'watcher', 'tool': tool['id']},
-                            windowed=True,
-                        )
-                        continue
+@router.post('/api/v2/credentials')
+def create(request: Request, body: CredentialWrite):
+    vault = _services(request).vault
+    who = _acting(request, body)
+    return vault.change(
+        who,
+        request.url.path,
+        request.headers.get('idempotency-key'),
+        body,
+        lambda c, w: TA.require(c, w, TA.key(), action=TA.CREATE, admins=vault.admins, auth=vault.auth),
+        lambda c: vault.write(c, who, body),
+    )
+
+
+@router.post('/api/v2/credentials/{cid}')
+def update(request: Request, cid: str, body: CredentialWrite):
+    # On a person's behalf only the name and bot key name may change: never the secret.
+    vault = _services(request).vault
+    if body.on_behalf_of and body.secret is not None:
+        raise Problem('forbidden', 'A stored secret is changed only by a credential administrator', 403)
+    who = _acting(request, body)
+    return vault.change(
+        who,
+        request.url.path,
+        request.headers.get('idempotency-key'),
+        body,
+        lambda c, w: TA.require(c, w, TA.key(), action=TA.EDIT, admins=vault.admins, auth=vault.auth),
+        lambda c: vault.write(c, who, body, cid),
+    )
+
+
+@router.post('/api/v2/credentials/{cid}/grants')
+def grant(request: Request, cid: str, body: CredentialGrant, deps: Injected):
+    store = deps.store
+    vault = _services(request).vault
+    propose = _services(request).propose
+    who = _acting(request, body)
+    from .tools_delegation import DELEGATE_VIAS
+
+    if body.subject == COMPUTERS:
+        raise Problem('subject', MODELS_FOR_COMPUTERS, 422)
+    if who.via in DELEGATE_VIAS and not who.confirmed and propose:
+        # Agent Ops giving a bot a stored credential for a credential administrator who asked in chat runs at once, as
+        # them: their own rights allow it, and a bot only ever gets what is explicitly granted to it. Anyone else is
+        # refused here in plain words (backend/tool_access.py); a click stays for a person's access, every computer's,
+        # and a holder passing on what they were granted.
+        with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
+            validate_identity(c, who)
+            found = TA.require(c, who, TA.key(cid), body.subject, TA.GRANT, admins=vault.admins, auth=vault.auth)
+            if (not body.subject.startswith('bot:') and body.subject != who.actor) or found.parent:
+                name = vault.row(c, cid)['name']
+                if who.via != 'botops':
+                    # The Tools Owner gives bots, and the person who asked, keys; anyone else's access is their tap.
+                    raise Problem(
+                        'forbidden',
+                        f"Giving {body.subject} the stored credential {name} is the person's own tap in Tools: "
+                        'open the key and add them under Who can use it',
+                        403,
+                        extra={'fix': 'Add them under Who can use it', 'link': '#/tools/keys?show=credentials'},
+                    )
+                return propose(
+                    c,
+                    who,
+                    'POST',
+                    request.url.path,
+                    {'subject': body.subject},
+                    f"Give {body.subject} the stored credential {name}",
+                )
+    return vault.change(
+        who,
+        request.url.path,
+        request.headers.get('idempotency-key'),
+        body,
+        lambda c, w: TA.require(c, w, TA.key(cid), body.subject, TA.GRANT, admins=vault.admins, auth=vault.auth),
+        lambda c: vault.grant(c, who, cid, body.subject),
+    )
+
+
+@router.post('/api/v2/credentials/{cid}/grants/{gid}/revoke')
+def revoke(request: Request, cid: str, gid: str, deps: Injected):
+    store = deps.store
+    vault = _services(request).vault
+    who = request.state.identity
+    with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
+        validate_identity(c, who)
+        require_seen(c, who, cid, vault.admins)
+        row = c.execute(
+            'SELECT subject,granted_by FROM credential_grants WHERE id=? AND credential_id=?', (gid, cid)
+        ).fetchone()
+        if not row:
+            TA.require(c, who, TA.key(), action=TA.REVOKE, admins=vault.admins, auth=vault.auth)
+            raise Problem('not_found', 'Grant not found', 404)
+        TA.require(c, who, TA.key(cid, row), action=TA.REVOKE, admins=vault.admins, auth=vault.auth)
+        c.execute(
+            'UPDATE credential_grants SET revoked_at=coalesce(revoked_at,?),revoked_by=? WHERE id=?',
+            (H.now(), who.actor, gid),
+        )
+        from .agent_subscriptions import revoke_parent
+
+        revoke_parent(c, who.actor, gid)
+        H.event(c, who.actor, 'credential.revoked', cid, {'grant': gid, 'subject': row['subject']})
+        if vault.row(c, cid)['kind'] == LOGIN:
+            from .website_tools import _close
+
+            _close(cid)
+        return {'ok': True}
+
+
+@router.delete('/api/v2/credentials/{cid}')
+def delete(request: Request, cid: str, deps: Injected):
+    store = deps.store
+    vault = _services(request).vault
+    who = request.state.identity
+    with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
+        validate_identity(c, who)
+        from . import api_tools
+
+        if not TA.admin(c, who, vault.admins):
+            candidate = c.execute('SELECT * FROM credentials WHERE id=? AND kind!=?', (cid, SERVICE)).fetchone()
+            if candidate is None or not adder_may_remove(c, who, candidate, vault.admins, vault.auth):
+                TA.require(c, who, TA.key(), action=TA.DELETE, admins=vault.admins, auth=vault.auth)
+            elif candidate['kind'] == LOGIN:
+                from .website_tools import delete_account
+
+                return delete_account(c, who, candidate['tool_id'], cid, vault.admins, vault.auth)
+        elif api_tools.key_hidden(c, who, cid, vault.admins, vault.auth):
+            raise Problem('not_found', 'Credential not found', 404)
+        TA.person_only(c, who, TA.key(cid))  # Rule P, on the key itself
+        api_tools.refuse_finance_key(c, [cid])  # a Finance source still reads it (409 key_in_use)
+        row = vault.row(c, cid)
+        from .model_subscriptions import before_delete
+
+        before_delete(c, who, cid)
+        grants = c.execute('DELETE FROM credential_grants WHERE credential_id=?', (cid,)).rowcount
+        c.execute('DELETE FROM credentials WHERE id=?', (cid,))
+        api_tools.key_gone(c, who, row, grants)  # credential.deleted keeps its last name, and its tool's event
+        if row['kind'] == LOGIN:
+            from .website_tools import _close
+
+            _close(cid)
+        return {'deleted': True, 'id': cid}
+
+
+@router.post('/api/v2/credentials/{cid}/reveal')
+def reveal(request: Request, cid: str, deps: Injected):
+    store = deps.store
+    vault = _services(request).vault
+    with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
+        return vault.reveal(c, request.state.identity, cid)
+
+
+@router.get('/api/v2/credential-runtime')
+def runtime(
+    request: Request,
+    deps: Injected,
+    subscription_runtime: Literal["claude", "codex", "cursor", "musecode"] | None = None,
+):
+    store = deps.store
+    vault = _services(request).vault
+    from . import relationship_runs, tool_proxy
+    from .providers import MODEL_KEY_NAMES
+
+    who = request.state.identity
+    if who.role != 'bot':
+        raise Problem('forbidden', 'An active bot run is required', 403)
+    with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
+        validate_identity(c, who)
+        from . import model_subscriptions
+
+        subscriptions = []
+        if who.attempt_id and (
+            payer := c.execute(
+                "SELECT s.delivery FROM attempt_subscriptions s JOIN attempts a ON a.id=s.attempt_id "
+                "WHERE s.attempt_id=? AND s.runtime=a.handed_runtime AND s.delivery IN ('','agent','legacy') "
+                "AND (? IS NULL OR s.runtime=?)",
+                (who.attempt_id, subscription_runtime, subscription_runtime),
+            ).fetchone()
+        ):
+            if payer["delivery"] == "legacy" and (legacy := model_subscriptions.legacy_credential(c, vault, who)):
+                subscriptions.append(legacy)
+            else:
+                request.app.state.execution.return_payer_claim(c, who.runner_id, who.attempt_id)
+                return JSONResponse(
+                    {"error": "payer_wait", "detail": model_subscriptions.PAYER_UNAVAILABLE}, status_code=409
+                )
+        values = []
+        relationship = who.actor == relationship_runs.ACTOR
+        explicit = explicitly_granted(c, who.actor)
+        held = explicit if relationship else granted(c, who.actor)
+        # A proxied tool's key stays here: the run gets a token for the proxy instead (backend/tool_proxy.py).
+        proxied = {} if relationship else tool_proxy.proxied_tools(c)
+        # A website account never reaches a run: its browser commands type it (backend/website_tools.py).
+        for row in c.execute(RUN_ROWS):
+            if row['ciphertext'] is not None and row['id'] in held:
+                if (
+                    not relationship
+                    and model_env(row['name'], row['kind'], row['env']) in MODEL_KEY_NAMES
+                    and row['tool_id'] is None
+                ):
+                    continue  # Computer runtime providers reach a turn only through Paid by.
+                if relationship and not relationship_model_key(row):
+                    continue
+                tool, way = held_at_read(c, proxied, row, who.actor, vault.cipher)
+                if way == 'skip':
+                    continue
+                if tool is not None:
                     values.append(
-                        {'id': row['id'], 'env': row['env'], 'kind': row['kind'], 'value': vault.cipher.decrypt(c, row)}
+                        tool_proxy.runtime_item(
+                            c,
+                            vault,
+                            store.settings,
+                            row,
+                            tool,
+                            who.actor,
+                            attempt=who.attempt_id,
+                            agent=bool(who.agent),
+                        )
                     )
                     record_use(
                         c,
                         who.actor,
-                        'credential.sent_to_computer',
+                        'credential.proxied',
                         row['id'],
-                        {'bot': bot, 'runner': who.runner_id, 'use': 'watcher'},
-                        windowed=True,
+                        {'attempt': who.attempt_id or None, 'tool': tool['id']},
+                        windowed=bool(who.attempt_id),
                     )
+                    continue
+                if row['id'] in explicit:
+                    value = vault.reveal(c, who, row['id'], delivered=True)
+                else:
+                    # A key the bot reads by default (backend/default_read.py) is a Read key: its value goes to
+                    # the run as a granted one's does, and never to a reveal.
+                    value = {'id': row['id'], 'value': vault.cipher.decrypt(c, row)}
+                    record_use(
+                        c,
+                        who.actor,
+                        'credential.revealed',
+                        row['id'],
+                        {'attempt': who.attempt_id or None, 'default_read': True},
+                        windowed=bool(who.attempt_id),
+                    )
+                values.append({'id': row['id'], 'name': row['name'], 'env': row['env'], 'kind': row['kind'], **value})
+        if relationship:
+            return {'credentials': values}
+        # Never the Tico AI Gateway's key: a run reaches it through its runner (runner-gateway-credentials below).
+        # Each held key of an MCP tool brings its server, with no bot.yaml entry (backend/mcp_connect.py).
+        from .mcp_connect import runtime_servers
+
+        servers = runtime_servers(c, values)
+        # The settings of each tool it holds a key of (backend/tool_settings.py): plain values, after the keys.
+        from . import tool_settings
+
+        values += tool_settings.runtime_items(c, held, {v['env'] for v in values if v.get('env')})
+        return {
+            'credentials': values,
+            **({'subscriptions': subscriptions} if subscriptions else {}),
+            **({'mcp_servers': servers} if servers else {}),
+            **({'subscription_activated': False} if subscription_runtime else {}),
+        }
+
+
+@router.get('/api/v2/runner-gateway-credentials')
+def gateway_credentials(request: Request, attempt: str, deps: Injected):
+    """The Tico AI Gateway's key and URL for a run on a Tico model, to the computer running it and to nothing else.
+    The run itself never holds the key; its runner relays its calls (runner-rs/src/gateway_relay.rs)."""
+    store = deps.store
+    vault = _services(request).vault
+    who = request.state.identity
+    if who.role != 'runner':
+        raise Problem('forbidden', 'Only a registered computer may ask for this', 403)
+    with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
+        if not c.execute('SELECT 1 FROM runners WHERE id=? AND revoked_at IS NULL', (who.runner_id,)).fetchone():
+            raise Problem('forbidden', 'Only a registered computer may ask for this', 403)
+        row = c.execute('SELECT runner_id,state FROM attempts WHERE id=?', (attempt,)).fetchone()
+        if not row or row['runner_id'] != who.runner_id:
+            raise Problem('forbidden', 'That run is not on this Computer', 403)
+        if row['state'] not in ('leased', 'running'):
+            raise Problem('stale_lease', 'That run has ended', 409)
+        from .gateway_connection import run_credentials_for
+
+        return {'credentials': run_credentials_for(c, vault, store.settings, who, attempt)}
+
+
+@router.get('/api/v2/runner-watcher-credentials')
+def watcher_credentials(request: Request, bot: str, deps: Injected):
+    store = deps.store
+    vault = _services(request).vault
+    who = request.state.identity
+
+    def placed(c):
+        _migration_runner(c, who)
+        if not c.execute(
+            'SELECT 1 FROM assignments a JOIN bots b ON b.id=a.bot '
+            'WHERE a.runner_id=? AND a.bot=? AND b.state=\'active\'',
+            (who.runner_id, bot),
+        ).fetchone():
+            raise Problem('forbidden', 'That active bot is not on this Computer', 403)
+
+    # Most watchers hold no credential: answer those from a read, so the poll never queues for the write lock.
+    # Sending a value records it, so that and its checks run in one write transaction, as before.
+    with cast("AbstractContextManager[sqlite3.Connection]", store.read_transaction()) as c:
+        bot = (H.resolve_bot(c, bot) or {}).get('id', bot)
+        placed(c)
+        held = granted(c, 'bot:' + bot)
+        if not any(
+            row['id'] in held
+            for row in c.execute(
+                "SELECT id FROM credentials WHERE ciphertext IS NOT NULL AND env!='' AND kind!='login'"
+            )
+        ):
             from . import tool_settings
 
-            values += tool_settings.runtime_items(c, held, {v['env'] for v in values})
-            return {'credentials': values}
+            return {'credentials': tool_settings.runtime_items(c, held)}
+    with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
+        placed(c)
+        values = []
+        held = granted(c, 'bot:' + bot)
+        from . import tool_proxy
 
-    @app.get('/api/v2/runner-model-credentials')
-    def model_credentials(request: Request, runtime: str, login: str = ''):
-        """The model key or token this computer signs `runtime` in with: the key subscription it is given that is kept
-        in the vault (its own, added from Settings > Computers before D11-4, or a shared one). Only those, named for
-        this runtime: never one granted to a bot, never a subscription sealed in Settings > Providers. Runners of
-        v0.6.0-rc.1 on poll it, so the reply keeps its shape, and `login` (a key job's id) is still taken and answered
-        with nothing (backend/model_subscriptions.py keys_for)."""
-        who = request.state.identity
-        names = providers.MODEL_KEYS.get(runtime)
-        if who.role != 'runner':
-            raise Problem('forbidden', 'Only a registered computer may ask for this', 403)
-        if not names:
-            raise Problem('runtime', 'That runtime has no key or token to sign in with', 422)
-        from .model_subscriptions import keys_for
-
-        def chosen(c):
-            if not c.execute('SELECT 1 FROM runners WHERE id=? AND revoked_at IS NULL', (who.runner_id,)).fetchone():
-                raise Problem('forbidden', 'Only a registered computer may ask for this', 403)
-            # The key it is given; none once a person cleared it or signed it out (model_login).
-            return keys_for(c, vault, who.runner_id, runtime, login)
-
-        # Most computers poll with no key to send (signed out, or on a subscription): answer those from a read,
-        # so the poll never queues for the write lock. Sending a key records it, so that runs in one write transaction.
-        with store.read_transaction() as c:
-            reply, sent = chosen(c)
-        if not sent:
-            return reply
-        with store.transaction() as c:
-            reply, sent = chosen(c)
-            for cid in sent:
+        proxied = tool_proxy.proxied_tools(c)
+        for row in c.execute(RUN_ROWS):
+            if row['ciphertext'] is not None and row['env'] and row['id'] in held:
+                tool, way = held_at_read(c, proxied, row, 'bot:' + bot, vault.cipher)
+                if way == 'skip':
+                    continue
+                if tool is not None:
+                    values.append(
+                        tool_proxy.runtime_item(c, vault, store.settings, row, tool, 'bot:' + bot, runner=who.runner_id)
+                    )
+                    record_use(
+                        c,
+                        who.actor,
+                        'credential.proxied',
+                        row['id'],
+                        {'bot': bot, 'runner': who.runner_id, 'use': 'watcher', 'tool': tool['id']},
+                        windowed=True,
+                    )
+                    continue
+                values.append(
+                    {'id': row['id'], 'env': row['env'], 'kind': row['kind'], 'value': vault.cipher.decrypt(c, row)}
+                )
                 record_use(
                     c,
                     who.actor,
                     'credential.sent_to_computer',
-                    cid,
-                    {'runtime': runtime, 'runner': who.runner_id},
-                    windowed=False,
+                    row['id'],
+                    {'bot': bot, 'runner': who.runner_id, 'use': 'watcher'},
+                    windowed=True,
                 )
-            return reply
+        from . import tool_settings
+
+        values += tool_settings.runtime_items(c, held, {v['env'] for v in values})
+        return {'credentials': values}
+
+
+@router.get('/api/v2/runner-model-credentials')
+def model_credentials(request: Request, runtime: str, deps: Injected, login: str = ''):
+    """The model key or token this computer signs `runtime` in with: the key subscription it is given that is kept
+    in the vault (its own, added from Settings > Computers before D11-4, or a shared one). Only those, named for
+    this runtime: never one granted to a bot, never a subscription sealed in Settings > Providers. Runners of
+    v0.6.0-rc.1 on poll it, so the reply keeps its shape, and `login` (a key job's id) is still taken and answered
+    with nothing (backend/model_subscriptions.py keys_for)."""
+    store = deps.store
+    vault = _services(request).vault
+    who = request.state.identity
+    names = providers.MODEL_KEYS.get(runtime)
+    if who.role != 'runner':
+        raise Problem('forbidden', 'Only a registered computer may ask for this', 403)
+    if not names:
+        raise Problem('runtime', 'That runtime has no key or token to sign in with', 422)
+    from .model_subscriptions import keys_for
+
+    def chosen(c):
+        if not c.execute('SELECT 1 FROM runners WHERE id=? AND revoked_at IS NULL', (who.runner_id,)).fetchone():
+            raise Problem('forbidden', 'Only a registered computer may ask for this', 403)
+        # The key it is given; none once a person cleared it or signed it out (model_login).
+        return keys_for(c, vault, who.runner_id, runtime, login)
+
+    # Most computers poll with no key to send (signed out, or on a subscription): answer those from a read,
+    # so the poll never queues for the write lock. Sending a key records it, so that runs in one write transaction.
+    with cast("AbstractContextManager[sqlite3.Connection]", store.read_transaction()) as c:
+        reply, sent = chosen(c)
+    if not sent:
+        return reply
+    with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
+        reply, sent = chosen(c)
+        for cid in sent:
+            record_use(
+                c,
+                who.actor,
+                'credential.sent_to_computer',
+                cid,
+                {'runtime': runtime, 'runner': who.runner_id},
+                windowed=False,
+            )
+        return reply

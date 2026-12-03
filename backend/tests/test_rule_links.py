@@ -8,7 +8,7 @@ import json
 
 import pytest
 
-from backend import email_sending as S
+from backend.modules.channels.mail import email_sending as S
 from backend import org_rule_check as K
 from backend import rule_links as L
 from backend.auth import Identity
@@ -317,7 +317,7 @@ def test_rules_links_lists_each_link_with_its_mode_and_30_day_counts(ruled, monk
     assert links["tool:acme"]["counts"] is None
     assert "tool:quiet" not in {row["id"] for row in get(api, "rule-links", token="ben-test")["links"]}
     assert api.get("/api/v2/rule-links", headers=headers("cara-test")).status_code == 403
-    from backend import support_access
+    from backend.modules.support import support_access
 
     monkeypatch.setattr(support_access, "check_live", lambda c, who: None)  # a live support session, as opened
     store.settings.test_identities["support-app"] = Identity("human:tico-support", "human", support="app")

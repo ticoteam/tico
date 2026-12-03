@@ -367,7 +367,7 @@ def test_agent_ops_changes_a_bots_tools_as_the_requester_who_owns_it_and_never_f
     api, agent_ops
 ):
     attempt = turn(api, agent_ops, text="Let my inbox bot send mail")
-    register(api, attempt, "cara-mail", template="inbox-manager")
+    register(api, attempt, "cara-mail", template="support-owner")
     # With the header the requester's rights decide; without it (an older client) the turn's person still does.
     delegated = {**headers(attempt["token"]), "X-Tico-On-Behalf-Of": "turn"}
     with_header = api.post("/api/v2/bots/cara-mail/tools", json=GMAIL_SEND, headers=delegated)

@@ -7,7 +7,7 @@ import contextlib
 import json
 import random
 
-from backend import meetings
+from backend.modules.channels.calls import meetings
 from backend.context_search import excerpt, meeting_info, readable, terms, transcript_text
 from backend.store import Problem
 from backend.tests.helpers.statement_scope import measuring, recorder

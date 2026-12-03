@@ -5,7 +5,9 @@ use serde_json::{json, Value};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::{self, Instant};
 
-use super::{keep_session, text_of, unstopped, CodexHost, Drive, Fail, Runner, Segment};
+use crate::hosts::codex::CodexHost;
+
+use super::{keep_session, text_of, unstopped, Drive, Fail, Runner, Segment};
 use super::{Duration, Ordering, VOICE_INTERRUPT_WAIT};
 
 const TURN_START_ACK: Duration = Duration::from_secs(10);

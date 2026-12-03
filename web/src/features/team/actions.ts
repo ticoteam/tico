@@ -63,6 +63,9 @@ import {
   type TaskTab,
 } from './queries';
 import { instructionsChange, LIST_FIELDS, managerOf, rowOf, seatHref, type ListLine } from './model';
+import { ADD_STEPS, TABS } from './tabs';
+
+export { ADD_STEPS, TABS, type AddStep, type Tab } from './tabs';
 
 const slug = z.string().check(z.minLength(1), z.maxLength(100), z.describe("an agent's slug"));
 const person = z.string().check(z.minLength(1), z.maxLength(100), z.describe("a person's id"));
@@ -83,9 +86,6 @@ async function said<T>(fallback: string, send: () => Promise<T>): Promise<T> {
   }
 }
 
-export const TABS = ['settings', 'instructions', 'model', 'computer', 'screen', 'slack'] as const;
-export type Tab = (typeof TABS)[number];
-
 export const openTeammate = defineAction({
   id: 'team.open',
   title: 'Open a teammate',
@@ -101,9 +101,6 @@ export const openTeammate = defineAction({
       title: `Open ${a.name}`,
     })),
 });
-
-export const ADD_STEPS = ['pick', 'new', 'template', 'person', 'cloud'] as const;
-export type AddStep = (typeof ADD_STEPS)[number];
 
 /** Add teammate: the dialog over any page (`?add=`), onto the team the address names (`?team=`, which the menu shows)
     or the one given. */
@@ -369,8 +366,13 @@ export const dreamAnswer = defineAction({
   id: 'agents.answerDream',
   title: "Answer a dreaming agent's questions",
   kind: 'change',
-  input: z.strictObject({ slug, task: dreamTask, text: z.string().check(z.minLength(1), z.maxLength(8000)) }),
-  run: (_ctx, { slug, task, text }) => said("Couldn't send the answers", () => answerDream(slug, task, text)),
+  input: z.strictObject({
+    slug,
+    task: dreamTask,
+    text: z.string().check(z.minLength(1), z.maxLength(8000)),
+    ask: z.optional(z.string().check(z.maxLength(100), z.describe("the dream's ❓ the answers are to (qmark:<id>)"))),
+  }),
+  run: (_ctx, { slug, task, text, ask }) => said("Couldn't send the answers", () => answerDream(slug, task, text, ask)),
   did: () => 'Sent the answers',
   target: ({ slug }) => onDream(slug),
 });

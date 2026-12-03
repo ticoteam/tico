@@ -125,7 +125,7 @@ every attachment is taken daily and restore-tested), behind Cloudflare Access. I
 run and
 bot setting, serves the web app (`web/`, built into `build/web`), and runs the scheduler that turns due routines into
 tasks. It never runs a bot. It runs from the Docker image ([install.md](install.md)). Beside it
-on the same host, the Slack gateway (`backend/slack_gateway.py`, its own unit) turns a DM to
+on the same host, the Slack gateway (`backend/modules/channels/slack/slack_gateway.py`, its own unit) turns a DM to
 Tico or an `@Tico` in a channel into a message for the bot the decision model routes it to, posts the
 reply back under that bot's name, and stores everything else said in the channels Tico is
 in; a channel bots read comes into a read-only thread they catch up on within the hour (`docs/slack-gateway.md`).
@@ -150,13 +150,13 @@ one `SELECT` at a time, each caller seeing only what the JSON API would show it,
 **Your Mac's runner** — the Rust runner `tico-runner` (`runner-rs/`), with Python helpers in `runner_support/` for the side
 jobs, registered once with **Add computer** in **Settings → Computers** (`scripts/setup-runner.sh`, credential in
 `~/.config/tico/runner.json`). Three launchd jobs, installed and managed with `scripts/tico-computer`. Their plists name
-`runner`, which forwards to `runner_support/` (runner/__init__.py):
+`runner_support`:
 
 | Job | Command | What it does |
 |---|---|---|
-| `team.tico.tico-bot` | `python -m runner run` (execs `tico-runner run`) | Heartbeats every 15 s with readiness, claims work for the bots assigned to this computer, runs each run in the bot's local repository with the local model CLI, streams output back |
-| `team.tico.tico-close-calls` | `python -m runner close-calls` | Every five minutes, imports available Close call and Notetaker meeting transcripts without fetching audio, using the local Close key (Ana's Mac only; `scripts/tico-computer install close-calls`) |
-| `team.tico.tico-importers` | `python -m runner importers` | Runs the meeting importers the owner turned on for this computer (Zoom, Google Meet, Granola), using credentials kept in `secrets/` here; see [Meetings](meetings.md#meeting-importers) (`scripts/tico-computer install importers`) |
+| `team.tico.tico-bot` | `python -m runner_support run` (execs `tico-runner run`) | Heartbeats every 15 s with readiness, claims work for the bots assigned to this computer, runs each run in the bot's local repository with the local model CLI, streams output back |
+| `team.tico.tico-close-calls` | `python -m runner_support close-calls` | Every five minutes, imports available Close call and Notetaker meeting transcripts without fetching audio, using the local Close key (Ana's Mac only; `scripts/tico-computer install close-calls`) |
+| `team.tico.tico-importers` | `python -m runner_support importers` | Runs the meeting importers the owner turned on for this computer (Zoom, Google Meet, Granola), using credentials kept in `secrets/` here; see [Meetings](meetings.md#meeting-importers) (`scripts/tico-computer install importers`) |
 
 A Linux runner (the Docker image) has no launchd: with `TICO_SIDE_JOBS=1` (set by the image) `tico-runner run` supervises `importers` (while Tico assigns importers to this computer) and
 `close-calls` (while the Close key is in `secrets/`) as child processes with restart and backoff
@@ -680,7 +680,7 @@ a Responder with tasks, and a Doer whose runs for a week all did nothing.
 A human is normally the browser sign-in (Cloudflare Access). A **personal API token** is the
 same human from a script, a cron job or another computer, with no browser: any human (the owner may
 limit it to admins, Settings > People) opens **Connect an external agent** beside their email
-(or **Settings → Computers → API tokens**), gives the
+(or **Settings > Account > API tokens**), gives the
 token a label and a life (90 days unless changed, a year at most), and copies it once; it is
 not shown again and only its hash is kept. Then:
 
@@ -715,7 +715,6 @@ made or revoked is an `events` row (`token.create`, `token.revoke`).
 | `integrations/` | one page per outside system (what it is, how a bot uses it, rules, recipes) and the query lists; served as **Tools** and `tico tool show <service>`, with the learnings bots add |
 | `questions/` | the question sets the decision model answers (`tico_decision_ask`, `tico decision ask`, an automation's decide step, the meeting brain): one versioned JSON file per decision, with its thresholds |
 | `web/` | the web app (React, built by Vite into `build/web` and served at `/`); `desktop/` is the Electron app around it |
-| `app/` | the native macOS shell around hub.acme.example |
 | `infra/` | the EC2 stack, release packaging, deploy and restore scripts |
 | `scripts/` | `tico` (the teamwork CLI bots and people use), `tico-computer` (operate this computer), `hub` (`tico`'s old name), setup, publishing and maintenance |
 | `docs/` | team knowledge |

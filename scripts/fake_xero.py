@@ -1,5 +1,5 @@
 """A stand-in for Xero's accounting API for end-to-end runs on a developer's computer: stdlib only, on 127.0.0.1, in
-memory. It answers the calls backend/finance/xero.py makes (lists with page and If-Modified-Since, the whole lists of accounts and bank transfers, the system account lookup,
+memory. It answers the calls backend/modules/finance/finance/xero.py makes (lists with page and If-Modified-Since, the whole lists of accounts and bank transfers, the system account lookup,
 creates and credit-note allocations with Idempotency-Key replay, and voids), in the shapes that client parses. Point
 Tico at it with TICO_XERO_BASE=http://127.0.0.1:<port>/api.xro/2.0. Nothing here reaches the network.
 

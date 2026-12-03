@@ -55,18 +55,99 @@ import sqlite3
 import threading
 import time
 from bisect import bisect_right
+from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
 
-from fastapi import Request
+from fastapi import FastAPI, Request
 from fastapi.responses import StreamingResponse
 
-from . import bot_settings as BS
+from . import api_routing
 from . import runs
 from . import read_cache
 from . import visuals as V
 from . import web_routes
 from .store import H, Problem, encode
 from .api_contract import api_v2, ref as schema_ref
+from .deps import Injected
+
+# The change log's triggers, by domain (each module's docstring): re-exported as the same objects.
+from .events_triggers import (
+    Trigger as Trigger,
+    _NOW as _NOW,
+    _row as _row,
+    _needs as _needs,
+    _changed as _changed,
+    _VISIT_TASK as _VISIT_TASK,
+    _ASKED as _ASKED,
+    _task_parties as _task_parties,
+    _ANY_COLUMN as _ANY_COLUMN,
+    FAN_CAP as FAN_CAP,
+    _NOT_CARRIER as _NOT_CARRIER,
+    _fan as _fan,
+    _meeting_links as _meeting_links,
+    _item_task_refs as _item_task_refs,
+    _MEETING_ACCESS as _MEETING_ACCESS,
+    _WAS_ON as _WAS_ON,
+    _WAS as _WAS,
+    _MEDIA as _MEDIA,
+    _MEDIA_TASKS as _MEDIA_TASKS,
+    _RUN_CONVERSATION as _RUN_CONVERSATION,
+    _PARTIES as _PARTIES,
+    _letters_for_source as _letters_for_source,
+    _letters_for_task as _letters_for_task,
+    _letters_for_thread as _letters_for_thread,
+    TRIGGERS as TRIGGERS,
+    OWN_TRIGGERS as OWN_TRIGGERS,
+    _MARKET_TASK as _MARKET_TASK,
+    _setup as _setup,
+    SETUP_TRIGGERS as SETUP_TRIGGERS,
+    NEEDS as NEEDS,
+    _RETIRED as _RETIRED,
+)
+from .events_runner_triggers import (
+    RUNNER_KINDS as RUNNER_KINDS,
+    RELAY_HINTS as RELAY_HINTS,
+    _BOT_RUNNER as _BOT_RUNNER,
+    _ALL_RUNNERS as _ALL_RUNNERS,
+    _TASK_COMPUTERS as _TASK_COMPUTERS,
+    _REFRESH_RUNNER as _REFRESH_RUNNER,
+    _PLAN_READ_RUNNER as _PLAN_READ_RUNNER,
+    _PLAN_READ as _PLAN_READ,
+    _MIGRATIONS as _MIGRATIONS,
+    _WORKTREE_LINK as _WORKTREE_LINK,
+    _tell as _tell,
+    _bot_runner as _bot_runner,
+    ALL_RUNNERS as ALL_RUNNERS,
+    HINTED_RUNNERS as HINTED_RUNNERS,
+    _VOICE_HOLDER as _VOICE_HOLDER,
+    _VOICE_HELD as _VOICE_HELD,
+    _QUEUE_VOICE_INPUTS as _QUEUE_VOICE_INPUTS,
+    _VOICE_STILL_HELD as _VOICE_STILL_HELD,
+    RUNNER_TRIGGERS as RUNNER_TRIGGERS,
+)
+from .events_thread_triggers import (
+    _ATTENTION_WHERE as _ATTENTION_WHERE,
+    _ATTENTION_CHANGE_WHERE as _ATTENTION_CHANGE_WHERE,
+    _OPEN_WAKE as _OPEN_WAKE,
+    _MESSAGE_ROOT as _MESSAGE_ROOT,
+    _RUN_ROOT as _RUN_ROOT,
+    _STATUS_QUIET as _STATUS_QUIET,
+    _bot_status as _bot_status,
+    _bot_status_roots as _bot_status_roots,
+    THREAD_TRIGGERS as THREAD_TRIGGERS,
+)
+
+if TYPE_CHECKING:
+    from .execution import Execution
+    from .screen_actions import Screens
+    from .store import Store
+
+# One list, as before the split: events_triggers' TRIGGERS, filled in place with its own triggers and then the other
+# domains' in the order ensure has always installed them (a test patches events.TRIGGERS). Built from the fixed
+# OWN_TRIGGERS rather than extended, so a reload of events assembles the same list again.
+TRIGGERS[:] = [*OWN_TRIGGERS, *RUNNER_TRIGGERS, *THREAD_TRIGGERS, *SETUP_TRIGGERS]
 
 
 def _monotonic():
@@ -107,7 +188,7 @@ SIZE_CHUNK = 16  # run outputs whose stored sizes a read looks up at a time, onl
 LIFETIME_SECONDS = 900  # bounded; each read and keepalive re-checks the sign-in, so this only caps stale state
 RUNNER_LIFETIME_SECONDS = 300
 KEEPALIVE_SECONDS = 15  # under the proxies' idle timeouts; TICO_STREAM_KEEPALIVE_SECONDS replaces it
-SIGN_IN_RECHECK_SECONDS = 5  # a stream's sign-in is re-checked at most this often (SignIn)
+SIGN_IN_RECHECK_SECONDS = 5  # a stream's headers' sign-in is re-checked at most this often (SignIn; reads: Standing)
 GATHER_SECONDS = 1.0  # coalesce busy teams' writes before per-viewer hydration
 GATHER_CHAT_SECONDS = 0.25  # a stream following a conversation: its messages and run output stay prompt
 LEAD_SECONDS = 0.02  # a ring after a quiet window waits only this long, for the rest of its request's writes
@@ -123,7 +204,8 @@ BATCH = 500
 TAIL_SPAN = 500  # newest changes a round of streams reads once for all of them (_Snapshot)
 MAX_FILTER = 20  # conversation=, bot=, task= and party= values per stream
 
-_NOW = "strftime('%Y-%m-%dT%H:%M:%fZ','now')"
+# The log's trigger helpers and the triggers themselves: backend/events_triggers.py. The table and the statements
+# that install the triggers stay here, with ensure.
 TABLE = [
     "CREATE TABLE IF NOT EXISTS changes(seq INTEGER PRIMARY KEY AUTOINCREMENT, topic TEXT NOT NULL, "
     "kind TEXT, subject_id TEXT, ref TEXT, conversation_id TEXT, bot TEXT, actor TEXT, created_at TEXT NOT NULL)",
@@ -132,28 +214,6 @@ TABLE = [
     # far more run output.
     "CREATE INDEX IF NOT EXISTS changes_topic ON changes(topic, seq)",
 ]
-
-
-def _row(topic, kind, subject, ref="NULL", conversation="NULL", bot="NULL", where=None):
-    return (
-        f"INSERT INTO changes(topic,kind,subject_id,ref,conversation_id,bot,created_at) "
-        f"SELECT '{topic}','{kind}',{subject},{ref},{conversation},{bot},{_NOW}"
-        + (f" WHERE {where}" if where else "")
-        + ";"
-    )
-
-
-def _needs(kind, *actors, where=None, lists=()):
-    """A `needs` row for each person among `actors` and the JSON actor `lists` (a task's readers):
-    their Needs-you list may have moved."""
-    people = " UNION ".join(
-        [f"SELECT {actor} AS who" for actor in actors]
-        + [f"SELECT value AS who FROM json_each(CASE WHEN json_valid({each}) THEN {each} END)" for each in lists]
-    )
-    return (
-        f"INSERT INTO changes(topic,kind,subject_id,created_at) SELECT 'needs','{kind}',who,{_NOW} "
-        f"FROM ({people}) WHERE who LIKE 'human:%'" + (f" AND {where}" if where else "") + ";"
-    )
 
 
 def needs_moved(c, people, kind):
@@ -192,829 +252,9 @@ def _own(who):
     return needs_order.person_of(who)
 
 
-def _changed(*columns):
-    return " OR ".join(f"OLD.{column} IS NOT NEW.{column}" for column in columns)
-
-
-# The task a visit is of, and the person a requirement names, as SQL for a trigger's body.
-_VISIT_TASK = "(SELECT task_id FROM visits WHERE id={visit})"
-_ASKED = "(SELECT person_id FROM requirements WHERE id={req})"
-
-
-def _task_parties(task):
-    """The SQL of the people a task's change reaches in Needs you: its owner, assignee and requester."""
-    return tuple(
-        f"(SELECT {column} FROM tasks WHERE id={task})" for column in ("owner_id", "assignee_id", "requester_id")
-    )
-
-
-# A WHEN that is true when any column of its table changed. ensure() fills it in from PRAGMA table_info, so a
-# column added later is covered without a change here, and the trigger is rebuilt because its SQL changed.
-_ANY_COLUMN = "__any_column_changed__"
-
-
-FAN_CAP = 100  # more tasks than this in one change: one `bulk` row, and lists read in full
-
-# A message that moves its thread's row for its readers: not a carrier, which a page does not show (contract §9).
-_NOT_CARRIER = (
-    "NEW.conversation_id IS NOT NULL AND "
-    "COALESCE(json_extract(CASE WHEN json_valid(NEW.refs) THEN NEW.refs END,'$.carries'),'')=''"
-)
-
-
-def _fan(kind, ids, whole=None):
-    """A `tasks` row for each task id `ids` (a SELECT of one column, `id`) yields: a change to something many tasks
-    show, such as a tag. Past FAN_CAP tasks, one `bulk` row instead: per-task rows would be hundreds of events to every
-    open page, each task loaded per viewer, where one full read of the list costs less. `whole` (the same kind of
-    SELECT) is what is counted against FAN_CAP when it is more than `ids`."""
-    found = f"(SELECT id FROM ({ids}) WHERE id IS NOT NULL)"
-    counted = f"(SELECT id FROM ({whole}) WHERE id IS NOT NULL)" if whole else found
-    many = f"(SELECT count(*) FROM (SELECT 1 FROM {counted} LIMIT {FAN_CAP + 1}))>{FAN_CAP}"
-    if whole:
-        many += f" AND EXISTS(SELECT 1 FROM {found})"
-    return (
-        f"INSERT INTO changes(topic,kind,subject_id,created_at) SELECT 'tasks','{kind}',id,{_NOW} FROM {found} "
-        f"WHERE NOT {many};"
-        f"INSERT INTO changes(topic,kind,created_at) SELECT 'tasks','bulk',{_NOW} WHERE {many};"
-    )
-
-
-def _meeting_links(task):
-    return (
-        "INSERT INTO changes(topic,kind,subject_id,ref,created_at) "
-        f"SELECT 'meeting_items','links',meeting_id,meeting_id,{_NOW} "
-        f"FROM meeting_task_links WHERE task_id={task};"
-    )
-
-
-def _item_task_refs(task, column="result_ref"):
-    return (
-        "INSERT INTO changes(topic,kind,subject_id,ref,created_at) "
-        f"SELECT DISTINCT 'meeting_items','links',meeting_id,meeting_id,{_NOW} "
-        f"FROM meeting_items WHERE {column}={task};"
-    )
-
-
-_MEETING_ACCESS = "OLD.review_state IS NOT NEW.review_state OR OLD.owner IS NOT NEW.owner OR " + " OR ".join(
-    f"json_extract(OLD.metadata,'$.{key}') IS NOT json_extract(NEW.metadata,'$.{key}')"
-    for key in ('private', 'participants', 'calendar', 'audience', 'audience_emails')
-)
-
-
-# Who could read a task before this write: its parties and privacy, kept on the row when they
-# change (and on a delete), so a delta read says `gone` only to someone who could have seen it. Its status rides
-# along (and a status change keeps a snapshot too), so a reader who could see the task before and can now gets
-# `was: {owner, status}` to move it between the lists they hold. A person assignee reads a private task too, so the
-# assignee comes last, where a six-part snapshot logged before it was kept still parses.
-_WAS_ON = ("owner_id", "requester_id", "private", "readers", "pipeline_id", "status", "assignee_id")
-_WAS = f"json_array({','.join('OLD.' + column for column in _WAS_ON)})"  # task_reads._could_read
-_MEDIA = ("width", "height", "thumb_blob_id", "poster_blob_id")
-_MEDIA_TASKS = (
-    "SELECT task_id AS id FROM task_assets WHERE blob_id=NEW.blob_id UNION SELECT f.task_id "
-    "FROM bot_file_versions v JOIN bot_files f ON f.id=v.file_id WHERE v.blob_id=NEW.blob_id"
-)
-_RUN_CONVERSATION = (
-    "(SELECT m.conversation_id FROM attempts a JOIN jobs j ON j.id=a.job_id "
-    "JOIN messages m ON m.id=j.message_id WHERE a.id={aid})"
-)
-# A task's people whose Needs you a change of the task may move: its assignee is on its ladder (waiting_on.person_for).
-_PARTIES = ("owner_id", "requester_id", "assignee_id")
-
-
-def _letters_for_source(kind, *ids):
-    """Bounded indexed lookup: a source with many letters invalidates the outbox once."""
-    found = (
-        "SELECT DISTINCT letter_id FROM letter_sources WHERE source_type='"
-        + kind
-        + "' AND source_id IN ("
-        + ",".join(ids)
-        + f") LIMIT {FAN_CAP + 1}"
-    )
-    many = f"(SELECT count(*) FROM ({found}))>{FAN_CAP}"
-    return (
-        "INSERT INTO changes(topic,kind,subject_id,created_at) "
-        f"SELECT 'letters','access',letter_id,{_NOW} FROM ({found}) WHERE NOT {many};"
-        f"INSERT INTO changes(topic,kind,created_at) SELECT 'letters','invalidate',{_NOW} WHERE {many};"
-    )
-
-
-def _letters_for_task(task):
-    return _letters_for_source("task", task)
-
-
-def _letters_for_thread(thread, root):
-    return _letters_for_source("thread", thread, root)
-
-
-# (trigger name, event, table, WHEN or None, body). One list, so a new source is one more line. A table that does not exist is
-# skipped, and a trigger whose definition changed is replaced at the next start.
-TRIGGERS = [
-    ("changes_letters_insert", "INSERT", "letters", None, _row("letters", "insert", "NEW.id")),
-    ("changes_letters_update", "UPDATE", "letters", None, _row("letters", "update", "NEW.id")),
-    (
-        "changes_task_letters_access",
-        "UPDATE",
-        "tasks",
-        _changed("private", "readers", *_PARTIES),
-        _letters_for_task("NEW.id"),
-    ),
-    ("changes_task_letters_delete", "DELETE", "tasks", None, _letters_for_task("OLD.id")),
-    ("changes_roles_letters_insert", "INSERT", "task_roles", None, _letters_for_task("NEW.task_id")),
-    ("changes_roles_letters_delete", "DELETE", "task_roles", None, _letters_for_task("OLD.task_id")),
-    (
-        "changes_thread_letters_access",
-        "UPDATE",
-        "conversations",
-        _changed("audience", "audience_group_id", "participants", "owner_id"),
-        _letters_for_thread("NEW.id", "COALESCE(NEW.root_id,NEW.id)"),
-    ),
-    (
-        "changes_members_letters_insert",
-        "INSERT",
-        "thread_members",
-        None,
-        _letters_for_thread("NEW.thread_id", "(SELECT COALESCE(root_id,id) FROM conversations WHERE id=NEW.thread_id)"),
-    ),
-    (
-        "changes_members_letters_delete",
-        "DELETE",
-        "thread_members",
-        None,
-        _letters_for_thread("OLD.thread_id", "(SELECT COALESCE(root_id,id) FROM conversations WHERE id=OLD.thread_id)"),
-    ),
-    (
-        "changes_meeting_items_insert",
-        "INSERT",
-        "meeting_items",
-        None,
-        _row("meeting_items", "items", "NEW.id", ref="NEW.meeting_id"),
-    ),
-    (
-        "changes_meeting_items_update",
-        "UPDATE",
-        "meeting_items",
-        _ANY_COLUMN,
-        _row("meeting_items", "items", "NEW.id", ref="NEW.meeting_id"),
-    ),
-    (
-        "changes_meetings_access",
-        "UPDATE",
-        "meetings",
-        _MEETING_ACCESS,
-        _row("meeting_items", "access", "NEW.id", ref="NEW.id"),
-    ),
-    (
-        "changes_media_access",
-        "UPDATE",
-        "media_control",
-        _changed("deleted_at"),
-        _row("meeting_items", "access", "NEW.meeting_id", ref="NEW.meeting_id"),
-    ),
-    (
-        "changes_meetings_link_access",
-        "UPDATE",
-        "meetings",
-        _MEETING_ACCESS,
-        _fan("meetings", "SELECT task_id AS id FROM meeting_task_links WHERE meeting_id=NEW.id"),
-    ),
-    (
-        "changes_media_link_access",
-        "UPDATE",
-        "media_control",
-        _changed("deleted_at"),
-        _fan("meetings", "SELECT task_id AS id FROM meeting_task_links WHERE meeting_id=NEW.meeting_id"),
-    ),
-    (
-        "changes_meeting_task_links_insert",
-        "INSERT",
-        "meeting_task_links",
-        None,
-        _row("tasks", "meetings", "NEW.task_id", ref="NEW.meeting_id")
-        + _row("meeting_items", "links", "NEW.id", ref="NEW.meeting_id"),
-    ),
-    (
-        "changes_meeting_task_links_delete",
-        "DELETE",
-        "meeting_task_links",
-        None,
-        _row("tasks", "meetings", "OLD.task_id", ref="OLD.meeting_id")
-        + _row("meeting_items", "links", "OLD.id", ref="OLD.meeting_id"),
-    ),
-    (
-        "changes_task_meeting_access",
-        "UPDATE",
-        "tasks",
-        _changed("owner_id", "requester_id", "assignee_id", "private", "readers"),
-        _meeting_links("NEW.id"),
-    ),
-    ("changes_roles_meeting_insert", "INSERT", "task_roles", None, _meeting_links("NEW.task_id")),
-    ("changes_roles_meeting_delete", "DELETE", "task_roles", None, _meeting_links("OLD.task_id")),
-    (
-        "changes_item_task_access",
-        "UPDATE",
-        "tasks",
-        _changed("owner_id", "requester_id", "assignee_id", "private", "readers"),
-        _item_task_refs("NEW.id"),
-    ),
-    ("changes_item_roles_insert", "INSERT", "task_roles", None, _item_task_refs("NEW.task_id")),
-    ("changes_item_roles_delete", "DELETE", "task_roles", None, _item_task_refs("OLD.task_id")),
-    (
-        "changes_proposal_task_access",
-        "UPDATE",
-        "tasks",
-        _changed("owner_id", "requester_id", "assignee_id", "private", "readers"),
-        _item_task_refs("NEW.id", "proposed_task_id"),
-    ),
-    ("changes_proposal_roles_insert", "INSERT", "task_roles", None, _item_task_refs("NEW.task_id", "proposed_task_id")),
-    ("changes_proposal_roles_delete", "DELETE", "task_roles", None, _item_task_refs("OLD.task_id", "proposed_task_id")),
-    # Calendar (backend/calendar_api.py): a Tico event, an attendee's reply, a person's time away. The row names the
-    # calendar row (or `human:<id>` for time away); a reader refetches the window it shows. A Google write adds its
-    # own row (calendar_api._record_google): Google itself pushes nothing.
-    *(
-        (
-            f"changes_calendar_events_{event.lower()}",
-            event,
-            "calendar_events",
-            None,
-            _row("calendar", "event", "NEW.id", ref="NEW.calendar_id"),
-        )
-        for event in ("INSERT", "UPDATE")
-    ),
-    *(
-        (
-            f"changes_calendar_attendees_{event.lower()}",
-            event,
-            "calendar_event_attendees",
-            None,
-            _row(
-                "calendar",
-                "event",
-                f"{side}.calendar_event_id",
-                ref=f"(SELECT calendar_id FROM calendar_events WHERE id={side}.calendar_event_id)",
-            ),
-        )
-        for event, side in (("INSERT", "NEW"), ("UPDATE", "NEW"), ("DELETE", "OLD"))
-    ),
-    *(
-        (
-            f"changes_calendar_absences_{event.lower()}",
-            event,
-            "absences",
-            None,
-            _row("calendar", "away", f"{side}.id", ref=f"'human:'||{side}.human_id"),
-        )
-        for event, side in (("INSERT", "NEW"), ("UPDATE", "NEW"), ("DELETE", "OLD"))
-    ),
-    (
-        "changes_presences_insert",
-        "INSERT",
-        "presences",
-        None,
-        _row("presence", "changed", "NEW.place", ref="NEW.place"),
-    ),
-    (
-        "changes_presences_delete",
-        "DELETE",
-        "presences",
-        None,
-        _row("presence", "changed", "OLD.place", ref="OLD.place"),
-    ),
-    (
-        "changes_tasks_insert",
-        "INSERT",
-        "tasks",
-        None,
-        _row("tasks", "insert", "NEW.id") + _needs("task", *("NEW." + p for p in _PARTIES), lists=("NEW.readers",)),
-    ),
-    (
-        "changes_tasks_update",
-        "UPDATE",
-        "tasks",
-        None,
-        _row(
-            "tasks",
-            "update",
-            "NEW.id",
-            # A task's pipeline is part of who reads it (a private pipeline), so a change of it keeps a snapshot too.
-            ref=f"CASE WHEN {_changed(*_WAS_ON)} THEN {_WAS} END",
-        )
-        + _needs(
-            "task",
-            *("OLD." + p for p in _PARTIES),
-            *("NEW." + p for p in _PARTIES),
-            lists=("OLD.readers", "NEW.readers"),
-        ),
-    ),
-    (
-        "changes_tasks_delete",
-        "DELETE",
-        "tasks",
-        None,
-        _row("tasks", "delete", "OLD.id", ref=_WAS)
-        + _needs("task", *("OLD." + p for p in _PARTIES), lists=("OLD.readers",)),
-    ),
-    ("changes_task_links_insert", "INSERT", "task_links", None, _row("tasks", "link", "NEW.task_id")),
-    # Only a write that changes a column: a rewrite with the same values wakes no stream (a worktree heartbeat did this
-    # every few minutes per closed task).
-    ("changes_task_links_update", "UPDATE", "task_links", _ANY_COLUMN, _row("tasks", "link", "NEW.task_id")),
-    ("changes_task_links_delete", "DELETE", "task_links", None, _row("tasks", "link", "OLD.task_id")),
-    # A relation (parent, related, duplicate, follow-up) changes how both ends show.
-    (
-        "changes_task_relations_insert",
-        "INSERT",
-        "task_relations",
-        None,
-        _row("tasks", "relation", "NEW.from_task") + _row("tasks", "relation", "NEW.to_task"),
-    ),
-    (
-        "changes_task_relations_update",
-        "UPDATE",
-        "task_relations",
-        None,
-        _row("tasks", "relation", "NEW.from_task") + _row("tasks", "relation", "NEW.to_task"),
-    ),
-    (
-        "changes_task_relations_delete",
-        "DELETE",
-        "task_relations",
-        None,
-        _row("tasks", "relation", "OLD.from_task") + _row("tasks", "relation", "OLD.to_task"),
-    ),
-    # Who is on a ticket (developers, reviewers, QA) changes who it waits on, so every board follows it.
-    (
-        "changes_task_roles_insert",
-        "INSERT",
-        "task_roles",
-        None,
-        _row("tasks", "roles", "NEW.task_id") + _needs("task", "NEW.actor"),
-    ),
-    (
-        "changes_task_roles_delete",
-        "DELETE",
-        "task_roles",
-        None,
-        _row("tasks", "roles", "OLD.task_id") + _needs("task", "OLD.actor"),
-    ),
-    # The rest of what a task's row in a list shows: its tags, files and cover and routine.
-    ("changes_task_tags_insert", "INSERT", "task_tags", None, _row("tasks", "tags", "NEW.task_id")),
-    ("changes_task_tags_delete", "DELETE", "task_tags", None, _row("tasks", "tags", "OLD.task_id")),
-    # A task's matter (backend/risk.py): the facts its full view shows.
-    ("changes_matters_insert", "INSERT", "matters", None, _row("tasks", "matter", "NEW.task_id")),
-    ("changes_matters_update", "UPDATE", "matters", None, _row("tasks", "matter", "NEW.task_id")),
-    ("changes_matters_delete", "DELETE", "matters", None, _row("tasks", "matter", "OLD.task_id")),
-    # A matter's own dates (backend/rule_due.py, rule_due_dates.task_id) and their marks: the Risk page re-reads them.
-    (
-        "changes_rule_due_dates_insert",
-        "INSERT",
-        "rule_due_dates",
-        "NEW.task_id IS NOT NULL",
-        _row("tasks", "obligations", "NEW.task_id"),
-    ),
-    (
-        "changes_rule_due_dates_update",
-        "UPDATE",
-        "rule_due_dates",
-        "OLD.task_id IS NOT NULL OR NEW.task_id IS NOT NULL",
-        _row("tasks", "obligations", "OLD.task_id", where="OLD.task_id IS NOT NULL")
-        + _row(
-            "tasks", "obligations", "NEW.task_id", where="NEW.task_id IS NOT NULL AND NEW.task_id IS NOT OLD.task_id"
-        ),
-    ),
-    *(
-        (
-            f"changes_rule_due_status_{op.lower()}",
-            op,
-            "rule_due_status",
-            None,
-            _row(
-                "tasks",
-                "obligations",
-                f"(SELECT task_id FROM rule_due_dates WHERE id={rec}.due_date_id)",
-                where=f"(SELECT task_id FROM rule_due_dates WHERE id={rec}.due_date_id) IS NOT NULL",
-            ),
-        )
-        for op, rec in (("INSERT", "NEW"), ("UPDATE", "NEW"), ("DELETE", "OLD"))
-    ),
-    (
-        "changes_tags_update",
-        "UPDATE",
-        "tags",
-        None,
-        _fan("tags", "SELECT task_id AS id FROM task_tags WHERE tag_id=NEW.id"),
-    ),
-    ("changes_task_assets_insert", "INSERT", "task_assets", None, _row("tasks", "files", "NEW.task_id")),
-    ("changes_task_assets_delete", "DELETE", "task_assets", None, _row("tasks", "files", "OLD.task_id")),
-    (
-        "changes_page_links_insert",
-        "INSERT",
-        "page_links",
-        "NEW.target LIKE 'task:%'",
-        _row("tasks", "files", "substr(NEW.target,6)", "NEW.page_id"),
-    ),
-    (
-        "changes_page_links_delete",
-        "DELETE",
-        "page_links",
-        "OLD.target LIKE 'task:%'",
-        _row("tasks", "files", "substr(OLD.target,6)", "OLD.page_id"),
-    ),
-    (
-        "changes_pins_insert",
-        "INSERT",
-        "pins",
-        None,
-        _row("tasks", "files", "substr(NEW.place,6)", where="NEW.place LIKE 'task:%'"),
-    ),
-    (
-        "changes_pins_delete",
-        "DELETE",
-        "pins",
-        None,
-        _row("tasks", "files", "substr(OLD.place,6)", where="OLD.place LIKE 'task:%'"),
-    ),
-    (
-        "changes_bot_files_insert",
-        "INSERT",
-        "bot_files",
-        "NEW.task_id IS NOT NULL",
-        _row("tasks", "files", "NEW.task_id"),
-    ),
-    (
-        "changes_bot_files_update",
-        "UPDATE",
-        "bot_files",
-        f"(NEW.task_id IS NOT NULL OR OLD.task_id IS NOT NULL) AND ({_changed('task_id', 'archived', 'current_version', 'mime', 'locator')})",
-        _fan("files", "SELECT NEW.task_id AS id UNION SELECT OLD.task_id"),
-    ),
-    # The media pass writes blob_media for every blob, most of them on no task: only a size, a
-    # thumbnail or a poster (what a task's cover shows) is looked up, by index.
-    (
-        "changes_blob_media_insert",
-        "INSERT",
-        "blob_media",
-        " OR ".join(f"NEW.{column} IS NOT NULL" for column in _MEDIA),
-        _fan("files", _MEDIA_TASKS),
-    ),
-    ("changes_blob_media_update", "UPDATE", "blob_media", _changed(*_MEDIA), _fan("files", _MEDIA_TASKS)),
-    (
-        "changes_schedule_occurrences_insert",
-        "INSERT",
-        "schedule_occurrences",
-        "NEW.task_id IS NOT NULL",
-        _row("tasks", "routine", "NEW.task_id"),
-    ),
-    # The engine's tables (backend/task_engine.py): a task's row changes only on a move, a reassign or a field edit,
-    # so an answer, an ask, a snooze, a sub-task or the ladder reaching a person logs the task here, and moves the
-    # Needs-you list of its people and of whoever the ask names.
-    (
-        "changes_visits_insert",
-        "INSERT",
-        "visits",
-        None,
-        _row("tasks", "visit", "NEW.task_id") + _needs("task", *_task_parties("NEW.task_id"), "NEW.person_id"),
-    ),
-    (
-        "changes_visits_update",
-        "UPDATE",
-        "visits",
-        _changed("level", "person_id", "late_told_at", "late_person_at", "left_at"),
-        _row("tasks", "visit", "NEW.task_id")
-        + _needs("task", *_task_parties("NEW.task_id"), "OLD.person_id", "NEW.person_id"),
-    ),
-    (
-        "changes_answers_insert",
-        "INSERT",
-        "answers",
-        None,
-        _row("tasks", "answer", _VISIT_TASK.format(visit="NEW.visit_id"))
-        + _needs(
-            "ask", *_task_parties(_VISIT_TASK.format(visit="NEW.visit_id")), _ASKED.format(req="NEW.requirement_id")
-        ),
-    ),
-    (
-        "changes_answers_update",
-        "UPDATE",
-        "answers",
-        _ANY_COLUMN,
-        _row("tasks", "answer", _VISIT_TASK.format(visit="NEW.visit_id"))
-        + _needs(
-            "ask", *_task_parties(_VISIT_TASK.format(visit="NEW.visit_id")), _ASKED.format(req="NEW.requirement_id")
-        ),
-    ),
-    (
-        "changes_requirements_insert",
-        "INSERT",
-        "requirements",
-        "NEW.visit_id IS NOT NULL",
-        _row("tasks", "ask", _VISIT_TASK.format(visit="NEW.visit_id"))
-        + _needs("ask", *_task_parties(_VISIT_TASK.format(visit="NEW.visit_id")), "NEW.person_id"),
-    ),
-    (
-        "changes_requirements_update",
-        "UPDATE",
-        "requirements",
-        f"NEW.visit_id IS NOT NULL AND ({_ANY_COLUMN})",
-        _row("tasks", "ask", _VISIT_TASK.format(visit="NEW.visit_id"))
-        + _needs("ask", *_task_parties(_VISIT_TASK.format(visit="NEW.visit_id")), "OLD.person_id", "NEW.person_id"),
-    ),
-    (
-        "changes_snoozes_insert",
-        "INSERT",
-        "snoozes",
-        None,
-        _row("tasks", "snooze", "NEW.task_id") + _needs("task", *_task_parties("NEW.task_id")),
-    ),
-    (
-        "changes_snoozes_update",
-        "UPDATE",
-        "snoozes",
-        _ANY_COLUMN,
-        _row("tasks", "snooze", "NEW.task_id") + _needs("task", *_task_parties("NEW.task_id")),
-    ),
-    # A person's snooze of one ask (backend/ask_snoozes.py) moves their own Needs you, and nobody else's.
-    ("changes_ask_snoozes_insert", "INSERT", "ask_snoozes", None, _needs("snooze", "NEW.person_id")),
-    (
-        "changes_ask_snoozes_update",
-        "UPDATE",
-        "ask_snoozes",
-        _ANY_COLUMN,
-        _needs("snooze", "OLD.person_id", "NEW.person_id"),
-    ),
-    ("changes_ask_snoozes_delete", "DELETE", "ask_snoozes", None, _needs("snooze", "OLD.person_id")),
-    # A bot's ❓ (backend/question_marks.py) moves the Needs you of the person it is for, and of whoever it was given
-    # from, and the task whose chat it is on. Its glyph moves with the message's refs (changes_messages_update).
-    (
-        "changes_question_marks_insert",
-        "INSERT",
-        "question_marks",
-        None,
-        _row("tasks", "question", "NEW.task_id", where="NEW.task_id <> ''") + _needs("question", "NEW.person_id"),
-    ),
-    (
-        "changes_question_marks_update",
-        "UPDATE",
-        "question_marks",
-        _ANY_COLUMN,
-        _row("tasks", "question", "NEW.task_id", where="NEW.task_id <> ''")
-        + _needs("question", "OLD.person_id", "NEW.person_id"),
-    ),
-    (
-        "changes_links_insert",
-        "INSERT",
-        "links",
-        None,
-        _row("tasks", "filed", "NEW.from_task_id") + _row("tasks", "filed", "NEW.to_task_id"),
-    ),
-    (
-        "changes_links_delete",
-        "DELETE",
-        "links",
-        None,
-        _row("tasks", "filed", "OLD.from_task_id") + _row("tasks", "filed", "OLD.to_task_id"),
-    ),
-    (
-        "changes_messages_insert",
-        "INSERT",
-        "messages",
-        None,
-        _row("messages", "insert", "NEW.id", conversation="NEW.conversation_id")
-        + _row(
-            "threads",
-            "activity",
-            "NEW.conversation_id",
-            ref="NEW.id",
-            conversation="NEW.conversation_id",
-            where=_NOT_CARRIER,
-        ),
-    ),
-    # Delivery and read receipts move on every message a bot takes; they are not a change to show.
-    (
-        "changes_messages_update",
-        "UPDATE",
-        "messages",
-        _changed(
-            "body", "refs", "kind", "answered_by_id", "edited_at", "deleted_at", "conversation_id", "superseded_at"
-        ),
-        _row("messages", "update", "NEW.id", conversation="NEW.conversation_id")
-        + _row(
-            "threads",
-            "activity",
-            "NEW.conversation_id",
-            ref="NEW.id",
-            conversation="NEW.conversation_id",
-            where=f"({_changed('deleted_at')}) AND {_NOT_CARRIER}",
-        ),
-    ),
-    (
-        "changes_messages_delete",
-        "DELETE",
-        "messages",
-        None,
-        _row("messages", "delete", "OLD.id", conversation="OLD.conversation_id"),
-    ),
-    # A person's Needs you list moves when a thread item reaches them or its delivery changes state (read, held,
-    # capped), when they read a thread (their follower's read point), and when a write held for review is created or
-    # decided. A `needs` row says only that the list may have moved: the list is read again from its marks.
-    (
-        "changes_message_deliveries_insert",
-        "INSERT",
-        "message_deliveries",
-        "NEW.mode<>'none'",
-        _needs("thread", "NEW.recipient"),
-    ),
-    (
-        "changes_message_deliveries_update",
-        "UPDATE",
-        "message_deliveries",
-        f"NEW.mode<>'none' AND {_changed('state')}",
-        _needs("thread", "NEW.recipient"),
-    ),
-    # Named apart from the threads topic's own read trigger below (changes_thread_followers_update): two specs under one
-    # name would replace each other on every boot.
-    (
-        "changes_thread_followers_needs",
-        "UPDATE",
-        "thread_followers",
-        _changed("last_read_seq"),
-        _needs("thread", "NEW.actor"),
-    ),
-    ("changes_org_rule_holds_insert", "INSERT", "org_rule_holds", None, _needs("hold", "NEW.reviewer", "NEW.author")),
-    (
-        "changes_org_rule_holds_update",
-        "UPDATE",
-        "org_rule_holds",
-        _changed("state"),
-        _needs("hold", "NEW.reviewer", "NEW.author"),
-    ),
-    (
-        "changes_chat_goals_insert",
-        "INSERT",
-        "chat_goals",
-        None,
-        _row("messages", "goal", "NEW.id", conversation="NEW.conversation_id", bot="NEW.bot"),
-    ),
-    (
-        "changes_chat_goals_update",
-        "UPDATE",
-        "chat_goals",
-        None,
-        _row("messages", "goal", "NEW.id", conversation="NEW.conversation_id", bot="NEW.bot"),
-    ),
-    (
-        "changes_attempt_events_insert",
-        "INSERT",
-        "attempt_events",
-        None,
-        _row(
-            "runs",
-            "output",
-            "NEW.attempt_id",
-            ref="NEW.id",
-            conversation=_RUN_CONVERSATION.format(aid="NEW.attempt_id"),
-            bot="(SELECT bot_id FROM attempts WHERE id=NEW.attempt_id)",
-        )
-        # Status projections also change before the bot has written a stored status. They are global
-        # bot changes, independent of which conversation the viewer currently follows.
-        + _row(
-            "bots",
-            "status",
-            "(SELECT bot_id FROM attempts WHERE id=NEW.attempt_id)",
-            bot="(SELECT bot_id FROM attempts WHERE id=NEW.attempt_id)",
-            where="NEW.kind='status' AND json_type(NEW.payload,'$.waiting') IS NOT NULL",
-        ),
-    ),
-    (
-        "changes_attempts_insert",
-        "INSERT",
-        "attempts",
-        None,
-        _row("runs", "attempt", "NEW.id", conversation=_RUN_CONVERSATION.format(aid="NEW.id"), bot="NEW.bot_id"),
-    ),
-    # A lease renewed is not a change; a run starting, finishing or failing is.
-    (
-        "changes_attempts_update",
-        "UPDATE",
-        "attempts",
-        _changed("state"),
-        _row("runs", "attempt", "NEW.id", conversation=_RUN_CONVERSATION.format(aid="NEW.id"), bot="NEW.bot_id")
-        + _row(
-            "bots",
-            "status",
-            "NEW.bot_id",
-            bot="NEW.bot_id",
-            where="EXISTS (SELECT 1 FROM attempt_events WHERE attempt_id=NEW.id AND kind='status' "
-            "AND json_type(payload,'$.waiting') IS NOT NULL)",
-        ),
-    ),
-    (
-        "changes_jobs_insert",
-        "INSERT",
-        "jobs",
-        None,
-        _row(
-            "runs",
-            "job",
-            "NEW.attempt_id",
-            ref="NEW.message_id",
-            conversation="(SELECT conversation_id FROM messages WHERE id=NEW.message_id)",
-            bot="NEW.bot_id",
-        ),
-    ),
-    (
-        "changes_jobs_update",
-        "UPDATE",
-        "jobs",
-        _changed("state", "attempt_id"),
-        _row(
-            "runs",
-            "job",
-            "NEW.attempt_id",
-            ref="NEW.message_id",
-            conversation="(SELECT conversation_id FROM messages WHERE id=NEW.message_id)",
-            bot="NEW.bot_id",
-        ),
-    ),
-    ("changes_bot_status_insert", "INSERT", "bot_status", None, _row("bots", "status", "NEW.bot", bot="NEW.bot")),
-    (
-        "changes_bot_status_update",
-        "UPDATE",
-        "bot_status",
-        _changed("state", "focus", "task_id", "changed_at", "last_result", "next_due_at", "open_tasks", "needs_human"),
-        _row("bots", "status", "NEW.bot", bot="NEW.bot"),
-    ),
-    ("changes_bots_update", "UPDATE", "bots", _changed("state"), _row("bots", "state", "NEW.id", bot="NEW.id")),
-    ("changes_bot_control_insert", "INSERT", "bot_control", None, _row("bots", "control", "NEW.bot", bot="NEW.bot")),
-    ("changes_bot_control_update", "UPDATE", "bot_control", None, _row("bots", "control", "NEW.bot", bot="NEW.bot")),
-    ("changes_bot_control_delete", "DELETE", "bot_control", None, _row("bots", "control", "OLD.bot", bot="OLD.bot")),
-]
-
 # ---------------------------------------------------------------- what a computer is told
 #
-# A runner used to ask a dozen endpoints on timers whether anything was new for it, and almost
-# every answer was no. The same log now carries `runner` rows: one per computer a write concerns,
-# its id as the subject, naming which of the computer's reads to repeat. A row carries a kind and
-# only IDs, never a value (`GET /api/v2/runners/me/events`,
-# runner-rs/src/events.rs).
-RUNNER_KINDS = (
-    "work",
-    "assignments",
-    "credentials",
-    "config",
-    "repositories",
-    "worktrees",
-    "restart",
-    "logins",
-    "harness_actions",
-    "credential_imports",
-    "subscription_refresh",
-    "screen_open",
-    "voice_inputs",
-    "browser_exit",
-    "pushed",  # only to a computer that takes it (backend/github.py tell_pushed)
-    "importers",  # only to a computer that takes relay hints (RELAY_HINTS; backend/meeting_importers.py)
-)
-# A computer that advertises this capability is told when its meeting importers change (`importers`), and trusts the
-# `config` rows below to cover the company config its harness relay reads (the Gateway connection too:
-# backend/gateway_connection.py _write). It then reads both every few minutes only, not every minute
-# (runner-rs/src/events.rs relays_pushed).
-RELAY_HINTS = "relay_hints_v1"
-_BOT_RUNNER = "SELECT runner_id AS rid FROM assignments WHERE bot={bot}"
-# Credentials and repositories are rare company-wide changes: every computer re-reads its share.
-_ALL_RUNNERS = "SELECT id AS rid FROM runners WHERE revoked_at IS NULL"
-_TASK_COMPUTERS = "SELECT computer_id AS rid FROM task_links WHERE task_id={task} AND kind='worktree'"
-_REFRESH_RUNNER = (
-    "SELECT substr(NEW.key,22,instr(substr(NEW.key,22),':')-1) AS rid WHERE NEW.key LIKE 'subscription-refresh:%'"
-)
-# A Claude plan's week asked of one computer (subscription_refresh.request_plan_read, key `subscription-usage:{sid}`):
-# that computer is told while the read is asked, so it polls at once and not on its backup timer, after the read lapsed.
-_PLAN_READ_RUNNER = (
-    "SELECT json_extract(NEW.value,'$.request.runner_id') AS rid "
-    "WHERE json_extract(NEW.value,'$.request.state')='requested'"
-)
-_PLAN_READ = "NEW.key LIKE 'subscription-usage:%' AND json_valid(NEW.value)"
-_MIGRATIONS = "NEW.key IN ('credential-file-migration-v1','credential-file-migration-v2-hub')"
-_WORKTREE_LINK = "{row}.kind IN ('worktree','pr')"
-
-
-def _tell(kind, runners, bot="NULL"):
-    """A `runner` row of `kind` for each computer `runners` (a SELECT of one column, `rid`) yields."""
-    return (
-        f"INSERT INTO changes(topic,kind,subject_id,bot,created_at) SELECT DISTINCT 'runner','{kind}',rid,{bot},{_NOW} "
-        f"FROM ({runners}) WHERE rid IS NOT NULL AND rid<>'';"
-    )
-
-
-def _bot_runner(kind, bot):
-    return _tell(kind, _BOT_RUNNER.format(bot=bot), bot)
-
-
-ALL_RUNNERS = _ALL_RUNNERS
-# The computers among two ids (`?`, `?`) that take relay hints (RELAY_HINTS): an older one would read every endpoint
-# again for a kind it does not know, and polls on its own anyway.
-HINTED_RUNNERS = (
-    "SELECT id AS rid FROM runners_with_state WHERE id IN (?,?) AND revoked_at IS NULL "
-    f"AND '{RELAY_HINTS}' IN (SELECT value FROM json_each(capabilities))"
-)
+# The kinds of `runner` row and the SQL that writes them: backend/events_runner_triggers.py. These two write them from code.
 
 
 def tell_runners(c, kind, runners, params=()):
@@ -1022,33 +262,6 @@ def tell_runners(c, kind, runners, params=()):
     the statement the change-log triggers run (`_tell`), written by the code that made the change, in its transaction.
     A request's commit rings the computers' streams; a write outside one is found within RUNNER_FALLBACK_SECONDS."""
     c.execute(_tell(kind, runners), params)
-
-
-# A call's resident attempt while it still holds the bot's voice job: attached to the call, leased, and on the bot's
-# current assignment. Checked when a hint is written and again when it is sent, so a computer the bot has since moved
-# away from is not told about the call.
-_VOICE_HOLDER = (
-    "FROM calls v JOIN live_meeting_bots b ON b.meeting_id=v.live_meeting_id "
-    "JOIN jobs j ON j.id=b.voice_job JOIN attempts a ON a.id=j.attempt_id "
-    "JOIN assignments s ON s.bot=b.bot AND s.runner_id=a.runner_id AND s.generation=a.generation "
-)
-_VOICE_HELD = (
-    "v.state='live' AND v.ending_at IS NULL AND a.state IN ('leased','running') "
-    f"AND a.stop_requested_at IS NULL AND a.lease_until>{_NOW}"
-)
-# Only a computer that said it takes the hint (voice_inputs_v1) gets one; any other keeps its own 400 ms poll.
-_QUEUE_VOICE_INPUTS = (
-    "INSERT INTO changes(topic,kind,subject_id,ref,created_at) "
-    f"SELECT 'runner','voice_inputs',a.runner_id,json_object('attempt_id',a.id,'call_id',v.id),{_NOW} "
-    + _VOICE_HOLDER
-    + "JOIN runners r ON r.id=a.runner_id AND r.revoked_at IS NULL JOIN runner_states p ON p.runner_id=r.id "
-    + f"WHERE v.id=? AND b.bot=? AND {_VOICE_HELD} "
-    + "AND 'voice_inputs_v1' IN (SELECT value FROM json_each(p.capabilities))"
-)
-_VOICE_STILL_HELD = (
-    f"EXISTS(SELECT 1 {_VOICE_HOLDER}WHERE a.id=json_extract(ch.ref,'$.attempt_id') "
-    f"AND v.id=json_extract(ch.ref,'$.call_id') AND a.runner_id=ch.subject_id AND {_VOICE_HELD})"
-)
 
 
 def queue_voice_inputs(c, store, call_id, bot):
@@ -1061,787 +274,8 @@ def queue_voice_inputs(c, store, call_id, bot):
         c.after_commit.append(lambda: runner_bell(store).observe(seq))
 
 
-RUNNER_TRIGGERS = [
-    # Work for a bot this computer runs: a job queued or requeued (a lapsed lease), the bot resumed or undrained.
-    ("changes_runner_jobs_insert", "INSERT", "jobs", "NEW.state='queued'", _bot_runner("work", "NEW.bot_id")),
-    (
-        "changes_runner_jobs_update",
-        "UPDATE",
-        "jobs",
-        "NEW.state='queued' AND OLD.state IS NOT 'queued'",
-        _bot_runner("work", "NEW.bot_id"),
-    ),
-    # A wake preset's held job let go (backend/wake_presets.py tick).
-    (
-        "changes_runner_jobs_released",
-        "UPDATE",
-        "jobs",
-        "NEW.state='queued' AND OLD.held=1 AND NEW.held=0",
-        _bot_runner("work", "NEW.bot_id"),
-    ),
-    (
-        "changes_runner_bots_update",
-        "UPDATE",
-        "bots",
-        _changed("state"),
-        _bot_runner("work", "NEW.id") + _bot_runner("assignments", "NEW.id"),
-    ),
-    ("changes_runner_bot_control_update", "UPDATE", "bot_control", None, _bot_runner("work", "NEW.bot")),
-    # A usage limit lifted (its reset passed, or Try now): the held jobs are claimable again.
-    (
-        "changes_runner_bot_status_update",
-        "UPDATE",
-        "bot_status",
-        "OLD.state='limited' AND NEW.state IS NOT 'limited'",
-        _bot_runner("work", "NEW.bot"),
-    ),
-    ("changes_runner_bot_control_delete", "DELETE", "bot_control", None, _bot_runner("work", "OLD.bot")),
-    # A chat goal set, replaced, paused, stopped or edited: the bot's running turn reads its goal again at once
-    # (runner-rs/src/drive.rs compares the id and updated_at). `work` naming the bot, the notice that also tells a running
-    # turn a follow-up was queued for it; a runner too old to read the bot asks for new work, not for everything.
-    ("changes_runner_chat_goals_insert", "INSERT", "chat_goals", None, _bot_runner("work", "NEW.bot")),
-    (
-        "changes_runner_chat_goals_update",
-        "UPDATE",
-        "chat_goals",
-        _changed("id", "updated_at", "status"),
-        _bot_runner("work", "NEW.bot"),
-    ),
-    ("changes_runner_chat_goals_delete", "DELETE", "chat_goals", None, _bot_runner("work", "OLD.bot")),
-    # Which bots it runs, and how they are configured (runners/assignments carries the config).
-    (
-        "changes_runner_assignments_insert",
-        "INSERT",
-        "assignments",
-        None,
-        _tell("assignments", "SELECT NEW.runner_id AS rid", "NEW.bot")
-        + _tell("work", "SELECT NEW.runner_id AS rid", "NEW.bot"),
-    ),
-    (
-        "changes_runner_assignments_update",
-        "UPDATE",
-        "assignments",
-        _changed("runner_id", "generation"),
-        _tell("assignments", "SELECT OLD.runner_id AS rid UNION SELECT NEW.runner_id", "NEW.bot")
-        + _tell("work", "SELECT NEW.runner_id AS rid", "NEW.bot"),
-    ),
-    (
-        "changes_runner_assignments_delete",
-        "DELETE",
-        "assignments",
-        None,
-        _tell("assignments", "SELECT OLD.runner_id AS rid", "OLD.bot"),
-    ),
-    (
-        "changes_runner_bot_config_update",
-        "UPDATE",
-        "bot_config",
-        _changed("owner_id", "team"),
-        _bot_runner("assignments", "NEW.bot"),
-    ),
-    # Onboarding marked complete (or begun): the work it held is claimable now, so the computer claims at once rather
-    # than on its next poll.
-    (
-        "changes_runner_bot_onboarding_update",
-        "UPDATE",
-        "bot_config",
-        _changed("onboarding_state"),
-        _bot_runner("assignments", "NEW.bot") + _bot_runner("work", "NEW.bot"),
-    ),
-    # Its declared settings (backend/bot_settings.py): any setting, not the row's write time.
-    ("changes_runner_bot_settings_insert", "INSERT", "bot_settings", None, _bot_runner("assignments", "NEW.bot_id")),
-    (
-        "changes_runner_bot_settings_update",
-        "UPDATE",
-        "bot_settings",
-        _changed(*BS.COLUMNS, "extra"),
-        _bot_runner("assignments", "NEW.bot_id"),
-    ),
-    # A bot's selected connection changes its assignment and readiness even while its old login is signed out.
-    (
-        "changes_runner_subscription_insert",
-        "INSERT",
-        "subscription_assignments",
-        "NEW.scope='bot'",
-        _bot_runner("assignments", "NEW.target") + _bot_runner("work", "NEW.target"),
-    ),
-    (
-        "changes_runner_subscription_update",
-        "UPDATE",
-        "subscription_assignments",
-        f"NEW.scope='bot' AND {_changed('profile')}",
-        _bot_runner("assignments", "NEW.target") + _bot_runner("work", "NEW.target"),
-    ),
-    (
-        "changes_runner_subscription_delete",
-        "DELETE",
-        "subscription_assignments",
-        "OLD.scope='bot'",
-        _bot_runner("assignments", "OLD.target") + _bot_runner("work", "OLD.target"),
-    ),
-    # The names of the credentials its bots are granted, and the one-time move of secrets files.
-    (
-        "changes_runner_credential_grants_insert",
-        "INSERT",
-        "credential_grants",
-        None,
-        _tell("credentials", _ALL_RUNNERS),
-    ),
-    (
-        "changes_runner_credential_grants_update",
-        "UPDATE",
-        "credential_grants",
-        _changed("revoked_at", "subject"),
-        _tell("credentials", _ALL_RUNNERS),
-    ),
-    (
-        "changes_runner_credential_grants_delete",
-        "DELETE",
-        "credential_grants",
-        None,
-        _tell("credentials", _ALL_RUNNERS),
-    ),
-    # Not a service row (backend/credentials.py SERVICE): no computer is ever handed one, and a subscription's value
-    # (one, refreshed by a turn's Codex login) would otherwise send every computer to fetch its credentials again.
-    (
-        "changes_runner_credentials_insert",
-        "INSERT",
-        "credentials",
-        "NEW.kind<>'service'",
-        _tell("credentials", _ALL_RUNNERS),
-    ),
-    (
-        "changes_runner_credentials_update",
-        "UPDATE",
-        "credentials",
-        # A new value too: a model key replaced for every computer is fetched again at once (runner-rs/src/signin.rs).
-        f"NEW.kind<>'service' AND ({_changed('env')} OR OLD.ciphertext IS NOT NEW.ciphertext)",
-        _tell("credentials", _ALL_RUNNERS),
-    ),
-    (
-        "changes_runner_credentials_delete",
-        "DELETE",
-        "credentials",
-        "OLD.kind<>'service'",
-        _tell("credentials", _ALL_RUNNERS),
-    ),
-    # The company's AI providers (backend/providers.py): a computer installs what is enabled.
-    (
-        "changes_runner_providers_insert",
-        "INSERT",
-        "registry_metadata",
-        "NEW.key='providers'",
-        _tell("config", _ALL_RUNNERS),
-    ),
-    (
-        "changes_runner_providers_update",
-        "UPDATE",
-        "registry_metadata",
-        "NEW.key='providers'",
-        _tell("config", _ALL_RUNNERS),
-    ),
-    ("changes_runner_migration_insert", "INSERT", "registry_metadata", _MIGRATIONS, _tell("credentials", _ALL_RUNNERS)),
-    ("changes_runner_migration_update", "UPDATE", "registry_metadata", _MIGRATIONS, _tell("credentials", _ALL_RUNNERS)),
-    (
-        "changes_runner_refresh_insert",
-        "INSERT",
-        "registry_metadata",
-        "NEW.key LIKE 'subscription-refresh:%'",
-        _tell("subscription_refresh", _REFRESH_RUNNER),
-    ),
-    (
-        "changes_runner_refresh_update",
-        "UPDATE",
-        "registry_metadata",
-        "NEW.key LIKE 'subscription-refresh:%'",
-        _tell("subscription_refresh", _REFRESH_RUNNER),
-    ),
-    (
-        "changes_runner_plan_read_insert",
-        "INSERT",
-        "registry_metadata",
-        _PLAN_READ,
-        _tell("subscription_refresh", _PLAN_READ_RUNNER),
-    ),
-    (
-        "changes_runner_plan_read_update",
-        "UPDATE",
-        "registry_metadata",
-        _PLAN_READ,
-        _tell("subscription_refresh", _PLAN_READ_RUNNER),
-    ),
-    (
-        "changes_runner_imports_insert",
-        "INSERT",
-        "credential_imports",
-        "NEW.state='requested'",
-        _bot_runner("credential_imports", "NEW.bot"),
-    ),
-    (
-        "changes_runner_imports_update",
-        "UPDATE",
-        "credential_imports",
-        "NEW.state='requested' AND OLD.state IS NOT 'requested'",
-        _bot_runner("credential_imports", "NEW.bot"),
-    ),
-    # Repositories its bots may read: a bot's own list, or the company's.
-    ("changes_runner_repo_access_insert", "INSERT", "bot_repo_access", None, _bot_runner("repositories", "NEW.bot")),
-    ("changes_runner_repo_access_update", "UPDATE", "bot_repo_access", None, _bot_runner("repositories", "NEW.bot")),
-    ("changes_runner_repo_access_delete", "DELETE", "bot_repo_access", None, _bot_runner("repositories", "OLD.bot")),
-    ("changes_runner_repositories_insert", "INSERT", "repositories", None, _tell("repositories", _ALL_RUNNERS)),
-    (
-        "changes_runner_repositories_update",
-        "UPDATE",
-        "repositories",
-        _changed("enabled", "default_branch", "setup_command", "full_name"),
-        _tell("repositories", _ALL_RUNNERS),
-    ),
-    ("changes_runner_repositories_delete", "DELETE", "repositories", None, _tell("repositories", _ALL_RUNNERS)),
-    # A worktree action (remove, restore) comes due with its links or its pull requests. One due because its
-    # task closed rides on the next heartbeat (at least once a minute): a trigger on tasks reading task_links
-    # would break any migration that rebuilds task_links.
-    (
-        "changes_runner_task_links_insert",
-        "INSERT",
-        "task_links",
-        _WORKTREE_LINK.format(row="NEW"),
-        _tell("worktrees", _TASK_COMPUTERS.format(task="NEW.task_id")),
-    ),
-    (
-        "changes_runner_task_links_update",
-        "UPDATE",
-        "task_links",
-        f"({_WORKTREE_LINK.format(row='NEW')} OR {_WORKTREE_LINK.format(row='OLD')}) AND {_ANY_COLUMN}",
-        _tell("worktrees", _TASK_COMPUTERS.format(task="NEW.task_id") + " UNION SELECT OLD.computer_id"),
-    ),
-    (
-        "changes_runner_task_links_delete",
-        "DELETE",
-        "task_links",
-        _WORKTREE_LINK.format(row="OLD"),
-        _tell("worktrees", _TASK_COMPUTERS.format(task="OLD.task_id") + " UNION SELECT OLD.computer_id"),
-    ),
-    # Sign-ins, harness installs and quota reads a person asked this computer for, and Restart.
-    ("changes_runner_logins_insert", "INSERT", "model_logins", None, _tell("logins", "SELECT NEW.runner_id AS rid")),
-    ("changes_runner_logins_update", "UPDATE", "model_logins", None, _tell("logins", "SELECT NEW.runner_id AS rid")),
-    (
-        "changes_runner_harness_insert",
-        "INSERT",
-        "runner_harness_actions",
-        None,
-        _tell("harness_actions", "SELECT NEW.runner_id AS rid"),
-    ),
-    (
-        "changes_runner_harness_update",
-        "UPDATE",
-        "runner_harness_actions",
-        None,
-        _tell("harness_actions", "SELECT NEW.runner_id AS rid"),
-    ),
-    # The owner turned a model CLI on or off on a computer: its runner reads the choices with its harness actions.
-    (
-        "changes_runner_harness_choice_insert",
-        "INSERT",
-        "runner_harness_choices",
-        None,
-        _tell("harness_actions", "SELECT NEW.runner_id AS rid"),
-    ),
-    (
-        "changes_runner_harness_choice_update",
-        "UPDATE",
-        "runner_harness_choices",
-        None,
-        _tell("harness_actions", "SELECT NEW.runner_id AS rid"),
-    ),
-    (
-        "changes_runner_restart",
-        "UPDATE",
-        "runners",
-        "NEW.restart_requested_at IS NOT NULL AND OLD.restart_requested_at IS NULL",
-        _tell("restart", "SELECT NEW.id AS rid"),
-    ),
-]
-TRIGGERS += RUNNER_TRIGGERS
-
-# Threads (docs/dev/threads-contract.md §9): `subject_id` and `conversation_id` are the thread id. A message's change
-# writes `activity` (in the messages triggers above), for a sidebar that follows no conversation; `counters` is written
-# only when a message is not the cause (a migration or a repair).
-_ATTENTION_WHERE = (
-    "NEW.thread_id IS NOT NULL AND NEW.recipient LIKE 'human:%' AND NEW.state IN ('pending','delivered','capped')"
-)
-# A delivery that leaves the needs-you set (pending to read, say) is a change to that set too.
-_ATTENTION_CHANGE_WHERE = (
-    "NEW.thread_id IS NOT NULL AND NEW.recipient LIKE 'human:%' "
-    "AND (NEW.state IN ('pending','delivered','capped') OR OLD.state IN ('pending','delivered','capped'))"
-)
-# `bot_status` (backend/thread_bot_status.py): the status rows of a root may have moved. Written for the root of an open
-# wake a person's message gave a bot, of a run, of a bot's post where it had one, and of every open wake of a bot whose
-# claim refusal, state or pause moved. A run's step writes one only when the root had none in the last second.
-_OPEN_WAKE = (
-    "recipient LIKE 'bot:%' AND mode IN ('queue','steer') AND state IN ('pending','delivered','capped') "
-    "AND cause='human'"
-)  # word for word migration 0068's message_deliveries_open_bots
-_MESSAGE_ROOT = (
-    "(SELECT COALESCE(t.root_id,t.id) FROM messages m JOIN conversations t ON t.id=m.conversation_id WHERE m.id={mid})"
-)
-_RUN_ROOT = (
-    "(SELECT COALESCE(t.root_id,t.id) FROM attempts a JOIN jobs j ON j.id=a.job_id JOIN messages m "
-    "ON m.id=j.message_id JOIN conversations t ON t.id=m.conversation_id WHERE a.id={aid})"
-)
-_STATUS_QUIET = (
-    "NOT EXISTS (SELECT 1 FROM changes WHERE topic='threads' AND kind='bot_status' AND subject_id=r "
-    "AND created_at>strftime('%Y-%m-%dT%H:%M:%fZ','now','-1 seconds'))"
-)
-
-
-def _bot_status(root, where=None):
-    """A `bot_status` row for the root `root` (an SQL expression), when it is a thread and `where` (on `r`) holds."""
-    return (
-        f"INSERT INTO changes(topic,kind,subject_id,conversation_id,created_at) SELECT 'threads','bot_status',r,r,"
-        f"{_NOW} FROM (SELECT {root} AS r) WHERE r IS NOT NULL" + (f" AND {where}" if where else "") + ";"
-    )
-
-
-def _bot_status_roots(recipient):
-    """A `bot_status` row for each root where `recipient` (a bot actor, as SQL) has an open wake, fifty at most."""
-    return (
-        f"INSERT INTO changes(topic,kind,subject_id,conversation_id,created_at) SELECT 'threads','bot_status',"
-        f"root_id,root_id,{_NOW} FROM (SELECT DISTINCT root_id FROM message_deliveries WHERE {_OPEN_WAKE} "
-        f"AND recipient={recipient} AND root_id IS NOT NULL LIMIT 50);"
-    )
-
-
-THREAD_TRIGGERS = [
-    (
-        "changes_threads_bot_status_deliveries_insert",
-        "INSERT",
-        "message_deliveries",
-        "NEW.recipient LIKE 'bot:%' AND NEW.mode IN ('queue','steer') AND NEW.cause='human'",
-        _bot_status("NEW.root_id"),
-    ),
-    (
-        "changes_threads_bot_status_deliveries_update",
-        "UPDATE",
-        "message_deliveries",
-        f"NEW.recipient LIKE 'bot:%' AND NEW.cause='human' AND ({_changed('state', 'mode')}) "
-        "AND (NEW.mode IN ('queue','steer') OR OLD.mode IN ('queue','steer'))",
-        _bot_status("NEW.root_id"),
-    ),
-    (
-        "changes_threads_bot_status_posts",
-        "INSERT",
-        "messages",
-        f"NEW.sender_id LIKE 'bot:%' AND {_NOT_CARRIER}",
-        _bot_status(
-            _MESSAGE_ROOT.format(mid="NEW.id"),
-            f"EXISTS (SELECT 1 FROM message_deliveries WHERE root_id=r AND {_OPEN_WAKE} AND recipient=NEW.sender_id)",
-        ),
-    ),
-    (
-        "changes_threads_bot_status_attempts_insert",
-        "INSERT",
-        "attempts",
-        None,
-        _bot_status(_RUN_ROOT.format(aid="NEW.id")),
-    ),
-    (
-        "changes_threads_bot_status_attempts_update",
-        "UPDATE",
-        "attempts",
-        _changed("state"),
-        _bot_status(_RUN_ROOT.format(aid="NEW.id")),
-    ),
-    (
-        "changes_threads_bot_status_jobs",
-        "UPDATE",
-        "jobs",
-        _changed("state"),
-        _bot_status(_MESSAGE_ROOT.format(mid="NEW.message_id")),
-    ),
-    # A thought is a step too: it moves the chat's "Thinking" line, so it wakes the status like a tool or a message.
-    (
-        "changes_threads_bot_status_steps",
-        "INSERT",
-        "attempt_events",
-        "NEW.kind IN ('tool','message') OR (NEW.kind='delta' AND json_extract(NEW.payload,'$.delta_kind')='thought')",
-        _bot_status(_RUN_ROOT.format(aid="NEW.attempt_id"), _STATUS_QUIET),
-    ),
-    (
-        "changes_threads_bot_status_refusals_insert",
-        "INSERT",
-        "registry_metadata",
-        "NEW.key LIKE 'queue-refusal:%'",
-        _bot_status_roots("'bot:'||substr(NEW.key,15)"),
-    ),
-    (
-        "changes_threads_bot_status_refusals_update",
-        "UPDATE",
-        "registry_metadata",
-        "NEW.key LIKE 'queue-refusal:%' AND json_extract(CASE WHEN json_valid(OLD.value) THEN OLD.value END,'$.reason') "
-        "IS NOT json_extract(CASE WHEN json_valid(NEW.value) THEN NEW.value END,'$.reason')",
-        _bot_status_roots("'bot:'||substr(NEW.key,15)"),
-    ),
-    (
-        "changes_threads_bot_status_refusals_delete",
-        "DELETE",
-        "registry_metadata",
-        "OLD.key LIKE 'queue-refusal:%'",
-        _bot_status_roots("'bot:'||substr(OLD.key,15)"),
-    ),
-    ("changes_threads_bot_status_bots", "UPDATE", "bots", _changed("state"), _bot_status_roots("'bot:'||NEW.id")),
-    (
-        "changes_threads_bot_status_control",
-        "UPDATE",
-        "bot_control",
-        _changed("draining"),
-        _bot_status_roots("'bot:'||NEW.bot"),
-    ),
-    (
-        "changes_threads_routed",
-        "INSERT",
-        "message_routes",
-        None,
-        _row("threads", "routed", "NEW.thread_id", ref="NEW.message_id", conversation="NEW.thread_id"),
-    ),
-    (
-        "changes_threads_routed_update",
-        "UPDATE",
-        "message_routes",
-        _changed("bot_ids"),
-        _row("threads", "routed", "NEW.thread_id", ref="NEW.message_id", conversation="NEW.thread_id"),
-    ),
-    (
-        "changes_threads_insert",
-        "INSERT",
-        "conversations",
-        None,
-        _row("threads", "created", "NEW.id", conversation="NEW.id", where="NEW.parent_id IS NULL")
-        + _row("threads", "sub_thread", "NEW.id", conversation="NEW.id", where="NEW.parent_id IS NOT NULL"),
-    ),
-    (
-        "changes_threads_update",
-        "UPDATE",
-        "conversations",
-        _changed("subject", "archived_at", "audience", "audience_group_id", "closed_at"),
-        _row("threads", "renamed", "NEW.id", conversation="NEW.id", where=_changed("subject"))
-        + _row(
-            "threads",
-            "archived",
-            "NEW.id",
-            conversation="NEW.id",
-            where="OLD.archived_at IS NULL AND NEW.archived_at IS NOT NULL",
-        )
-        + _row(
-            "threads",
-            "unarchived",
-            "NEW.id",
-            conversation="NEW.id",
-            where="OLD.archived_at IS NOT NULL AND NEW.archived_at IS NULL",
-        )
-        + _row("threads", "audience", "NEW.id", conversation="NEW.id", where=_changed("audience", "audience_group_id")),
-    ),
-    (
-        "changes_thread_members_insert",
-        "INSERT",
-        "thread_members",
-        None,
-        _row("threads", "members", "NEW.thread_id", ref="NEW.actor", conversation="NEW.thread_id"),
-    ),
-    (
-        "changes_thread_members_delete",
-        "DELETE",
-        "thread_members",
-        None,
-        _row("threads", "members", "OLD.thread_id", ref="OLD.actor", conversation="OLD.thread_id"),
-    ),
-    (
-        "changes_message_reactions_insert",
-        "INSERT",
-        "message_reactions",
-        None,
-        _row(
-            "threads",
-            "reactions",
-            "(SELECT conversation_id FROM messages WHERE id=NEW.message_id)",
-            ref="NEW.message_id",
-            conversation="(SELECT conversation_id FROM messages WHERE id=NEW.message_id)",
-        ),
-    ),
-    (
-        "changes_message_reactions_delete",
-        "DELETE",
-        "message_reactions",
-        None,
-        _row(
-            "threads",
-            "reactions",
-            "(SELECT conversation_id FROM messages WHERE id=OLD.message_id)",
-            ref="OLD.message_id",
-            conversation="(SELECT conversation_id FROM messages WHERE id=OLD.message_id)",
-        ),
-    ),
-    (
-        "changes_thread_followers_insert",
-        "INSERT",
-        "thread_followers",
-        None,
-        _row("threads", "read", "NEW.thread_id", ref="NEW.actor", conversation="NEW.thread_id"),
-    ),
-    (
-        "changes_thread_followers_update",
-        "UPDATE",
-        "thread_followers",
-        _changed("last_read_seq", "following", "notify"),
-        _row("threads", "read", "NEW.thread_id", ref="NEW.actor", conversation="NEW.thread_id"),
-    ),
-    # `attention` (a person's needs-you set moved) and `capped` (a root's loop-guard count moved). A wake to a bot is
-    # nobody's attention, so only a human recipient's delivery counts; a read or a follow moves the reader's own set.
-    (
-        "changes_threads_attention_deliveries_insert",
-        "INSERT",
-        "message_deliveries",
-        None,
-        _row(
-            "threads",
-            "attention",
-            "NEW.thread_id",
-            ref="NEW.recipient",
-            conversation="NEW.thread_id",
-            where=_ATTENTION_WHERE,
-        )
-        + _row(
-            "threads",
-            "capped",
-            "NEW.root_id",
-            conversation="NEW.root_id",
-            where="NEW.state='capped' AND NEW.root_id IS NOT NULL",
-        ),
-    ),
-    (
-        "changes_threads_attention_deliveries_update",
-        "UPDATE",
-        "message_deliveries",
-        _changed("state"),
-        _row(
-            "threads",
-            "attention",
-            "NEW.thread_id",
-            ref="NEW.recipient",
-            conversation="NEW.thread_id",
-            where=_ATTENTION_CHANGE_WHERE,
-        )
-        + _row(
-            "threads",
-            "capped",
-            "NEW.root_id",
-            conversation="NEW.root_id",
-            where="(OLD.state='capped' OR NEW.state='capped') AND NEW.root_id IS NOT NULL",
-        ),
-    ),
-    (
-        "changes_threads_attention_followers",
-        "UPDATE",
-        "thread_followers",
-        _changed("last_read_seq", "following"),
-        _row("threads", "attention", "NEW.thread_id", ref="NEW.actor", conversation="NEW.thread_id"),
-    ),
-    # `pinned` (backend/thread_rail.py): a reader's own pin goes only to that reader (`ref`), a pin for everyone (no
-    # `ref`) to everyone who reads the thread.
-    (
-        "changes_thread_pins_insert",
-        "INSERT",
-        "thread_pins",
-        None,
-        _row("threads", "pinned", "NEW.thread_id", ref="NEW.actor", conversation="NEW.thread_id"),
-    ),
-    (
-        "changes_thread_pins_update",
-        "UPDATE",
-        "thread_pins",
-        _changed("pinned"),
-        _row("threads", "pinned", "NEW.thread_id", ref="NEW.actor", conversation="NEW.thread_id"),
-    ),
-    (
-        "changes_thread_pins_delete",
-        "DELETE",
-        "thread_pins",
-        None,
-        _row("threads", "pinned", "OLD.thread_id", ref="OLD.actor", conversation="OLD.thread_id"),
-    ),
-    (
-        "changes_threads_pinned",
-        "UPDATE",
-        "conversations",
-        _changed("pinned_for_everyone_at"),
-        _row("threads", "pinned", "NEW.id", conversation="NEW.id"),
-    ),
-]
-TRIGGERS += THREAD_TRIGGERS
-
-# Setup gaps (backend/setup_gaps.py): a write that may open or close one rings `setup` with the area, and a page that
-# shows setup marks reads GET /api/v2/setup/gaps again. Each fires only when the gap can move (the first or the last
-# row of its kind), so building a market of hundreds of entities rings once.
-_MARKET_TASK = "NEW.owner_id='bot:librarian' AND NEW.title LIKE 'Set up the market map%'"
-
-
-def _setup(area):
-    return _row("setup", area, f"'{area}'")
-
-
-SETUP_TRIGGERS = [
-    (
-        "changes_setup_entities_insert",
-        "INSERT",
-        "entities",
-        "NEW.status='active' AND NOT EXISTS (SELECT 1 FROM entities WHERE status='active' AND id<>NEW.id)",
-        _setup("market"),
-    ),
-    (
-        "changes_setup_entities_update",
-        "UPDATE",
-        "entities",
-        "OLD.status IS NOT NEW.status AND 'active' IN (OLD.status, NEW.status)",
-        _setup("market"),
-    ),
-    ("changes_setup_entities_delete", "DELETE", "entities", "OLD.status='active'", _setup("market")),
-    ("changes_setup_market_pages_insert", "INSERT", "market_pages", "NEW.seeded=0", _setup("market")),
-    ("changes_setup_market_pages_update", "UPDATE", "market_pages", "OLD.seeded IS NOT NEW.seeded", _setup("market")),
-    ("changes_setup_market_pages_delete", "DELETE", "market_pages", "OLD.seeded=0", _setup("market")),
-    ("changes_setup_market_task_insert", "INSERT", "tasks", _MARKET_TASK, _setup("market")),
-    (
-        "changes_setup_market_task_update",
-        "UPDATE",
-        "tasks",
-        "OLD.status IS NOT NEW.status AND " + _MARKET_TASK,
-        _setup("market"),
-    ),
-    ("changes_setup_strategy_insert", "INSERT", "strategy_versions", None, _setup("strategy")),
-    (
-        "changes_setup_strategy_update",
-        "UPDATE",
-        "strategy_versions",
-        "(OLD.summary='') IS NOT (NEW.summary='')",
-        _setup("strategy"),
-    ),
-    ("changes_setup_brand_draft_insert", "INSERT", "brand_drafts", None, _setup("strategy")),
-    ("changes_setup_brand_draft_update", "UPDATE", "brand_drafts", "OLD.body IS NOT NEW.body", _setup("strategy")),
-    ("changes_setup_brand_versions_insert", "INSERT", "brand_versions", None, _setup("strategy")),
-    (
-        "changes_setup_goals_insert",
-        "INSERT",
-        "goals",
-        "NOT EXISTS (SELECT 1 FROM goals WHERE id<>NEW.id)",
-        _setup("goals"),
-    ),
-    ("changes_setup_goals_delete", "DELETE", "goals", "NOT EXISTS (SELECT 1 FROM goals)", _setup("goals")),
-    ("changes_setup_bots_insert", "INSERT", "bots", None, _setup("org")),
-    (
-        "changes_setup_bots_update",
-        "UPDATE",
-        "bots",
-        "(OLD.state IN ('archived','planned')) IS NOT (NEW.state IN ('archived','planned'))",
-        _setup("org"),
-    ),
-    ("changes_setup_bots_delete", "DELETE", "bots", None, _setup("org")),
-    (
-        "changes_setup_tools_insert",
-        "INSERT",
-        "tools",
-        "NOT EXISTS (SELECT 1 FROM tools WHERE id<>NEW.id)",
-        _setup("tools"),
-    ),
-    ("changes_setup_tools_delete", "DELETE", "tools", "NOT EXISTS (SELECT 1 FROM tools)", _setup("tools")),
-    ("changes_setup_budget_insert", "INSERT", "budget_nodes", "NEW.scope='company'", _setup("budget")),
-    ("changes_setup_budget_delete", "DELETE", "budget_nodes", "OLD.scope='company'", _setup("budget")),
-]
-TRIGGERS += SETUP_TRIGGERS
-
-# Tables (and `table.column`s) a trigger's body reads besides its own: without them it is skipped,
-# so a write never fails on a table this install does not have.
-NEEDS = {
-    "changes_tags_update": ("task_tags",),
-    "changes_rule_due_dates_insert": ("rule_due_dates.task_id",),
-    "changes_rule_due_dates_update": ("rule_due_dates.task_id",),
-    "changes_rule_due_status_insert": ("rule_due_dates.task_id",),
-    "changes_rule_due_status_update": ("rule_due_dates.task_id",),
-    "changes_rule_due_status_delete": ("rule_due_dates.task_id",),
-    "changes_blob_media_insert": ("task_assets", "bot_files", "bot_file_versions"),
-    "changes_blob_media_update": ("task_assets", "bot_files", "bot_file_versions"),
-    "changes_messages_update": ("messages.superseded_at",),
-    "changes_runner_task_links_insert": ("task_links.computer_id",),
-    "changes_runner_task_links_update": ("task_links.computer_id",),
-    "changes_runner_task_links_delete": ("task_links.computer_id",),
-    "changes_runner_restart": ("runners.restart_requested_at",),
-    "changes_threads_insert": ("conversations.parent_id",),
-    "changes_threads_pinned": ("conversations.pinned_for_everyone_at",),
-    "changes_threads_update": (
-        "conversations.archived_at",
-        "conversations.audience",
-        "conversations.audience_group_id",
-    ),
-    "changes_threads_bot_status_posts": ("message_deliveries", "conversations.root_id"),
-    "changes_threads_bot_status_attempts_insert": ("jobs", "messages", "conversations.root_id"),
-    "changes_threads_bot_status_attempts_update": ("jobs", "messages", "conversations.root_id"),
-    "changes_threads_bot_status_jobs": ("messages", "conversations.root_id"),
-    "changes_threads_bot_status_steps": ("attempts", "jobs", "messages", "conversations.root_id"),
-    "changes_threads_bot_status_refusals_insert": ("message_deliveries",),
-    "changes_threads_bot_status_refusals_update": ("message_deliveries",),
-    "changes_threads_bot_status_refusals_delete": ("message_deliveries",),
-    "changes_threads_bot_status_bots": ("message_deliveries",),
-    "changes_threads_bot_status_control": ("message_deliveries", "bot_control.draining"),
-}
-# #118's first cut, replaced by `changes`.
-_RETIRED = [
-    "task_changes_insert",
-    "task_changes_update",
-    "task_changes_delete",
-    "task_changes_link_insert",
-    "task_changes_link_update",
-    "task_changes_link_delete",
-    # The ask triggers (step 6d): asks are question tasks now, and no message is written as an ask.
-    "changes_task_asks_insert",
-    "changes_task_asks_update",
-]
-
-
 def _trigger_sql(name, event, table, when, body):
     return f"CREATE TRIGGER {name} AFTER {event} ON {table}" + (f" WHEN {when}" if when else "") + f" BEGIN {body} END"
-
-
-for _name in (
-    "changes_meetings_link_access",
-    "changes_media_link_access",
-    "changes_task_meeting_access",
-    "changes_roles_meeting_insert",
-    "changes_roles_meeting_delete",
-):
-    NEEDS[_name] = (*NEEDS.get(_name, ()), "meeting_task_links")
-
-
-for _name in (
-    "changes_calendar_attendees_insert",
-    "changes_calendar_attendees_update",
-    "changes_calendar_attendees_delete",
-):
-    NEEDS[_name] = ("calendar_events",)
-
-
-for _name in ("changes_proposal_task_access", "changes_proposal_roles_insert", "changes_proposal_roles_delete"):
-    NEEDS[_name] = ("meeting_items.proposed_task_id",)
-for _name in ("changes_item_task_access", "changes_item_roles_insert", "changes_item_roles_delete"):
-    NEEDS[_name] = ("meeting_items",)
-
-
-for _name in (
-    "changes_task_letters_access",
-    "changes_task_letters_delete",
-    "changes_roles_letters_insert",
-    "changes_roles_letters_delete",
-    "changes_thread_letters_access",
-    "changes_members_letters_insert",
-    "changes_members_letters_delete",
-):
-    NEEDS[_name] = ("letter_sources", "conversations.root_id", "conversations.audience")
 
 
 def ensure(c):
@@ -1916,14 +350,26 @@ def claim(c, since, actor):
     if newest <= since:
         return None
     logged = Logged(newest)
-    logged.runner = c.execute("SELECT MAX(seq) FROM changes WHERE topic='runner' AND seq>?", (since,)).fetchone()[0]
+    logged.runners = dict(c.execute(RUNNER_NEWS, (since,)).fetchall())
+    logged.runner = max(logged.runners.values(), default=None)
     return logged
 
 
+# The newest `runner` row of each computer past a change number: what a write logged for them (claim), or what another
+# process wrote since the last look (RunnerDoorbell). On changes_topic, so it reads only the rows past that number: the
+# planner would otherwise walk all of changes_runner for the grouping it is ordered by.
+RUNNER_NEWS = (
+    "SELECT subject_id, MAX(seq) FROM changes INDEXED BY changes_topic WHERE topic='runner' AND seq>? "
+    "GROUP BY subject_id"
+)
+
+
 class Logged(int):
-    """The newest change number a write logged; `runner` is its newest `runner` row, if it made one."""
+    """The newest change number a write logged; `runner` is its newest `runner` row, if it made one, and `runners`
+    the newest one for each computer it named."""
 
     runner = None
+    runners: dict = {}
 
 
 def ring(store, seq):
@@ -1932,7 +378,7 @@ def ring(store, seq):
     if seq:
         bell(store).ring(seq)
         if getattr(seq, "runner", None):
-            runner_bell(store).ring(seq.runner)
+            runner_bell(store).ring_for(seq.runners)
 
 
 def runner_latest(c):
@@ -2104,6 +550,10 @@ class Doorbell:
         if seq > self.latest:
             self.ring(seq)
 
+    def _noticed(self, found):
+        """What the shared reader's look found."""
+        self.observe(found)
+
     async def wait(self, generation, timeout):
         """Until the next ring after `generation`, or `timeout` seconds. True when rung."""
         if self.generation != generation:
@@ -2152,7 +602,7 @@ class Doorbell:
                             del self._readers[loop]
                         return
                 try:
-                    self.observe(await asyncio.to_thread(look))
+                    self._noticed(await asyncio.to_thread(look))
                 except sqlite3.Error:
                     pass
         except asyncio.CancelledError:
@@ -2170,12 +620,98 @@ def bell(store):
     return existing
 
 
+class RunnerDoorbell(Doorbell):
+    """The doorbell for `runner` rows only, rung per computer: a write that logged rows for some computers wakes only
+    their streams (`ring_for`), so one computer's work never sends every other computer's stream to the database. A
+    ring that names no computer (`ring`, `observe`: a write that did not say whom, a stream's first read) wakes every
+    stream, as before. The shared reader asks which computers have rows past the last it looked at (RUNNER_NEWS), so
+    another process's write wakes only theirs, within RUNNER_FALLBACK_SECONDS.
+
+    `latest` is the newest `runner` row known; a stream is due when the newest rung for it or for everyone is past its
+    cursor (`due`). Its generation (`mark`) counts the rings for everyone and for its computer, so a ring between its
+    read and its wait is never lost."""
+
+    def __init__(self):
+        super().__init__(self._news, RUNNER_FALLBACK_SECONDS)
+        self._everyone = 0  # the newest row of a ring that named no computer
+        self._subjects = {}  # computer -> (newest row rung for it, its rings)
+        self._by_subject = {}  # computer -> its streams' waiters
+        self._looked = 0  # the newest row the shared reader has seen: it asks only past it
+
+    def _news(self, c):
+        found = dict(c.execute(RUNNER_NEWS, (self._looked,)).fetchall())
+        if found:
+            self._looked = max(self._looked, *found.values())
+        return found
+
+    def ring(self, seq=None):
+        with self._lock:
+            if seq is not None and seq > self._everyone:
+                self._everyone = seq
+        super().ring(seq)
+
+    def ring_for(self, newest):
+        """After rows for these computers ({computer: newest row}): wake their streams. A row naming none wakes all."""
+        if None in newest:
+            self.ring(max(newest.values()))
+            return
+        with self._lock:
+            news = [s for s, seq in newest.items() if seq > self._subjects.get(s, (0, 0))[0]]
+            for subject in news:
+                self._subjects[subject] = (newest[subject], self._subjects.get(subject, (0, 0))[1] + 1)
+            if newest:
+                self.latest = max(self.latest, *newest.values())
+            waiters = [entry for subject in news for entry in self._by_subject.get(subject, ())]
+        for loop, event in waiters:
+            try:
+                loop.call_soon_threadsafe(event.set)
+            except RuntimeError:  # a loop that has closed
+                pass
+
+    def _noticed(self, found):
+        self.ring_for(found)
+
+    def due(self, subject, cursor):
+        """Whether a ring for this computer, or for everyone, is past its stream's cursor."""
+        return max(self._everyone, self._subjects.get(subject, (0, 0))[0]) > cursor
+
+    def mark(self, subject):
+        """This computer's generation, which `wait` takes."""
+        return (subject, self.generation, self._subjects.get(subject, (0, 0))[1])
+
+    async def wait(self, generation, timeout):  # noqa: ASYNC109 - Doorbell.wait's signature, which the stream calls
+        """Until the next ring for everyone or for this computer after `generation` (its `mark`), or `timeout`
+        seconds. True when rung."""
+        subject = generation[0]
+        if self.mark(subject) != generation:
+            return True
+        entry = (asyncio.get_running_loop(), asyncio.Event())
+        with self._lock:
+            self._waiters.add(entry)
+            self._by_subject.setdefault(subject, set()).add(entry)
+        try:
+            if self.mark(subject) != generation:
+                return True
+            await asyncio.wait_for(entry[1].wait(), timeout)
+            return True
+        except asyncio.TimeoutError:
+            return self.mark(subject) != generation
+        finally:
+            with self._lock:
+                self._waiters.discard(entry)
+                mine = self._by_subject.get(subject)
+                if mine is not None:
+                    mine.discard(entry)
+                    if not mine:
+                        del self._by_subject[subject]
+
+
 def runner_bell(store):
-    """The doorbell for `runner` rows only: its `latest` is the newest of them, so a runner's
-    stream sleeps through every other change."""
+    """The doorbell for `runner` rows only (RunnerDoorbell), so a runner's stream sleeps through every other change and
+    every other computer's."""
     existing = getattr(store, "runner_bell", None)
     if existing is None:
-        existing = store.runner_bell = Doorbell(runner_latest, RUNNER_FALLBACK_SECONDS)
+        existing = store.runner_bell = RunnerDoorbell()
     return existing
 
 
@@ -2428,10 +964,10 @@ class _Viewer:
 
 
 def _tasks(view, rows, task_views, tasks=(), parties=()):
-    from . import files, meeting_task_links, task_reads
+    from . import channel_hooks, files, task_reads
 
     c, who = view.c, view.who
-    rows, meeting_links = meeting_task_links.event_changes(c, who, rows)
+    rows, meeting_links = channel_hooks.calls().meeting_task_events(c, who, rows)
     refs = {row["ref"] for row in rows if row["kind"] == "files" and row["ref"]}
     if refs:
         pages = files.page_rows(c, refs)
@@ -2469,7 +1005,8 @@ def _tasks(view, rows, task_views, tasks=(), parties=()):
         for row in rows:
             was = H._json(row["ref"], None) if row["kind"] != "bulk" and row["ref"] else None
             if isinstance(was, list):
-                had.setdefault(row["subject_id"], set()).update(was[:2])
+                # Owner, requester and (index 6, on snapshots that carry it) assignee.
+                had.setdefault(row["subject_id"], set()).update(was[:2] + was[6:7])
 
         def wanted(task_id, task):
             return (
@@ -2477,7 +1014,10 @@ def _tasks(view, rows, task_views, tasks=(), parties=()):
                 or bool(parties)
                 and any(
                     actor in parties
-                    for actor in (*had.get(task_id, ()), *((task["owner_id"], task["requester_id"]) if task else ()))
+                    for actor in (
+                        *had.get(task_id, ()),
+                        *((task["owner_id"], task["requester_id"], task["assignee_id"]) if task else ()),
+                    )
                 )
             )
 
@@ -2518,8 +1058,9 @@ def _tasks(view, rows, task_views, tasks=(), parties=()):
 
 
 def _was(view, visible_sql, task_id, first):
-    """The task's owner and status before this batch's first change of them, for a reader who could open it then (and
-    can now: only called for a task they read). An owner the reader may not see is None. None when nothing moved."""
+    """The task's owner, status and pipeline before this batch's first change of them, for a reader who could open it
+    then (and can now: only called for a task they read). An owner the reader may not see is None. None when nothing
+    moved. The pipeline lets a client holding another pipeline's counts skip a move that never touched it."""
     from . import task_reads
 
     if not first:
@@ -2528,7 +1069,7 @@ def _was(view, visible_sql, task_id, first):
     if len(was) < 6 or not task_reads._could_read(view.c, visible_sql, task_id, ref):
         return None
     owner = was[0]
-    return {"owner": None if owner and view.hidden_actor(owner) else owner, "status": was[5]}
+    return {"owner": None if owner and view.hidden_actor(owner) else owner, "status": was[5], "pipeline": was[4]}
 
 
 class Hydrated:
@@ -2541,21 +1082,34 @@ class Hydrated:
     entry: `_messages` builds each event from copies."""
 
     SIZE = 4096  # entries kept: several polls' worth of a busy team's messages
+    # Bytes kept in each of the two maps, as weighed below: a few long messages must not hold what 4096 short ones do.
+    BYTES = 32 * 1024 * 1024
+    ENTRY_BYTES = 256  # what one entry costs besides its text: its key, dict and tuple
 
     def __init__(self):
         self._lock = threading.Lock()
-        self._entries = {}
-        self._events = {}
+        self._entries, self._entry_bytes = {}, {}
+        self._events, self._event_bytes = {}, {}
+        self._held = {"entries": 0, "events": 0}
+
+    def _keep(self, name, kept, weights, key, value, weight):
+        """Put one under the lock, then drop the oldest while the map is past SIZE or BYTES."""
+        self._held[name] += weight - weights.get(key, 0)
+        kept[key], weights[key] = value, weight
+        while len(kept) > self.SIZE or self._held[name] > self.BYTES:
+            oldest = next(iter(kept))
+            del kept[oldest]
+            self._held[name] -= weights.pop(oldest)
 
     def event(self, key, build):
         """The event `key` names (_SameForAll), built once. Readers must not change it."""
         found = self._events.get(key)
         if found is None:
             found = build()
+            # Its fields and its encoded text each hold the message's.
+            weight = self.ENTRY_BYTES + 2 * len(getattr(found, "encoded", "") or "")
             with self._lock:
-                self._events[key] = found
-                while len(self._events) > self.SIZE:
-                    self._events.pop(next(iter(self._events)))
+                self._keep("events", self._events, self._event_bytes, key, found, weight)
         return found
 
     def get(self, keys):
@@ -2564,9 +1118,16 @@ class Hydrated:
 
     def put(self, found):
         with self._lock:
-            self._entries.update(found)
-            while len(self._entries) > self.SIZE:
-                self._entries.pop(next(iter(self._entries)))
+            for key, value in found.items():
+                self._keep("entries", self._entries, self._entry_bytes, key, value, self._weigh(value))
+
+    def _weigh(self, value):
+        """A stored row's text, and its refs once more for their parsed copy."""
+        if value is None:
+            return self.ENTRY_BYTES
+        message = value[0]
+        text = sum(len(v) for v in message.values() if isinstance(v, str))
+        return self.ENTRY_BYTES + text + len(message.get("refs") or "")
 
 
 def hydrated(store):
@@ -2719,11 +1280,7 @@ def _messages(view, rows, shared=None):
                 )
             else:
                 out.append((row, _SameForAll(cid, place, whole, refs)))
-        elif (
-            message.get("deleted_at")
-            and not threads.legacy_hidden(c, view.reader, message)
-            and _readable_before_deletion(view, dict(message))
-        ):
+        elif message.get("deleted_at") and _deleted_shown(view, message):
             out.append((row, {"id": subject, "conversation_id": cid, **place, "deleted": True}))
     return out
 
@@ -2746,13 +1303,15 @@ def _threads(view, rows, threads_scope=()):
     the reader it names; a thread the viewer cannot read sends nothing, and an `activity` row only for a message the
     viewer reads. A call's `call.*` rows go to the people who may read the call's thread. A `bot_status` row carries
     its root's `bots` only to a stream following a thread under that root: only the open thread shows them."""
-    from . import calls, threads
+    from . import channel_hooks, threads
 
     out, last, activity, viewed = [], {}, {}, None
     for row in rows:
         if str(row["kind"]).startswith("call."):
-            # Tico Meet call changes (backend/calls.py): the call's thread decides who hears each one, and each is sent once.
-            if row["conversation_id"] and calls.readable(view.c, view.who.actor, row["conversation_id"]):
+            # Tico Meet call changes (backend/modules/channels/calls/calls.py): the call's thread decides who hears each one, and each is sent once.
+            if row["conversation_id"] and channel_hooks.calls().call_readable(
+                view.c, view.who.actor, row["conversation_id"]
+            ):
                 out.append(
                     (row, {"kind": row["kind"], "call_id": row["subject_id"], "thread_id": row["conversation_id"]})
                 )
@@ -2891,10 +1450,16 @@ def _activity_shown(view, thread, message_id):
     if message.get("seq") is None and not H.is_bot(view.who.actor):
         return False  # Tico's notice to a bot is its run's input: it moves no person's row
     if message.get("deleted_at"):
-        return not threads.legacy_hidden(view.c, view.reader, message) and _readable_before_deletion(
-            view, dict(message)
-        )
+        return _deleted_shown(view, message)
     return threads.message_readable(view.c, view.reader, message, thread_checked=True)
+
+
+def _deleted_shown(view, message):
+    """A deleted message's tombstone goes to whoever read it before it went: past a migrated Home's history gate
+    (threads.legacy_hidden), by its sources and tasks."""
+    from . import threads
+
+    return not threads.legacy_hidden(view.c, view.reader, message) and _readable_before_deletion(view, dict(message))
 
 
 def _readable_before_deletion(view, message):
@@ -2961,13 +1526,15 @@ def _tool_label(event, shown):
     return tool_label(payload) if status in TOOL_START else None
 
 
-def _step_output(event, compact, shown):
+def _step_output(event, compact, shown, sizes=None):
     """A run step as a `runs` event's `output`: the whole stored step, or its compact signal (still truthy). `shown` is
-    what `_step_shown` gave for it."""
+    what `_step_shown` gave for it; `sizes` the round's stored sizes (_within_budget), so a compact step's byte count
+    is not encoded again for every stream it goes to."""
     if compact and not _live_text(event, shown):
+        size = (sizes or {}).get(str(event["id"]))
         step = {
             **{key: event[key] for key in COMPACT_STEP},
-            "bytes": len((event["payload"] or "").encode()),
+            "bytes": size if size is not None else len((event["payload"] or "").encode()),
             "compact": True,
         }
         label = _tool_label(event, shown)
@@ -3024,7 +1591,9 @@ def _runs(view, rows, compact=False):
             shown = None if event is None else _step_shown(view, bot, event, watched)
             if shown is None:
                 continue
-            entry["output"] = _step_output(event, compact, shown)
+            entry["output"] = _step_output(
+                event, compact, shown, view.snapshot.step_sizes if view.snapshot is not None else None
+            )
         elif row["kind"] == "job":
             job = c.execute(
                 "SELECT j.*, m.conversation_id FROM jobs j JOIN messages m ON m.id=j.message_id "
@@ -3455,6 +2024,7 @@ def read(
     watch=None,
     compact_runs=False,
     screens=None,
+    recheck=None,
 ):
     """What `who` may be sent after change `after`: (events, cursor, reset, more). Each event is
     (seq, topic, data). `cursor` moves past every row read, sent or not, so a resume starts after
@@ -3486,6 +2056,7 @@ def read(
             watch=watch,
             compact_runs=compact_runs,
             screens=screens,
+            recheck=recheck,
         )
     finally:
         if c.in_transaction:
@@ -3516,9 +2087,13 @@ def read_in(
     watch=None,
     compact_runs=False,
     screens=None,
+    recheck=None,
 ):
     """`read` inside a transaction its caller holds, with that transaction's _Snapshot. `screens`
-    (backend/screen_actions.py) holds what a `screen` change asks; without it none is sent."""
+    (backend/screen_actions.py) holds what a `screen` change asks; without it none is sent. `recheck(c)` (Standing)
+    re-checks the viewer in this same snapshot whenever there are changes to decide, and raises Problem to refuse."""
+    # party= is checked on every read, not once at connect: a teammate hidden mid-stream stops matching at once.
+    parties = seen_parties(c, auth, who, parties)
     newest, first = snapshot.newest, snapshot.first
     floor = (first - 1) if first is not None else newest
     if after > newest or after < floor or newest - after > BACKLOG_MAX:
@@ -3542,6 +2117,9 @@ def read_in(
     cursor = rows[-1]["seq"] if more else newest
     if not rows:
         return [], cursor, False, False
+    if recheck is not None:
+        # In the snapshot the rows came from: no change committed after a revocation is sent under the old sign-in.
+        recheck(c)
     view = _Viewer(c, auth, who, snapshot.mine(who), snapshot)
     by_topic = {}
     authorized_places = {}
@@ -3603,25 +2181,28 @@ def read_in(
             lambda: _threads(view, by_topic["threads"], threads_scope),
         )
     if by_topic.get("letters"):
-        from . import letters
+        from . import channel_hooks
+
+        letters = channel_hooks.mail()
 
         invalidations = [r for r in by_topic["letters"] if r["kind"] == "invalidate"]
-        if invalidations and letters.outbox_access(c, auth, who):
+        if invalidations and letters.letter_outbox_access(c, auth, who):
             picked.append(("letters", invalidations[-1], {"invalidate": True}))
         newest_letters = {r["subject_id"]: r for r in by_topic["letters"] if r["subject_id"] is not None}
         for ident, change in newest_letters.items():
             try:
-                letter = letters.get(c, auth, who, ident, metadata=True)
+                letter = letters.letter(c, auth, who, ident, metadata=True)
             except Problem:
                 row = c.execute("SELECT acting_bot_id FROM letters WHERE id=?", (ident,)).fetchone()
-                if letters.outbox_access(c, auth, who, row if row is not None else {"acting_bot_id": None}):
+                if letters.letter_outbox_access(c, auth, who, row if row is not None else {"acting_bot_id": None}):
                     picked.append(("letters", change, {"id": ident, "gone": True}))
                 continue
-            picked.append(("letters", change, {"id": ident, "letter": letters.public(letter)}))
+            picked.append(("letters", change, {"id": ident, "letter": letters.letter_public(letter)}))
     for row in by_topic.get("calendar", []):
         # Which calendar moved, never what is on it: the reader refetches through /api/v2/calendar/events, which
-        # decides what this viewer may see (a private event is Busy).
-        picked.append(("calendar", row, {"calendar": row["ref"], "id": row["subject_id"], "kind": row["kind"]}))
+        # decides what this viewer may see (a private event is Busy). Only to a viewer who may see it (_calendar_shown).
+        if _calendar_shown(view, row):
+            picked.append(("calendar", row, {"calendar": row["ref"], "id": row["subject_id"], "kind": row["kind"]}))
     for row in by_topic.get("setup", []):
         # Which area may have moved. Its lists apply the caller's access when they read again.
         entry = (
@@ -3667,6 +2248,35 @@ def read_in(
     return events, cursor, False, more
 
 
+def _calendar_shown(view, row):
+    """Whether a `calendar` change may go to this viewer: not about a person they may not see (the calendar's owner,
+    the person away, the matter's owner, the person whose Google calendar it is), not a private matter's dates they
+    may not read, and not a Google calendar no one has shown they may read. A teammate's Google calendar is read as
+    their busy times (calendar_api._google_source); whether a connected account reaches any other Google calendar is
+    only known to Google, so its change goes only to the person whose write made it (FV-16), and everyone else's
+    calendar view reads it the next time it loads, under Calendar's own checks."""
+    c, kind, ref = view.c, row["kind"], str(row["ref"] or "")
+    person = ref[6:] if ref.startswith("human:") else None  # away, and a matter's owner (due)
+    if kind == "event":
+        owner = c.execute("SELECT owner_type, owner_id FROM calendars WHERE id=?", (ref,)).fetchone()
+        person = owner["owner_id"] if owner and owner["owner_type"] == "human" else None
+    elif kind == "google":
+        address = ref[7:].strip().lower() if ref.startswith("google:") else ""
+        found = c.execute("SELECT id FROM humans WHERE lower(email)=?", (address,)).fetchone() if address else None
+        if found:
+            person = found["id"]
+        elif row["actor"] != view.who.actor:
+            return False
+    if person and person in view.unseen_people():
+        return False
+    subject = str(row["subject_id"] or "")
+    if kind == "due" and subject.startswith("matter:"):
+        task = H.task(c, subject[7:])
+        if not task or not view.privacy.task_readable(c, view.who, task):
+            return False
+    return True
+
+
 def _alike(view, topic, rows, key, build):
     """`build()`'s (row, entry) pairs for `topic`, as [(topic, row, entry)]: worked out once for all of one identity's
     streams of a round (_Snapshot.mine) that read the same change rows with the same filters (`key`), as each would
@@ -3704,6 +2314,31 @@ def _list(value, name):
     return tuple(dict.fromkeys(items))
 
 
+UNSEEN_PARTY = "\0"  # stands for a party= actor the viewer may not see: no task names it
+
+
+def seen_parties(c, auth, who, parties):
+    """party= as the task list's assignee filter takes an actor (task_list_routes seen): one the viewer may not see
+    matches nothing, like one that is not there, so the stream never says whose tasks a hidden teammate's are. It is
+    replaced, not dropped, so a stream naming only hidden actors does not widen to every task."""
+    if not parties:
+        return parties
+    from . import teammate_access
+
+    hidden = teammate_access.Known(c, who, auth).people
+    slugs = [H.actor_id(actor) for actor in parties if H.is_bot(actor) and actor != who.actor]
+    bots = auth.bot_accesses(c, who, slugs) if slugs else {}
+
+    def seen(actor):
+        if actor == who.actor:
+            return True
+        if H.is_bot(actor):
+            return bool(bots.get(H.actor_id(actor), {}).get("see"))
+        return actor not in hidden
+
+    return tuple(dict.fromkeys(actor if seen(actor) else UNSEEN_PARTY for actor in parties))
+
+
 def keepalive_seconds(store):
     return getattr(store.settings, "stream_keepalive_seconds", None) or KEEPALIVE_SECONDS
 
@@ -3735,9 +2370,10 @@ class Beat:
 class SignIn:
     """A stream's sign-in check, run by each poll and keepalive. Re-authenticating costs several lookups and a parse of
     the people roster, and a busy team's polls come in bursts, so a check at most SIGN_IN_RECHECK_SECONDS old answers
-    for the next poll. A revoked sign-in or a changed role therefore ends the stream within that many seconds of its
-    next poll, and at the next keepalive at the latest (a quiet stream's check is never skipped that long). A refused
-    check raises Problem and is never remembered."""
+    for the next poll. It runs before the read's snapshot, so it is not what keeps a revoked viewer from being sent a
+    change: a read with changes to send re-checks the viewer in its own snapshot first (Standing). This one still
+    catches what only the request's headers carry (a lapsed proxy sign-in), and a quiet stream at its keepalive. A
+    refused check raises Problem and is never remembered."""
 
     def __init__(self, auth, headers, who, clock=time.monotonic):
         self.auth, self.headers, self.who, self.clock = auth, headers, who, clock
@@ -3755,6 +2391,46 @@ class SignIn:
             if fresh.actor == self.who.actor and fresh.role != self.who.role:
                 raise Problem("unauthenticated", "Sign in again", 401)
             self.checked_at = now
+
+
+class Standing:
+    """A stream's viewer, re-checked inside each read that has changes to send, in the read's own snapshot (read_in's
+    `recheck`): the credential is still live and the person still stands (auth.validate_identity: a revoked token, a
+    person who left, a sign-in turned off), and a person's email, role and Admin standing are still the ones the stream
+    opened with, since its reads use them. So nothing committed after a revocation, a leave, a demotion or an email
+    change is sent under the old sign-in, with no window. A read with nothing to send asks nothing. A refusal raises
+    Problem, which ends the stream with `expired`, as a refused sign-in does: the page signs in again."""
+
+    def __init__(self, auth, who):
+        self.auth, self.who = auth, who
+        self.person = who.role in ("human", "owner") and not who.support and who.actor.startswith("human:")
+        self.email = str(who.email or "").strip().lower()
+        self.admin = self.email in auth.bot_admins
+        self._access = None  # (the access rows last read, the owner's email, the Admins' emails)
+
+    def __call__(self, c):
+        from .auth import validate_identity
+
+        validate_identity(c, self.who)
+        if not self.person:
+            return
+        human = H.human(c, H.actor_id(self.who.actor)) or {}
+        email = str(human.get("email") or "").strip().lower()
+        owner, admins = self._owner_and_admins(c)
+        role = "owner" if email and email == owner else "human"
+        if email != self.email or role != self.who.role or (role == "human" and (email in admins) != self.admin):
+            raise Problem("unauthenticated", "Sign in again", 401)
+
+    def _owner_and_admins(self, c):
+        """The stored owner and Admins, read again only when the access rows moved (row_clock): one indexed read."""
+        from . import access, row_clock
+
+        rows = row_clock.access_rows(c)
+        if self._access is None or self._access[0] != rows:
+            settings = self.auth.settings
+            admins = set(access.load_access(c, settings)["admins"])
+            self._access = (rows, access.load_owner(c, settings)["email"], admins)
+        return self._access[1], self._access[2]
 
 
 class Watch:
@@ -3812,6 +2488,7 @@ EVENTS_DESCRIPTION = (
     "When the batch moved its owner or status, `was` (`owner`, `status`) is what they were, only to a viewer who could "
     "read the task before and can now; a viewer who never could gets no event. "
     "Refetch files and linked pages when `kinds` includes `files`, even if `kind` is `update`. "
+    "Refetch the task's issue sync pair when `kinds` includes `sync`. "
     "A `bulk: true` event without `id` means read task lists in full.\n"
     "- `meeting_items`: `meeting_id`, `kind`; refetch items. `presence`: `place`; refetch presence. "
     "Explicit meeting/task subscriptions receive one `gone: true` on access loss, rechecked within 60 seconds.\n"
@@ -3859,243 +2536,285 @@ EVENTS_ANSWER = {
 }
 
 
-def install(app, store, auth, task_views, task_view):
+@dataclass(frozen=True)
+class Services:
+    """What the people's stream takes beyond `deps`, one per app, made where the old install stood: the store's bell,
+    shared message reads, read rounds, Needs-you baselines and screens, and create_app's task readers."""
+
+    doorbell: Doorbell
+    shared: Hydrated
+    served: Rounds
+    starting: Baselines
+    on_screen: "Screens"
+    task_views: Callable[..., Any]
+    task_view: Callable[..., Any]
+
+
+def _services(request: Request) -> Services:
+    services: Services = request.app.state.events_services
+    return services
+
+
+def wire(app: FastAPI, store: "Store", task_views: Callable[..., Any], task_view: Callable[..., Any]) -> None:
+    """The people's stream's services on `app.state.events_services`, where the old install stood."""
     from . import screen_actions
 
-    doorbell = bell(store)
-    shared = hydrated(store)
-    served = rounds(store)
-    starting = baselines(store)
-    on_screen = screen_actions.screens(store)
-
-    @app.get("/api/v2/runs/{run_id}/steps/{seq}")
-    def run_output_step(request: Request, run_id: str, seq: int):
-        """A run step a compact `runs` event named, whole (`run_step`)."""
-        who = request.state.identity
-        auth.domain(who)
-        if who.role not in ("human", "owner"):
-            raise Problem("forbidden", "Run steps are read by people's pages", 403)
-        with store.read() as c:
-            step = run_step(c, auth, who, run_id, seq)
-        if step is None:
-            raise Problem("not_found", "No such run step", 404)
-        return {"output": step}
-
-    @app.get(
-        "/api/v2/events",
-        **api_v2(
-            "Live events",
-            "streamEvents",
-            "Server-sent events: tasks, messages, runs, bots and Needs you as they change. topics=<comma list> (default all), after=<change number> resumes, conversation=<ids> narrows messages and runs, bot=<bot ids or slugs> narrows runs and bots, meeting=<ids> filters meeting_items, place=<places> filters presence (20 each); task=<ids> and party=<actors> narrow tasks to those and to the ones those actors own or asked for, needs=changes sends Needs you as changed ids",
-            answer=EVENTS_ANSWER,
-        ),
+    app.state.events_services = Services(
+        doorbell=bell(store),
+        shared=hydrated(store),
+        served=rounds(store),
+        starting=baselines(store),
+        on_screen=screen_actions.screens(store),
+        task_views=task_views,
+        task_view=task_view,
     )
-    async def events(
-        request: Request,
-        topics: str | None = None,
-        after: int | None = None,
-        conversation: str | None = None,
-        bot: str | None = None,
-        needs: str | None = None,
-        task: str | None = None,
-        party: str | None = None,
-        thread: str | None = None,
-        meeting: str | None = None,
-        place: str | None = None,
-        output: str | None = None,
-    ):
-        """Server-sent events for people's pages: see the module docstring."""
-        who = request.state.identity
-        auth.domain(who)
-        # An external agent's standing token (outside a turn) follows messages and threads, filtered by C1.
-        agent = who.role == "bot" and bool(who.agent) and not who.attempt_id
-        if who.role not in ("human", "owner") and not agent:
-            raise Problem("forbidden", "Live events are for people's pages and agents", 403)
-        wanted = _list(topics, "topics") or (AGENT_TOPICS if agent else TOPICS)
-        if agent and any(topic not in AGENT_TOPICS for topic in wanted):
-            raise Problem("forbidden", "An agent may follow " + " and ".join(AGENT_TOPICS), 403)
-        unknown = [topic for topic in wanted if topic not in TOPICS]
-        if unknown:
-            raise Problem(
-                "validation", "Unknown topic: " + ", ".join(unknown) + " (one of " + ", ".join(TOPICS) + ")", 422
-            )
-        conversations, bots = _list(conversation, "conversation"), _list(bot, "bot")
-        tasks, parties = _list(task, "task"), _list(party, "party")
-        threads_scope = _list(thread, "thread")
-        meetings, places = _list(meeting, "meeting"), _list(place, "place")
-        # The browser resends the last id it was given when it reconnects on its own.
-        resume = request.headers.get("last-event-id", "")
-        if resume.isdigit():
-            after = int(resume)
 
-        if needs not in (None, "", "list", "changes"):
-            raise Problem("validation", "needs is list or changes", 422)
-        held = {} if needs == "changes" and "needs" in wanted else None
-        # `output=compact`: each run step as its compact signal, the reply's text whole (_step_output), what the web app
-        # asks for.
-        if output not in (None, "", "full", "compact"):
-            raise Problem("validation", "output is full or compact", 422)
 
-        sign_in = SignIn(auth, request.headers, who)
-        watch = Watch(store, auth, who, meetings, tasks)
+# A run step, then the people's stream.
+router = api_routing.router()
 
-        def check():
+
+@router.get("/api/v2/runs/{run_id}/steps/{seq}")
+def run_output_step(request: Request, run_id: str, seq: int, deps: Injected):
+    """A run step a compact `runs` event named, whole (`run_step`)."""
+    store, auth = deps.store, deps.auth
+    who = request.state.identity
+    auth.domain(who)
+    if who.role not in ("human", "owner"):
+        raise Problem("forbidden", "Run steps are read by people's pages", 403)
+    with store.read() as c:
+        step = run_step(c, auth, who, run_id, seq)
+    if step is None:
+        raise Problem("not_found", "No such run step", 404)
+    return {"output": step}
+
+
+@router.get(
+    "/api/v2/events",
+    **api_v2(
+        "Live events",
+        "streamEvents",
+        "Server-sent events: tasks, messages, runs, bots and Needs you as they change. topics=<comma list> (default all), after=<change number> resumes, conversation=<ids> narrows messages and runs, bot=<bot ids or slugs> narrows runs and bots, meeting=<ids> filters meeting_items, place=<places> filters presence (20 each); task=<ids> and party=<actors> narrow tasks to those and to the ones those actors own or asked for, needs=changes sends Needs you as changed ids",
+        answer=EVENTS_ANSWER,
+    ),
+)
+async def events(
+    request: Request,
+    deps: Injected,
+    topics: str | None = None,
+    after: int | None = None,
+    conversation: str | None = None,
+    bot: str | None = None,
+    needs: str | None = None,
+    task: str | None = None,
+    party: str | None = None,
+    thread: str | None = None,
+    meeting: str | None = None,
+    place: str | None = None,
+    output: str | None = None,
+):
+    """Server-sent events for people's pages: see the module docstring."""
+    store, auth = deps.store, deps.auth
+    services = _services(request)
+    doorbell, shared, served, starting, on_screen = (
+        services.doorbell,
+        services.shared,
+        services.served,
+        services.starting,
+        services.on_screen,
+    )
+    task_views, task_view = services.task_views, services.task_view
+    who = request.state.identity
+    auth.domain(who)
+    # An external agent's standing token (outside a turn) follows messages and threads, filtered by C1.
+    agent = who.role == "bot" and bool(who.agent) and not who.attempt_id
+    if who.role not in ("human", "owner") and not agent:
+        raise Problem("forbidden", "Live events are for people's pages and agents", 403)
+    wanted = _list(topics, "topics") or (AGENT_TOPICS if agent else TOPICS)
+    if agent and any(topic not in AGENT_TOPICS for topic in wanted):
+        raise Problem("forbidden", "An agent may follow " + " and ".join(AGENT_TOPICS), 403)
+    unknown = [topic for topic in wanted if topic not in TOPICS]
+    if unknown:
+        raise Problem("validation", "Unknown topic: " + ", ".join(unknown) + " (one of " + ", ".join(TOPICS) + ")", 422)
+    conversations, bots = _list(conversation, "conversation"), _list(bot, "bot")
+    tasks, parties = _list(task, "task"), _list(party, "party")
+    threads_scope = _list(thread, "thread")
+    meetings, places = _list(meeting, "meeting"), _list(place, "place")
+    # The browser resends the last id it was given when it reconnects on its own.
+    resume = request.headers.get("last-event-id", "")
+    if resume.isdigit():
+        after = int(resume)
+
+    if needs not in (None, "", "list", "changes"):
+        raise Problem("validation", "needs is list or changes", 422)
+    held = {} if needs == "changes" and "needs" in wanted else None
+    # `output=compact`: each run step as its compact signal, the reply's text whole (_step_output), what the web app
+    # asks for.
+    if output not in (None, "", "full", "compact"):
+        raise Problem("validation", "output is full or compact", 422)
+
+    sign_in = SignIn(auth, request.headers, who)
+    standing = Standing(auth, who)
+    watch = Watch(store, auth, who, meetings, tasks)
+
+    def check():
+        watch()
+        try:
+            sign_in()
+        except Problem:
+            watch.checked_at = None
             watch()
-            try:
-                sign_in()
-            except Problem:
-                watch.checked_at = None
-                watch()
-                raise
+            raise
 
-        def poll(c, snapshot, cursor):
-            return read_in(
-                c,
-                snapshot,
-                auth,
-                who,
-                cursor,
-                topics=wanted,
-                conversations=conversations,
-                bots=bots,
-                tasks=tasks,
-                parties=parties,
-                limit=ROUND_ROWS,
-                task_views=task_views,
-                task_view=task_view,
-                needs_held=held,
-                visuals=None if agent else lambda c, who, rows: V.for_reader(app, auth.settings, c, who, rows),
-                threads_scope=threads_scope,
-                shared=shared,
-                meetings=meetings,
-                places=places,
-                watch=watch,
-                compact_runs=output == "compact",
-                screens=on_screen,
+    def poll(c, snapshot, cursor):
+        return read_in(
+            c,
+            snapshot,
+            auth,
+            who,
+            cursor,
+            topics=wanted,
+            conversations=conversations,
+            bots=bots,
+            tasks=tasks,
+            parties=parties,
+            limit=ROUND_ROWS,
+            task_views=task_views,
+            task_view=task_view,
+            needs_held=held,
+            visuals=None if agent else lambda c, who, rows: V.for_reader(request.app, auth.settings, c, who, rows),
+            threads_scope=threads_scope,
+            shared=shared,
+            meetings=meetings,
+            places=places,
+            watch=watch,
+            compact_runs=output == "compact",
+            screens=on_screen,
+            recheck=standing,
+        )
+
+    def newest():
+        with store.read() as c:
+            return latest(c)
+
+    # Where a stream without a Needs-you baseline starts, read before its response as always. One with a baseline
+    # starts where its baseline's snapshot stands, which begins after it asked (Baselines).
+    opened_at = await asyncio.to_thread(newest) if held is None else 0
+
+    async def generate():
+        # The stream opens at once: its Needs-you baseline, the one costly part of starting, comes before `ready`,
+        # built once for all of this person's streams that open together (Baselines).
+        yield "retry: 1000\n\n"
+        if held is not None:
+            now_seq, baseline = await starting.start(request.app, auth, who, task_view)
+            held.update(baseline)
+        else:
+            now_seq = opened_at
+        doorbell.observe(now_seq)
+        cursor = after if after is not None and after >= 0 else now_seq
+        leave = doorbell.reader(store)
+        # The person's app is open while a stream of theirs follows `screen` (backend/screen_actions.py).
+        unfollow = on_screen.follow(who.actor) if "screen" in wanted and not agent else None
+        every, beat = keepalive_seconds(store), Beat(check)
+        try:
+            yield _frame(
+                None,
+                "ready",
+                {
+                    "seq": now_seq,
+                    "after": cursor,
+                    "topics": list(wanted),
+                    **({"needs_version": held["version"]} if held else {}),
+                    **({"build": build} if (build := web_routes.build_name(store.settings)) else {}),
+                },
             )
-
-        def newest():
-            with store.read() as c:
-                return latest(c)
-
-        # Where a stream without a Needs-you baseline starts, read before its response as always. One with a baseline
-        # starts where its baseline's snapshot stands, which begins after it asked (Baselines).
-        opened_at = await asyncio.to_thread(newest) if held is None else 0
-
-        async def generate():
-            # The stream opens at once: its Needs-you baseline, the one costly part of starting, comes before `ready`,
-            # built once for all of this person's streams that open together (Baselines).
-            yield "retry: 1000\n\n"
-            if held is not None:
-                now_seq, baseline = await starting.start(request.app, auth, who, task_view)
-                held.update(baseline)
-            else:
-                now_seq = opened_at
-            doorbell.observe(now_seq)
-            cursor = after if after is not None and after >= 0 else now_seq
-            leave = doorbell.reader(store)
-            # The person's app is open while a stream of theirs follows `screen` (backend/screen_actions.py).
-            unfollow = on_screen.follow(who.actor) if "screen" in wanted and not agent else None
-            every, beat = keepalive_seconds(store), Beat(check)
-            try:
-                yield _frame(
-                    None,
-                    "ready",
-                    {
-                        "seq": now_seq,
-                        "after": cursor,
-                        "topics": list(wanted),
-                        **({"needs_version": held["version"]} if held else {}),
-                        **({"build": build} if (build := web_routes.build_name(store.settings)) else {}),
-                    },
-                )
-                deadline = time.monotonic() + LIFETIME_SECONDS
-                quiet_since = time.monotonic()
-                due = True  # the first read catches up from `after`
-                read_at = gone_at = 0.0
-                while True:
-                    # Asking costs the event loop a task group each time: once a second, not on every wake.
-                    if time.monotonic() - gone_at >= GONE_SECONDS:
-                        if await request.is_disconnected():
-                            return
-                        gone_at = time.monotonic()
-                    generation = doorbell.generation
-                    if due or doorbell.latest > cursor:
-                        read_at = time.monotonic()
-                        try:
-                            sent, next_cursor, reset, more = await served.poll(check, poll, cursor, threads_scope)
-                        except Problem:
-                            for topic, data in watch.drain():
-                                yield _frame(None, topic, data)
-                            yield "event: expired\ndata: {}\n\n"
-                            return
+            deadline = time.monotonic() + LIFETIME_SECONDS
+            quiet_since = time.monotonic()
+            due = True  # the first read catches up from `after`
+            read_at = gone_at = 0.0
+            while True:
+                # Asking costs the event loop a task group each time: once a second, not on every wake.
+                if time.monotonic() - gone_at >= GONE_SECONDS:
+                    if await request.is_disconnected():
+                        return
+                    gone_at = time.monotonic()
+                generation = doorbell.generation
+                if due or doorbell.latest > cursor:
+                    read_at = time.monotonic()
+                    try:
+                        sent, next_cursor, reset, more = await served.poll(check, poll, cursor, threads_scope)
+                    except Problem:
                         for topic, data in watch.drain():
                             yield _frame(None, topic, data)
-                        due = more
-                        if reset:
-                            cursor = next_cursor
-                            yield _frame(cursor, "reset", {"seq": cursor})
-                            quiet_since = time.monotonic()
-                        elif next_cursor != cursor:
-                            # One read is one write to the socket, however many events it holds.
-                            frames = "".join(_frame(seq, topic, data) for seq, topic, data in sent)
-                            # The cursor moves past changes this viewer may not see, so it resumes there.
-                            if not sent or sent[-1][0] != next_cursor:
-                                frames += _frame(next_cursor, "cursor", {"seq": next_cursor})
-                            began = time.monotonic()
-                            yield frames
-                            if time.monotonic() - began > STALL_SECONDS:
-                                # What came meanwhile is not replayed.
-                                cursor = await asyncio.to_thread(newest)
-                                yield _frame(cursor, "reset", {"seq": cursor})
-                                due = False
-                                doorbell.observe(cursor)
-                                quiet_since = time.monotonic()
-                                continue
-                            cursor = next_cursor
-                            doorbell.observe(cursor)
-                            quiet_since = time.monotonic()
-                        if more:
-                            continue
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        return
-                    if beat.refused():
                         yield "event: expired\ndata: {}\n\n"
                         return
-                    # Traffic can postpone a keepalive; access checks still have their own 60-second deadline.
-                    watch_wait = max(0.0, 60 - (time.monotonic() - (watch.checked_at or time.monotonic())))
-                    wait = min(remaining, watch_wait, max(0.0, every - (time.monotonic() - quiet_since)))
-                    if await doorbell.wait(generation, wait):
-                        # A thread page is a chat for this purpose: its messages stay prompt, inside the 1-second target.
-                        await asyncio.sleep(
-                            gathered(GATHER_CHAT_SECONDS if conversations or threads_scope else GATHER_SECONDS, read_at)
-                        )
-                    # Due whether or not the bell rang: rings for changes this viewer may not see send nothing.
-                    if (
-                        time.monotonic() - quiet_since >= every
-                        or watch_wait <= 0
-                        or (watch.checked_at is not None and time.monotonic() - watch.checked_at >= 60)
-                    ):
-                        beat.start()
-                        yield ": keepalive\n\n"
-                        if beat.pending:
-                            await asyncio.wait({beat.pending})
-                        refused = beat.refused()
-                        for topic, data in watch.drain():
-                            yield _frame(None, topic, data)
-                        if refused:
-                            yield "event: expired\ndata: {}\n\n"
-                            return
+                    for topic, data in watch.drain():
+                        yield _frame(None, topic, data)
+                    due = more
+                    if reset:
+                        cursor = next_cursor
+                        yield _frame(cursor, "reset", {"seq": cursor})
                         quiet_since = time.monotonic()
-            finally:
-                leave()
-                if unfollow:
-                    unfollow()
+                    elif next_cursor != cursor:
+                        # One read is one write to the socket, however many events it holds.
+                        frames = "".join(_frame(seq, topic, data) for seq, topic, data in sent)
+                        # The cursor moves past changes this viewer may not see, so it resumes there.
+                        if not sent or sent[-1][0] != next_cursor:
+                            frames += _frame(next_cursor, "cursor", {"seq": next_cursor})
+                        began = time.monotonic()
+                        yield frames
+                        if time.monotonic() - began > STALL_SECONDS:
+                            # What came meanwhile is not replayed.
+                            cursor = await asyncio.to_thread(newest)
+                            yield _frame(cursor, "reset", {"seq": cursor})
+                            due = False
+                            doorbell.observe(cursor)
+                            quiet_since = time.monotonic()
+                            continue
+                        cursor = next_cursor
+                        doorbell.observe(cursor)
+                        quiet_since = time.monotonic()
+                    if more:
+                        continue
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return
+                if beat.refused():
+                    yield "event: expired\ndata: {}\n\n"
+                    return
+                # Traffic can postpone a keepalive; access checks still have their own 60-second deadline.
+                watch_wait = max(0.0, 60 - (time.monotonic() - (watch.checked_at or time.monotonic())))
+                wait = min(remaining, watch_wait, max(0.0, every - (time.monotonic() - quiet_since)))
+                if await doorbell.wait(generation, wait):
+                    # A thread page is a chat for this purpose: its messages stay prompt, inside the 1-second target.
+                    await asyncio.sleep(
+                        gathered(GATHER_CHAT_SECONDS if conversations or threads_scope else GATHER_SECONDS, read_at)
+                    )
+                # Due whether or not the bell rang: rings for changes this viewer may not see send nothing.
+                if (
+                    time.monotonic() - quiet_since >= every
+                    or watch_wait <= 0
+                    or (watch.checked_at is not None and time.monotonic() - watch.checked_at >= 60)
+                ):
+                    beat.start()
+                    yield ": keepalive\n\n"
+                    if beat.pending:
+                        await asyncio.wait({beat.pending})
+                    refused = beat.refused()
+                    for topic, data in watch.drain():
+                        yield _frame(None, topic, data)
+                    if refused:
+                        yield "event: expired\ndata: {}\n\n"
+                        return
+                    quiet_since = time.monotonic()
+        finally:
+            leave()
+            if unfollow:
+                unfollow()
 
-        return StreamingResponse(
-            generate(), media_type="text/event-stream", headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"}
-        )
+    return StreamingResponse(
+        generate(), media_type="text/event-stream", headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"}
+    )
 
 
 # ---------------------------------------------------------------- a computer's stream
@@ -4153,106 +2872,125 @@ def runner_read(c, runner_id, actor, after, limit=BATCH):
             c.rollback()
 
 
-def install_runner(app, store, execution):
-    doorbell = runner_bell(store)
+@dataclass(frozen=True)
+class RunnerServices:
+    """What a computer's stream takes beyond `deps`, one per app: the store's runner bell and the app's execution."""
 
-    @app.get(RUNNER_EVENTS)
-    async def runner_events(request: Request, after: int | None = None):
-        """Server-sent events for a computer: what changed for it, as hints to re-read one of its
-        endpoints (`event: runner`, data with a sequence, kind and any relevant IDs). `ready` names this
-        server's release; `reset` means re-read everything. Ends with `expired` once the computer is
-        revoked, and on its own after RUNNER_LIFETIME_SECONDS; the runner reconnects with `after`."""
-        who = request.state.identity
-        if who.role != "runner":
-            raise Problem("forbidden", "A registered computer is required", 403)
-        resume = request.headers.get("last-event-id", "")
-        if resume.isdigit():
-            after = int(resume)
+    doorbell: RunnerDoorbell
+    execution: "Execution"
 
-        def touch():
-            # Contact, and the same check of the computer's row as every read: last_seen moves while the
-            # stream is open, and a revoked computer's stream ends within two keepalives. The check is a read; the
-            # write lock is taken only when last_seen is due (CONTACT_EVERY), not at every keepalive.
-            with store.read() as c:
-                due = execution.contact(c, who, check=True)
-            if due:
-                with store.transaction() as c:
-                    execution.contact(c, who)
 
-        def start():
-            # Only the read before the response: a due contact stamp waits for the write lock beside the stream (Beat),
-            # as every keepalive's does, not ahead of it.
-            with store.read() as c:
-                due = execution.contact(c, who, check=True)
-                return latest(c), runner_latest(c), due
+def wire_runner(app: FastAPI, store: "Store", execution: "Execution") -> None:
+    """A computer's stream's services on `app.state.events_runner_services`, where the old install stood."""
+    app.state.events_runner_services = RunnerServices(doorbell=runner_bell(store), execution=execution)
 
-        def poll(cursor):
-            with store.read() as c:
-                return runner_read(c, who.runner_id, who.actor, cursor)
 
-        now_seq, runner_seq, contact_due = await asyncio.to_thread(start)
-        doorbell.observe(runner_seq)
-        cursor = after if after is not None and after >= 0 else now_seq
-        from . import runner_versions
+runner_router = api_routing.router()
 
-        every, beat = keepalive_seconds(store), Beat(touch)
-        if contact_due:
-            beat.start()  # before the response, so a client that leaves at once still leaves its contact
 
-        async def generate():
-            nonlocal cursor
-            leave = doorbell.reader(store)
-            try:
-                yield "retry: 1000\n\n"
-                yield _frame(
-                    None,
-                    "ready",
-                    {"seq": now_seq, "after": cursor, "release": runner_versions.desired().get("version", "")},
-                    RUNNER_EVENTS,
-                )
-                deadline = time.monotonic() + RUNNER_LIFETIME_SECONDS
-                # Contact is due every keepalive whatever is sent, so last_seen never lapses.
-                quiet_since = time.monotonic()
-                due = after is not None  # a resume catches up first
-                read_at = 0.0
-                while True:
-                    if await request.is_disconnected():
-                        return
-                    generation = doorbell.generation
-                    if due or doorbell.latest > cursor:
-                        read_at = time.monotonic()
-                        try:
-                            sent, next_cursor, reset, more = await asyncio.to_thread(poll, cursor)
-                        except Problem:
-                            yield "event: expired\ndata: {}\n\n"
-                            return
-                        due = more
-                        if reset:
-                            cursor = next_cursor
-                            yield _frame(cursor, "reset", {"seq": cursor}, RUNNER_EVENTS)
-                        else:
-                            for seq, data in sent:
-                                yield _frame(seq, "runner", data, RUNNER_EVENTS)
-                            cursor = max(cursor, next_cursor)
-                        if more:
-                            continue
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        return
-                    if beat.refused():
+@runner_router.get(RUNNER_EVENTS)
+async def runner_events(request: Request, deps: Injected, after: int | None = None, kind: str = ""):
+    """Server-sent events for a computer: what changed for it, as hints to re-read one of its
+    endpoints (`event: runner`, data with a sequence, kind and any relevant IDs). `ready` names this
+    server's release; `reset` means re-read everything. Ends with `expired` once the computer is
+    revoked, and on its own after RUNNER_LIFETIME_SECONDS; the runner reconnects with `after`."""
+    store = deps.store
+    services: RunnerServices = request.app.state.events_runner_services
+    doorbell, execution = services.doorbell, services.execution
+    who = request.state.identity
+    if who.role != "runner":
+        raise Problem("forbidden", "A registered computer is required", 403)
+    resume = request.headers.get("last-event-id", "")
+    if resume.isdigit():
+        after = int(resume)
+
+    def touch():
+        # Contact, and the same check of the computer's row as every read: last_seen moves while the
+        # stream is open, and a revoked computer's stream ends within two keepalives. The check is a read; the
+        # write lock is taken only when last_seen is due (CONTACT_EVERY), not at every keepalive.
+        with store.read() as c:
+            due = execution.contact(c, who, check=True)
+        if due:
+            with store.transaction() as c:
+                execution.contact(c, who)
+
+    from . import runner_versions
+
+    def start():
+        # Only the read before the response: a due contact stamp waits for the write lock beside the stream (Beat),
+        # as every keepalive's does, not ahead of it.
+        with store.read() as c:
+            due = execution.contact(c, who, check=True)
+            # The release this runner should follow, as runners/desired names it (TRANSITIONAL_RUNNER_RELEASE).
+            release = runner_versions.desired_for(c, who.runner_id, kind).get("version", "")
+            return latest(c), runner_latest(c), due, release
+
+    def poll(cursor):
+        with store.read() as c:
+            return runner_read(c, who.runner_id, who.actor, cursor)
+
+    now_seq, runner_seq, contact_due, release = await asyncio.to_thread(start)
+    doorbell.observe(runner_seq)
+    cursor = after if after is not None and after >= 0 else now_seq
+
+    every, beat = keepalive_seconds(store), Beat(touch)
+    if contact_due:
+        beat.start()  # before the response, so a client that leaves at once still leaves its contact
+
+    async def generate():
+        nonlocal cursor
+        leave = doorbell.reader(store)
+        try:
+            yield "retry: 1000\n\n"
+            yield _frame(
+                None,
+                "ready",
+                {"seq": now_seq, "after": cursor, "release": release},
+                RUNNER_EVENTS,
+            )
+            deadline = time.monotonic() + RUNNER_LIFETIME_SECONDS
+            # Contact is due every keepalive whatever is sent, so last_seen never lapses.
+            quiet_since = time.monotonic()
+            due = after is not None  # a resume catches up first
+            read_at = 0.0
+            while True:
+                if await request.is_disconnected():
+                    return
+                generation = doorbell.mark(who.runner_id)
+                if due or doorbell.due(who.runner_id, cursor):
+                    read_at = time.monotonic()
+                    try:
+                        sent, next_cursor, reset, more = await asyncio.to_thread(poll, cursor)
+                    except Problem:
                         yield "event: expired\ndata: {}\n\n"
                         return
-                    wait = min(remaining, max(0.0, every - (time.monotonic() - quiet_since)))
-                    if await doorbell.wait(generation, wait):
-                        await asyncio.sleep(gathered(RUNNER_GATHER_SECONDS, read_at))
-                    # Due whether or not the bell rang: other computers' changes ring it and send this one nothing.
-                    if time.monotonic() - quiet_since >= every:
-                        beat.start()
-                        yield ": keepalive\n\n"
-                        quiet_since = time.monotonic()
-            finally:
-                leave()
+                    due = more
+                    if reset:
+                        cursor = next_cursor
+                        yield _frame(cursor, "reset", {"seq": cursor}, RUNNER_EVENTS)
+                    else:
+                        for seq, data in sent:
+                            yield _frame(seq, "runner", data, RUNNER_EVENTS)
+                        cursor = max(cursor, next_cursor)
+                    if more:
+                        continue
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return
+                if beat.refused():
+                    yield "event: expired\ndata: {}\n\n"
+                    return
+                wait = min(remaining, max(0.0, every - (time.monotonic() - quiet_since)))
+                if await doorbell.wait(generation, wait):
+                    await asyncio.sleep(gathered(RUNNER_GATHER_SECONDS, read_at))
+                # Due whether or not the bell rang: other computers' changes ring it and send this one nothing.
+                if time.monotonic() - quiet_since >= every:
+                    beat.start()
+                    yield ": keepalive\n\n"
+                    quiet_since = time.monotonic()
+        finally:
+            leave()
 
-        return StreamingResponse(
-            generate(), media_type="text/event-stream", headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"}
-        )
+    return StreamingResponse(
+        generate(), media_type="text/event-stream", headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"}
+    )

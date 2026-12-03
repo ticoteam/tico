@@ -19,7 +19,8 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from backend import call_media, call_sessions, call_voice, calls, events, live_meetings, providers, threads
+from backend import events, providers, threads
+from backend.modules.channels.calls import call_media, call_sessions, call_voice, calls, live_meetings
 from backend import bot_settings as BS
 from backend.agent_subscriptions import CAPABILITY as PAYER_CAPABILITY
 from backend.run_diagnostics import RESTART_TEXT
@@ -2011,7 +2012,11 @@ def _backdate(api, call_id, column, seconds):
 def _quiet_voice(meet):
     """The voice ticker is off in these tests (the meet fixture): each test ticks it when it means to."""
     yield
-    meet.app.state.calls.voice.stop()
+    voice = meet.app.state.calls.voice
+    voice.stop()
+    # Stopping cancels a question still being thought about, and its "canceled" turn line is written off this thread
+    # (Voice._side): wait for it, or it can still hold a pooled connection when the connection guard checks.
+    assert voice.settle()
 
 
 # A call's pieces as speech recognition cuts them (#4916), made up: each piece's text and where its clip starts and
@@ -2266,7 +2271,7 @@ def _bodies(c, meeting_id):
 
 
 def test_a_turn_keeps_whether_it_was_gathered_whatever_the_roster_does_after(meet, monkeypatch):
-    from backend import call_sessions
+    from backend.modules.channels.calls import call_sessions
 
     call, voice, now, _path, _token = _resident_dm(meet, monkeypatch)
     rid, joined = call["meeting_id"], encode({"question": "Which is the quickest way to export."})[1:-1]

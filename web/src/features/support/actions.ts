@@ -1,12 +1,14 @@
 import * as z from 'zod/mini';
 import { defineAction } from '@/actions';
 import { newId } from '@/lib';
+import { SUPPORT_CHAT } from './address';
 import { deleteHistory, markTicketRead, sendToSupport } from './queries';
+
+export { SUPPORT_CHAT } from './address';
 
 /* Tico support: the second chat (`?chat=support`) and what can be said in it. Tico may open it and write in it for the
    person; attaching diagnostics (data about this install) and deleting the history are the person's own presses. */
 
-export const SUPPORT_CHAT = 'support';
 
 const here = () => ({ kind: 'chat', id: SUPPORT_CHAT });
 const message = z.string().check(z.minLength(1), z.maxLength(4000), z.describe('the message'));

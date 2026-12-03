@@ -1,9 +1,11 @@
 import { QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { StrictMode } from 'react';
+import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { directoryQuery, queryClient, type Actor, type Directory } from '@/data';
+import { useOfflineSlot } from '@/kit/OfflineBar';
 import { Toasts } from '@/kit/Toast';
-import { Composer } from './Composer';
+import { Composer, readDraft } from './Composer';
 
 const ME = 'human:me';
 const actors: Actor[] = [
@@ -286,5 +288,85 @@ describe('files', () => {
     expect(tray()).toEqual([]);
     // not prevented: the browser pastes what it can as words
     expect(pasted).toBe(true);
+  });
+});
+
+describe('the offline bar', () => {
+  it('stands right above the box while it is typed in, and leaves with the focus or the box', () => {
+    const slot = renderHook(() => useOfflineSlot());
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        <Composer id="c1" me={ME} to="Tico" onSend={vi.fn()} />
+      </QueryClientProvider>,
+    );
+    expect(slot.result.current).toBeNull();
+    act(() => box().focus());
+    const at = slot.result.current;
+    expect(at?.className).toBe('offbar-slot');
+    // right above the box: the slot comes before it
+    expect(at && at.compareDocumentPosition(box()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    act(() => box().blur());
+    expect(slot.result.current).toBeNull();
+    act(() => box().focus());
+    expect(slot.result.current).toBe(at);
+    // gone while typed in (the chat closed): its slot goes with it
+    view.unmount();
+    expect(slot.result.current).toBeNull();
+  });
+
+  it('keeps the slot of a box focused as it mounts, through Strict Mode setting its effects up twice', () => {
+    const slot = renderHook(() => useOfflineSlot());
+    render(
+      <StrictMode>
+        <QueryClientProvider client={queryClient}>
+          <Composer id="c1" me={ME} to="Tico" onSend={vi.fn()} fill={{ text: 'Ship it' }} />
+        </QueryClientProvider>
+      </StrictMode>,
+    );
+    expect(document.activeElement).toBe(box());
+    const at = slot.result.current;
+    expect(at?.className).toBe('offbar-slot');
+    expect(at && at.compareDocumentPosition(box()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+});
+
+describe('the draft', () => {
+  const stored = () => localStorage.getItem(`tico-next:draft.v1:${ME}:c1`);
+
+  it('is stored once typing pauses, read back meanwhile, and stored at once on a send and when the box goes', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    localStorage.clear();
+    const onSend = vi.fn(() => new Promise<boolean>(() => {}));
+    render(
+      <QueryClientProvider client={queryClient}>
+        <Composer id="c1" me={ME} to="Tico" onSend={onSend} />
+      </QueryClientProvider>,
+    );
+    type('h');
+    type('hel');
+    type('hello');
+    expect(stored()).toBeNull();
+    expect(readDraft(ME, 'c1')).toBe('hello');
+    act(() => void vi.advanceTimersByTime(300));
+    expect(JSON.parse(stored()!).text).toBe('hello');
+    // a send stores the words as sent before it answers
+    type('hello there');
+    fireEvent.keyDown(box(), { key: 'Enter' });
+    expect(onSend).toHaveBeenCalledWith('hello there', []);
+    expect(JSON.parse(stored()!).text).toBe('hello there');
+    cleanup();
+    // typed and gone before the pause: still stored
+    render(
+      <QueryClientProvider client={queryClient}>
+        <Composer id="c1" me={ME} to="Tico" onSend={onSend} />
+      </QueryClientProvider>,
+    );
+    expect(box().value).toBe('hello there');
+    type('hello again');
+    cleanup();
+    expect(JSON.parse(stored()!).text).toBe('hello again');
   });
 });

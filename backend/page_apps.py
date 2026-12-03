@@ -30,6 +30,7 @@ from typing import Any, cast
 from fastapi import Request
 from pydantic import Field
 
+from . import api_routing
 from . import app_view
 from . import models as M
 from . import names
@@ -604,78 +605,82 @@ def _offset(cursor: Any) -> int:
         return 0
 
 
-def install_page_apps(app: Any, store: Any, auth: Any, files: Any, pages: Any) -> PageApps:
+def wire(app: Any, *, store: Any, auth: Any, files: Any, pages: Any) -> PageApps:
     from . import task_list_routes
 
     apps = PageApps(app, store, auth, files, pages, cast(Any, task_list_routes).readers(auth)[3])
     app.state.page_apps = apps
-
-    @app.post(
-        "/api/v2/pages/{fid}/app",
-        **api_v2(
-            "Pages",
-            "callPageApp",
-            "A page app's call through Tico's bridge, as the viewer: me, query, thumb, open, store.get, store.list, "
-            "store.set and store.rm in a collection the version opens, or act, which holds declared Tico writes for the "
-            "viewer's confirm (POST /api/v2/pages/{fid}/app/act)",
-            PageAppAnswer,
-            idempotency="Not needed: reads, and store writes by row id, are safe to repeat; act only holds actions.",
-        ),
-    )
-    def call(request: Request, fid: str, body: AppCall) -> dict[str, Any]:  # pyright: ignore[reportUnusedFunction]
-        """One call from an app frame. Reads are the viewer's, cut to what the page's writer may also read."""
-        return apps.call(request.state.identity, fid, body)
-
-    @app.post(
-        "/api/v2/pages/{fid}/app/act",
-        **api_v2(
-            "Pages",
-            "answerPageAppAct",
-            "The viewer's own tap on a page app's confirm sheet: confirm runs the held actions once, as the viewer, "
-            "each through its own route; or cancel. Never callable by a bot, the Assistant or a token",
-            PageAppActAnswer,
-            idempotency="Not needed: the key works once.",
-        ),
-    )
-    async def act(  # pyright: ignore[reportUnusedFunction]
-        request: Request, fid: str, body: page_app_writes.ActAnswer
-    ) -> dict[str, Any]:
-        return await page_app_writes.answer(apps, request, fid, body)
-
-    @app.get(
-        "/api/v2/pages/{fid}/data",
-        **api_v2("Pages", "listPageData", "A page's data rows in one collection, by id (its writers)", PageDataList),
-    )
-    def data_list_route(  # pyright: ignore[reportUnusedFunction]
-        request: Request, fid: str, collection: str, after: str = "", limit: int = 50
-    ) -> dict[str, Any]:
-        return apps.data_read(request.state.identity, fid, collection, after=after, limit=limit)
-
-    @app.get(
-        "/api/v2/pages/{fid}/data/{collection}/{row_id}",
-        **api_v2("Pages", "getPageData", "One of a page's data rows (its writers)", PageDataRow),
-    )
-    def data_get_route(  # pyright: ignore[reportUnusedFunction]
-        request: Request, fid: str, collection: str, row_id: str
-    ) -> dict[str, Any]:
-        return apps.data_read(request.state.identity, fid, collection, row_id)
-
-    @app.put(
-        "/api/v2/pages/{fid}/data/{collection}/{row_id}",
-        **api_v2("Pages", "setPageData", "Write one of a page's data rows (its writers; at most 64 KB)", PageDataRow),
-    )
-    def data_set_route(  # pyright: ignore[reportUnusedFunction]
-        request: Request, fid: str, collection: str, row_id: str, body: DataRow
-    ) -> Any:
-        return apps.data_write(request, fid, collection, row_id, body.data)
-
-    @app.delete(
-        "/api/v2/pages/{fid}/data/{collection}/{row_id}",
-        **api_v2("Pages", "removePageData", "Remove one of a page's data rows (its writers)", PageDataRemoved),
-    )
-    def data_rm_route(  # pyright: ignore[reportUnusedFunction]
-        request: Request, fid: str, collection: str, row_id: str
-    ) -> Any:
-        return apps.data_write(request, fid, collection, row_id, remove=True)
-
     return apps
+
+
+router = api_routing.router()
+
+
+@router.post(
+    "/api/v2/pages/{fid}/app",
+    **api_v2(
+        "Pages",
+        "callPageApp",
+        "A page app's call through Tico's bridge, as the viewer: me, query, thumb, open, store.get, store.list, "
+        "store.set and store.rm in a collection the version opens, or act, which holds declared Tico writes for the "
+        "viewer's confirm (POST /api/v2/pages/{fid}/app/act)",
+        PageAppAnswer,
+        idempotency="Not needed: reads, and store writes by row id, are safe to repeat; act only holds actions.",
+    ),
+)
+def call(request: Request, fid: str, body: AppCall) -> dict[str, Any]:
+    """One call from an app frame. Reads are the viewer's, cut to what the page's writer may also read."""
+    apps: PageApps = request.app.state.page_apps
+    return apps.call(request.state.identity, fid, body)
+
+
+@router.post(
+    "/api/v2/pages/{fid}/app/act",
+    **api_v2(
+        "Pages",
+        "answerPageAppAct",
+        "The viewer's own tap on a page app's confirm sheet: confirm runs the held actions once, as the viewer, "
+        "each through its own route; or cancel. Never callable by a bot, the Assistant or a token",
+        PageAppActAnswer,
+        idempotency="Not needed: the key works once.",
+    ),
+)
+async def act(request: Request, fid: str, body: page_app_writes.ActAnswer) -> dict[str, Any]:
+    apps: PageApps = request.app.state.page_apps
+    return await page_app_writes.answer(apps, request, fid, body)
+
+
+@router.get(
+    "/api/v2/pages/{fid}/data",
+    **api_v2("Pages", "listPageData", "A page's data rows in one collection, by id (its writers)", PageDataList),
+)
+def data_list_route(request: Request, fid: str, collection: str, after: str = "", limit: int = 50) -> dict[str, Any]:
+    apps: PageApps = request.app.state.page_apps
+    return apps.data_read(request.state.identity, fid, collection, after=after, limit=limit)
+
+
+@router.get(
+    "/api/v2/pages/{fid}/data/{collection}/{row_id}",
+    **api_v2("Pages", "getPageData", "One of a page's data rows (its writers)", PageDataRow),
+)
+def data_get_route(request: Request, fid: str, collection: str, row_id: str) -> dict[str, Any]:
+    apps: PageApps = request.app.state.page_apps
+    return apps.data_read(request.state.identity, fid, collection, row_id)
+
+
+@router.put(
+    "/api/v2/pages/{fid}/data/{collection}/{row_id}",
+    **api_v2("Pages", "setPageData", "Write one of a page's data rows (its writers; at most 64 KB)", PageDataRow),
+)
+def data_set_route(request: Request, fid: str, collection: str, row_id: str, body: DataRow) -> Any:
+    apps: PageApps = request.app.state.page_apps
+    return apps.data_write(request, fid, collection, row_id, body.data)
+
+
+@router.delete(
+    "/api/v2/pages/{fid}/data/{collection}/{row_id}",
+    **api_v2("Pages", "removePageData", "Remove one of a page's data rows (its writers)", PageDataRemoved),
+)
+def data_rm_route(request: Request, fid: str, collection: str, row_id: str) -> Any:
+    apps: PageApps = request.app.state.page_apps
+    return apps.data_write(request, fid, collection, row_id, remove=True)

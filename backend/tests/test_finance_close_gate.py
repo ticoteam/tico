@@ -6,9 +6,9 @@ closes, and so does a month holding raw totals."""
 from pathlib import Path
 
 from backend import hubdb as H
-from backend.finance import actions as FA
-from backend.finance import reads as FR
-from backend.finance.core.errors import CONFLICT
+from backend.modules.finance.finance import actions as FA
+from backend.modules.finance.finance import reads as FR
+from backend.modules.finance.finance.core.errors import CONFLICT
 from backend.tests.helpers.finance_fixtures import (
     AT,
     MERCURY,

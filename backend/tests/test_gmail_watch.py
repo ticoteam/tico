@@ -1,5 +1,6 @@
 """The server hears new mail from Gmail itself (backend/gmail_watch.py): each message once, nothing of it kept."""
 
+import collections
 import json
 import time
 from datetime import datetime, timedelta, timezone
@@ -7,8 +8,8 @@ from datetime import datetime, timedelta, timezone
 import pytest
 import time_machine
 
-from backend import automations, drains, gmail_live, gmail_watch, google_workspace, outside_intake, threads
-from backend import mailbox_access as MA
+from backend import automations, drains, gmail_live, gmail_watch, google_mcp, google_workspace, outside_intake, threads
+from backend.modules.channels.mail import mailbox_access as MA
 from backend.entities import store as ES
 from backend.store import H
 from backend.tests.helpers.api import get, headers, post, setup_attempt  # noqa: F401
@@ -439,7 +440,32 @@ def test_intake_stale_claim_and_failed_handoff_requeue_the_same_run_once(watched
         assert c.execute("SELECT count(*) FROM tasks WHERE occurrence_step='triage'").fetchone()[0] == 1
 
 
-def test_intake_verifies_exact_sender_and_keeps_unverified_mail_in_owner_triage(watched):
+@pytest.fixture
+def mcp_intake_mode(request, watched, monkeypatch):
+    if not request.param:
+        return
+    _, gmail, _ = watched
+    monkeypatch.setenv("TICO_GOOGLE_MCP", "on")
+
+    def tool(name, args, **kwargs):
+        if name != "get_message":
+            raise google_mcp.McpFallback()
+        item = gmail.box(BOX)["messages"][args["messageId"]]
+        return {
+            "id": item["id"],
+            "threadId": item["threadId"],
+            "labelIds": item["labelIds"],
+            "internalDate": item["internalDate"],
+            "sender": gmail._header(item, "from"),
+            "ccRecipients": gmail._header(item, "cc").split(", ") if gmail._header(item, "cc") else [],
+            "subject": gmail._header(item, "subject"),
+        }
+
+    monkeypatch.setattr(google_mcp, "gmail", tool)
+
+
+@pytest.mark.parametrize("mcp_intake_mode", [False, True], indirect=True, ids=["rest", "mcp-enabled"])
+def test_intake_verifies_exact_sender_and_keeps_unverified_mail_in_owner_triage(watched, mcp_intake_mode):
     api, gmail, ordinary = watched
     store = api.app.state.store
     with store.transaction() as c:
@@ -481,7 +507,8 @@ def test_intake_verifies_exact_sender_and_keeps_unverified_mail_in_owner_triage(
             assert not c.execute(f"SELECT 1 FROM {table} WHERE message_id=?", (two["id"],)).fetchone()
 
 
-def test_intake_ignores_machines_and_does_not_suggest_public_mail_domains(watched):
+@pytest.mark.parametrize("mcp_intake_mode", [False, True], indirect=True, ids=["rest", "mcp-enabled"])
+def test_intake_ignores_machines_and_does_not_suggest_public_mail_domains(watched, mcp_intake_mode):
     api, gmail, ordinary = watched
     store = api.app.state.store
     with store.transaction() as c:
@@ -744,8 +771,10 @@ def test_history_checks_external_source_and_subthread_root_before_pagination(wat
     assert [row["id"] for row in get(api, f"{path}&after={first['next']}", token="ben-test")["rows"]] == ["visible"]
 
 
-def test_gmail_down_leaves_the_history_id_and_says_why_then_catches_up(watched):
+def test_gmail_down_leaves_the_history_id_and_says_why_then_catches_up(watched, monkeypatch):
     api, gmail, aid = watched
+    monotonic = 0.0
+    monkeypatch.setattr(gmail_watch, "_monotonic", lambda: monotonic)
     check(api, T0)
     before = box_row(api)
     gmail.add(BOX, "during", epoch=epoch(T0 + timedelta(minutes=1)))
@@ -757,7 +786,13 @@ def test_gmail_down_leaves_the_history_id_and_says_why_then_catches_up(watched):
     listed = {m["address"]: m for m in get(api, "mailboxes")["mailboxes"]}
     assert (listed[BOX]["sync"], listed[BOX]["sync_error"]) == ("failed", after["check_error"])
     gmail.down.clear()
-    assert check(api, T0 + timedelta(minutes=6)) == 1
+    with time_machine.travel(T0 + timedelta(minutes=6), tick=False):
+        monotonic = gmail_watch.RETRY - 1
+        calls = len(gmail.calls)
+        assert gmail_watch.drain(api.app.state.store) == 0
+        assert len(gmail.calls) == calls
+        monotonic += 1
+        assert gmail_watch.drain(api.app.state.store) == 1
     assert heard(api, aid) == ["during"] and box_row(api)["check_error"] is None
 
 
@@ -838,16 +873,24 @@ def test_a_finished_run_of_any_kind_drops_the_body_it_read(api):
     assert kept["run_b"]["payload"]["message"]["body"] == "Private words"  # unfinished: the run still reads it
 
 
-def test_fifty_mailboxes_take_one_pass_within_the_drain_budget(api, fake_gmail, monkeypatch):
+def test_fifty_mailboxes_take_one_pass_of_four_calls_each_within_the_drain_budget(api, fake_gmail, monkeypatch):
     monkeypatch.setattr(google_workspace, "authority", lambda c, mailbox: "workspace")
     with api.app.state.store.transaction() as c:
         for n in range(50):
             MA.ensure_mailbox(c, f"inbox{n}@acme.example", kind="shared", created_by="human:ana")
     for n in range(50):
         fake_gmail.add(f"inbox{n}@acme.example", f"m{n}", epoch=int(time.time()) - 60)
+    # The pass's work is counted: its budget's clock stands still, so the pass hears all 50 whatever the load, and each
+    # mailbox costs the same four calls (its profile, the list, the new message, the list that ends it). Its time on
+    # the real clock is held to one drain budget: a kept timing assert, the drain's own limit, not a guessed wait.
+    monkeypatch.setattr(drains, "_monotonic", lambda: 0.0)
+    before, budget = len(fake_gmail.calls), drains.Budget(drains.BUDGET)
     started = time.monotonic()
-    heard_now = gmail_watch.drain(api.app.state.store, budget=drains.Budget(drains.BUDGET))
-    assert heard_now == 50 and time.monotonic() - started < drains.BUDGET
+    heard_now = gmail_watch.drain(api.app.state.store, budget=budget)
+    assert time.monotonic() - started < drains.BUDGET, "50 mailboxes take one pass within one drain budget"
+    assert heard_now == 50
+    calls = collections.Counter(path.split("/")[4] for path, _, _ in fake_gmail.calls[before:])
+    assert calls == {f"inbox{n}@acme.example": 4 for n in range(50)}, calls
     with api.app.state.store.read() as c:
         assert c.execute("SELECT count(*) FROM mailboxes WHERE checked_at IS NULL").fetchone()[0] == 0
 

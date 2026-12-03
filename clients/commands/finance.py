@@ -15,13 +15,13 @@ from clients.tico import APIError
 
 
 # ----------------------------------------------------------------------------- Finance (docs/finance-tools.md)
-# Seven tools over /api/v2/finance (backend/finance_routes.py), each as the caller: its own Finance rights and view,
+# Seven tools over /api/v2/finance (backend/modules/finance/finance_routes.py), each as the caller: its own Finance rights and view,
 # read fresh from the books. A result is cut to about 4k tokens, or up to about 16k when the call asks for a bigger
 # `limit` or `top_n`; rows that do not fit fold into one "Other · n" row, and search and inbox carry on by cursor.
 FINANCE_CHARS = 16000  # about 4k tokens
 
 
-FIN_OTHER = " other"  # an "Other · n" row's key, as backend/finance/reads.py OTHER: no real key starts
+FIN_OTHER = " other"  # an "Other · n" row's key, as backend/modules/finance/finance/reads.py OTHER: no real key starts
 
 
 # with a space, so a vendor named Other stays its own row

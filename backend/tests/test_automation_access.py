@@ -9,7 +9,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from backend import automation_actions, automations, mailbox_access
+from backend import automation_actions, automations
+from backend.modules.channels.mail import mailbox_access
 from backend.store import H
 from backend.tests.helpers.fake_gmail import fake_gmail  # noqa: F401
 from backend.tests.helpers.api import get, headers, post  # noqa: F401

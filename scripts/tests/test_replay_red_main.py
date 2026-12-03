@@ -16,8 +16,12 @@ RETIRED_WITH_UI = (
     "scripts/tests/test_release_shots.py",
     "backend/tests/test_growth_page_fixtures.py",
 )
-# Case numbers in red_main_cases.json that the merge queue plan must catch. Its time budget is wider than the PR plan's,
-# and the replay shows it catches every one; cases outside the PR plan's budget (23, 33) are caught only there.
+# The schema compatibility floor retires these two tests of older database upgrades.
+RETIRED_WITH_SCHEMA_FLOOR = {
+    "test_cloud_upgrade_classifies_legacy_identity_and_keeps_files_intact",
+    "test_native_hub_upgrade_from_23_is_atomic_and_preserves_tasks_messages",
+}
+# Live cases in red_main_cases.json that the merge queue plan must catch. Case 33 needs the wider queue budget.
 PINNED_CAUGHT = {
     1,
     2,
@@ -161,6 +165,20 @@ def test_replay_follows_moved_files_and_catches_any_failing_check(tmp_path):
     case["changed_files"] = []
     result = runner.case(case, 1)
     assert result["stale"] and not result["caught"]
+
+
+def test_replay_follows_a_backend_file_moved_into_a_module_package_when_its_name_is_shared(tmp_path):
+    """A recorded backend/mail.py that moved to backend/modules/channels/mail/mail.py (C-4c) still replays, though
+    clients/commands/mail.py has the same name; so does a file in a moved package (backend/mail_lib/)."""
+    runner = small_replay(tmp_path)
+    moved = ["backend/modules/channels/mail/mail.py", "backend/modules/channels/mail/mail_lib/lint.py"]
+    for path in [*moved, "clients/commands/mail.py", "scripts/lint.py"]:
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).touch()
+        runner.graph.by_base[Path(path).name].add(path)
+    assert runner.resolve("backend/mail.py") == "backend/modules/channels/mail/mail.py"
+    assert runner.resolve("backend/mail_lib/lint.py") == "backend/modules/channels/mail/mail_lib/lint.py"
+    assert runner.resolve("clients/mail.py") is None  # not a backend/ path: still ambiguous
 
 
 def test_replay_counts_a_browser_script_outside_the_pr_checks(tmp_path):
@@ -359,7 +377,10 @@ def test_red_main_replay_pinned_cases():
     assert not lost, f"Lost merge queue catches: {sorted(lost)}"
     missing_at_pr = PINNED_CAUGHT_AT_PR - caught_at_pr - stale
     assert not missing_at_pr, f"Lost PR-stage catches: {sorted(missing_at_pr)}"
-    # The old web app's removal (#4660) deleted every ui/ browser script and the tests of its screenshot harness and
-    # growth fixtures, so their cases are stale for good; the bound is on the rest.
-    retired = {n for n, c in enumerate(cases, 1) if all(t.startswith(RETIRED_WITH_UI) for t in c["failing_tests"])}
+    # The bound is for unexplained stale cases. The old UI and pre-floor upgrade tests are deliberately retired.
+    retired = {
+        n
+        for n, case in enumerate(cases, 1)
+        if all(test.startswith(RETIRED_WITH_UI) or test in RETIRED_WITH_SCHEMA_FLOOR for test in case["failing_tests"])
+    }
     assert len(stale - retired) <= 10  # 10th: case 31, whose test and migration the v0.6.0 floor retired (#4169)

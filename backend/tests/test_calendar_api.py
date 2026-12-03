@@ -1,4 +1,4 @@
-"""The Calendar's routes (backend/calendar_api.py, docs/dev/calendar-contract.md HTTP): the merge of Google, Tico and
+"""The Calendar's routes (backend/modules/channels/calendar/calendar_api.py, docs/dev/calendar-contract.md HTTP): the merge of Google, Tico and
 derived calendars for one viewer, who may write where, and the live topic. Google is a fake in this file: gcal_live's
 calls are replaced, so nothing here reaches Google or a browser."""
 
@@ -7,10 +7,12 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from backend import calendar_api, calendar_store, gcal_live
+from backend.modules.channels.calendar import gcal_live
+from backend.modules.channels.calendar import calendar_api, calendar_store
 from backend.store import H, Problem
 from backend.tests.helpers.api import get, headers, post
 from backend.tests.helpers.automation_api import as_bot
+from backend.tests.helpers.parked import until_parked
 
 UTC = timezone.utc
 DAY = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
@@ -90,10 +92,10 @@ class FakeGoogle:
     def freebusy(self, c, as_mailbox, ids, start, end):
         return {i: [] for i in ids if i not in self.failing}
 
-    def insert(self, c, as_mailbox, cal, body, *, send_updates="all"):
+    def insert(self, c, as_mailbox, cal, body, *, send_updates="all", event_id=None):
         self.writes.append(("insert", as_mailbox, cal, body))
         n = len(self.writes)
-        occ = g_occ(cal, f"new{n}", body["title"], body["start"], body["end"], uid=f"uid{n}@google.com")
+        occ = g_occ(cal, event_id or f"new{n}", body["title"], body["start"], body["end"], uid=f"uid{n}@google.com")
         occ["attendees"] = body.get("attendees") or []
         return occ
 
@@ -462,3 +464,132 @@ def test_one_google_occurrence_is_read_as_the_viewer_and_404_when_they_cannot_se
     assert (shown["title"], shown["can"]["join"]) == ("Standup", True)
     one(api, "google:team-cal:missing", expected=404)
     one(api, "google:team-cal:g1", "ben-test", expected=404)  # no Google of his own: nothing to read it as
+
+
+def test_google_calendar_writes_validate_key_serialize_and_adopt_on_409(api, google, monkeypatch):
+    import threading
+
+    people(api)
+    google.connected.add("ben@acme.example")
+    token, _ = bot(api)
+    ev = g_occ("ben@acme.example", "g1", "Existing", at(9), at(10))
+    ev["can"]["edit"] = True
+    google.cals["ben@acme.example"] = [ev]
+    no_key = {"Authorization": f"Bearer {token}"}
+    long_key = {**no_key, "Idempotency-Key": "k" * 201}
+
+    # Missing or invalid Idempotency-Key must fail 422 BEFORE hitting Google on create, change, and cancel.
+    for hdrs in (no_key, long_key):
+        r = api.post(
+            "/api/v2/calendar/events",
+            json={"calendar": "human:ben", "title": "1:1", "start": at(9), "end": at(10)},
+            headers=hdrs,
+        )
+        assert r.status_code == 422 and r.json()["error"]["code"] == "idempotency_key"
+        r = api.patch("/api/v2/calendar/events/google:ben@acme.example:g1", json={"title": "Renamed"}, headers=hdrs)
+        assert r.status_code == 422 and r.json()["error"]["code"] == "idempotency_key"
+        r = api.delete("/api/v2/calendar/events/google:ben@acme.example:g1", headers=hdrs)
+        assert r.status_code == 422 and r.json()["error"]["code"] == "idempotency_key"
+    assert google.writes == [], "no Google call should run when Idempotency-Key is missing or invalid"
+
+    # Concurrent creates with the same Idempotency-Key must serialize so Google insert runs only once.
+    entered, release = threading.Event(), threading.Event()
+    real_insert = google.insert
+    seen_eids = []
+
+    def slow_insert(c, as_mailbox, cal, body, *, send_updates="all", event_id=None):
+        seen_eids.append(event_id)
+        entered.set()
+        assert release.wait(10)
+        return real_insert(c, as_mailbox, cal, body, send_updates=send_updates, event_id=event_id)
+
+    monkeypatch.setattr(gcal_live, "insert", slow_insert)
+    same_headers = {**no_key, "Idempotency-Key": "same-cal-create-1"}
+    payload = {"calendar": "human:ben", "title": "Concurrent 1:1", "start": at(11), "end": at(12)}
+    res1, res2 = {}, {}
+    t1 = threading.Thread(
+        target=lambda: res1.update(r=api.post("/api/v2/calendar/events", json=payload, headers=same_headers))
+    )
+    t2 = threading.Thread(
+        target=lambda: res2.update(r=api.post("/api/v2/calendar/events", json=payload, headers=same_headers))
+    )
+    t1.start()
+    assert entered.wait(10)
+    t2.start()
+    # The second create waits on the key's lock; without it, it reaches Google or answers on its own.
+    until_parked("write_lock", "calendar/calendar_api.py", 1, or_else=lambda: "r" in res2 or len(seen_eids) > 1)
+    release.set()
+    t1.join(10)
+    t2.join(10)
+    assert res1["r"].status_code == 200 and res2["r"].status_code == 200
+    assert res1["r"].json()["event_id"] == res2["r"].json()["event_id"]
+    assert len(seen_eids) == 1 and seen_eids[0] and seen_eids[0].startswith("tico")
+
+
+def test_a_create_retried_after_a_lost_receipt_adopts_only_the_event_its_own_request_made(api, google, monkeypatch):
+    from backend.auth import Identity
+
+    people(api)
+    google.connected.add("ben@acme.example")
+    token, bot_id = bot(api)
+    made = {}  # Google's events by id, with the private properties a create stamped on them
+
+    def insert(c, as_mailbox, cal, body, *, send_updates="all", event_id=None):
+        if event_id in made:
+            raise Problem("conflict", "Already exists", 409)
+        made[event_id] = dict(body)
+        return g_occ(cal, event_id, body["title"], body["start"], body["end"], uid=f"{event_id}@google.com")
+
+    def own_event(c, as_mailbox, cal, eid):
+        body = made[eid]
+        occ = g_occ(cal, eid, body["title"], body["start"], body["end"], uid=f"{eid}@google.com")
+        return {
+            **occ,
+            "tico_call": "",
+            "tico_request": gcal_live.google_body(body)["extendedProperties"]["private"].get("tico_request", ""),
+        }
+
+    monkeypatch.setattr(gcal_live, "insert", insert)
+    monkeypatch.setattr(gcal_live, "own_event", own_event)
+    real_record = calendar_api._record_google
+
+    def lost(*args, **kwargs):
+        raise Problem("store_busy", "The receipt could not be saved", 503, True)
+
+    def send(title, key, who=token):
+        body = {"calendar": "human:ben", "title": title, "start": at(13), "end": at(14)}
+        return api.post("/api/v2/calendar/events", json=body, headers={**headers(who), "Idempotency-Key": key})
+
+    # The first create reaches Google, then its receipt is lost.
+    monkeypatch.setattr(calendar_api, "_record_google", lost)
+    assert send("Planning", "lost-receipt").status_code == 503
+    monkeypatch.setattr(calendar_api, "_record_google", real_record)
+    assert len(made) == 1
+
+    # Other content under the same key is refused, not answered with the first request's event.
+    r = send("Something else", "lost-receipt")
+    assert r.status_code == 409 and r.json()["error"]["code"] == "idempotency_conflict", r.text
+
+    # The same request again adopts the event it made.
+    r = send("Planning", "lost-receipt")
+    assert r.status_code == 200, r.text
+    assert r.json()["event_id"] in made and r.json()["title"] == "Planning" and len(made) == 1
+
+    # Two attempts of one bot reusing a key are two receipts, so they make two events.
+    for attempt in ("attempt-one", "attempt-two"):
+        api.app.state.auth.settings.test_identities[attempt] = Identity(
+            H.bot_actor(bot_id), "bot", agent="test", attempt_id=attempt
+        )
+        assert send("Standup", "shared-key", who=attempt).status_code == 200
+    assert len(made) == 3
+
+    # Google busy on the read after a conflict stays retryable, instead of the conflict.
+    def busy(c, as_mailbox, cal, eid):
+        raise Problem("gcal_unavailable", "Google Calendar is busy; try again", 503, True)
+
+    monkeypatch.setattr(calendar_api, "_record_google", lost)
+    assert send("Review", "busy-read").status_code == 503
+    monkeypatch.setattr(calendar_api, "_record_google", real_record)
+    monkeypatch.setattr(gcal_live, "own_event", busy)
+    r = send("Review", "busy-read")
+    assert r.status_code == 503 and r.json()["error"]["code"] == "gcal_unavailable", r.text

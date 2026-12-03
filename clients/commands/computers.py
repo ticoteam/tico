@@ -133,6 +133,12 @@ def computer_summary(row):
         "recent_errors": len(readiness.get("recent_errors") or []),
         "latest_sample": row.get("latest_sample"),
         "overloaded": bool(row.get("overloaded")),
+        # Its Turns line: what runs and why queued work waits, naming where a checkout is (#3967 AC-4).
+        "turns": str(row.get("turn_summary") or "")[:400],
+        "waits": [
+            {"words": str(w.get("reason") or "")[:160], "count": w.get("count"), "code": w.get("code") or None}
+            for w in ((row.get("turn_counts") or {}).get("waits") or [])[:5]
+        ],
     }
 
 
@@ -418,7 +424,7 @@ def support_report(api, args):
         body["task_id"] = args["task"]
     row = api.post("support/reports", body, key=_key(args))
     if row.get("sent"):
-        # The team rule let it go at once (backend/support.py Support.report): filed as the install's default person.
+        # The team rule let it go at once (backend/modules/support/support.py Support.report): filed as the install's default person.
         return {
             "ticket": row.get("ticket"),
             "sent": True,
@@ -436,7 +442,7 @@ def support_report(api, args):
 
 
 def support_message(value):
-    """The report as backend/support.py `clean_message` keeps it (line ends as \\n, no blank space round it), so the hash
+    """The report as backend/modules/support/support.py `clean_message` keeps it (line ends as \\n, no blank space round it), so the hash
     a person OKs is the hash of what is sent."""
     return str(value or "").replace("\r\n", "\n").replace("\r", "\n").strip()
 

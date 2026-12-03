@@ -13,6 +13,7 @@ import re
 
 from clients.manifest import tools_of
 from clients.routines import DEFAULT_ZONE, validate_schedules
+from . import area_hooks
 from . import people as P
 from .scheduler import next_due, stamp
 from .store import H, Problem
@@ -330,18 +331,11 @@ def of_bot(c, bot):
 def no_input(c, settings, schedule, local):
     """Why a built-in routine's run would have nothing to work on, or None: such a run is skipped rather than
     opening a task its bot can only close."""
-    from . import strategy_bot, market
+    from . import strategy_bot
 
     if held := strategy_bot.held_routine(c, schedule):
         return held  # the Strategy Owner's KPI pass, while the owner has its regular checks off
-    # Only the routine as shipped: a team that changed its text may have given it other work.
-    if (
-        schedule["bot"] == market.CURATOR.split(":", 1)[1]
-        and schedule["routine_key"] == "curate-the-market"
-        and (schedule["playbook"] or "").strip() == market.CURATE_TEXT.strip()
-    ):
-        return market.nothing_to_curate(c, settings, local)
-    return None
+    return area_hooks.market().routine_skip(c, settings, schedule, local)  # Market's daily curate, as shipped
 
 
 def _roster(c):
@@ -367,13 +361,24 @@ def declared_mailbox(config):
     return ""
 
 
+def message_bot_mailbox(c, person, bot):
+    """The address `bot` reads for `person` as their message bot: the mailbox it declares, else their email. Core's
+    own reader (backend/leaving.py), so Core never imports the Mail modules for it; mailbox_access uses it too."""
+    found = BS.one(c, bot)
+    try:
+        config = json.loads(found["config"] or "{}") if found else {}
+    except ValueError:
+        config = {}
+    return declared_mailbox(config) or str((person or {}).get("email") or "").strip().lower()
+
+
 def set_declared_mailbox(c, bot, address):
     """Record the address `bot` reads, as the identity of its `gmail` tool in the bot's stored config (the owner's
     word, not the bot's repository: a bot cannot widen what its runs may open). Other tools are kept."""
     address = str(address or "").strip().lower()
     if not MAILBOX.fullmatch(address):
         raise Problem("mailbox", "That is not an email address", 422)
-    found = c.execute(BS.ONE_SQL, (bot,)).fetchone()
+    found = BS.one(c, bot)
     if not found:
         raise Problem("not_found", "Bot not found", 404)
     config = json.loads(found["config"] or "{}")
@@ -446,11 +451,11 @@ def person_for_mailbox(address, boxes, roster):
 
 def token_mailboxes(c, bot, roster=None):
     """The mailboxes a bot's turn may ask its runner for a token for: every mailbox it holds a level on
-    (backend/mailbox_access.py), a person's message bot included only through its grant. `roster` is unused (kept
+    (backend/modules/channels/mail/mailbox_access.py), a person's message bot included only through its grant. `roster` is unused (kept
     for callers that pass it)."""
-    from . import mailbox_access
+    from . import channel_hooks
 
-    return [box["address"] for box in mailbox_access.mailboxes_for(c, "bot:" + str(bot))]
+    return [box["address"] for box in channel_hooks.mail().mailboxes_for(c, "bot:" + str(bot))]
 
 
 def inbox_of(c, bot):

@@ -24,7 +24,7 @@ aliases: [gmail, google-calendar]
 ## What it is
 
 Two thin commands, `tico email` and `tico calendar`, over the server's routes; the Google code runs on the server
-(`backend/gmail_live.py`, `backend/gcal_live.py`, `backend/mail_lib/`). Each runs as its caller (a bot's turn token, a
+(`backend/gmail_live.py`, `backend/modules/channels/calendar/gcal_live.py`, `backend/modules/channels/mail/mail_lib/`). Each runs as its caller (a bot's turn token, a
 person's own Tico login) at that caller's own mailbox level, and names the mailbox. Who holds which level is Tico's
 answer (`policies/access.md`), never a prompt's. Company calendar access is the standing fleet-wide exception: every bot may
 read and create events on every roster address with `tico calendar` or the Hub tools, even when its Gmail access is

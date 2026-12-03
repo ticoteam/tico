@@ -20,6 +20,7 @@ from backend import waiting_on as W
 from backend.item_sources import github as F
 from backend.store import H
 from backend.tests.helpers import engine as X
+from backend.tests.helpers.page_requirement import judged_key as _key
 from backend.tests.helpers import stage_inputs as T
 
 URL = f"https://github.com/{T.REPO}/pull/12"
@@ -50,13 +51,22 @@ def _review_page_jev_unsure(c, eng):
     X.stub_document(c, eng, rid, "f-rev2", "bot:rev-b", 1)
     c.execute(
         "INSERT INTO requirement_pages (id, visit_id, requirement_id, file_id, version, item_versions, attached_by_id, "
-        "created_at) VALUES (?,?,?,?,1,?,?,?)",
-        (H.new_id(), row["visit"]["id"], rid, "f-rev2", json.dumps(F.heads(c, eng)), "bot:rev-b", H.now()),
+        "rubric_hash, created_at) VALUES (?,?,?,?,1,?,?,?,?)",
+        (
+            H.new_id(),
+            row["visit"]["id"],
+            rid,
+            "f-rev2",
+            json.dumps(F.heads(c, eng)),
+            "bot:rev-b",
+            _key(c, rid),
+            H.now(),
+        ),
     )
     c.execute(
         "INSERT INTO page_verdicts (id, file_id, version, rubric_hash, verdict, reasons, created_at, updated_at) "
-        "VALUES (?,?,1,'','not_met','The empty cart case is not covered',?,?)",
-        (H.new_id(), "f-rev2", H.now(), H.now()),
+        "VALUES (?,?,1,?,'not_met','The empty cart case is not covered',?,?)",
+        (H.new_id(), "f-rev2", _key(c, rid), H.now(), H.now()),
     )
     return rid
 
@@ -180,13 +190,23 @@ def _met_page(c, eng, file_id, item_versions, version=1):
     else:
         c.execute(
             "INSERT INTO requirement_pages (id, visit_id, requirement_id, file_id, version, item_versions, "
-            "attached_by_id, rubric_hash, created_at) VALUES (?,?,?,?,?,?,?,'',?)",
-            (H.new_id(), row["visit"]["id"], rid, file_id, version, json.dumps(item_versions), "bot:builder", H.now()),
+            "attached_by_id, rubric_hash, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+            (
+                H.new_id(),
+                row["visit"]["id"],
+                rid,
+                file_id,
+                version,
+                json.dumps(item_versions),
+                "bot:builder",
+                _key(c, rid),
+                H.now(),
+            ),
         )
     c.execute(
         "INSERT INTO page_verdicts (id, file_id, version, rubric_hash, verdict, reasons, created_at, updated_at) "
-        "VALUES (?,?,?,'','met','',?,?)",
-        (H.new_id(), file_id, version, H.now(), H.now()),
+        "VALUES (?,?,?,?,'met','',?,?)",
+        (H.new_id(), file_id, version, _key(c, rid), H.now(), H.now()),
     )
     return rid
 

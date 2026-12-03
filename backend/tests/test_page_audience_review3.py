@@ -551,7 +551,7 @@ def test_pre_tombstone_deleted_html_never_reopens_saved_copies_or_citations(api)
 
 
 def test_postal_scan_read_override_never_widens_a_page_audience(api, monkeypatch):
-    from backend import postal_mail
+    from backend.modules.channels.mail import postal_mail
 
     org(api)
     _, attempt = turn(api)

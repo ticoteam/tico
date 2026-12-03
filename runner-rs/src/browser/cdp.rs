@@ -20,6 +20,7 @@ const MESSAGE_LIMIT: usize = 256 * 1024 * 1024;
 #[derive(Default)]
 pub struct Mux {
     pending: HashMap<u64, oneshot::Sender<Value>>,
+    closed: bool,
 }
 
 impl Mux {
@@ -48,6 +49,11 @@ impl Mux {
 
     fn forget(&mut self, wire_id: u64) {
         self.pending.remove(&wire_id);
+    }
+
+    fn close(&mut self) {
+        self.closed = true;
+        self.pending.clear();
     }
 }
 
@@ -104,8 +110,8 @@ impl Browser {
             }
             let _ = gone_tx.send(true);
             if let Some(b) = weak.upgrade() {
-                // Every waiting call fails at once.
-                *b.mux.lock().unwrap() = Mux::default();
+                // Every waiting call fails at once, and no call registering after this can slip in.
+                b.mux.lock().unwrap().close();
             }
         });
         browser
@@ -143,24 +149,46 @@ impl Browser {
         session: Option<&str>,
         wait: Duration,
     ) -> Result<Value, String> {
-        if !self.alive() {
-            return Err("the browser is not running".into());
+        struct PendingGuard<'a> {
+            mux: &'a Mutex<Mux>,
+            id: u64,
+            armed: bool,
         }
+        impl Drop for PendingGuard<'_> {
+            fn drop(&mut self) {
+                if self.armed {
+                    self.mux.lock().unwrap().forget(self.id);
+                }
+            }
+        }
+
         let (tx, rx) = oneshot::channel();
         let id = self.next.fetch_add(1, Ordering::SeqCst);
-        let text = self
-            .mux
-            .lock()
-            .unwrap()
-            .call(id, method, params, session, tx);
+        let text = {
+            let mut mux = self.mux.lock().unwrap();
+            if mux.closed || !self.alive() {
+                return Err("the browser is not running".into());
+            }
+            mux.call(id, method, params, session, tx)
+        };
+        let mut guard = PendingGuard {
+            mux: &self.mux,
+            id,
+            armed: true,
+        };
         if self.out.send(text).is_err() {
             return Err("the browser is not running".into());
         }
         let reply = match tokio::time::timeout(wait, rx).await {
-            Ok(Ok(r)) => r,
-            Ok(Err(_)) => return Err("the browser stopped".into()),
+            Ok(Ok(r)) => {
+                guard.armed = false;
+                r
+            }
+            Ok(Err(_)) => {
+                guard.armed = false;
+                return Err("the browser stopped".into());
+            }
             Err(_) => {
-                self.mux.lock().unwrap().forget(id);
                 return Err(format!("{method} did not answer"));
             }
         };
@@ -232,5 +260,60 @@ mod tests {
             .unwrap();
         assert_eq!(rx.try_recv().unwrap(), reply);
         assert!(mux.pending.is_empty());
+    }
+
+    #[tokio::test]
+    async fn call_after_reader_exit_fails_immediately() {
+        let (to_chrome, _chrome_reads) = tokio::net::unix::pipe::pipe().unwrap();
+        let (chrome_writes, from_chrome) = tokio::net::unix::pipe::pipe().unwrap();
+        let browser = Browser::start(to_chrome, from_chrome);
+
+        // Close Chrome's write end so the reader exits and marks Mux closed.
+        drop(chrome_writes);
+        let mut gone = browser.gone.clone();
+        tokio::time::timeout(Duration::from_secs(2), gone.wait_for(|g| *g))
+            .await
+            .expect("reader must report Chrome's exit")
+            .expect("reader must send the exit signal before dropping it");
+
+        let err = tokio::time::timeout(
+            Duration::from_secs(1),
+            browser.call_within(
+                "Browser.getVersion",
+                json!({}),
+                None,
+                Duration::from_secs(30),
+            ),
+        )
+        .await
+        .expect("call after reader exit must not hang for 30s")
+        .unwrap_err();
+        assert_eq!(err, "the browser is not running");
+        assert!(browser.mux.lock().unwrap().pending.is_empty());
+        assert!(browser.mux.lock().unwrap().closed);
+    }
+
+    #[tokio::test]
+    async fn send_error_forgets_pending_while_reader_is_open() {
+        // The writer can exit while the reader still reports a live connection.
+        let (out, queue) = mpsc::unbounded_channel();
+        drop(queue);
+        let (_gone_tx, gone) = watch::channel(false);
+        let browser = Browser {
+            out,
+            mux: Mutex::new(Mux::default()),
+            next: AtomicU64::new(1),
+            gone,
+        };
+
+        let err = browser
+            .call("Browser.getVersion", json!({}), None)
+            .await
+            .unwrap_err();
+        assert_eq!(err, "the browser is not running");
+        assert!(
+            browser.mux.lock().unwrap().pending.is_empty(),
+            "send error must forget pending mux entry"
+        );
     }
 }

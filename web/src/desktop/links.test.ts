@@ -1,5 +1,18 @@
+import { renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { followFromSmallWindow, reportCallToDesktop, resetDesktopReports, smallWindowLink, tellDesktopSigningOut, type CompanyRef, type TicoDesktop } from '@/desktop';
+import {
+  followFromSmallWindow,
+  reportCallToDesktop,
+  reportToDesktop,
+  resetDesktopReports,
+  smallWindowLink,
+  tellDesktopSigningOut,
+  useCallWindow,
+  watchCallWindow,
+  type CallWindowState,
+  type CompanyRef,
+  type TicoDesktop,
+} from '@/desktop';
 
 const ORIGIN = 'https://acme.example';
 
@@ -82,5 +95,86 @@ describe('a call in this page', () => {
     reportCallToDesktop(true);
     reportCallToDesktop(false);
     expect(reportCall.mock.calls).toEqual([[true], [false]]);
+  });
+});
+
+describe('async desktop bridge races', () => {
+  it('reportToDesktop ignores stale signed-out companies.list() resolution or rejection after signing back in', async () => {
+    resetDesktopReports();
+    const reportSelf = vi.fn();
+    let resolveList!: (all: CompanyRef[]) => void;
+    let rejectList!: (e: unknown) => void;
+    const list = vi
+      .fn()
+      .mockImplementationOnce(() => new Promise<CompanyRef[]>((res) => (resolveList = res)))
+      .mockImplementationOnce(() => new Promise<CompanyRef[]>((_res, rej) => (rejectList = rej)));
+    fakeBridge({
+      setBadge: vi.fn(),
+      companies: { list, reportSelf, switchTo: vi.fn(), add: vi.fn(), remove: vi.fn(), onChange: vi.fn(() => () => {}) },
+    });
+
+    // Signed out starts async companies.list(), then user signs back in before list() resolves
+    reportToDesktop({ signedIn: false, name: 'Acme', email: '' });
+    reportToDesktop({ signedIn: true, name: 'Acme', email: 'a@acme.test' });
+    expect(reportSelf).toHaveBeenCalledTimes(1);
+    expect(reportSelf).toHaveBeenLastCalledWith({ name: 'Acme', email: 'a@acme.test', signedOut: false });
+
+    resolveList([{ id: 'c1', origin: ORIGIN, name: 'Acme', email: 'a@acme.test', active: true, self: true, signedOut: false, needs: 0 }]);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(reportSelf).toHaveBeenCalledTimes(1);
+
+    // Same guard when companies.list() rejects after signing back in
+    reportToDesktop({ signedIn: false, name: 'Acme', email: '' });
+    reportToDesktop({ signedIn: true, name: 'Acme', email: 'b@acme.test' });
+    expect(reportSelf).toHaveBeenCalledTimes(2);
+    rejectList(new Error('ipc down'));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(reportSelf).toHaveBeenCalledTimes(2);
+  });
+
+  it('watchCallWindow ignores stale current() after an onState event or cleanup', async () => {
+    const state = { cb: null as ((st: CallWindowState) => void) | null };
+    let resolveCurrent1!: (id: string | null) => void;
+    let resolveCurrent2!: (id: string | null) => void;
+    const current = vi
+      .fn()
+      .mockImplementationOnce(() => new Promise<string | null>((res) => (resolveCurrent1 = res)))
+      .mockImplementationOnce(() => new Promise<string | null>((res) => (resolveCurrent2 = res)));
+    fakeBridge({
+      callWindow: {
+        open: vi.fn(async () => {}),
+        close: vi.fn(async () => {}),
+        setOnTop: vi.fn(async () => {}),
+        onState: vi.fn((cb: (st: CallWindowState) => void) => {
+          state.cb = cb;
+          return () => {
+            state.cb = null;
+          };
+        }),
+        current,
+      },
+    });
+
+    const { result, unmount } = renderHook(() => useCallWindow());
+
+    // Case 1: onState('closed') arrives before current() resolves -> stale current() must NOT resurrect open: true
+    const stop1 = watchCallWindow(vi.fn());
+    state.cb?.('closed');
+    resolveCurrent1('call-stale-1');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(result.current).toEqual({ id: null, open: false });
+    stop1();
+
+    // Case 2: cleanup runs before current() resolves -> stale current() must NOT mutate state
+    const stop2 = watchCallWindow(vi.fn());
+    stop2();
+    resolveCurrent2('call-stale-2');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(result.current).toEqual({ id: null, open: false });
+    unmount();
   });
 });

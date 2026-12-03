@@ -33,6 +33,9 @@ class Webhook(TypedDict):
     revision: int
     old_secret_until: str | None
     can_change: bool
+    """the maker, the owner or an Admin: may pause or delete it"""
+    can_edit: bool
+    """the maker only: may edit it, turn it back on, give it a new secret, send it a test or retry its sends"""
     last_7_days: WebhookLast7Days
     filter: dict[str, Any]
     """departments, bots, pipelines; an empty list means all"""
@@ -67,8 +70,18 @@ class WebhookList(TypedDict):
 
 
 @answer
+class WebhookOnce(Webhook):
+    """An endpoint as a write that makes its secret answers it (webhooks.install once)."""
+
+    secret: NotRequired[str]
+    """The signing secret, shown this once; absent on a replay"""
+    replayed: bool
+    """True on a retry of the same write: no secret, so the page asks for a new one"""
+
+
+@answer
 class WebhookCreated(TypedDict):
-    webhook: NotRequired[Webhook]
+    webhook: NotRequired[WebhookOnce]
     """With `secret` once; `replayed: true` on a retry, without it"""
     approval: NotRequired[dict[str, Any]]
     """A bot's request: {id, status: pending}"""

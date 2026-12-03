@@ -7,7 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from backend import blobs, events as E, letters as L, task_asks
+from backend import blobs, events as E, task_asks
+from backend.modules.channels.mail import letters as L
 from backend.tests.helpers.api import as_member, get, headers, post  # noqa: F401
 from backend.tests.helpers.letters import hq, quote, send, grant, fetch  # noqa: F401
 from backend.tests.helpers.agents import hermes_bot, bot_id, credential

@@ -1,5 +1,7 @@
-"""The three `runner` entry points still in use: installed units run `python -m runner` (runner/__main__.py), saved cloud
-machine images run `python -m runner.cloud_machine boot` (runner/cloud_machine.py), and runner/__init__.py is the package."""
+"""What is left of the legacy `runner` package. `python -m runner` (runner/__main__.py) is deleted: every in-service
+computer starts through runner_support, and the server holds a checkout that does not (runner_versions.held). The
+`python -m runner.cloud_machine boot` forwarder (runner/cloud_machine.py) stays: a cloud image saved before v0.6.315
+boots it, and its first boot can move the checkout to the newest release before the boot unit is moved."""
 
 import importlib
 import subprocess
@@ -13,18 +15,16 @@ def run(*args):
     return subprocess.run([sys.executable, *args], cwd=ROOT, capture_output=True, text=True, timeout=60)
 
 
-def test_runner_package_holds_only_the_three_entry_points():
+def test_runner_package_holds_only_the_cloud_boot_forwarder():
     kept = sorted(p.name for p in (ROOT / "runner").iterdir() if not p.name.startswith((".", "__pycache__")))
-    assert kept == ["__init__.py", "__main__.py", "cloud_machine.py"]
+    assert kept == ["__init__.py", "cloud_machine.py"]
     runner = importlib.import_module("runner")
     assert Path(runner.__file__).resolve() == (ROOT / "runner" / "__init__.py").resolve()
 
 
-def test_python_dash_m_runner_still_parses_unit_commands():
+def test_python_dash_m_runner_no_longer_starts():
     said = run("-m", "runner", "--help")
-    assert said.returncode == 0, said.stderr
-    for command in ("run", "connectors", "close-calls", "importers", "catalog"):
-        assert command in said.stdout
+    assert said.returncode != 0 and "cannot be directly executed" in said.stderr
 
 
 def test_runner_cloud_machine_is_runner_support_cloud_machine():
@@ -52,3 +52,56 @@ def test_the_retired_connectors_job_waits_idle_until_stopped(monkeypatch, tmp_pa
     stop = {signal.SIGTERM, signal.SIGINT}
     assert blocked == [(signal.SIG_BLOCK, stop)] and waited == [stop]
     assert "retired" in capsys.readouterr().out
+
+
+def started_with(monkeypatch, module, *, shim_env=None):
+    """The environment `python -m <module> run` hands the Rust runner (engine.exec_binary's execve, stood in for)."""
+    import os
+    import runpy
+
+    from runner_support import engine, release_update
+
+    monkeypatch.delenv("TICO_RUNNER_ENTRY", raising=False)
+    monkeypatch.delenv("TICO_RUNNER_SHIM", raising=False)
+    for key, value in (shim_env or {}).items():
+        monkeypatch.setenv(key, value)
+    from runner_support import cloud_machine
+
+    monkeypatch.setattr(release_update, "move_at_start", lambda: None)
+    moved = []
+    monkeypatch.setattr(cloud_machine, "move_at_start", lambda: moved.append(True))
+    monkeypatch.setattr(engine, "prepare", lambda root, env: (Path("/stand-in/tico-runner"), ""))
+    seen = {}
+    real = engine.exec_binary
+    monkeypatch.setattr(engine, "exec_binary", lambda argv: real(argv, execv=lambda b, a, env: seen.update(env)))
+    monkeypatch.setattr(sys, "argv", [module, "run"])
+    monkeypatch.delitem(sys.modules, "runner_support.__main__", raising=False)  # as a fresh `python -m` finds it
+    try:
+        runpy.run_module(module, run_name="__main__", alter_sys=True)
+    except SystemExit:
+        pass
+    assert "TICO_RUNNER_SHIM" not in os.environ  # never handed on: a process the runner starts is not "through runner/"
+    assert moved == [True]  # a cloud machine's boot unit moves at every runner start (cloud_machine.move_at_start)
+    return seen
+
+
+def test_python_dash_m_runner_support_tells_the_rust_runner_it_started_through_runner_support(monkeypatch):
+    assert started_with(monkeypatch, "runner_support")["TICO_RUNNER_ENTRY"] == "runner_support"
+
+
+def test_a_start_through_runner_support_from_a_runner_the_old_package_started_says_runner_support(monkeypatch):
+    # A runner the old package started passes its word down to what it starts (an updater that restarts it): a start
+    # through runner_support from there still says runner_support.
+    inherited = started_with(monkeypatch, "runner_support", shim_env={"TICO_RUNNER_ENTRY": "runner"})
+    assert inherited["TICO_RUNNER_ENTRY"] == "runner_support"
+
+
+def test_python_dash_m_runner_cloud_machine_tells_the_boot_it_came_through_the_old_package(monkeypatch):
+    import os
+    import runpy
+
+    monkeypatch.delenv("TICO_RUNNER_SHIM", raising=False)
+    seen = []
+    monkeypatch.setattr(runpy, "run_module", lambda name, **kw: seen.append((name, os.environ.get("TICO_RUNNER_SHIM"))))
+    runpy.run_path(str(ROOT / "runner" / "cloud_machine.py"), run_name="__main__")
+    assert seen == [("runner_support.cloud_machine", "1")]

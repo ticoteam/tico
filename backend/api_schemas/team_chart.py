@@ -10,6 +10,34 @@ SCHEMAS.update(
             {"id": "s", "name": "s", "email": "s", "title": "s", "team": "s", "reports_to": "n", "org_parent": "s"},
             required=["id", "name", "org_parent"],
         ),
+        # A person as backend/people.py `profile` gives them: what an edit of their profile answers.
+        "PersonProfile": obj(
+            {
+                "id": "s",
+                "name": "s",
+                "email": "s",
+                "title": "s",
+                "team": "s",
+                "primary_for": items("s"),
+                "handles": items("s"),
+                "bot": {"type": ["string", "null"], "description": "Set on a person who is also a bot's login"},
+                "reports_to": "s",
+                "slack": "s",
+                "slack_id": "s",
+                "github": "s",
+                "notify_slack_bot_messages": "b",
+                "update_draft": "b",
+                "notify_browser": "b",
+                "email_digest": "b",
+                "slack_muted_bots": items("s"),
+                "phone": "s",
+                "about": "s",
+                "goals": "s",
+                "notes": "s",
+            },
+        ),
+        # DELETE /api/v2/humans/{pid} (backend/people_remove.py): a left person with no history, gone for good.
+        "PersonRemoved": obj({"person": "s", "removed": {"type": "boolean", "enum": [True]}}),
         "Access": obj({"see": "b", "read": "b", "write": "b"}, required=["see", "read", "write"]),
         "OrgBot": obj(
             {
@@ -158,7 +186,10 @@ SCHEMAS.update(
                 "bots": items({"type": "string"}),
                 "bot_slugs": items({"type": "string"}),
                 "order": "i",
-            }
+                "lead": "s",
+            },
+            # `lead` (bot:<id>, person:<id> or "") is sent only to a caller who may read leads.
+            required=["id", "name", "parent", "people", "bots", "bot_slugs", "order"],
         ),
         "GroupList": items(ref("Group")),
         "ReportOrderView": obj(
@@ -196,7 +227,8 @@ SCHEMAS.update(
         ),
         "CloudAgentList": obj({"agents": items(ref("CloudAgent"))}, required=["agents"]),
         "CloudAgentAdded": obj(
-            {"bot": "s", "harness": "s", "model": "s", "seat": "s"}, required=["bot", "harness", "model", "seat"]
+            {"bot": "s", "slug": "s", "harness": "s", "model": "s", "seat": "s"},
+            required=["bot", "slug", "harness", "model", "seat"],
         ),
         "SeatAgent": obj(
             {

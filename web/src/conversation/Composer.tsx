@@ -1,10 +1,11 @@
-import { useCallback, useId, useLayoutEffect, useRef, useState, type DragEvent, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type DragEvent, type KeyboardEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { directoryQuery, type Actor } from '@/data';
 import { Avatar } from '@/kit/Avatar';
 import { IconButton } from '@/kit/IconButton';
 import { Icon } from '@/kit/Icon';
 import { MenuItemBody } from '@/kit/Menu';
+import { setOfflineSlot } from '@/kit/OfflineBar';
 import { toast } from '@/kit/Toast';
 import { readPref, writePref } from '@/prefs';
 import { mentionAt, mentionMatches, mentionText } from './mentions';
@@ -19,13 +20,50 @@ interface Draft {
 /** A draft per person and conversation (architecture.md 4, drafts): `tico-next:draft.v1:<person>:<conversation>`. */
 const draftKey = (who: string, id: string) => `draft.v1:${who}:${id}`;
 
+// Typed words wait here a moment before they are stored: each store is a synchronous localStorage write and wakes
+// every preference's readers, once per key press. A read sees them at once; they are stored when typing pauses, and at
+// once on a send or a clear, when the box goes, and when the page hides or leaves.
+const DRAFT_SETTLE_MS = 300;
+const typed = new Map<string, string>();
+let settle: ReturnType<typeof setTimeout> | undefined;
+
+const storeDraft = (key: string, text: string) => writePref<Draft | null>(key, text ? { text, at: Date.now() } : null);
+
 export function readDraft(who: string, id: string): string {
+  const waiting = typed.get(draftKey(who, id));
+  if (waiting !== undefined) return waiting;
   const d = readPref<Draft | null>(draftKey(who, id), null);
   return d && typeof d.text === 'string' && Date.now() - d.at < DRAFT_KEEP_MS ? d.text : '';
 }
 
+/** Store a draft now (a clear, a failed send's words put back). */
 export function writeDraft(who: string, id: string, text: string): void {
-  writePref<Draft | null>(draftKey(who, id), text ? { text, at: Date.now() } : null);
+  const key = draftKey(who, id);
+  typed.delete(key);
+  storeDraft(key, text);
+}
+
+/** Store a draft once typing pauses; readDraft answers it meanwhile. */
+export function typeDraft(who: string, id: string, text: string): void {
+  typed.set(draftKey(who, id), text);
+  clearTimeout(settle);
+  settle = setTimeout(flushDrafts, DRAFT_SETTLE_MS);
+}
+
+/** Store every draft still waiting. */
+export function flushDrafts(): void {
+  clearTimeout(settle);
+  settle = undefined;
+  const waiting = [...typed];
+  typed.clear();
+  for (const [key, text] of waiting) storeDraft(key, text);
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('pagehide', flushDrafts);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flushDrafts();
+  });
 }
 
 /** The server's caps on a message's files (backend/media.py): ten, each at most 10 MB. */
@@ -102,6 +140,13 @@ export interface ComposerProps {
   mentionFirst?: readonly string[];
   /** The only actor ids the @ list may name (a direct chat's members: the server refuses an @ of anyone outside). */
   mentionOnly?: readonly string[];
+  /** Whom it writes to, a chip at the start of the box (a task's Comments: "↩ QA: Which DSN should…", "@ro"); ×
+      takes it away (`onDrop`). `at`: an @ token. */
+  chip?: { text: string; at?: boolean; onDrop: () => void } | null;
+  /** Told the box's words as they are typed, and nothing once they are sent. */
+  onText?: (text: string) => void;
+  /** Out of sight for now, its words and files kept (another box is open over it). */
+  hidden?: boolean;
 }
 
 const NOBODY: readonly string[] = [];
@@ -109,15 +154,29 @@ const allActors = (d: { actors: Actor[] }) => d.actors;
 
 /** Where you type. Enter sends, Shift+Enter breaks the line; the draft survives a reload. An @ opens the names of the
     people and agents the viewer may see: arrows move, Enter or Tab picks, Escape closes. */
-export function Composer({ id, me, to, onSend, fill, label: own, attach = true, needsText = false, canSend = true, mentions = true, mentionFirst = NOBODY, mentionOnly }: ComposerProps) {
+export function Composer({ id, me, to, onSend, fill, label: own, attach = true, needsText = false, canSend = true, mentions = true, mentionFirst = NOBODY, mentionOnly, chip, onText, hidden = false }: ComposerProps) {
   const [text, setText] = useState(() => readDraft(me, id));
   const [files, setFiles] = useState<File[]>([]);
   const [sending, setSending] = useState(false);
   const box = useRef<HTMLTextAreaElement>(null);
+  // The app's one offline bar stands right above the box while it is typed in (kit/OfflineBar): this box names its slot
+  // when it takes the focus and clears it when it loses it, or goes.
+  const offSlot = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const slot = offSlot.current;
+    // focused already (focus kept across Strict Mode's second setup, or an autofocus): this box holds the slot
+    if (slot && box.current && document.activeElement === box.current) setOfflineSlot('typing', slot);
+    return () => setOfflineSlot('typing', null, slot);
+  }, []);
+  // the box going stores what it was typing
+  useEffect(() => flushDrafts, []);
   const picker = useRef<HTMLInputElement>(null);
   const [shownFor, setShownFor] = useState(`${me}:${id}`);
   const [filled, setFilled] = useState(fill);
   const [caret, setCaret] = useState<number | null>(null);
+  // The person moved into the box themselves (a press, Tab, or typing), not Tico putting the cursor there (Cmd+J, the
+  // phone's Tico button): the suggestions over the box step away until they leave it (`data-in`, Menu.css, support.css).
+  const [entered, setEntered] = useState(false);
   // The @ whose list was closed (Escape, a pick): it stays closed until another @ is typed.
   const [shut, setShut] = useState<number | null>(null);
   const [active, setActive] = useState(0);
@@ -182,10 +241,13 @@ export function Composer({ id, me, to, onSend, fill, label: own, attach = true, 
 
   const send = () => {
     if (!ready || sending) return;
+    // the words as sent are stored before anything else, so a send the page leaves during keeps them
+    flushDrafts();
     const clear = () => {
       setText('');
       setFiles([]);
       forget();
+      onText?.('');
     };
     const accepted = onSend(text.trim(), files);
     if (!accepted) {
@@ -206,7 +268,9 @@ export function Composer({ id, me, to, onSend, fill, label: own, attach = true, 
 
   const type = (next: string, at: number | null) => {
     setText(next);
-    writeDraft(me, id, next);
+    onText?.(next);
+    setEntered(true);
+    typeDraft(me, id, next);
     setCaret(at);
     setActive(0);
     if (shut !== null && (at === null || mentionAt(next, at)?.start !== shut)) setShut(null);
@@ -264,6 +328,7 @@ export function Composer({ id, me, to, onSend, fill, label: own, attach = true, 
     // lay out as they did without it.
     <div
       className="composer-drop"
+      hidden={hidden || undefined}
       onDragOver={attach ? (e) => carriesFiles(e) && e.preventDefault() : undefined}
       onDrop={
         attach
@@ -276,6 +341,7 @@ export function Composer({ id, me, to, onSend, fill, label: own, attach = true, 
           : undefined
       }
     >
+      <div className="offbar-slot" ref={offSlot} />
       {files.length > 0 && (
         <div className="composer-tray">
           {files.map((f, i) => {
@@ -291,7 +357,18 @@ export function Composer({ id, me, to, onSend, fill, label: own, attach = true, 
           })}
         </div>
       )}
-      <div className={text ? 'composer is-typing' : 'composer'}>
+      <div className={text ? 'composer is-typing' : 'composer'} data-in={entered || undefined}>
+        {chip && (
+          <span className={chip.at ? 'composer-aim is-at' : 'composer-aim'}>
+            <span className="composer-aim-text">{chip.text}</span>
+            <button type="button" className="composer-aim-x" aria-label={`Remove ${chip.text}`} title={`Remove ${chip.text}`} onClick={() => {
+              chip.onDrop();
+              box.current?.focus();
+            }}>
+              <Icon name="close" />
+            </button>
+          </span>
+        )}
         <textarea
           ref={box}
           className="composer-text"
@@ -302,7 +379,15 @@ export function Composer({ id, me, to, onSend, fill, label: own, attach = true, 
           readOnly={sending}
           onChange={(e) => type(e.target.value, e.target.selectionStart)}
           onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
-          onBlur={() => setCaret(null)}
+          onFocus={() => setOfflineSlot('typing', offSlot.current)}
+          onBlur={() => {
+            setCaret(null);
+            setEntered(false);
+            setOfflineSlot('typing', null, offSlot.current);
+          }}
+          onPointerDown={() => setEntered(true)}
+          // Tab's key comes up in the box it moved to; Cmd+J's and the Tico button's focus brings no Tab
+          onKeyUp={(e) => e.key === 'Tab' && setEntered(true)}
           onKeyDown={onKey}
           // a pasted picture or file goes in the tray, not its name in the words
           onPaste={

@@ -137,6 +137,29 @@ describe('a page app’s bridge', () => {
     });
   });
 
+  it('frees the one act slot when its frame goes while the server is still asked (FV-17 bug 8)', async () => {
+    const frame = document.body.appendChild(document.createElement('iframe'));
+    const stop = bridge(frame, { page: 'file-1', version: 3 });
+    const port = fakePort();
+    hello(frame.contentWindow, port);
+    // the server never answers the first ask
+    post.mockReturnValueOnce(new Promise(() => {}));
+    port.onmessage?.({ data: { id: 1, op: 'act', args: {} } } as MessageEvent);
+    await flush();
+    stop();
+    // another page's act is asked of the server, not refused as busy
+    const next = document.body.appendChild(document.createElement('iframe'));
+    const stopNext = bridge(next, { page: 'file-2', version: 1 });
+    const other = fakePort();
+    hello(next.contentWindow, other);
+    post.mockReturnValueOnce(new Promise(() => {}));
+    other.onmessage?.({ data: { id: 2, op: 'act', args: {} } } as MessageEvent);
+    await flush();
+    expect(other.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ error: expect.objectContaining({ code: 'busy' }) }));
+    expect(post).toHaveBeenLastCalledWith('/api/v2/pages/file-2/app', { version: 1, nonce: 'key-1', op: 'act', args: {} }, { once: true });
+    stopNext();
+  });
+
   it('runs at most APP_FRAMES app frames at once; the next one runs when one goes', () => {
     function Slot({ n }: { n: number }) {
       const box = useRef<HTMLDivElement>(null);

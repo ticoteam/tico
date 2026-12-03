@@ -376,6 +376,49 @@ describe('a doc', () => {
     expect(await screen.findByText('Grow fast.')).toBeTruthy();
     expect(screen.queryByRole('textbox', { name: 'Text' })).toBeNull();
   });
+
+  it('keeps editing and updates base version when the user refocuses and types while a blur save is in flight', async () => {
+    const first = holdResponse();
+    const patches: unknown[] = [];
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      if (init?.method === 'PATCH') {
+        const body = JSON.parse(String(init.body));
+        patches.push(body);
+        if (patches.length === 1) return first.response;
+        return Response.json({ doc: full({ body: body.body, version: 5 }) });
+      }
+      if (String(url) === '/api/v2/docs/d1') return Response.json({ doc: full({ body: 'Second draft', version: 5 }) });
+      return Response.json({ docs: [], next_cursor: null, versions: [] });
+    });
+    queryClient.setQueryData(docQuery('d1').queryKey, full());
+    queryClient.setQueryData(docVersionsQuery('d1').queryKey, []);
+    at('/library/d1', <DocPage doc="d1" search={{}} />);
+
+    fireEvent.focus(await screen.findByLabelText('Text'));
+    const text = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'Text' });
+    fireEvent.change(text, { target: { value: 'First draft' } });
+    fireEvent.blur(text);
+    await waitFor(() => expect(patches).toHaveLength(1));
+
+    // User clicks back in and keeps typing before the first PATCH settles
+    fireEvent.focus(text);
+    fireEvent.change(text, { target: { value: 'Second draft' } });
+
+    // First save completes: must NOT close the textarea or drop 'Second draft'
+    first.send(Response.json({ doc: full({ body: 'First draft', version: 4 }) }));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const stillOpen = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Text' });
+    expect(stillOpen.value).toBe('Second draft');
+
+    // Blurring again saves 'Second draft' against the updated version 4
+    fireEvent.blur(stillOpen);
+    await waitFor(() => expect(patches).toHaveLength(2));
+    expect(patches[1]).toEqual({ version: 4, body: 'Second draft' });
+    await waitFor(() => expect(screen.queryByRole('textbox', { name: 'Text' })).toBeNull());
+  });
 });
 
 describe('editing a doc', () => {

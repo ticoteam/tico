@@ -14,17 +14,26 @@ writers); whoever may read it reads them.
 """
 
 import json
-from typing import Any
+import sqlite3
+from contextlib import AbstractContextManager
+from typing import TYPE_CHECKING, Any, cast
 
 from fastapi import Request
 from pydantic import Field
 
+from . import api_routing
 from . import page_links as _page_links
 from . import task_privacy as _privacy
 from .api_contract import api_v2
+from .deps import Injected
 from .models import Contract
 from .store import H as _H
 from .store import Problem as _Problem
+
+if TYPE_CHECKING:
+    from .auth import Auth
+    from .files import Files
+    from .store import Store
 
 # The store and the modules used below are not strictly typed: they are used through Any here (as access_requests.py does).
 H: Any = _H
@@ -234,59 +243,66 @@ def purge(c: Any, fid: Any) -> None:
     c.execute("UPDATE bot_files SET parent_id=NULL WHERE parent_id=? OR id=?", (fid, fid))
 
 
-def install(app: Any, store: Any, auth: Any, files: Any) -> None:
-    def read(who: Any, fid: str) -> dict[str, Any]:
-        with store.read() as c:
-            row = c.execute("SELECT * FROM bot_files WHERE id=?", (fid,)).fetchone()
-            if not row or row["state"] == "deleted" or not _file_visible(c, auth, who, row):
-                raise Problem("not_found", "File not found", 404)
-            return {"file": row["id"], "metadata": metadata_of(c, row["id"])}
+def _read(store: Store, auth: Auth, who: Any, fid: str) -> dict[str, Any]:
+    with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:  # its read() is typed loosely
+        row = c.execute("SELECT * FROM bot_files WHERE id=?", (fid,)).fetchone()
+        if not row or row["state"] == "deleted" or not _file_visible(c, auth, who, row):
+            raise Problem("not_found", "File not found", 404)
+        return {"file": row["id"], "metadata": metadata_of(c, row["id"])}
 
-    @app.post(
-        "/api/v2/files/{fid}/tags",
-        **api_v2(
-            "Files",
-            "tagFile",
-            "Attach or remove the company's existing tags on a file (anyone who may write the file)",
-            "FileTags",
-        ),
-    )
-    def tag(request: Request, fid: str, body: FileTagChange) -> Any:
-        who = request.state.identity
-        if not body.add and not body.remove:
-            raise Problem("validation", "Say which tags to add or remove", 422)
-        return files.write(
-            request,
-            who,
-            {"id": fid, **body.model_dump()},
-            lambda c: change_tags(c, auth, files, who, fid, body),  # pyright: ignore[reportUnknownLambdaType]
-        )
 
-    @app.get(
-        "/api/v2/files/{fid}/metadata",
-        **api_v2(
-            "Files", "getFileMetadata", "A file's metadata: one JSON object of a team's own fields", "FileMetadata"
-        ),
-    )
-    def metadata(request: Request, fid: str) -> Any:
-        return read(request.state.identity, fid)
+router = api_routing.router()
 
-    @app.patch(
-        "/api/v2/files/{fid}/metadata",
-        **api_v2(
-            "Files",
-            "editFileMetadata",
-            "Set or remove keys of a file's metadata (anyone who may write the file); null removes a key; at most 16 KB",
-            "FileMetadata",
-        ),
+
+@router.post(
+    "/api/v2/files/{fid}/tags",
+    **api_v2(
+        "Files",
+        "tagFile",
+        "Attach or remove the company's existing tags on a file (anyone who may write the file)",
+        "FileTags",
+    ),
+)
+def tag(request: Request, fid: str, body: FileTagChange, deps: Injected) -> Any:
+    auth = deps.auth
+    files: Files = request.app.state.files
+    who = request.state.identity
+    if not body.add and not body.remove:
+        raise Problem("validation", "Say which tags to add or remove", 422)
+    return files.write(  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType] - Files is untyped
+        request,
+        who,
+        {"id": fid, **body.model_dump()},
+        lambda c: change_tags(c, auth, files, who, fid, body),  # pyright: ignore[reportUnknownLambdaType]
     )
-    def edit_metadata(request: Request, fid: str, body: FileMetaChange) -> Any:
-        who = request.state.identity
-        if not body.set and not body.remove:
-            raise Problem("validation", "Say which keys to set or remove", 422)
-        return files.write(
-            request,
-            who,
-            {"id": fid, **body.model_dump()},
-            lambda c: change_metadata(c, auth, files, who, fid, body),  # pyright: ignore[reportUnknownLambdaType]
-        )
+
+
+@router.get(
+    "/api/v2/files/{fid}/metadata",
+    **api_v2("Files", "getFileMetadata", "A file's metadata: one JSON object of a team's own fields", "FileMetadata"),
+)
+def metadata(request: Request, fid: str, deps: Injected) -> Any:
+    return _read(deps.store, deps.auth, request.state.identity, fid)
+
+
+@router.patch(
+    "/api/v2/files/{fid}/metadata",
+    **api_v2(
+        "Files",
+        "editFileMetadata",
+        "Set or remove keys of a file's metadata (anyone who may write the file); null removes a key; at most 16 KB",
+        "FileMetadata",
+    ),
+)
+def edit_metadata(request: Request, fid: str, body: FileMetaChange, deps: Injected) -> Any:
+    auth = deps.auth
+    files: Files = request.app.state.files
+    who = request.state.identity
+    if not body.set and not body.remove:
+        raise Problem("validation", "Say which keys to set or remove", 422)
+    return files.write(  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType] - Files is untyped
+        request,
+        who,
+        {"id": fid, **body.model_dump()},
+        lambda c: change_metadata(c, auth, files, who, fid, body),  # pyright: ignore[reportUnknownLambdaType]
+    )

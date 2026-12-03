@@ -792,10 +792,13 @@ impl Wire for Pi {
 
 /// SIGTERM, then SIGKILL this long after, for a pi that is stopped.
 const STOP_GRACE: Duration = Duration::from_secs(5);
-/// How long an interrupted turn has to settle after its `abort` before its pi is stopped.
-const ABORT_GRACE: Duration = Duration::from_secs(10);
+/// How long an interrupted turn has to settle after its `abort` before its pi is stopped (a second in tests, so one
+/// can see the fallback stop a turn).
+const ABORT_GRACE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
 /// How long a command's own reply (`steer`) is waited for.
 const ASK_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a Stop waits for pi to hand back its queue before it aborts anyway (T3 Code waits 2 seconds).
+const CLEAR_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// pi processes kept between turns (Runner::pi), one per thread, each with a folder of its own under `dir` for the
 /// token file it reads HUB_TOKEN from (`tico-file:`, crate::warm): written with each attempt's token, blanked when the
@@ -811,6 +814,8 @@ pub struct Pool {
     limit: usize,
     idle: Duration,
     kept: Mutex<HashMap<String, Kept>>,
+    /// Background `Kept::end` tasks spawned by `prune(false)`, joined on `prune(true)`.
+    ending: Mutex<Vec<tokio::task::JoinHandle<()>>>,
 }
 
 /// What a leased attempt leaves with its kept pi: its turn user and its Gateway relay, paused between turns.
@@ -859,6 +864,7 @@ impl Pool {
             limit,
             idle: crate::warm::IDLE,
             kept: Mutex::new(HashMap::new()),
+            ending: Mutex::new(Vec::new()),
         }
     }
 
@@ -957,7 +963,16 @@ impl Pool {
             if close || k.held.is_empty() {
                 k.end().await
             } else {
-                tokio::spawn(k.end());
+                let mut ending = self.ending.lock().unwrap_or_else(|p| p.into_inner());
+                ending.retain(|h| !h.is_finished());
+                ending.push(tokio::spawn(k.end()));
+            }
+        }
+        if close {
+            let handles =
+                std::mem::take(&mut *self.ending.lock().unwrap_or_else(|p| p.into_inner()));
+            for h in handles {
+                let _ = h.await;
             }
         }
     }
@@ -1011,6 +1026,9 @@ struct Run {
     aborted: bool,
 }
 
+/// Error string returned by `Proc::ask_when` when the precondition no longer holds under `Proc::live`.
+const TURN_ENDED: &str = "the turn has ended";
+
 impl Proc {
     fn live(&self) -> std::sync::MutexGuard<'_, Live> {
         self.live.lock().unwrap_or_else(|p| p.into_inner())
@@ -1024,21 +1042,66 @@ impl Proc {
         self.stdin.send(command.to_string() + "\n").is_ok()
     }
 
+    fn running(live: &Live, turn: &str) -> bool {
+        live.run.as_ref().is_some_and(|r| r.turn == turn)
+    }
+
+    /// `send`, only while `turn` is the one running here (as `ask_within` with `during`).
+    fn send_during(&self, turn: &str, command: Value) -> bool {
+        let live = self.live();
+        Self::running(&live, turn) && self.send(command)
+    }
+
     fn token(&self, token: &str) {
         crate::warm::write_token_for(&self.home.join("lease-token"), token, self.identity);
     }
 
-    /// `command` with an id of its own, and pi's reply to it.
-    async fn ask(&self, mut command: Value) -> Result<Value, String> {
+    /// Blank `lease-token` before terminating the process so nothing it still runs reads the attempt's token; if
+    /// blanking fails, remove the file and return false so the caller escalates to immediate SIGKILL.
+    fn revoke(&self) -> bool {
+        let lease = self.home.join("lease-token");
+        crate::warm::write_token_for(&lease, "", self.identity) || {
+            let _ = std::fs::remove_file(&lease);
+            false
+        }
+    }
+
+    /// `command` with an id of its own, and pi's reply to it within `wait`; with `during`, sent only while that turn is
+    /// the one running here, checked under the lock a new turn starts under, so it never reaches the turn after it.
+    async fn ask_within(
+        &self,
+        command: Value,
+        wait: Duration,
+        during: Option<&str>,
+    ) -> Result<Value, String> {
+        self.ask_when(command, wait, |live| {
+            during.is_none_or(|t| Self::running(live, t))
+        })
+        .await
+    }
+
+    /// `ask_within`, sent only while `allow` holds under `self.live()`.
+    async fn ask_when(
+        &self,
+        mut command: Value,
+        wait: Duration,
+        allow: impl FnOnce(&Live) -> bool,
+    ) -> Result<Value, String> {
         let id = uuid::Uuid::new_v4().to_string();
         command["id"] = json!(id);
         let (tx, rx) = oneshot::channel();
-        self.live().asks.insert(id.clone(), tx);
-        if !self.send(command) {
-            self.live().asks.remove(&id);
-            return Err("pi is not running".into());
+        {
+            let mut live = self.live();
+            if !allow(&live) {
+                return Err(TURN_ENDED.into());
+            }
+            live.asks.insert(id.clone(), tx);
+            if !self.send(command) {
+                live.asks.remove(&id);
+                return Err("pi is not running".into());
+            }
         }
-        match tokio::time::timeout(ASK_TIMEOUT, rx).await {
+        match tokio::time::timeout(wait, rx).await {
             Ok(Ok(reply)) => Ok(reply),
             Ok(Err(_)) => Err("pi exited".into()),
             Err(_) => {
@@ -1048,10 +1111,13 @@ impl Proc {
         }
     }
 
-    /// SIGTERM (pi ends the tools it started), SIGKILL after STOP_GRACE.
+    /// Blank `lease-token`, then SIGTERM (pi ends the tools it started), SIGKILL after STOP_GRACE (or immediately if
+    /// blanking failed).
     async fn stop(&self) {
+        let revoked = self.revoke();
         if self.alive() {
-            self.stopper.terminate(STOP_GRACE);
+            self.stopper
+                .terminate(if revoked { STOP_GRACE } else { Duration::ZERO });
             let mut exited = self.exited.clone();
             let _ =
                 tokio::time::timeout(STOP_GRACE + Duration::from_secs(1), exited.wait_for(|e| *e))
@@ -1220,6 +1286,10 @@ impl Proc {
 
 impl Drop for Proc {
     fn drop(&mut self) {
+        if !self.live().dead {
+            let _ = self.revoke();
+            self.stopper.terminate(Duration::ZERO);
+        }
         let _ = std::fs::remove_dir_all(&self.home);
     }
 }
@@ -1552,23 +1622,52 @@ impl PiHost {
             if p.key == key && p.alive() {
                 self.0.allocation.mark();
                 p.token(&token);
-                let mut inner = self.inner();
-                inner.procs.insert(thread_id.into(), p.clone());
-                inner.warm.get_or_insert(pooled);
+                let up = {
+                    let mut inner = self.inner();
+                    if inner.up {
+                        inner.procs.insert(thread_id.into(), p.clone());
+                        inner.warm.get_or_insert(pooled);
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if !up {
+                    p.stop().await;
+                    return Err("pi host is not running".into());
+                }
                 return Ok(p);
             }
             p.stop().await;
+        }
+        if !self.inner().up {
+            return Err("pi host is not running".into());
         }
         let home = self.0.pool.home()?;
         let file = home.join("lease-token");
         crate::warm::write_token_for(&file, &token, t.settings.identity);
         env.insert("HUB_TOKEN".into(), format!("tico-file:{}", file.display()));
-        let proc = self
-            .spawn(&argv, &t.settings, &env, key, home, thinking)
-            .map_err(|e| e.to_string())?;
-        let mut inner = self.inner();
-        inner.procs.insert(thread_id.into(), proc.clone());
-        inner.warm.get_or_insert(false);
+        let proc = match self.spawn(&argv, &t.settings, &env, key, home.clone(), thinking) {
+            Ok(p) => p,
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&home);
+                return Err(e.to_string());
+            }
+        };
+        let up = {
+            let mut inner = self.inner();
+            if inner.up {
+                inner.procs.insert(thread_id.into(), proc.clone());
+                inner.warm.get_or_insert(false);
+                true
+            } else {
+                false
+            }
+        };
+        if !up {
+            proc.stop().await;
+            return Err("pi host is not running".into());
+        }
         Ok(proc)
     }
 
@@ -1745,44 +1844,77 @@ impl PiHost {
         self.emit(event("status", Some(tid), None, json!({"state": "idle"})));
     }
 
-    /// `abort`, and the process stopped if the turn has not settled ABORT_GRACE later.
-    pub fn interrupt(&self, turn_id: &str) {
+    /// `clear_queue`, then `abort`, and the process stopped if the turn has not settled CLEAR_TIMEOUT + ABORT_GRACE
+    /// after the Stop: that fallback is armed first, so it holds when the caller stops waiting on the clear (a drain
+    /// drops the drive) or the abort cannot be sent. pi before
+    /// 0.86 starts what it still has queued as soon as an abort lands, so a Stop takes the queued messages out first,
+    /// as T3 Code does, and hands back the ones pi had not read. Each goes to pi only while this turn still runs there:
+    /// one that settled meanwhile may already have handed its process to the next turn.
+    pub async fn interrupt(&self, turn_id: &str) -> Vec<String> {
         let proc = {
             let mut inner = self.inner();
             let Some((tid, _)) = inner.turn.clone().filter(|(_, t)| t == turn_id) else {
-                return;
+                return vec![];
             };
             inner.interrupted.insert(turn_id.into());
             inner.procs.get(&tid).cloned()
         };
-        let Some(proc) = proc else { return };
-        proc.send(json!({"type": "abort"}));
-        let turn = turn_id.to_string();
-        tokio::spawn(async move {
-            tokio::time::sleep(ABORT_GRACE).await;
-            if proc.live().run.as_ref().is_some_and(|r| r.turn == turn) {
-                proc.stopper.terminate(STOP_GRACE);
+        let Some(proc) = proc else { return vec![] };
+        tokio::spawn({
+            let (proc, turn) = (proc.clone(), turn_id.to_string());
+            async move {
+                tokio::time::sleep(CLEAR_TIMEOUT + ABORT_GRACE).await;
+                // Decided and done under the process's lock, which a next turn takes to start: never its lease.
+                let live = proc.live();
+                if live.run.as_ref().is_some_and(|r| r.turn == turn) {
+                    let revoked = proc.revoke();
+                    proc.stopper
+                        .terminate(if revoked { STOP_GRACE } else { Duration::ZERO });
+                }
+                drop(live);
             }
         });
+        let reply = proc
+            .ask_within(json!({"type": "clear_queue"}), CLEAR_TIMEOUT, Some(turn_id))
+            .await
+            .unwrap_or_default();
+        proc.send_during(turn_id, json!({"type": "abort"}));
+        cleared_texts(&reply)
     }
 
     /// A message for the running turn, as pi's `steer`. Refused (the runner gives it the next turn) when the turn is
-    /// over, a compaction, or ended before pi read the message in, which is then taken back out of pi's queue.
+    /// over, being stopped, a compaction, or ended before pi read the message in, which is then taken back out of pi's
+    /// queue.
     pub async fn steer(&self, thread_id: &str, turn_id: &str, text: &str) -> Result<(), HostError> {
         let refused = || HostError::SteerRefused("the pi turn has ended".into());
-        let running = |p: &Proc| {
-            p.live()
-                .run
+        // Under the process's lock (then the host's, the order pi's reader takes them), where a Stop marks its turn
+        // before it sends its `clear_queue`: a steer goes in ahead of that clear or not at all. A Stop is clearing
+        // pi's queue: a message put in after it could start a turn after the abort.
+        let steerable = |live: &Live| {
+            live.run
                 .as_ref()
                 .is_some_and(|r| r.turn == turn_id && !r.compact)
+                && !self.interrupted(turn_id)
         };
+        let running = |p: &Proc| steerable(&p.live());
         // Never with the host's lock held: pi's reader takes the process's lock, then the host's.
         let proc = self.inner().procs.get(thread_id).cloned();
         let proc = proc.filter(|p| running(p)).ok_or_else(refused)?;
         let reply = proc
-            .ask(json!({"type": "steer", "message": text}))
+            // Checked again where it is sent: the turn can end, or a compaction start, since `running`.
+            .ask_when(
+                json!({"type": "steer", "message": text}),
+                ASK_TIMEOUT,
+                steerable,
+            )
             .await
-            .map_err(|e| failed(format!("pi took no steer: {e}")))?;
+            .map_err(|e| {
+                if e == TURN_ENDED {
+                    refused()
+                } else {
+                    failed(format!("pi took no steer: {e}"))
+                }
+            })?;
         if reply["success"] != true {
             return Err(failed(format!(
                 "pi refused the message: {}",
@@ -1791,10 +1923,19 @@ impl PiHost {
         }
         if !running(&proc) {
             // The turn ended as pi took it: still in pi's queue, it is the next turn's; gone from it, pi read it in.
-            let cleared = proc
-                .ask(json!({"type": "clear_queue"}))
+            // Only clear when no newer turn has started on this process: otherwise `clear_queue` would wipe the newer
+            // turn's queue.
+            let cleared = match proc
+                .ask_when(json!({"type": "clear_queue"}), ASK_TIMEOUT, |live| {
+                    live.run.is_none()
+                })
                 .await
-                .unwrap_or_default();
+            {
+                // A newer turn runs on this process: pi read the message in, or it waits in pi's queue for that turn.
+                // Either way it is delivered once; given back it would be sent again.
+                Err(e) if e == TURN_ENDED => return Ok(()),
+                r => r.unwrap_or_default(),
+            };
             if cleared["data"]["steering"]
                 .as_array()
                 .is_none_or(|q| q.iter().any(|m| text_of(m) == text))
@@ -1806,6 +1947,15 @@ impl PiHost {
     }
 }
 
+/// The steering and follow-up messages a `clear_queue` reply took back from pi, in full.
+fn cleared_texts(reply: &Value) -> Vec<String> {
+    ["steering", "followUp"]
+        .iter()
+        .flat_map(|k| reply["data"][*k].as_array().cloned().unwrap_or_default())
+        .map(|m| text_of(&m))
+        .collect()
+}
+
 #[cfg(test)]
 pub mod testing {
     //! A fake `pi --mode rpc` for the Pi host and runner tests.
@@ -1814,9 +1964,11 @@ pub mod testing {
     use serde_json::Value;
 
     /// Plays its fixture for each `prompt` (`WAIT` takes one command, once a process; `DELIVER` hands pi the steered
-    /// messages; `HANG` runs until an `abort`; `EXIT n` exits n), then `agent_settled`; compacts unless `compact-fail`
-    /// is in its folder. Logs there: starts.log (pid, HUB_TOKEN) and exits.log per process, in.jsonl (every command),
-    /// args.log (the command line, per prompt or compact), prompt-N, steer.log.
+    /// messages; `HANG` runs until an `abort`, then starts what is still queued, as pi before 0.86 does, logging it to
+    /// after-abort.log; `EXIT n` exits n), then `agent_settled`; compacts unless `compact-fail` is in its folder. While
+    /// a turn hangs, a `hold-clear` file in the folder leaves each `clear_queue` unanswered, and a `settle-on-clear`
+    /// one settles the turn at its `clear_queue` and answers it once the next prompt has started. Logs there: starts.log (pid, HUB_TOKEN) and exits.log per process, in.jsonl (every command), args.log (the command
+    /// line, per prompt or compact), prompt-N, steer.log.
     const FAKE: &str = r#"#!/usr/bin/env python3
 import json, os, signal, sys
 args, pre = sys.argv[1:], []
@@ -1837,7 +1989,7 @@ def reply(c, data=None, error=None):
     if error is not None: m["error"] = error
     elif data is not None: m["data"] = data
     say(m)
-queue, waited = [], []
+queue, waited, held = [], [], []
 def queued(): say({"type": "queue_update", "steering": list(queue), "followUp": []})
 def read():
     line = sys.stdin.readline()
@@ -1852,6 +2004,7 @@ def handle(c):
         n = len([f for f in os.listdir(logs) if f.startswith("prompt-")])
         log("prompt-%d" % n, c["message"], "w")
         reply(c, {"disposition": "started"})
+        while held: reply(held.pop(), {"steering": [], "followUp": []})
         aborted = False
         # A `fixture-<n>` in the logs folder is played for prompt n instead (a usage limit on one turn).
         own = os.path.join(logs, "fixture-%d" % n)
@@ -1865,7 +2018,13 @@ def handle(c):
                 queue.clear(); queued()
             elif word[0] == "HANG":
                 while not aborted:
-                    nxt = read(); handle(nxt); aborted = nxt["type"] == "abort"
+                    nxt = read()
+                    if nxt["type"] == "clear_queue" and os.path.exists(os.path.join(logs, "hold-clear")): continue
+                    if nxt["type"] == "clear_queue" and os.path.exists(os.path.join(logs, "settle-on-clear")):
+                        os.remove(os.path.join(logs, "settle-on-clear")); held.append(nxt); break
+                    handle(nxt); aborted = nxt["type"] == "abort"
+                # pi before 0.86 starts what is still queued as soon as the abort lands.
+                if queue: log("after-abort.log", "\n\n".join(queue)); queue.clear(); queued()
                 break
             elif line.strip():
                 sys.stdout.write(line + "\n"); sys.stdout.flush()
@@ -1889,6 +2048,46 @@ def handle(c):
 while True:
     handle(read())
 "#;
+
+    /// Settings for a fake pi turn working in `dir`.
+    pub fn settings(dir: &Path) -> super::Settings {
+        let mut s = super::Settings {
+            cwd: dir.display().to_string(),
+            model: Some("kimi-k3".into()),
+            slug: "acme".into(),
+            ..Default::default()
+        };
+        for (k, v) in [
+            ("PATH", "/usr/bin:/bin"),
+            ("HUB_WORKSPACE", dir.display().to_string().as_str()),
+            ("OPENROUTER_API_KEY", "or-synthetic"),
+        ] {
+            s.env.insert(k.into(), v.into());
+        }
+        s
+    }
+
+    /// A fake pi on `lines` in a new folder, a host on `pool` (or the folder's own), and the host's events.
+    pub fn host(
+        lines: &[&str],
+        pool: Option<std::sync::Arc<super::Pool>>,
+    ) -> (
+        std::path::PathBuf,
+        super::PiHost,
+        tokio::sync::mpsc::UnboundedReceiver<Value>,
+    ) {
+        let dir =
+            std::env::temp_dir().join(format!("fake-pi-rpc-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fixture = dir.join("turn.jsonl");
+        std::fs::write(&fixture, lines.join("\n")).unwrap();
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let pool =
+            pool.unwrap_or_else(|| std::sync::Arc::new(super::Pool::new(dir.join("pool"), 4)));
+        let host = super::PiHost::new("acme", fake(&dir, &fixture), tx, pool);
+        host.start();
+        (dir, host, rx)
+    }
 
     /// The command for a fake pi in `dir` that plays `fixture` and logs into `dir`.
     pub fn fake(dir: &Path, fixture: &Path) -> Vec<String> {
@@ -2603,21 +2802,9 @@ mod tests {
     }
 
     fn rpc_settings(dir: &std::path::Path, extra: &[(&str, &str)]) -> Settings {
-        let mut s = Settings {
-            cwd: dir.display().to_string(),
-            model: Some("kimi-k3".into()),
-            slug: "acme".into(),
-            ..Default::default()
-        };
-        for (k, v) in [
-            ("PATH", "/usr/bin:/bin"),
-            ("HUB_WORKSPACE", dir.display().to_string().as_str()),
-            ("OPENROUTER_API_KEY", "or-synthetic"),
-        ]
-        .into_iter()
-        .chain(extra.iter().copied())
-        {
-            s.env.insert(k.into(), v.into());
+        let mut s = super::testing::settings(dir);
+        for (k, v) in extra {
+            s.env.insert((*k).into(), (*v).into());
         }
         s
     }
@@ -2627,20 +2814,7 @@ mod tests {
         lines: &[&str],
         pool: Option<Arc<Pool>>,
     ) -> (PathBuf, PiHost, mpsc::UnboundedReceiver<Value>) {
-        let dir =
-            std::env::temp_dir().join(format!("fake-pi-rpc-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let fixture = dir.join("turn.jsonl");
-        std::fs::write(&fixture, lines.join("\n")).unwrap();
-        let (tx, rx) = mpsc::unbounded_channel();
-        let host = PiHost::new(
-            "acme",
-            fake(&dir, &fixture),
-            tx,
-            pool.unwrap_or_else(|| self::pool(&dir)),
-        );
-        host.start();
-        (dir, host, rx)
+        super::testing::host(lines, pool)
     }
 
     const REPLY: &str = r#"{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Done."}],"usage":{"input":120,"output":9,"cacheRead":40}}}"#;
@@ -2843,12 +3017,126 @@ mod tests {
         let (dir, host, mut rx) = rpc_host(&["HANG"], None);
         let thread = host.start_thread(&rpc_settings(&dir, &[]));
         let turn = host.start_turn(&thread, "hello", None).await.unwrap();
-        host.interrupt(&turn);
+        assert!(host.interrupt(&turn).await.is_empty());
         assert!(turn_events(&mut rx)
             .await
             .contains(&json!({"kind": "turn_completed", "status": "interrupted"})));
         assert!(logged(&dir, "in.jsonl").contains(&json!({"type": "abort"})));
         assert!(!dir.join("exits.log").exists());
+        host.stop().await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_stop_clears_pis_queue_before_its_abort_so_no_queued_steer_starts_a_turn() {
+        let (dir, host, mut rx) = rpc_host(&["HANG"], None);
+        let thread = host.start_thread(&rpc_settings(&dir, &[]));
+        let turn = host.start_turn(&thread, "hello", None).await.unwrap();
+        // Longer than any cap a notice could put on it: the runner gets it whole.
+        let long = format!("Also check the logs. {}", "Acme renewal line. ".repeat(200));
+        host.steer(&thread, &turn, &long).await.unwrap();
+        assert_eq!(host.interrupt(&turn).await, [long]);
+        let events = turn_events(&mut rx).await;
+        assert!(
+            events.contains(&json!({"kind": "turn_completed", "status": "interrupted"})),
+            "{events:?}"
+        );
+        let sent: Vec<String> = logged(&dir, "in.jsonl")
+            .iter()
+            .map(|c| text_of(&c["type"]))
+            .filter(|t| t == "clear_queue" || t == "abort")
+            .collect();
+        assert_eq!(sent, ["clear_queue", "abort"]);
+        assert!(
+            !dir.join("after-abort.log").exists(),
+            "pi started the steer after Stop"
+        );
+        host.stop().await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_stop_whose_turn_settles_before_pi_answers_never_aborts_the_next_turn() {
+        // pi settles the stopped turn and answers its clear_queue only once the next turn has started on the process.
+        let (dir, host, mut rx) = rpc_host(&["HANG"], None);
+        let thread = host.start_thread(&rpc_settings(&dir, &[]));
+        let first = host.start_turn(&thread, "hello", None).await.unwrap();
+        std::fs::write(dir.join("settle-on-clear"), "").unwrap();
+        let stopping = tokio::spawn({
+            let (host, first) = (host.clone(), first.clone());
+            async move { host.interrupt(&first).await }
+        });
+        assert!(turn_events(&mut rx)
+            .await
+            .contains(&json!({"kind": "turn_completed", "status": "interrupted"})));
+        let next = host.start_turn(&thread, "next", None).await.unwrap();
+        assert!(stopping.await.unwrap().is_empty());
+        // pi reads its commands in order: once it answers this, it has read anything sent before it.
+        let proc = host.inner().procs.get(&thread).cloned().unwrap();
+        proc.ask_within(json!({"type": "get_state"}), ASK_TIMEOUT, None)
+            .await
+            .unwrap();
+        assert!(
+            !logged(&dir, "in.jsonl").contains(&json!({"type": "abort"})),
+            "the first turn's Stop aborted the next turn"
+        );
+        assert!(host.interrupt(&next).await.is_empty());
+        assert!(turn_events(&mut rx)
+            .await
+            .contains(&json!({"kind": "turn_completed", "status": "interrupted"})));
+        host.stop().await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_stop_whose_caller_stops_waiting_on_pis_answer_still_ends_the_turn() {
+        // pi never answers the clear, and the drive that asked is dropped (a drain) before the abort goes out.
+        let (dir, host, mut rx) = rpc_host(&["HANG"], None);
+        let thread = host.start_thread(&rpc_settings(&dir, &[]));
+        let turn = host.start_turn(&thread, "hello", None).await.unwrap();
+        std::fs::write(dir.join("hold-clear"), "").unwrap();
+        let stopping = tokio::spawn({
+            let (host, turn) = (host.clone(), turn.clone());
+            async move { host.interrupt(&turn).await }
+        });
+        // The test runtime runs one task at a time: this lets the Stop run up to its wait for pi's answer.
+        tokio::task::yield_now().await;
+        stopping.abort();
+        let events = turn_events(&mut rx).await;
+        assert!(
+            kinds(&events)
+                .iter()
+                .any(|k| k == "turn_completed" || k == "turn_failed"),
+            "{events:?}"
+        );
+        assert!(dir.join("exits.log").exists(), "the fallback stopped pi");
+        host.stop().await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_message_for_a_turn_being_stopped_is_refused_so_the_runner_carries_it() {
+        // pi has not answered the Stop's clear_queue yet: a steer now would go in after the clear, before the abort.
+        let (dir, host, mut rx) = rpc_host(&["HANG"], None);
+        let thread = host.start_thread(&rpc_settings(&dir, &[]));
+        let turn = host.start_turn(&thread, "hello", None).await.unwrap();
+        std::fs::write(dir.join("hold-clear"), "").unwrap();
+        let stopping = tokio::spawn({
+            let (host, turn) = (host.clone(), turn.clone());
+            async move { host.interrupt(&turn).await }
+        });
+        // The test runtime runs one task at a time: this lets the Stop run up to its wait for pi's answer.
+        tokio::task::yield_now().await;
+        assert!(matches!(
+            host.steer(&thread, &turn, "Also check the logs").await,
+            Err(HostError::SteerRefused(_))
+        ));
+        // Unanswered, the clear gives up after CLEAR_TIMEOUT and the abort still goes.
+        assert!(stopping.await.unwrap().is_empty());
+        assert!(turn_events(&mut rx)
+            .await
+            .contains(&json!({"kind": "turn_completed", "status": "interrupted"})));
+        assert!(!dir.join("steer.log").exists());
         host.stop().await;
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -2934,6 +3222,7 @@ mod tests {
             limit: 4,
             idle: Duration::ZERO,
             kept: Mutex::default(),
+            ending: Mutex::default(),
         });
         let (dir, host, mut rx) = rpc_host(&[REPLY], Some(idle.clone()));
         let thread = host.start_thread(&rpc_settings(&dir, &[]));
@@ -3151,5 +3440,323 @@ mod tests {
         env.insert("OPENROUTER_API_KEY".into(), " k ".into());
         assert_eq!(openrouter_key(&env, false), "k");
         assert_eq!(model_names()[0], "deepseek-v4-pro");
+    }
+
+    #[tokio::test]
+    async fn process_stops_if_host_stopped_cleans_home_on_spawn_error_and_drop_kills_proc() {
+        // 1. Spawn error removes the allocated token home directory.
+        let dir =
+            std::env::temp_dir().join(format!("pi-spawn-err-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pool = Arc::new(Pool::new(dir.join("homes"), 4));
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let host = PiHost::new(
+            "acme",
+            vec![dir.join("missing-pi-binary").display().to_string()],
+            tx,
+            pool.clone(),
+        );
+        host.start();
+        let thread = host.start_thread(&rpc_settings(&dir, &[]));
+        assert!(host.start_turn(&thread, "hi", None).await.is_err());
+        let leftover: Vec<_> = std::fs::read_dir(dir.join("homes"))
+            .map(|rd| rd.collect())
+            .unwrap_or_default();
+        assert!(
+            leftover.is_empty(),
+            "spawn error leaked home directory: {leftover:?}"
+        );
+
+        // 2. Drop for Proc terminates a still-live process and removes its home directory.
+        let home = pool.home().unwrap();
+        let mut cmd = tokio::process::Command::new("/bin/sleep");
+        cmd.arg("60")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        super::super::new_group(&mut cmd);
+        let child = cmd.spawn().unwrap();
+        let pid = child.id().unwrap() as i32;
+        let (stopper, _exited) = super::super::own(child);
+        let proc = Proc {
+            key: String::new(),
+            unit: None,
+            stdin: mpsc::unbounded_channel().0,
+            stopper,
+            exited: watch::channel(false).1,
+            home: home.clone(),
+            identity: None,
+            sink: Arc::default(),
+            live: Mutex::default(),
+        };
+        drop(proc);
+        assert!(!home.exists(), "Drop must remove home dir");
+        let by = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < by {
+            // SAFETY: signal 0 only checks process existence.
+            if unsafe { libc::kill(pid, 0) } != 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_ne!(
+            unsafe { libc::kill(pid, 0) },
+            0,
+            "Drop for Proc must terminate live child process"
+        );
+
+        // 3. `process()` re-checks `inner.up` and stops the taken/spawned process instead of inserting into procs.
+        let (dir2, host2, mut rx2) = rpc_host(&[REPLY], None);
+        let thread2 = host2.start_thread(&rpc_settings(&dir2, &[]));
+        host2.start_turn(&thread2, "hi", None).await.unwrap();
+        turn_events(&mut rx2).await;
+        let t = host2.inner().threads.get(&thread2).cloned().unwrap();
+        // Put the running process back in the pool, then stop the host and call `process()`.
+        host2.release(true, OWNER, Held::default()).await;
+        host2.stop().await;
+        assert!(host2.process(&thread2, &t, "low").await.is_err());
+        assert!(host2.inner().procs.is_empty());
+        assert!(host2.0.pool.kept().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&dir2);
+    }
+
+    #[tokio::test]
+    async fn an_ask_whose_check_fails_under_the_lock_is_never_sent() {
+        let dir =
+            std::env::temp_dir().join(format!("pi-ask-when-{}", uuid::Uuid::new_v4().simple()));
+        let (stdin, mut sent) = mpsc::unbounded_channel();
+        let proc = Proc {
+            key: String::new(),
+            unit: None,
+            stdin,
+            stopper: super::super::Stopper(mpsc::unbounded_channel().0),
+            exited: watch::channel(true).1,
+            home: dir,
+            identity: None,
+            sink: Arc::default(),
+            live: Mutex::new(Live {
+                dead: true,
+                ..Default::default()
+            }),
+        };
+        let got = proc
+            .ask_when(json!({"type": "steer"}), ASK_TIMEOUT, |live| {
+                live.run.is_some()
+            })
+            .await;
+        assert_eq!(got.unwrap_err(), TURN_ENDED);
+        assert!(sent.try_recv().is_err(), "nothing reaches pi");
+        assert!(proc.live().asks.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_steer_acknowledged_after_a_newer_turn_starts_is_delivered_once_and_clears_nothing() {
+        let dir =
+            std::env::temp_dir().join(format!("pi-steer-scope-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = dir.join("fake-pi");
+        // Fake pi: logs every incoming command to `cmds.jsonl`. On `prompt`, emits `response` and stays active until
+        // `steer` arrives; on `steer`, IMMEDIATELY settles turn 1 BEFORE answering `steer` once turn 2's prompt has
+        // arrived (reproducing the race where turn 1 settles and turn 2 starts while `steer` is in flight).
+        crate::util::write_script(
+            &fake,
+            r#"#!/usr/bin/env python3
+import json, os, sys
+logs = os.environ["FAKE_PI_DIR"]
+def log(msg):
+    with open(os.path.join(logs, "cmds.jsonl"), "a") as f:
+        f.write(json.dumps(msg) + "\n")
+pending_steer_id = None
+prompts = 0
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    log(msg)
+    t = msg.get("type")
+    mid = msg.get("id", "")
+    if t == "prompt":
+        prompts += 1
+        print(json.dumps({"type": "response", "id": mid, "command": "prompt", "success": True, "data": {}}), flush=True)
+        if prompts == 2 and pending_steer_id is not None:
+            # Answer turn 1's steer AFTER turn 2 has already started!
+            print(json.dumps({"type": "response", "id": pending_steer_id, "command": "steer", "success": True, "data": {}}), flush=True)
+            pending_steer_id = None
+    elif t == "steer":
+        pending_steer_id = mid
+        # Settle turn 1 before answering steer.
+        print(json.dumps({"type": "agent_settled", "aborted": False}), flush=True)
+    elif t == "clear_queue":
+        print(json.dumps({"type": "response", "id": mid, "command": "clear_queue", "success": True, "data": {"steering": [], "followUp": []}}), flush=True)
+    elif t == "abort":
+        print(json.dumps({"type": "agent_settled", "aborted": True}), flush=True)
+"#,
+        );
+        let pool = Arc::new(Pool::new(dir.join("homes"), 4));
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let host = PiHost::new("acme", vec![fake.display().to_string()], tx, pool);
+        host.start();
+        let mut settings = rpc_settings(&dir, &[]);
+        settings
+            .env
+            .insert("FAKE_PI_DIR".into(), dir.display().to_string());
+        let thread = host.start_thread(&settings);
+        let turn1 = host.start_turn(&thread, "first", None).await.unwrap();
+        // Wait for turn 1 to confirm.
+        while let Ok(Some(ev)) = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await {
+            if ev["kind"] == "thread_confirmed" {
+                break;
+            }
+        }
+        // Start steering turn 1 in the background: fake pi will settle turn 1 and hold the steer response until turn 2 starts.
+        let h2 = host.clone();
+        let th2 = thread.clone();
+        let t1 = turn1.clone();
+        let steer_task = tokio::spawn(async move { h2.steer(&th2, &t1, "late steer").await });
+        // Wait for turn 1 to finish.
+        turn_events(&mut rx).await;
+        // Start turn 2 on the same process; this causes fake pi to finally reply to turn 1's steer.
+        let turn2 = host.start_turn(&thread, "second", None).await.unwrap();
+        assert_ne!(turn1, turn2);
+        // pi took turn 1's steer (read in, or queued for turn 2): it is delivered, never given back to be sent again,
+        // and no `clear_queue` goes in during turn 2.
+        assert!(matches!(
+            tokio::time::timeout(Duration::from_secs(5), steer_task)
+                .await
+                .unwrap()
+                .unwrap(),
+            Ok(())
+        ));
+        // Also verify a stale-turn steer against turn 2 is refused without sending `steer`.
+        assert!(matches!(
+            host.steer(&thread, &turn1, "stale").await,
+            Err(HostError::SteerRefused(_))
+        ));
+        let cmds: Vec<Value> = std::fs::read_to_string(dir.join("cmds.jsonl"))
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert!(
+            !cmds.iter().any(|c| c["type"] == "clear_queue"),
+            "unscoped clear_queue must not be sent while turn 2 is running: {cmds:?}"
+        );
+        assert!(
+            !cmds
+                .iter()
+                .any(|c| c["type"] == "steer" && c["message"] == "stale"),
+            "stale-turn steer must never reach pi: {cmds:?}"
+        );
+        host.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn proc_stop_blanks_lease_token_before_sigterm_and_pool_prune_awaits_background_ends() {
+        // 1. Proc::stop blanks `lease-token` BEFORE sending SIGTERM.
+        let dir = std::env::temp_dir().join(format!("pi-revoke-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = dir.join("fake-pi");
+        crate::util::write_script(
+            &fake,
+            r#"#!/usr/bin/env python3
+import os, signal, sys, time
+tok_path = os.environ["HUB_TOKEN"].removeprefix("tico-file:")
+out_path = os.environ["TOKEN_AT_TERM"]
+def on_term(*_):
+    try:
+        val = open(tok_path).read()
+    except Exception as e:
+        val = f"ERR:{e}"
+    with open(out_path, "w") as f:
+        f.write(val)
+    os._exit(0)
+signal.signal(signal.SIGTERM, on_term)
+with open(os.environ["READY_FILE"], "w") as f:
+    f.write("ready")
+while True:
+    time.sleep(0.1)
+"#,
+        );
+        let pool = Arc::new(Pool::new(dir.join("homes"), 4));
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let host = PiHost::new("acme", vec![fake.display().to_string()], tx, pool.clone());
+        host.start();
+        let mut settings = rpc_settings(&dir, &[]);
+        settings
+            .env
+            .insert("HUB_TOKEN".into(), "secret-tok-pi".into());
+        settings.env.insert(
+            "TOKEN_AT_TERM".into(),
+            dir.join("at-term").display().to_string(),
+        );
+        settings
+            .env
+            .insert("READY_FILE".into(), dir.join("ready").display().to_string());
+        let thread = host.start_thread(&settings);
+        let t = host.inner().threads.get(&thread).cloned().unwrap();
+        let proc = host.process(&thread, &t, "low").await.unwrap();
+        let by = Instant::now() + Duration::from_secs(5);
+        while !dir.join("ready").exists() {
+            assert!(Instant::now() < by, "fake pi did not start");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        proc.stop().await;
+        assert_eq!(
+            std::fs::read_to_string(dir.join("at-term")).unwrap(),
+            "",
+            "lease-token must be blanked before SIGTERM"
+        );
+
+        // 2. Pool::prune(true) awaits background tasks spawned by Pool::prune(false).
+        let idle = Arc::new(Pool {
+            dir: dir.join("idle-homes"),
+            limit: 4,
+            idle: Duration::ZERO,
+            kept: Mutex::default(),
+            ending: Mutex::default(),
+        });
+        let relay =
+            crate::gateway_relay::start("http://127.0.0.1:9/v1/gateway", "tgw-test".into(), None)
+                .await
+                .unwrap();
+        let url = relay.url.clone();
+        let token = relay.token.clone();
+        let home = idle.home().unwrap();
+        let dummy = Arc::new(Proc {
+            key: String::new(),
+            unit: None,
+            stdin: mpsc::unbounded_channel().0,
+            stopper: super::super::Stopper(mpsc::unbounded_channel().0),
+            exited: watch::channel(true).1,
+            home,
+            identity: None,
+            sink: Arc::default(),
+            live: Mutex::new(Live {
+                dead: true,
+                ..Default::default()
+            }),
+        });
+        idle.kept().insert(
+            "thr-bg".into(),
+            Kept {
+                proc: dummy,
+                used: Instant::now() - Duration::from_secs(10),
+                owner: OWNER.into(),
+                held: Held {
+                    user: None,
+                    relay: Some(relay),
+                },
+            },
+        );
+        idle.prune(false).await;
+        assert!(idle.kept().is_empty());
+        // `prune(true)` must wait until the spawned `k.end()` finishes stopping the relay.
+        idle.prune(true).await;
+        assert!(idle.ending.lock().unwrap().is_empty());
+        assert_eq!(relay_answer(&url, &token).await, None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

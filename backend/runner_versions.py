@@ -20,6 +20,12 @@ from .store import H
 from . import sources as SRC
 
 MIN_RUNNER_RELEASE = "0.6.0"
+# The release a Mac or Linux checkout below it updates to first, never straight past it (`through`): v0.6.315 moved the
+# runner's units off the legacy runner/ package at start and v0.6.351 moved a cloud machine's boot unit. A computer's
+# update runs on its old release's code, and its supervisor then starts what its units name, so one that jumped past the
+# package's deletion would start the old command, fail and roll back. Deleting runner/ depends on this: keep it, keep
+# its tag, and ship the deletion only in a release after it. A Docker runner is image based and is not held.
+TRANSITIONAL_RUNNER_RELEASE = "0.6.351"
 # Templates sent to runners under an older name, {template: old name}: a runner's catalog is its own copy
 # (runner_support/catalog_job.py), an older one knows Agent Ops' only as `botops`, and a newer one reads either (#4863).
 OLD_TEMPLATE_NAMES = {H.AGENT_OPS_SLUG: "botops"}
@@ -32,6 +38,18 @@ LABELS = {
     "incompatible": "Incompatible (bots paused)",
     "unknown": "Release not reported",
 }
+THROUGH_LABEL = "Updating through {} first"
+# A checkout past the transitional release whose runner does not report starting through runner_support (`held`): its
+# launchd job or unit may still run the deleted `python -m runner`, so it stays on its release until it does.
+HELD_LABEL = "Held on {}: its runner job does not start through runner_support yet"
+# How a computer's runner starts (its report's `entry`), for deleting the legacy runner/ package (#4343): only a computer
+# online now that said runner_support is clear. One that says nothing (a release from before the report) or is offline
+# is not reported, never clear.
+STARTS = {
+    "old_package": "Starts through the old runner package",
+    "runner_support": "Starts through runner_support",
+    "not_reported": "Not reported",
+}
 
 
 def clean(value):
@@ -39,9 +57,66 @@ def clean(value):
 
 
 def desired():
-    """What a runner should be on: this server's release, or "" for a build that has none (dev)."""
+    """What a runner should be on: this server's release, or "" for a build that has none (dev). What a new install is
+    offered (GET config runner_compat); a computer that asks is told `target` (desired_for)."""
     server = releases.version()
     return {"version": server if releases.parse(server) else "", "min_runner": MIN_RUNNER_RELEASE}
+
+
+def target(row, kind=""):
+    """desired() for one computer: its runner_versions row (None before it reported) and the kind it says it is now
+    (`?kind=` on runners/desired and its event stream, "" from a runner before that): a checkout below the transitional
+    release is told that one."""
+    found = desired()
+    stay = through(row, kind=kind) or held(row, kind=kind)
+    return {**found, "version": stay} if stay else found
+
+
+def through(row, server=None, kind=""):
+    """TRANSITIONAL_RUNNER_RELEASE when this computer must update to it before the server's release, else "": a runner
+    that is not Docker, on a release below it or none reported, while the server is past it. `kind`, the kind the runner
+    says it is now, wins over the stored one: a runner asks for its release before its first report."""
+    server = releases.version() if server is None else server
+    row = row or {}
+    kind = kind if kind in KINDS else row.get("kind")
+    want, via = releases.parse(server), releases.parse(TRANSITIONAL_RUNNER_RELEASE)
+    if not want or not via or want <= via or kind == "docker":
+        return ""
+    have = releases.parse(row.get("release") or "")
+    return TRANSITIONAL_RUNNER_RELEASE if not have or have < via else ""
+
+
+def held(row, server=None, kind=""):
+    """This computer's own release when it must not update yet, else "": a Mac or Linux checkout on or past the
+    transitional release and behind the server that did not report starting through runner_support (the deleted
+    `python -m runner`: a Mac's loaded launchd job is only reloaded by `scripts/tico-computer install` or a new login, so
+    the update's restart would run the old command, fail and roll back). It moves on once it reports runner_support."""
+    server = releases.version() if server is None else server
+    row = row or {}
+    kind = kind if kind in KINDS else row.get("kind")
+    want, via = releases.parse(server), releases.parse(TRANSITIONAL_RUNNER_RELEASE)
+    have = releases.parse(row.get("release") or "")
+    if not want or not via or not have or have < via or have >= want or kind == "docker":
+        return ""
+    return "" if row.get("entry") == "runner_support" else row["release"]
+
+
+def desired_for(c, runner_id, kind=""):
+    """target() for one runner, from its stored report."""
+    row = _version(c, runner_id)
+    return target(dict(row) if row else None, kind)
+
+
+def remember_kind(c, runner_id, kind):
+    """A heartbeat without a release still says what kind of computer it is: keep it, so a Docker runner is never held
+    on the transitional release (through). Its stored release, if any, stays as it was."""
+    if kind not in KINDS:
+        return
+    c.execute(
+        "INSERT INTO runner_versions(runner_id,kind,reported_at) VALUES(?,?,?) "
+        "ON CONFLICT(runner_id) DO UPDATE SET kind=excluded.kind",
+        (runner_id, kind, H.now()),
+    )
 
 
 def incompatible(release):
@@ -118,6 +193,14 @@ def record(c, runner_id, body):
             moved,
         ),
     )
+    if body.entry:
+        c.execute(
+            "INSERT INTO runner_entries(runner_id,entry,reported_at) VALUES(?,?,?) ON CONFLICT(runner_id) DO UPDATE SET "
+            "entry=excluded.entry,reported_at=excluded.reported_at WHERE entry IS NOT excluded.entry",
+            (runner_id, body.entry, now),
+        )
+    else:
+        forget_entry(c, runner_id)
     nudge(c, runner_id)
 
 
@@ -183,7 +266,11 @@ def update_since(row, state, now):
     return now
 
 
-VERSION_SQL = "SELECT * FROM runner_versions WHERE runner_id=?"
+# Each row carries `entry` (runner_entries), how the runner last said it starts, for `held`.
+VERSION_SQL = (
+    "SELECT v.*, e.entry AS entry FROM runner_versions v LEFT JOIN runner_entries e ON e.runner_id=v.runner_id "
+    "WHERE v.runner_id=?"
+)
 
 
 def _version(c, runner_id):
@@ -292,7 +379,10 @@ def load(c):
     key = "runner_versions.load"
     if values is not None and key in values:
         return values[key]
-    out = {r["runner_id"]: dict(r) for r in c.execute("SELECT * FROM runner_versions")}
+    rows = c.execute(
+        "SELECT v.*, e.entry AS entry FROM runner_versions v LEFT JOIN runner_entries e ON e.runner_id=v.runner_id"
+    )
+    out = {r["runner_id"]: dict(r) for r in rows}
     if values is not None:
         values[key] = out
     return out
@@ -319,12 +409,25 @@ def view(row, server=None):
     release = row.get("release") or ""
     found = state(release, row.get("update_state") or "", server) if row else "unknown"
     server = releases.version() if server is None else server
+    # Whenever runners/desired gives it the transitional release (a stored report, never a computer that has not sent one).
+    via = through(row, server) if row and found != "current" else ""
+    stay = held(row, server) if row and not via else ""
     return {
         "release": release,
         "commit": row.get("commit_sha") or "",
         "kind": row.get("kind") or "",
         "state": found,
-        "label": LABELS[found],
+        "label": (
+            f"{LABELS[found]}; {THROUGH_LABEL.format(via).lower()}"
+            if via and found == "incompatible"
+            else THROUGH_LABEL.format(via)
+            if via
+            else HELD_LABEL.format(stay)
+            if stay
+            else LABELS[found]
+        ),
+        # The transitional release it is updating to first (TRANSITIONAL_RUNNER_RELEASE), or "".
+        "through": via,
         "outdated": outdated(release, server),
         "server_release": server if releases.parse(server) else "",
         "update_state": row.get("update_state") or "",
@@ -338,6 +441,46 @@ def view(row, server=None):
     }
 
 
+# What a bot reads about a computer it may not open (fleet_runner_routes computer_rows): which release it runs and how
+# its update stands, so `tico computer versions` tells a closed computer that reported from one that did not (#4374).
+# Never the update's error text, which can name paths on that computer.
+BOT_FIELDS = (
+    "release",
+    "kind",
+    "state",
+    "label",
+    "through",
+    "outdated",
+    "server_release",
+    "update_state",
+    "target",
+    "min_runner",
+)
+
+
+def bot_view(row, server=None):
+    found = view(row, server)
+    return {key: found[key] for key in BOT_FIELDS}
+
+
+def forget_entry(c, runner_id):
+    """A heartbeat without `entry` (or without a release at all): how this runner starts is not known now."""
+    c.execute("DELETE FROM runner_entries WHERE runner_id=?", (runner_id,))
+
+
+def entries(c):
+    """{runner_id: entry} as each computer last reported it."""
+    return {r["runner_id"]: r["entry"] for r in c.execute("SELECT runner_id,entry FROM runner_entries")}
+
+
+def starts(entry, online):
+    """How a computer's runner starts, from its reported entry: old_package, runner_support or not_reported (no
+    report, or offline now)."""
+    found = {"runner": "old_package", "runner_support": "runner_support"}.get((entry or "") if online else "")
+    found = found or "not_reported"
+    return {"starts": found, "starts_label": STARTS[found]}
+
+
 def health_check(computers, server=None):
     """The Health line about computer versions, or None on a development build that has no release to
     compare with. `computers` carry `online`, `label` and `update`."""
@@ -349,7 +492,11 @@ def health_check(computers, server=None):
     behind = [x for x in online if x["update"]["state"] in ("needs_update", "updating")]
     failed = [x for x in online if x["update"]["error"]]
     fixes = [{"label": "Open Computers", "href": "#/settings", "tab": "devices", "click": ""}]
-    names = lambda rows: ", ".join(x["label"] for x in rows[:5])
+    names = lambda rows: ", ".join(
+        x["label"]
+        + (f" ({THROUGH_LABEL.format(x['update']['through']).lower()})" if x["update"].get("through") else "")
+        for x in rows[:5]
+    )
     unknown = [x for x in online if x["update"]["state"] == "unknown"]
     newer = [
         x

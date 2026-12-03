@@ -9,7 +9,7 @@ from urllib.parse import urlencode
 
 import yaml
 
-from backend import growth_sync as GS
+from backend.modules.growth import growth_sync as GS
 from backend.tests.helpers.api import get, headers, post  # noqa: F401
 from backend.tests.helpers.company import bot
 from backend.tests.helpers.databases import workspace

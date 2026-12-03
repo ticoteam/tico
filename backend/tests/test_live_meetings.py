@@ -7,7 +7,7 @@ import time
 import pytest
 from starlette.requests import Request
 
-from backend import live_meetings as live_meetings_module
+from backend.modules.channels.calls import live_meetings as live_meetings_module
 from backend import gateway_connection, providers, task_models
 from backend.auth import Identity
 from backend.store import H, encode
@@ -593,6 +593,7 @@ def test_sse_replays_persisted_events_after_last_event_id(live, monkeypatch):
     request = Request(
         {
             "type": "http",
+            "app": live.app,  # a served request carries its app: the handler reads its services from it
             "http_version": "1.1",
             "method": "GET",
             "scheme": "http",
@@ -646,6 +647,7 @@ def test_sse_replays_persisted_events_after_last_event_id(live, monkeypatch):
     after_request = Request(
         {
             "type": "http",
+            "app": live.app,  # a served request carries its app: the handler reads its services from it
             "http_version": "1.1",
             "method": "GET",
             "scheme": "http",
@@ -1085,11 +1087,12 @@ def test_a_routed_window_still_skips_a_busy_bot_and_one_in_cooldown(live):
 def test_a_chunk_is_acknowledged_before_its_window_decision_comes_back(live):
     import threading
 
-    gate, asked = threading.Event(), threading.Event()
+    gate, asked, released = threading.Event(), threading.Event(), []
 
     def slow(state, questions, label):
         asked.set()
-        gate.wait(30)
+        # True when the test released it, after the chunk was acknowledged; False when a chunk waited it out (30 s).
+        released.append(gate.wait(30))
         return {
             "model": "synthetic-decider",
             "ms": 1,
@@ -1100,7 +1103,6 @@ def test_a_chunk_is_acknowledged_before_its_window_decision_comes_back(live):
     meeting = connect(live)
     mid = meeting["id"]
     attach(live, mid, "ops")
-    started = time.monotonic()
     response = live.post(
         f"/api/v2/live-meetings/{mid}/chunks",
         headers=headers(),
@@ -1111,7 +1113,7 @@ def test_a_chunk_is_acknowledged_before_its_window_decision_comes_back(live):
         },
     )
     assert response.status_code == 200 and response.json()["accepted"] == [1]
-    assert asked.wait(10) and time.monotonic() - started < 10
+    assert asked.wait(10)
     assert get(live, f"live-meetings/{mid}")["router"]["windows"][0]["status"] == "deciding"
     # A second chunk while the first window is still deciding neither waits nor starts a second decision of it.
     again = live.post(
@@ -1122,6 +1124,7 @@ def test_a_chunk_is_acknowledged_before_its_window_decision_comes_back(live):
     assert again.status_code == 200
     gate.set()
     assert settle(live)
+    assert released == [True], "a chunk was answered only after its window's decision"
     windows = get(live, f"live-meetings/{mid}")["router"]["windows"]
     assert [window["outcome"] for window in windows if window["trace"].get("chunk_range")] == ["route"]
     # A lost routing thread (a restart) is picked up by the scheduler's sweep.
@@ -1582,3 +1585,43 @@ def test_the_meeting_view_links_to_its_page_in_the_browser(live):
     mid = connect(live)['id']
     live.app.state.store.settings.public_url = 'https://acme.example'
     assert get(live, f'live-meetings/{mid}')['link'] == f'https://acme.example/#/meetings/live/{mid}'
+
+
+def test_a_wake_reads_only_the_transcript_no_window_has_routed(live, monkeypatch):
+    # Each chunk and each 10 s sweep wakes routing: it read every chunk's text of the meeting each time, so a long
+    # meeting re-read its whole transcript per chunk. Only the chunks past the last routed one are read now.
+    import contextlib
+
+    live.app.state.judge = lambda *args: None  # 15-second windows
+    live.app.state.live_meeting_decider = lambda state, questions, label: {
+        "model": "synthetic-decider",
+        "ms": 1,
+        "answers": {key: {"noul": 0.1, "confidence": 0.9} for key in questions},
+    }
+    meeting = connect(live, title="Long meeting", fallback=45)
+    mid = meeting["id"]
+    attach(live, mid, "ops")
+    for seq in range(1, 21):
+        chunk(live, mid, seq, (seq - 1) * 15_000, seq * 15_000, f"Synthetic segment {seq}")
+    assert settle(live)
+    assert len(get(live, f"live-meetings/{mid}")["router"]["windows"]) == 20
+    store, seen = live.app.state.store, []
+    opened = store.read
+
+    @contextlib.contextmanager
+    def traced(*args, **kwargs):
+        with opened(*args, **kwargs) as c:
+            c.set_trace_callback(seen.append)
+            try:
+                yield c
+            finally:
+                c.set_trace_callback(None)
+
+    monkeypatch.setattr(store, "read", traced)
+    chunk(live, mid, 21, 300_000, 315_000, "Synthetic segment 21")
+    assert settle(live)
+    reads = [sql for sql in seen if sql.startswith("SELECT seq,speaker,start_ms,end_ms,text FROM live_meeting_chunks")]
+    # The pending suffix, and the decision's bounded context (its last few chunks); never the whole transcript.
+    assert any("seq>20 ORDER BY seq" in sql for sql in reads), reads
+    assert all("seq>20 ORDER BY seq" in sql or " LIMIT " in sql for sql in reads), reads
+    assert len(get(live, f"live-meetings/{mid}")["router"]["windows"]) == 21

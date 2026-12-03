@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "backend/goal_routes.py": [
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 53,
+        "endColumn": 69,
+        "lineCount": 1
+      }
+    ]
+  }
+}

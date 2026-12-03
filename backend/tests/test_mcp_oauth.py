@@ -5,7 +5,7 @@ import hashlib
 import re
 from urllib.parse import parse_qs, urlsplit
 
-from backend.tests.helpers.api import get, headers, post  # noqa: F401
+from backend.tests.helpers.api import get, headers, post, put  # noqa: F401
 
 REDIRECT = "https://agent.example/callback"
 VERIFIER = "v" * 50
@@ -174,3 +174,105 @@ def test_bodies_are_capped_and_bad_requests_are_shown_not_redirected(api):
         follow_redirects=False,
     )
     assert r.status_code == 400 and "location" not in r.headers
+
+
+def test_authorization_code_exchange_rechecks_member_rule_standing_and_synced_access(api):
+    from backend import access
+
+    client_id = register(api)
+
+    # 1. Owner turns off member_tokens after Cara approves the grant, before the code is exchanged.
+    cara_code = approve(api, client_id, token="cara-test")["code"]
+    assert put(api, "access/rules", {"member_tokens": False}, "ana-test")["member_tokens"] is False
+    refused = token(
+        api,
+        grant_type="authorization_code",
+        code=cara_code,
+        client_id=client_id,
+        redirect_uri=REDIRECT,
+        code_verifier=VERIFIER,
+    )
+    assert refused.status_code == 400 and refused.json()["error"] == "invalid_grant"
+    with api.app.state.store.read() as c:
+        assert c.execute("SELECT count(*) FROM human_tokens WHERE human='cara'").fetchone()[0] == 0
+
+    # 2. A person marked as left or with sign-in turned off after approving cannot redeem their code.
+    assert put(api, "access/rules", {"member_tokens": True}, "ana-test")["member_tokens"] is True
+    ben_code = approve(api, client_id, token="ben-test")["code"]
+    with api.app.state.store.transaction() as c:
+        from backend.repositories import save_metadata
+
+        save_metadata(c, "people", {"people": [{"id": "ben", "sign_in": False}]})
+    refused = token(
+        api,
+        grant_type="authorization_code",
+        code=ben_code,
+        client_id=client_id,
+        redirect_uri=REDIRECT,
+        code_verifier=VERIFIER,
+    )
+    assert refused.status_code == 400 and refused.json()["error"] == "invalid_grant"
+    with api.app.state.store.read() as c:
+        assert c.execute("SELECT count(*) FROM human_tokens WHERE human='ben'").fetchone()[0] == 0
+
+    # 3. _may_hold syncs access from DB so a demoted admin with stale in-memory bot_admins is refused
+    #    on both authorization_code and refresh_token exchanges.
+    with api.app.state.store.transaction() as c:
+        from backend.repositories import save_metadata
+        from backend.store import H
+
+        save_metadata(c, "people", {"people": [{"id": "ben", "sign_in": True}]})
+        rev = access.load_access(c, api.app.state.auth.settings)["revision"]
+        access.save_access(
+            c,
+            "human:ana",
+            {"expected_revision": rev},
+            H.now(),
+            bot_admins={"ben@acme.example"},
+            settings=api.app.state.auth.settings,
+        )
+    with api.app.state.store.read() as c:
+        api.app.state.auth.sync_access(c)
+    assert put(api, "access/rules", {"member_tokens": False}, "ana-test")["member_tokens"] is False
+    # Ben approves two grants while admin; exchange one now for refresh test, hold the other for code test.
+    code_for_refresh = approve(api, client_id, token="ben-test")["code"]
+    code_for_exchange = approve(api, client_id, token="ben-test")["code"]
+    issued = token(
+        api,
+        grant_type="authorization_code",
+        code=code_for_refresh,
+        client_id=client_id,
+        redirect_uri=REDIRECT,
+        code_verifier=VERIFIER,
+    )
+    assert issued.status_code == 200
+    # Demote Ben directly in DB without calling auth.sync_access() in memory (stale auth.bot_admins still has Ben).
+    with api.app.state.store.transaction() as c:
+        from backend.store import H
+
+        rev = access.load_access(c, api.app.state.auth.settings)["revision"]
+        access.save_access(
+            c,
+            "human:ana",
+            {"expected_revision": rev},
+            H.now(),
+            bot_admins=set(),
+            settings=api.app.state.auth.settings,
+        )
+    assert "ben@acme.example" in api.app.state.auth.bot_admins
+    refused_code = token(
+        api,
+        grant_type="authorization_code",
+        code=code_for_exchange,
+        client_id=client_id,
+        redirect_uri=REDIRECT,
+        code_verifier=VERIFIER,
+    )
+    assert refused_code.status_code == 400 and refused_code.json()["error"] == "invalid_grant"
+    refused_refresh = token(
+        api,
+        grant_type="refresh_token",
+        refresh_token=issued.json()["refresh_token"],
+        client_id=client_id,
+    )
+    assert refused_refresh.status_code == 400 and refused_refresh.json()["error"] == "invalid_grant"

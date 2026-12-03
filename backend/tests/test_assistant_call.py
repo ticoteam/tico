@@ -9,7 +9,7 @@ import pytest
 
 from backend.agent_subscriptions import CAPABILITY as PAYER_CAPABILITY
 from backend.auth import Identity
-from backend.store import H
+from backend.store import H, Problem
 from backend.tests.helpers.api import claim, get, headers, post
 from backend.tests.helpers.assistant import asked, room, say
 from backend.tests.helpers.calls import (
@@ -464,15 +464,17 @@ def test_the_private_calls_lease_reads_threads_as_you_and_none_once_you_cannot_s
             if person["id"] == "ana":
                 person["sign_in"] = False
         c.execute("UPDATE registry_metadata SET value=? WHERE key='people'", (encode(roster),))
-    get(meet, f"threads/{everyone}", token, expected=404)
-    assert get(meet, "threads?limit=200", token)["threads"] == []
+    # The lease acts for no one now (FV-16): refused, never the Assistant bot's own reads.
+    assert get(meet, f"threads/{everyone}", token, expected=403)["error"]["code"] == "identity"
+    assert get(meet, "threads?limit=200", token, expected=403)["error"]["code"] == "identity"
     # Every caller form denies it too: a raw identity, a viewer without auth (readable, the rail, execution) or with it.
-    lease = meet.app.state.auth.authenticate({"authorization": "Bearer " + token}, "/api/v2/threads", "GET")
+    with pytest.raises(Problem) as refused:
+        meet.app.state.auth.authenticate({"authorization": "Bearer " + token}, "/api/v2/threads", "GET")
+    assert refused.value.status == 403
     bot = Identity("bot:assistant", "bot", attempt_id=session["id"])
     with meet.app.state.store.read() as c:
-        for who in (lease, bot):
-            for form in (who, threads.viewer(None, who), threads.viewer(meet.app.state.auth, who)):
-                assert not threads.readable(c, form, everyone)
+        for form in (bot, threads.viewer(None, bot), threads.viewer(meet.app.state.auth, bot)):
+            assert not threads.readable(c, form, everyone)
 
 
 def test_the_private_calls_voice_session_reads_your_needs_you_and_a_call_with_anyone_else_does_not(meet):
@@ -555,7 +557,7 @@ def test_a_runner_with_no_resident_voice_answers_your_private_call_as_you(meet):
 
 
 def test_the_private_calls_claim_reads_your_mail_as_your_own_chat_does(meet):
-    from backend import mailbox_access
+    from backend.modules.channels.mail import mailbox_access
 
     call, session, _ = _private_call(meet)
     ana = Identity("human:ana", "human", "ana@acme.example")
@@ -682,7 +684,7 @@ def test_taking_yourself_out_of_your_calls_meeting_and_back_keeps_it_yours(meet)
 
 def _says(monkeypatch, words):
     """What the recorder hears Ana say next."""
-    from backend import call_media
+    from backend.modules.channels.calls import call_media
 
     monkeypatch.setattr(call_media, "transcribe", lambda base, key, audio, **kw: words)
 

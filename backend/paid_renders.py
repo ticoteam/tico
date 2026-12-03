@@ -98,10 +98,9 @@ def refused(status: int, code: str) -> bool:
 
 def _turn(c: Any, who: Any) -> tuple[str | None, str | None]:
     """(task id, its open visit's id) for a bot's turn, else (None, None)."""
-    from . import email_sending as _sending
+    from . import channel_hooks
 
-    sending: Any = _sending
-    task_id: str | None = sending.turn_task(c, who)
+    task_id = channel_hooks.mail().turn_task(c, who)
     if not task_id:
         return None, None
     visit = c.execute("SELECT id FROM visits WHERE task_id=? AND left_at IS NULL", (task_id,)).fetchone()

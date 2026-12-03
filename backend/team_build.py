@@ -20,6 +20,7 @@ from typing import Annotated
 from fastapi import Request
 from pydantic import Field
 
+from . import api_routing
 from . import groups as Groups
 from . import hubdb as H
 from . import lifecycle
@@ -27,8 +28,9 @@ from . import models as M
 from . import recruit
 from . import recruit_rank as R
 from . import recruiting
-from .onboarding import load as load_onboarding, read_cards
+from .onboarding import Onboarding, load as load_onboarding, read_cards
 from .store import Problem
+from .deps import Injected
 
 ROLES = 8  # the roles a team's suggestion shows at most, and the picks one request may hire
 ALTERNATIVES = 6  # the other candidates a role offers under Change
@@ -306,23 +308,32 @@ def hire(auth, onboarding, c, who, team, reports_to, picks):
 
 
 # ------------------------------------------------------------------ routes
-def install(app, store, auth, mutate, onboarding):
-    @app.post("/api/v2/team-build/suggest")
-    def team_build_suggest(request: Request, body: TeamSuggest):
-        """The roles a team needs for a briefing, from the local recommender: no outside service."""
-        who = request.state.identity
+router = api_routing.router()
+
+
+@router.post("/api/v2/team-build/suggest")
+def team_build_suggest(request: Request, body: TeamSuggest, deps: Injected):
+    """The roles a team needs for a briefing, from the local recommender: no outside service."""
+    store = deps.store
+    auth = deps.auth
+    onboarding: Onboarding = request.app.state.onboarding
+    who = request.state.identity
+    auth.domain(who)
+    # One snapshot: the team's membership and the caller's access to its bots are read as they stood together.
+    with store.read_transaction() as c:
+        return suggest(auth, onboarding, c, who, body.team, body.briefing)
+
+
+@router.post("/api/v2/team-build/hire")
+def team_build_hire(request: Request, body: TeamHire, deps: Injected):
+    """Hire the picked roles into a team: a seat each, then each seat filled (backend/recruiting.py `hire`)."""
+    auth = deps.auth
+    mutate = deps.mutate
+    onboarding: Onboarding = request.app.state.onboarding
+    who = request.state.identity
+
+    def work(c):
         auth.domain(who)
-        # One snapshot: the team's membership and the caller's access to its bots are read as they stood together.
-        with store.read_transaction() as c:
-            return suggest(auth, onboarding, c, who, body.team, body.briefing)
+        return hire(auth, onboarding, c, who, body.team, body.reports_to, body.picks)
 
-    @app.post("/api/v2/team-build/hire")
-    def team_build_hire(request: Request, body: TeamHire):
-        """Hire the picked roles into a team: a seat each, then each seat filled (backend/recruiting.py `hire`)."""
-        who = request.state.identity
-
-        def work(c):
-            auth.domain(who)
-            return hire(auth, onboarding, c, who, body.team, body.reports_to, body.picks)
-
-        return mutate(request, body, work)
+    return mutate(request, body, work)

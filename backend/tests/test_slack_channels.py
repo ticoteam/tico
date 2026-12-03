@@ -1,4 +1,4 @@
-"""Which Slack channels bots may read and post in is a list in the database (backend/slack_channels.py): who may change it,
+"""Which Slack channels bots may read and post in is a list in the database (backend/modules/channels/slack/slack_channels.py): who may change it,
 Agent Ops and the MCP tools as the requester, and the Slack gateway following the list.
 
 Ana owns the company, Ben is an admin, Cara is a member (the base fixture).
@@ -8,8 +8,8 @@ import importlib
 import json
 
 from backend import hubdb as H
-from backend import slack_channels as SC
-from backend import slack_threads as ST
+from backend.modules.channels.slack import slack_channels as SC
+from backend.modules.channels.slack import slack_threads as ST
 from backend.auth import Identity
 from backend.tests.helpers.api import get, post, setup_attempt  # noqa: F401  (fixture)
 from backend.tests.helpers.agent_ops_parity import act

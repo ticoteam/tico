@@ -14,6 +14,7 @@ import { Pill } from '@/kit/Pill';
 import { useCards } from '@/kit/Popover';
 import { Row } from '@/kit/Row';
 import { Segmented } from '@/kit/Segmented';
+import { Switch } from '@/kit/Switch';
 import { Select } from '@/kit/Select';
 import { toast } from '@/kit/Toast';
 import { GithubConnection } from '@/features/start/exports';
@@ -146,6 +147,11 @@ export function withGuides(entries: Entry[], guides: readonly ToolGuideRow[], ex
   return out;
 }
 
+/** Email while no mailbox is on the list: a row of its own, so connecting Google starts from the list (it opens Email,
+    `tool=mailbox`). Once a mailbox is connected the mailboxes are its rows, and Email settings is in the head's ⋯. */
+export const EMAIL_ENTRY: Entry = { id: 'mailbox', name: 'Email', kind: 'mailbox', lock: false, inUse: false, problem: null, summary: 'Connect Google mail and calendar' };
+const EMAIL_WORDS = ['email', 'gmail', 'google', 'mail'];
+
 /** Something wrong first, then by name. */
 export const order = (a: Entry, b: Entry) => Number(!!b.problem) - Number(!!a.problem) || a.name.localeCompare(b.name);
 
@@ -181,7 +187,13 @@ export function ToolsPage({ search }: { search: ToolsSearch }) {
   // A registry row of its own only while no filter of the index's (kind, needs you, who) is on.
   const alone = !search.kind && !search.needs && !who;
   const found = alone ? guides.filter((g) => !w || [g.name, g.summary].some((x) => (x ?? '').toLowerCase().includes(w))) : [];
-  const shown = [...withGuides(byVendor(rows), guides, found), ...keys.map(keyEntry)]
+  const email =
+    !all.some((r) => r.kind === 'mailbox') &&
+    alone &&
+    !search.origin &&
+    !search.category &&
+    (!w || EMAIL_WORDS.some((x) => x.includes(w) || w.includes(x)));
+  const shown = [...withGuides(byVendor(rows), guides, found), ...keys.map(keyEntry), ...(email ? [EMAIL_ENTRY] : [])]
     .filter(
       (e) =>
         // Vendors: what has a vendor (never a webhook, a mailbox or a stored key); Built here: the registry's own.
@@ -330,7 +342,7 @@ export function ToolsPage({ search }: { search: ToolsSearch }) {
         }
         conversation={
           open ? (
-            <Tool id={open} row={all.find((r) => r.id === open)} problem={open === 'github' ? githubProblem : null} />
+            <Tool key={open} id={open} row={all.find((r) => r.id === open)} problem={open === 'github' ? githubProblem : null} />
           ) : (
             <section className="tool is-empty" aria-label="Tools">
               <header className="conv-head tool-head">
@@ -359,7 +371,8 @@ export function ToolsPage({ search }: { search: ToolsSearch }) {
 }
 
 /** The requests Tools answers: a key card, a key proposal, and an agent's access request for a tool (not a repository). */
-const toolRequests = (items: readonly FlowRequest[] = []) => items.filter((it) => it.kind !== 'access' || it.access?.resource_type === 'tool');
+const toolRequests = (items: readonly FlowRequest[] = []) =>
+  items.filter((it) => it.kind === 'key' || it.kind === 'key_drop' || (it.kind === 'access' && it.access?.resource_type === 'tool'));
 
 /** What waits on you about tools, each answered in its card (the Needs you request cards); the first card's button is the
     page's one filled button. */
@@ -493,6 +506,26 @@ function ApiToolView({ id, row }: { id: string; row: ToolIndexRow | undefined })
   const manage = !!t?.can_manage;
   const last = t?.checks[0];
   const names = mcp?.names ?? [];
+  // Read bots may call a tool its server marks read-only, or one an administrator marked Only reads.
+  const vendorReads = new Set(mcp?.read_only_names ?? []);
+  const marks = new Map((mcp?.only_reads ?? []).map((m) => [m.name, m]));
+  const unlisted = (mcp?.only_reads ?? []).filter((m) => !m.listed);
+  // A mark is used only while active: the vendor still lists it and no check dropped it since (then it needs marking again).
+  const isActive = (m: { listed: boolean; active?: boolean } | undefined) => !!m && (m.active ?? m.listed);
+  const activeMarks = (mcp?.only_reads ?? []).filter(isActive).length;
+  const markOnly = (n: string, on: boolean) => void press('tools.setOnlyReads', { tool: id, name: n, on }, 'Not saved');
+  const reads = (n: string) => {
+    if (vendorReads.has(n)) return <Pill>Read-only (vendor)</Pill>;
+    const m = marks.get(n);
+    if (manage && m && !m.listed) return <Button variant="quiet" aria-label={`Remove ${n} mark`} onClick={() => markOnly(n, false)}>Remove</Button>;
+    if (manage) return <Switch label={`${n}: Only reads`} labelHidden checked={isActive(m)} onCheckedChange={(on) => markOnly(n, on)} />;
+    if (!m || !isActive(m)) return null;
+    return <Pill title={m.at ? `Marked ${when(m.at)}` : undefined}>{m.by ? `Only reads (marked by ${actors.find((a) => a.id === m.by)?.name ?? m.by})` : 'Only reads'}</Pill>;
+  };
+  const showList = () => {
+    setAllNames(true);
+    document.querySelector(`[data-target="tool-can:api:${id}"]`)?.scrollIntoView({ behavior: 'smooth' });
+  };
 
   // One tap where the server signs in for us; a key otherwise.
   const connect = async () => {
@@ -538,7 +571,13 @@ function ApiToolView({ id, row }: { id: string; row: ToolIndexRow | undefined })
             <LabelValue label="Address">
               <Code>{mcp ? host(mcp.url) : host(t.tool.base_url)}</Code>
             </LabelValue>
-            {mcp?.tools != null && <LabelValue label="Tools">{mcp.read_only ? `${mcp.tools}, ${mcp.read_only} read-only` : String(mcp.tools)}</LabelValue>}
+            {mcp?.tools != null && (
+              <LabelValue label="Tools">
+                <Button variant="quiet" onClick={showList}>
+                  {[`${mcp.tools} tools`, mcp.read_only ? `${mcp.read_only} read-only` : '', activeMarks ? `${activeMarks} marked` : ''].filter(Boolean).join(', ')}
+                </Button>
+              </LabelValue>
+            )}
             {t.settings?.map((s) => (
               <LabelValue key={s.id} label={s.name} onEdit={manage ? () => setDialog({ is: 'setting', setting: s }) : undefined}>
                 {s.value}
@@ -620,14 +659,23 @@ function ApiToolView({ id, row }: { id: string; row: ToolIndexRow | undefined })
         )
       }
       can={
-        names.length > 0 && (
+        (names.length > 0 || unlisted.length > 0) && (
           <>
+            {manage && <Dim>Agents at Read may call tools that only read. Only mark a tool you know only reads: agents at Read will be able to call it.</Dim>}
             {(allNames ? names : names.slice(0, 8)).map((n) => (
               <div key={n} className="row arow" title={n}>
                 <span className="row-title is-code">{n}</span>
+                {reads(n)}
               </div>
             ))}
             {!allNames && names.length > 8 && <More onClick={() => setAllNames(true)}>{`${names.length - 8} more`}</More>}
+            {unlisted.map((m) => (
+              <div key={m.name} className="row arow" title={m.name}>
+                <span className="row-title is-code">{m.name}</span>
+                <Dim>no longer listed, not used</Dim>
+                {reads(m.name)}
+              </div>
+            ))}
           </>
         )
       }

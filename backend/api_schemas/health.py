@@ -2,10 +2,14 @@
 """The answers of the Health routes (backend/openapi_v2.py gathers them)."""
 
 from ..api_contract import ref
-from ._base import SCHEMAS, items, obj
+from ._base import SCHEMAS, items, merge, obj
 
 # The Heartbeat (backend/heartbeat.py): one short beat of ordered steps, every 10 s by default.
 INT_N = {"type": ["integer", "null"]}
+_OBJ_N = {"type": ["object", "null"]}
+_OPEN = {"type": "object", "additionalProperties": True}
+# A fix's label and link: an address (href), a Settings tab, or a control to click.
+_FIX = obj({"label": "s", "href": "s", "tab": "s", "click": "s"})
 
 
 SCHEMAS.update(
@@ -30,9 +34,78 @@ SCHEMAS.update(
                 "waits": items(obj({"reason": "s", "count": "i", "oldest": "s"})),
             }
         ),
+        "HealthFix": _FIX,
+        "HealthCheck": obj(
+            {
+                "id": "s",
+                "label": "s",
+                "status": {"enum": ["ok", "info", "warn", "bad", "unknown"]},
+                "summary": "s",
+                "fixes": items(ref("HealthFix")),
+                "items": items({"type": "object", "additionalProperties": True}),
+            },
+            required=["id", "label", "status", "summary", "fixes"],
+        ),
+        "HealthStuck": obj(
+            {
+                "bot": "s",
+                "slug": "s",
+                "name": "s",
+                "reason": "s",
+                "why": "s",
+                "queued": "i",
+                "oldest": "n",
+                "computer": "n",
+                "since": "s",
+                "dead": "i",
+                "held": "i",
+                "quarantine_held": "i",
+                "fix": {"anyOf": [merge(_FIX, finish=_OPEN, move=_OPEN, login=_OPEN), {"type": "null"}]},
+                "queue_reasons": items({"type": "object", "additionalProperties": True}),
+                "oldest_queued": "n",
+            },
+            required=["bot", "name", "reason", "why", "fix"],
+        ),
+        "HealthSessionWorktrees": obj({"bot": "s", "name": "s", "count": "i", "bytes": "i"}),
+        "HealthComputer": obj(
+            {
+                "id": "s",
+                "label": "s",
+                "turn_counts": ref("TurnCounts"),
+                "turn_summary": "s",
+                "disk": {
+                    "anyOf": [
+                        # Each part only when the computer sent it (health._disk_row); a bot reader loses the worktrees.
+                        obj(
+                            {
+                                "total_bytes": "i",
+                                "free_bytes": "i",
+                                "cleanup": obj(
+                                    {
+                                        "at": "s",
+                                        "free_before_bytes": "i",
+                                        "free_after_bytes": "i",
+                                        "low_bytes": "i",
+                                        "freed_bytes": "i",
+                                        "classes": items(obj({"kind": "s", "count": "i", "bytes": "i"})),
+                                        "still_low": "b",
+                                    }
+                                ),
+                            },
+                            required=[],
+                            session_worktrees=items(ref("HealthSessionWorktrees")),
+                        ),
+                        {"type": "null"},
+                    ],
+                    "description": "Its disk (total_bytes, free_bytes, cleanup) and each bot's session worktrees on it, "
+                    "largest first; a bot reading it gets no session_worktrees",
+                },
+            },
+            required=["id"],
+        ),
         "Health": obj(
-            {"audience": "s", "checks": "a", "attention": "i", "checked": "s"},
-            computers=items(obj({"id": "s", "turn_counts": ref("TurnCounts"), "turn_summary": "s"}, required=["id"])),
+            {"audience": "s", "checks": items(ref("HealthCheck")), "attention": "i", "checked": "s"},
+            computers=items(ref("HealthComputer")),
             stalled_runs=items(
                 obj(
                     {
@@ -52,8 +125,7 @@ SCHEMAS.update(
                 "description": "Read-only file storage usage and copy progress; Team owners only",
             },
             stuck={
-                "type": "array",
-                "items": {"type": "object"},
+                **items(ref("HealthStuck")),
                 "description": "Bots with queued work that is not starting, or left in setup for over a day (the caller may "
                 "read them): bot, name, queued, oldest, computer, reason (not_ready, computer_offline, no_computer, "
                 "slow, limit, updating, restarting, setup, or a reason the claim holds the work: draining, maintaining, "
@@ -155,6 +227,84 @@ SCHEMAS.update(
                 "can_change": "b",
             }
         ),
+        "Maintenance": obj(
+            {
+                "settings": obj({"schedule": "s", "paused": "b"}, required=["schedule", "paused"]),
+                "steps": items(
+                    obj(
+                        {
+                            "key": "s",
+                            "name": "s",
+                            "enabled": "b",
+                            "frequency": "s",
+                            "fixed": "b",
+                            "last_started_at": "n",
+                            "last_ran_at": "n",
+                        },
+                        required=["key", "name", "enabled", "fixed"],
+                    )
+                ),
+                "last_run": {"anyOf": [ref("MaintenanceRun"), {"type": "null"}]},
+                "live_run_id": "n",
+                "next_run_at": "n",
+                "can_change": "b",
+            }
+        ),
+        "MaintenanceRun": obj(
+            {
+                "id": "s",
+                "trigger": "s",
+                "step": "n",
+                "started_at": "s",
+                "finished_at": "n",
+                "ok": {
+                    "type": ["integer", "null"],
+                    "description": "1 when it went well, 0 when it failed; null while running",
+                },
+                "result": "s",
+                "steps": items({"type": "object"}),
+            },
+            required=["id", "started_at", "finished_at", "ok", "result", "steps"],
+        ),
+        "MaintenanceRuns": obj({"runs": items(ref("MaintenanceRun")), "next": "n"}),
+        "MaintenanceRunStarted": {
+            **obj({"run": ref("MaintenanceRun"), "started": "b"}),
+            "description": "The run now: `started` is false when a live run, or the one this Idempotency-Key made, came back instead",
+        },
+        "SystemRoutines": obj(
+            {
+                "jobs": items(
+                    obj(
+                        {
+                            "key": "s",
+                            "name": "s",
+                            "what": "s",
+                            "schedule": "s",
+                            "controllable": "b",
+                            "switch": "b",
+                            "on": "b",
+                            "preset": "n",
+                            "at": "n",
+                            "presets": items(obj({"key": "s", "label": "s"})),
+                            "can_change": "b",
+                            "last": _OBJ_N,
+                            "next": "n",
+                        },
+                        required=["key", "name", "on"],
+                    )
+                ),
+                "now": "s",
+            },
+            required=["jobs"],
+        ),
+        "SystemRoutineRun": {
+            "anyOf": [
+                obj({"job": {"type": "object"}, "running": "b"}),
+                obj({"run": {"type": ["object", "null"]}, "started": "b"}),
+            ],
+            "description": "The job's row and whether it is running; the retired jobs that run a Maintenance step "
+            "answer that run instead",
+        },
         "SystemRoutineSaved": obj(
             {
                 "job": {

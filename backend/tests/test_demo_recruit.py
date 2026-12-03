@@ -8,7 +8,8 @@ import pytest
 import time_machine
 from fastapi.testclient import TestClient
 
-from backend import cloud_agents, demo
+from backend import cloud_agents
+from backend.modules.demo import demo
 from backend.app import create_app
 
 NOW = datetime(2026, 11, 2, 18, 0, tzinfo=timezone.utc)

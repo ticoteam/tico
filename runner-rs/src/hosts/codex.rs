@@ -8,7 +8,9 @@
 //! is kept. The turn's settings decide whether it will do (`take_kept`): a process started any other way (`fingerprint`)
 //! or signed in otherwise (`signed_in`) starts the turn cold, as does one that has exited (`Kept::alive`); one that
 //! dies after its turn took it is that turn's crash. What it says while kept goes nowhere; its tool calls and subagents
-//! still running hold it (crate::keeper::MAX_PIN), each until it ends itself. Its stderr is the process's, not a
+//! still running hold it (crate::keeper::MAX_PIN), each until it ends itself, except a command Codex never ended whose
+//! terminal is gone at its turn's end (`settle_commands`). A goal turn Codex starts by itself while it is kept is
+//! paused and interrupted (`stop_unrun_goal_turn`). Its stderr is the process's, not a
 //! turn's: a line an earlier turn caused may land in a later turn's diagnostics, the same thread and bot's, and is
 //! scrubbed of every secret lent to the process while it lives (run_diagnostics::Stderr::lend).
 
@@ -32,12 +34,23 @@ use crate::env::Env;
 use crate::keeper::{Held, Inputs, Keeper, Session};
 use crate::redact::Redactor;
 use crate::turn_sweep::{self, MARK_ENV};
-use crate::util::{diagnostic, iso, log, py_dumps, text_of};
+use crate::util::{diagnostic, log, py_dumps, text_of};
 
 const REQUEST_TIMEOUT: u64 = 120;
 const START_TIMEOUT: u64 = 60;
+/// The app server, unloading a thread as soon as it has no subscriber rather than after its default delay (T3 Code's
+/// codexLaunchArgs.ts): Tico runs one thread per process, so nothing else is ever waiting to resume it there.
+const LAUNCH_ARGS: [&str; 3] = ["app-server", "-c", "thread_unload_delay_secs=0"];
 /// How long a compaction may take (it summarises the whole transcript with the model).
 const COMPACT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(540);
+/// How long the turn-end read of a thread's background terminals may take (`settle_commands`, T3 Code's 10 seconds).
+const SETTLE_TIMEOUT: u64 = 10;
+/// How long a goal's pause may take before its unattended turn is interrupted anyway (`stop_unrun_goal_turn`).
+const GOAL_PAUSE_TIMEOUT: u64 = if cfg!(test) { 1 } else { 5 };
+/// How long a run of Codex retry notices may go on, from its first, before the turn is failed (T3 Code
+/// PROVIDER_RETRY_BUDGET_MS): Codex can reconnect for ever, and nothing else would end the turn before the runner's
+/// own time limit.
+const RETRY_BUDGET: Duration = Duration::from_secs(600);
 const ENV_SKIP: &[&str] = &[
     "PWD",
     "OLDPWD",
@@ -243,7 +256,25 @@ struct PlanLogin {
     cwd: PathBuf,
     config: Vec<String>,
     provider: &'static str,
+    /// A plan whose access token alone was handed here (no exit tunnel): Codex's request for a new one is answered
+    /// with the newest the server has handed for it (crate::codex_plans), and the access token it holds now.
+    renews: Option<(String, crate::codex_plans::Hold, Mutex<String>)>,
 }
+
+impl PlanLogin {
+    /// What a process signs in with when it starts: the access token held now, which a renewal moved on
+    /// (`CodexHost::renew`), so a restarted process never starts on the one Codex was refused with.
+    fn login_params(&self) -> Value {
+        let mut params = self.params.clone();
+        if let Some((_, _, held)) = &self.renews {
+            params["accessToken"] = json!(*held.lock().unwrap());
+        }
+        params
+    }
+}
+
+/// How long Codex's request for a new plan token waits for the plan poll: Codex gives up after ten seconds.
+const RENEW_WAIT: Duration = Duration::from_secs(8);
 
 pub(crate) fn external_login(token: &Value, account: &Value) -> Value {
     json!({"type": "chatgptAuthTokens", "accessToken": token, "chatgptAccountId": account})
@@ -298,6 +329,15 @@ struct Shared {
     /// Tool calls and subagents started and not yet ended, by item: background work that keeps a kept process past
     /// crate::keeper::IDLE (`Session::background`). Each goes only on its own end.
     running: Arc<Mutex<HashSet<String>>>,
+    /// Command items started and not yet ended, by item (`settle_commands`).
+    commands: Mutex<HashMap<String, Command>>,
+    /// Each thread's goal status as Codex last said it (`thread/goal/updated`), for a turn no run is behind.
+    goals: Mutex<HashMap<String, String>>,
+    /// The keeper holds the process between turns (`Kept::park`) until a turn takes it (`take_kept`): a turn that
+    /// starts meanwhile has no run to receive it.
+    parked: AtomicBool,
+    /// Goal pauses `stop_unrun_goal_turn` has sent and not yet seen end, which a takeover waits for (`take_kept`).
+    pausing: Arc<tokio::sync::watch::Sender<usize>>,
     /// The last `turn/interrupt` was answered, so the turn it stopped is ending in the app server.
     interrupted: AtomicBool,
     /// True once the process has exited (and been waited for).
@@ -329,6 +369,9 @@ struct Shared {
     sweep_reports: Mutex<Vec<Value>>,
     active_turn: Mutex<HashMap<String, String>>,
     done_turns: Mutex<HashSet<String>>,
+    /// Turns failed by `retry_stalled` whose `turn/completed` has not yet arrived from Codex: still active on the
+    /// process so `turn_running` keeps refusing to park/hand off the host until Codex actually ends the turn.
+    stalled_turns: Mutex<HashSet<String>>,
     token_seen: Mutex<HashMap<String, [i64; 3]>>,
     /// A subagent's thread to the thread that started it and the turn it started in, set once when first seen: its tool
     /// calls are reported on that turn, whichever turn of the parent's runs when they come.
@@ -344,6 +387,37 @@ struct Shared {
     compacted: tokio::sync::Notify,
     /// The extra skill roots this app server was last given (`set_skill_roots`); empty is Codex's own default.
     skill_roots: Mutex<Vec<String>>,
+    /// The plan's rate-limit snapshot so far: `account/rateLimits/updated` is partial (codex_limits::merge).
+    rate_limits: Mutex<Option<Value>>,
+    /// The snapshot as last delivered in this turn: a parked host drops its events (`Kept::park`), so what changed is
+    /// measured from what was sent, not from what came in; cleared at each turn's start.
+    rate_limits_sent: Mutex<Option<Value>>,
+    /// The releases codex.toml lists as broken, refused when the app server says its version (`start`).
+    compat: crate::cli_compat::Compat,
+    /// The folder and model of the thread this attempt started or resumed, which each `turn/start` names again.
+    turn_fields: Mutex<(String, Option<String>)>,
+    /// Turns Codex is retrying (`error` with `willRetry`), by turn: the run of notices that began with the first one.
+    /// Model output ends it; one still going `RETRY_BUDGET` after its first notice fails the turn (`retry_stalled`).
+    retrying: Mutex<HashMap<String, Retrying>>,
+    retry_runs: AtomicI64,
+}
+
+/// A run of retry notices on one turn: which run it is, its thread, and the last notice's error and text, read as
+/// the turn's end only if the run stalls (`retry_stalled`).
+struct Retrying {
+    run: i64,
+    thread: String,
+    err: Value,
+    text: String,
+}
+
+/// A command item still running: the thread and turn it is in, as Codex names them, its background terminal's process
+/// once Codex sends one, and its command line.
+struct Command {
+    thread: String,
+    turn: String,
+    process: Option<String>,
+    line: String,
 }
 
 #[derive(Clone)]
@@ -364,6 +438,10 @@ impl CodexHost {
             warm: AtomicBool::new(false),
             unit: Mutex::new(None),
             running: Arc::default(),
+            commands: Mutex::new(HashMap::new()),
+            goals: Mutex::new(HashMap::new()),
+            parked: AtomicBool::new(false),
+            pausing: Arc::new(tokio::sync::watch::channel(0).0),
             interrupted: AtomicBool::new(false),
             ended: tokio::sync::watch::channel(false).0,
             home: Mutex::new(None),
@@ -383,6 +461,7 @@ impl CodexHost {
             sweep_reports: Mutex::new(Vec::new()),
             active_turn: Mutex::new(HashMap::new()),
             done_turns: Mutex::new(HashSet::new()),
+            stalled_turns: Mutex::new(HashSet::new()),
             token_seen: Mutex::new(HashMap::new()),
             children: Mutex::new(HashMap::new()),
             tools_sent: Mutex::new(HashSet::new()),
@@ -391,12 +470,27 @@ impl CodexHost {
             compacting: Mutex::new(HashMap::new()),
             compacted: tokio::sync::Notify::new(),
             skill_roots: Mutex::new(Vec::new()),
+            rate_limits: Mutex::new(None),
+            rate_limits_sent: Mutex::new(None),
+            compat: crate::harness_tools::compat_for("codex"),
+            turn_fields: Mutex::default(),
+            retrying: Mutex::new(HashMap::new()),
+            retry_runs: AtomicI64::new(0),
         }))
     }
 
+    #[cfg(test)]
+    fn with_compat(mut self, compat: crate::cli_compat::Compat) -> Self {
+        Arc::get_mut(&mut self.0).unwrap().compat = compat;
+        self
+    }
+
+    /// Sign the app-server in with a plan's access token (`tokens`, of the plan and revision `login`), or through the
+    /// plan's exit tunnel at `url`.
     pub(crate) fn with_plan(
         mut self,
         tokens: &Value,
+        login: Option<(&str, i64)>,
         url: Option<&str>,
         cwd: &std::path::Path,
     ) -> Result<Self, HostError> {
@@ -422,11 +516,20 @@ impl CodexHost {
             )
             .map_err(failed)?;
         }
+        let renews = login.filter(|_| url.is_none()).map(|(id, revision)| {
+            let access = text_of(&tokens["access_token"]);
+            (
+                id.to_string(),
+                crate::codex_plans::hold(id, revision, tokens),
+                Mutex::new(access),
+            )
+        });
         shared.plan = Some(PlanLogin {
             params: external_login(&tokens["access_token"], &tokens["account_id"]),
             cwd,
             config,
             provider,
+            renews,
         });
         Ok(self)
     }
@@ -485,7 +588,7 @@ impl CodexHost {
         let plan = self.0.plan.as_ref().map(|p| {
             json!({"cwd": p.cwd.display().to_string(), "config": p.config, "provider": p.provider})
         });
-        inputs.add("argv", &json!(["codex", "app-server", plan]).to_string());
+        inputs.add("argv", &json!(["codex", LAUNCH_ARGS, plan]).to_string());
         let turn_home = self
             .codex_home()
             .filter(|home| crate::model_subscriptions::turn_only(home));
@@ -573,6 +676,19 @@ impl CodexHost {
         self.0.holds_token.store(holds_token, Ordering::SeqCst);
         let mut kept = keeper.take::<Kept>(previous?, &key, "").await?;
         let host = kept.0.take()?;
+        // No longer parked, under the lock a turn start checks it and counts its pause under (`turn/started`,
+        // `Kept::park`): no pause is counted after this. One counted before ends first: landing after this attempt
+        // sets its goal active, it would pause it. Bounded by the pause's own deadline; the interrupt is not waited for.
+        let pending = {
+            let _turns = host.0.active_turn.lock().unwrap();
+            host.0.parked.store(false, Ordering::SeqCst);
+            *host.0.pausing.borrow()
+        };
+        if pending > 0 {
+            let mut pausing = host.0.pausing.subscribe();
+            let by = Duration::from_secs(GOAL_PAUSE_TIMEOUT + 1);
+            let _ = tokio::time::timeout(by, pausing.wait_for(|n| *n == 0)).await;
+        }
         // What it says from now on goes to this attempt. Its stderr is the process's, not a turn's: scrubbed of every
         // attempt's secrets it was lent (run_diagnostics::Stderr::lend), so an earlier turn's line in this one's is
         // still clean, and of this thread and bot.
@@ -697,13 +813,26 @@ impl CodexHost {
                 }
             }
         }
-        keeper
-            .put(thread, key, Kept(Some(self.clone())), held)
-            .await;
-        // A lease lost at any time before it was kept is seen here, once it is in the keeper: taken out and stopped.
+        // A lease already lost before handing off is stopped directly by the caller, never parked.
         if lost.load(Ordering::SeqCst) {
-            keeper.release(thread).await;
             return false;
+        }
+        let Some(id) = keeper
+            .put_tracked(thread, key, Kept(Some(self.clone())), held)
+            .await
+        else {
+            // `put_tracked` already stopped this host when `lend("")` failed.
+            return true;
+        };
+        #[cfg(test)]
+        if let Some(hook) = tests::AFTER_PARK.with(|hook| hook.borrow_mut().take()) {
+            hook().await;
+        }
+        // A lease lost while handing off releases ONLY our parked entry (never a newer session or one a subsequent
+        // attempt already took out). Ownership now belongs to the keeper/next attempt, so never tell the caller to
+        // stop `self` a second time.
+        if lost.load(Ordering::SeqCst) {
+            keeper.release_if(thread, id).await;
         }
         true
     }
@@ -716,8 +845,27 @@ impl CodexHost {
     }
 
     fn emit(&self, ev: Value) {
-        if let Some(tx) = self.0.tx.lock().unwrap().as_ref() {
-            let _ = tx.send(ev);
+        self.sent(ev);
+    }
+
+    /// Emits `ev`; false when no turn takes it (parked, or its turn gone).
+    fn sent(&self, ev: Value) -> bool {
+        self.0
+            .tx
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|tx| tx.send(ev).is_ok())
+    }
+
+    /// `ev` to `to`, the attempt a turn that has ended belonged to (`end_turn`), or else to the current one.
+    fn emit_to(&self, to: Option<&Option<Events>>, ev: Value) {
+        match to {
+            Some(Some(tx)) => {
+                let _ = tx.send(ev);
+            }
+            Some(None) => {}
+            None => self.emit(ev),
         }
     }
 
@@ -738,7 +886,31 @@ impl CodexHost {
         // the replacement, while the old process identities and scope still describe this turn.
         let replacing = self.0.reaped.lock().unwrap().is_some();
         if replacing {
+            // The stop blanks `lease-token` for the process it ends; the replacement reads the same file, so it gets
+            // back the token the attempt had lent.
+            // A file that cannot be read is refused here, before the stop blanks it, never taken as no token.
+            let lent = match self
+                .0
+                .tokens
+                .as_ref()
+                .map(|dir| read_lease_token(&dir.join("lease-token")))
+            {
+                Some(Ok(token)) => Some(token).filter(|token| !token.is_empty()),
+                Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(failed(format!(
+                        "Could not read the turn's token for the restarted Codex app-server: {e}"
+                    )));
+                }
+                _ => None,
+            };
             self.stop_and_reap().await.map_err(failed)?;
+            if let (Some(dir), Some(token)) = (&self.0.tokens, lent) {
+                if !crate::warm::write_token_for(&dir.join("lease-token"), &token, None) {
+                    return Err(failed(
+                        "Could not give the restarted Codex app-server the turn's token",
+                    ));
+                }
+            }
             let previous = self.0.sweep.lock().unwrap().take();
             if let Some(previous) = previous {
                 if let Some(report) = self.sweep_reaped(previous).await {
@@ -750,11 +922,16 @@ impl CodexHost {
         }
         let mut command = super::harness_command(None, "codex");
         command
-            .arg("app-server")
+            .args(LAUNCH_ARGS)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .env_clear()
+            // Before the thread's own environment, which may name another (codex_models::ORIGINATOR_ENV).
+            .env(
+                super::codex_models::ORIGINATOR_ENV,
+                super::codex_models::CLIENT_NAME,
+            )
             .envs(&self.0.env);
         if let Some(plan) = &self.0.plan {
             command
@@ -853,6 +1030,7 @@ impl CodexHost {
             for (_, slot) in host.0.pending.lock().unwrap().drain() {
                 let _ = slot.send(Err(json!({"message": "codex app-server exited"})));
             }
+            host.fail_compacting("codex app-server exited");
         });
         let host = self.clone();
         tokio::spawn(async move {
@@ -873,6 +1051,7 @@ impl CodexHost {
                     let _ = slot.send(Err(json!({"message": "codex app-server exited"})));
                 }
             }
+            host.fail_compacting("codex app-server exited");
             let code = super::return_code(&status);
             host.emit(json!({"kind": "error", "error": crate::run_diagnostics::process_reason(code, &_stderr.tail()), "exit_code": code, "process_exit": true}));
             gone.store(true, Ordering::SeqCst);
@@ -881,17 +1060,29 @@ impl CodexHost {
                 let _ = reaped_tx.send(true);
             }
         });
-        let info = json!({"name": "tico-keeper", "title": "Tico keeper", "version": "0.1"});
-        self.request(
-            "initialize",
-            json!({"clientInfo": info, "capabilities": {"experimentalApi": true}}),
-            START_TIMEOUT,
-        )
-        .await?;
+        let info = json!({"name": super::codex_models::CLIENT_NAME, "title": "Tico keeper", "version": "0.1"});
+        // No `turn/diff/updated`: the runner reads file changes from their items, and a turn's whole diff, sent again
+        // after each edit, is the largest message the app server sends.
+        let caps =
+            json!({"experimentalApi": true, "optOutNotificationMethods": ["turn/diff/updated"]});
+        let init = self
+            .request(
+                "initialize",
+                json!({"clientInfo": info, "capabilities": caps}),
+                START_TIMEOUT,
+            )
+            .await?;
+        // A release codex.toml lists as broken is refused as its session opens (T3 Code's CodexAdapterV2.ts), not
+        // only at the next readiness check: the process goes, so the next turn starts whatever is installed then.
+        if let Some(refused) = refused_version(&self.0.compat, &init["userAgent"]) {
+            log(&format!("codex: {refused}"));
+            let _ = self.stop_and_reap().await;
+            return Err(failed(refused));
+        }
         self.notify("initialized", json!({})).await?;
         if let Some(plan) = &self.0.plan {
             if self
-                .request("account/login/start", plan.params.clone(), START_TIMEOUT)
+                .request("account/login/start", plan.login_params(), START_TIMEOUT)
                 .await?["type"]
                 != "chatgptAuthTokens"
             {
@@ -923,10 +1114,15 @@ impl CodexHost {
             )
             .await;
         }
+        let revoked = self.revoke_token();
         tokio::time::timeout_at(deadline, async {
             let child = self.0.child.lock().unwrap().take();
             if let Some((stopper, _)) = child {
-                let grace = Duration::from_secs(5);
+                let grace = if revoked {
+                    Duration::from_secs(5)
+                } else {
+                    Duration::ZERO
+                };
                 if self.0.sweep.lock().unwrap().is_some() {
                     stopper.terminate_child(grace);
                 } else {
@@ -935,6 +1131,7 @@ impl CodexHost {
             }
             drop(self.0.stdin.lock().await.take());
             self.0.alive.store(false, Ordering::SeqCst);
+            self.fail_compacting("codex app-server exited");
             if let Some(mut reaped) = reaped {
                 reaped
                     .wait_for(|gone| *gone)
@@ -1119,8 +1316,16 @@ impl CodexHost {
                     });
                 }
             }
+            (Some(id), Some(method))
+                if method == "account/chatgptAuthTokens/refresh"
+                    && self.0.plan.as_ref().is_some_and(|p| p.renews.is_some()) =>
+            {
+                // Answered off the reader, which goes on reading while the plan poll is waited for.
+                let host = self.clone();
+                tokio::spawn(async move { host.renew(id).await });
+            }
             (Some(id), Some(method)) => {
-                let (reply, decision, unexpected) = server_request_reply(&method);
+                let (reply, decision, unexpected) = server_request_reply(&method, &msg["params"]);
                 let thread = msg["params"]["threadId"].as_str().unwrap_or("-");
                 let line = format!("codex: answered {method} on thread {thread}: {decision}");
                 if unexpected {
@@ -1145,10 +1350,57 @@ impl CodexHost {
         }
     }
 
+    /// Codex was refused with the plan's access token: answer with the plan's newer one, refreshed by the one computer
+    /// that refreshes it, or as before when none comes in time (the turn then fails on the 401).
+    async fn renew(&self, id: Value) {
+        let Some((plan, _, held)) = self.0.plan.as_ref().and_then(|p| p.renews.as_ref()) else {
+            return;
+        };
+        let stale = held.lock().unwrap().clone();
+        let answer = match crate::codex_plans::newer(plan, &stale, RENEW_WAIT).await {
+            Some(tokens) => {
+                *held.lock().unwrap() = text_of(&tokens["access_token"]);
+                log("codex: answered account/chatgptAuthTokens/refresh: the plan's newer token");
+                json!({"jsonrpc": "2.0", "id": id, "result": {
+                    "accessToken": tokens["access_token"],
+                    "chatgptAccountId": tokens["account_id"],
+                    "chatgptPlanType": null,
+                }})
+            }
+            None => {
+                log("codex: answered account/chatgptAuthTokens/refresh: no newer plan token came");
+                let (reply, _, _) =
+                    server_request_reply("account/chatgptAuthTokens/refresh", &json!({}));
+                json!({"jsonrpc": "2.0", "id": id, "error": reply.err()})
+            }
+        };
+        let _ = self.write(&answer).await;
+    }
+
     fn on_notification(&self, method: &str, p: &Value) {
         let tid = p["threadId"].as_str().map(String::from);
         let turn = p["turnId"].as_str().map(String::from);
         let (t, u) = (tid.as_deref(), turn.as_deref());
+        // Only new model output proves a retrying turn recovered (T3 Code completeProviderRetry). A subagent's activity
+        // (Codex starts one on the parent's turn when a child ends), a compaction or the user's own message is not.
+        let model_item = method == "item/started"
+            && !matches!(
+                p["item"]["type"].as_str(),
+                Some("subAgentActivity" | "contextCompaction" | "userMessage")
+            );
+        if model_item
+            || matches!(
+                method,
+                "item/agentMessage/delta"
+                    | "item/reasoning/summaryTextDelta"
+                    | "item/reasoning/textDelta"
+                    | "item/plan/delta"
+            )
+        {
+            if let Some(u) = u {
+                self.0.retrying.lock().unwrap().remove(u);
+            }
+        }
         match method {
             "thread/started" => {
                 // A subagent's thread starts before any of its items, so its calls are known to be the parent's
@@ -1177,13 +1429,21 @@ impl CodexHost {
                 {
                     return; // a subagent's turn: the parent's turn is still the one running
                 }
+                // A sent reading is not a kept one: a compaction's wait (execute.rs compact_saved) or another turn's drive
+                // reads and drops it. Each turn gets the plan's windows again on their next notification.
+                *self.0.rate_limits_sent.lock().unwrap() = None;
                 if let (Some(tid), Some(s)) = (&tid, &started) {
-                    self.0
-                        .active_turn
-                        .lock()
-                        .unwrap()
-                        .insert(tid.clone(), s.clone());
+                    // Noted and checked under the lock `Kept::park` parks under: a turn that starts as the process
+                    // is parked is stopped by one of the two.
+                    let pause = {
+                        let mut active = self.0.active_turn.lock().unwrap();
+                        active.insert(tid.clone(), s.clone());
+                        self.0.parked.load(Ordering::SeqCst) && self.pause_due(tid)
+                    };
                     self.0.tools_sent.lock().unwrap().clear();
+                    if pause {
+                        self.stop_unrun_goal_turn(tid, s);
+                    }
                 }
                 // `tool_events`: this run reports every tool call, so a run with none provably called none.
                 self.emit(event(
@@ -1244,20 +1504,23 @@ impl CodexHost {
                 ));
             }
             "account/rateLimits/updated" => {
-                let rl = &p["rateLimits"];
-                for w in [&rl["primary"], &rl["secondary"]] {
-                    if !w.is_object() {
-                        continue;
-                    }
-                    self.emit(event(
-                        "rate_limits",
-                        t,
-                        u,
-                        json!({"used_percent": w.get("usedPercent").cloned().unwrap_or(Value::Null),
-                               "window_minutes": w.get("windowDurationMins").cloned().unwrap_or(Value::Null),
-                               "resets_at": iso(&w["resetsAt"]), "plan_type": rl.get("planType").cloned().unwrap_or(Value::Null)}),
-                    ));
+                // As T3 Code: merged field by field into the plan's snapshot, a model's own limit left out, and only
+                // the windows that changed since a turn last got them reported.
+                let mut kept = self.0.rate_limits.lock().unwrap();
+                let merged = super::codex_limits::merge(kept.as_ref(), &p["rateLimits"]);
+                let mut sent = self.0.rate_limits_sent.lock().unwrap();
+                let windows = merged
+                    .as_ref()
+                    .map(|m| super::codex_limits::changed(m, sent.as_ref()))
+                    .unwrap_or_default();
+                let mut delivered = true;
+                for w in windows {
+                    delivered &= self.sent(event("rate_limits", t, u, w));
                 }
+                if delivered {
+                    *sent = merged.clone();
+                }
+                *kept = merged;
             }
             "thread/status/changed" => {
                 let state = p["status"]["type"].clone();
@@ -1278,6 +1541,8 @@ impl CodexHost {
                     self.0.active_turn.lock().unwrap().remove(tid);
                 }
                 let key = finished.clone().unwrap_or_default();
+                self.0.retrying.lock().unwrap().remove(&key);
+                self.0.stalled_turns.lock().unwrap().remove(&key);
                 if !self.0.done_turns.lock().unwrap().insert(key) {
                     return;
                 }
@@ -1299,48 +1564,55 @@ impl CodexHost {
                 if done["status"] == "failed" {
                     let msg = with_kind(
                         &done["error"],
-                        done["error"]["message"]
-                            .as_str()
-                            .filter(|m| !m.is_empty())
-                            .unwrap_or("the turn failed")
-                            .to_string(),
-                        self.0.plan.is_some(),
+                        error_text(&done["error"]).unwrap_or_else(|| "the turn failed".into()),
+                        true,
                     );
-                    self.emit(event(
-                        "turn_failed",
+                    self.end_turn(
                         t,
                         finished.as_deref(),
-                        json!({"limit": is_limit(&msg), "error": msg}),
-                    ));
+                        event(
+                            "turn_failed",
+                            t,
+                            finished.as_deref(),
+                            json!({"limit": is_limit(&msg), "error": msg}),
+                        ),
+                    );
                 } else {
                     let status = done["status"]
                         .as_str()
                         .filter(|s| !s.is_empty())
                         .unwrap_or("completed");
-                    self.emit(event(
-                        "turn_completed",
+                    self.end_turn(
                         t,
                         finished.as_deref(),
-                        json!({"status": status}),
-                    ));
+                        event(
+                            "turn_completed",
+                            t,
+                            finished.as_deref(),
+                            json!({"status": status}),
+                        ),
+                    );
                 }
             }
             "error" => {
                 let err = &p["error"];
-                let msg = with_kind(
-                    err,
-                    err["message"]
-                        .as_str()
-                        .filter(|m| !m.is_empty())
-                        .map(String::from)
-                        .unwrap_or_else(|| py_dumps(err).chars().take(500).collect()),
-                    self.0.plan.is_some(),
-                );
                 let will_retry = crate::util::truthy(p.get("willRetry"));
+                let text =
+                    error_text(err).unwrap_or_else(|| py_dumps(err).chars().take(500).collect());
+                let msg = with_kind(err, text.clone(), !will_retry);
                 let fresh = turn
                     .as_ref()
                     .is_some_and(|x| !self.0.done_turns.lock().unwrap().contains(x));
+                // A subagent's turn too, as in T3 Code: its stalled retries end it, and its parent goes on.
+                if let (Some(tid), Some(u), true, true) = (t, u, will_retry, fresh) {
+                    self.retry_notice(tid, u, err, &text);
+                }
                 if turn.is_some() && !will_retry && fresh {
+                    self.0
+                        .retrying
+                        .lock()
+                        .unwrap()
+                        .remove(u.unwrap_or_default());
                     self.0
                         .done_turns
                         .lock()
@@ -1349,12 +1621,16 @@ impl CodexHost {
                     if let Some(tid) = &tid {
                         self.0.active_turn.lock().unwrap().remove(tid);
                     }
-                    self.emit(event(
-                        "turn_failed",
+                    self.end_turn(
                         t,
                         u,
-                        json!({"error": msg, "limit": is_limit(&msg)}),
-                    ));
+                        event(
+                            "turn_failed",
+                            t,
+                            u,
+                            json!({"error": msg, "limit": is_limit(&msg)}),
+                        ),
+                    );
                 } else {
                     self.emit(event(
                         "error",
@@ -1367,6 +1643,13 @@ impl CodexHost {
             "thread/goal/updated" => {
                 let goal = &p["goal"];
                 let status = crate::goals::codex_status(goal);
+                if let Some(tid) = &tid {
+                    self.0
+                        .goals
+                        .lock()
+                        .unwrap()
+                        .insert(tid.clone(), status.clone());
+                }
                 if ["active", "paused", "met", "stopped"].contains(&status.as_str()) {
                     let note = goal["note"]
                         .as_str()
@@ -1382,20 +1665,121 @@ impl CodexHost {
                     self.emit(event("goal", t, None, json!({"status": status, "objective": goal.get("objective").cloned().unwrap_or(Value::Null), "note": note})));
                 }
             }
-            "thread/goal/cleared" => self.emit(event(
-                "goal",
-                t,
-                None,
-                json!({"status": "cleared", "note": ""}),
-            )),
+            "thread/goal/cleared" => {
+                if let Some(tid) = &tid {
+                    self.0.goals.lock().unwrap().remove(tid);
+                }
+                self.emit(event(
+                    "goal",
+                    t,
+                    None,
+                    json!({"status": "cleared", "note": ""}),
+                ))
+            }
             "thread/compacted" => self.compaction_ended(t, Ok(())),
             _ => {} // hook/*, mcpServer/*, turn/plan, warnings: nothing to do
+        }
+    }
+
+    /// A retry notice: the first of a run sets its deadline, `RETRY_BUDGET` on, and a later one only changes the text
+    /// the turn would fail with, so repeated notices cannot put the deadline off.
+    fn retry_notice(&self, thread: &str, turn: &str, err: &Value, text: &str) {
+        let run = {
+            let mut retrying = self.0.retrying.lock().unwrap();
+            if let Some(r) = retrying.get_mut(turn) {
+                r.err = err.clone();
+                r.text = text.to_string();
+                return;
+            }
+            let run = self.0.retry_runs.fetch_add(1, Ordering::SeqCst);
+            retrying.insert(
+                turn.to_string(),
+                Retrying {
+                    run,
+                    thread: thread.to_string(),
+                    err: err.clone(),
+                    text: text.to_string(),
+                },
+            );
+            run
+        };
+        let Ok(rt) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        // Weak, so a deadline does not keep a finished host (and its process) alive.
+        let host = Arc::downgrade(&self.0);
+        let turn = turn.to_string();
+        rt.spawn(async move {
+            tokio::time::sleep(RETRY_BUDGET).await;
+            if let Some(shared) = host.upgrade() {
+                CodexHost(shared).retry_stalled(&turn, run).await;
+            }
+        });
+    }
+
+    /// A retry run's deadline: if that run is still going, the turn fails with the last notice's text and Codex is
+    /// told to stop it (T3 Code failStalledProviderRetry).
+    async fn retry_stalled(&self, turn: &str, run: i64) {
+        let stalled = {
+            let mut retrying = self.0.retrying.lock().unwrap();
+            match retrying.get(turn) {
+                Some(r) if r.run == run => retrying.remove(turn),
+                _ => None,
+            }
+        };
+        let Some(r) = stalled else {
+            return;
+        };
+        // Marked stalled before it shows as done, so `turn_running` never reads it as ended in between; a turn Codex
+        // ended meanwhile (its `turn/completed` already marked it done) loses the mark again.
+        self.0
+            .stalled_turns
+            .lock()
+            .unwrap()
+            .insert(turn.to_string());
+        #[cfg(test)]
+        tests::BETWEEN_STALL_MARKS.with(|hook| {
+            if let Some(hook) = hook.borrow().as_ref() {
+                hook(self);
+            }
+        });
+        if !self.0.done_turns.lock().unwrap().insert(turn.to_string()) {
+            self.0.stalled_turns.lock().unwrap().remove(turn);
+            return;
+        }
+        // The turn stays this thread's active one until Codex ends it (`turn/completed` after the interrupt), so the
+        // process is not kept or handed on while the expired turn may still run there.
+        // Read now as an error that ends the turn, so a 401 Codex kept retrying is a refused sign-in, as a final one is.
+        let msg = with_kind(&r.err, r.text, true);
+        let error = format!(
+            "{msg} (Codex was still retrying {} minutes after its first retry notice, so the turn was ended)",
+            RETRY_BUDGET.as_secs() / 60
+        );
+        self.end_turn(
+            Some(&r.thread),
+            Some(turn),
+            event(
+                "turn_failed",
+                Some(&r.thread),
+                Some(turn),
+                json!({"error": error, "limit": is_limit(&msg)}),
+            ),
+        );
+        if let Err(e) = self.interrupt(&r.thread, turn).await {
+            log(&format!(
+                "codex: a stalled retry's turn/interrupt failed: {e}"
+            ));
         }
     }
 
     /// `tool` events for an item starting or completing. A subagent's own items are reported on the turn of
     /// the thread that started it, with `parent_id` naming the subagent's thread.
     fn on_item(&self, done: bool, p: &Value) {
+        self.on_item_to(done, p, None)
+    }
+
+    /// `on_item`, its events sent `to` the given attempt (`emit_to`).
+    fn on_item_to(&self, done: bool, p: &Value, to: Option<&Option<Events>>) {
         let item = &p["item"];
         let kind = item["type"].as_str().unwrap_or_default();
         let tid = text_of(&p["threadId"]);
@@ -1451,7 +1835,7 @@ impl CodexHost {
             }
             let subagent = json!({"id": child, "parent_id": sub, "type": item.get("agentPath").cloned().unwrap_or(Value::Null),
                                   "model": item.get("model").cloned().unwrap_or(Value::Null), "status": status});
-            self.emit(event(
+            self.emit_to(to, event(
                 "tool",
                 t,
                 u,
@@ -1482,6 +1866,22 @@ impl CodexHost {
             }
         };
         self.note_running(&id, !done);
+        if kind == "commandExecution" && !id.is_empty() {
+            let mut commands = self.0.commands.lock().unwrap();
+            if done {
+                commands.remove(&id);
+            } else if let Some(turn) = p["turnId"].as_str() {
+                let process = item["processId"].as_str().map(String::from);
+                let line = text_of(&item["command"]);
+                let command = commands.entry(id.clone()).or_insert(Command {
+                    thread: tid.clone(),
+                    turn: turn.to_string(),
+                    process: None,
+                    line,
+                });
+                command.process = process.or(command.process.take());
+            }
+        }
         if !self
             .0
             .tools_sent
@@ -1501,15 +1901,16 @@ impl CodexHost {
             fields["outside_actions"] = json!(shell_outside_actions(command));
             fields["reads_only"] = json!(shell_reads_only(command));
         }
-        self.emit(event("tool", t, u, fields));
+        self.emit_to(to, event("tool", t, u, fields));
         let exit_code = item["exitCode"].as_i64();
         // An earlier turn's call failing now is not this attempt's to keep.
         let earlier = u.is_some_and(|u| self.0.done_turns.lock().unwrap().contains(u));
         if done && !earlier && (status == "failed" || exit_code.is_some_and(|c| c != 0)) {
             let (command, output) = failed_detail(item);
-            self.emit(crate::run_diagnostics::failed_tool(
-                &id, &name, &command, &output, exit_code,
-            ));
+            self.emit_to(
+                to,
+                crate::run_diagnostics::failed_tool(&id, &name, &command, &output, exit_code),
+            );
         }
     }
 
@@ -1524,6 +1925,156 @@ impl CodexHost {
         } else {
             running.remove(item);
         }
+    }
+
+    /// `turn` on `thread` has ended (`turn/completed`, or an `error` that ends it): `end`, its `turn_completed` or
+    /// `turn_failed` event, goes to the attempt. When the turn still has commands running, they are settled first
+    /// (`settle_commands`) and `end` follows, so the attempt, which stops reading at its turn's end, gets their ends
+    /// and a retry or the keeper finds them gone. Off the reader, which reads the answers.
+    fn end_turn(&self, thread: Option<&str>, turn: Option<&str>, end: Value) {
+        let running = |thread: &str, turn: &str| {
+            self.0
+                .commands
+                .lock()
+                .unwrap()
+                .values()
+                .any(|c| c.thread == thread && c.turn == turn)
+        };
+        match (thread, turn) {
+            (Some(thread), Some(turn)) if running(thread, turn) => {
+                // The attempt the turn ended in, not one that takes the process while the settle runs.
+                let to = self.0.tx.lock().unwrap().clone();
+                let (host, thread, turn) = (self.clone(), thread.to_string(), turn.to_string());
+                tokio::spawn(async move {
+                    host.settle_commands(&thread, &turn, &to).await;
+                    host.emit_to(Some(&to), end);
+                });
+            }
+            _ => self.emit(end),
+        }
+    }
+
+    /// Codex can end a turn without `item/completed` for a command whose shell has already exited (openai/codex#53488),
+    /// which would hold a kept process as background work until crate::keeper::MAX_PIN. At the end of `turn` on
+    /// `thread`, its commands still running are checked against the thread's live background terminals
+    /// (`thread/backgroundTerminals/list`, in every Codex from 0.140, the manifest's minimum): only a live one keeps a
+    /// command running past its turn, and the rest end as interrupted, their result unknown. A command whose process
+    /// Codex never named may own any live terminal no other command claims. A list that fails leaves its commands as
+    /// they were. After T3 Code's settleExitedCommandItems (CodexAdapterV2.ts, MIT, Copyright (c) 2026 T3 Tools Inc.).
+    async fn settle_commands(&self, thread: &str, turn: &str, to: &Option<Events>) {
+        let live = tokio::time::timeout(
+            Duration::from_secs(SETTLE_TIMEOUT),
+            self.live_terminals(thread),
+        )
+        .await
+        .unwrap_or_else(|_| Err(failed("timed out")));
+        let live = match live {
+            Ok(live) => live,
+            Err(e) => {
+                log(&format!(
+                    "codex: could not list thread {thread}'s background terminals, so its commands stay running: {e}"
+                ));
+                return;
+            }
+        };
+        let exited: Vec<(String, String)> = {
+            let commands = self.0.commands.lock().unwrap();
+            let claimed: HashSet<&str> = commands
+                .values()
+                .filter_map(|c| c.process.as_deref())
+                .collect();
+            let unclaimed_live = live.iter().any(|p| !claimed.contains(p.as_str()));
+            commands
+                .iter()
+                .filter(|(_, c)| c.thread == thread && c.turn == turn)
+                .filter(|(_, c)| match &c.process {
+                    Some(process) => !live.contains(process),
+                    None => !unclaimed_live,
+                })
+                .map(|(id, c)| (id.clone(), c.line.clone()))
+                .collect()
+        };
+        for (id, line) in exited {
+            log(&format!(
+                "codex: command {id} ended with its turn {turn} and has no live terminal: ended as interrupted"
+            ));
+            self.on_item_to(
+                true,
+                &json!({"threadId": thread, "turnId": turn, "item": {"type": "commandExecution", "id": id,
+                        "command": line, "status": "interrupted"}}),
+                Some(to),
+            );
+        }
+    }
+
+    /// The processes of `thread`'s live background terminals, every page.
+    async fn live_terminals(&self, thread: &str) -> Result<HashSet<String>, HostError> {
+        let mut live = HashSet::new();
+        let mut cursor: Option<String> = None;
+        loop {
+            let mut params = json!({"threadId": thread});
+            if let Some(cursor) = &cursor {
+                params["cursor"] = json!(cursor);
+            }
+            let page = self
+                .request("thread/backgroundTerminals/list", params, SETTLE_TIMEOUT)
+                .await?;
+            let Some(data) = page["data"].as_array() else {
+                return Err(failed("thread/backgroundTerminals/list: no data"));
+            };
+            live.extend(
+                data.iter()
+                    .filter_map(|t| t["processId"].as_str())
+                    .map(String::from),
+            );
+            match page["nextCursor"].as_str() {
+                Some(next) if cursor.as_deref() != Some(next) => cursor = Some(next.to_string()),
+                _ => return Ok(live),
+            }
+        }
+    }
+
+    /// Whether `thread`'s goal is active, so a turn started on it while parked is stopped (`stop_unrun_goal_turn`);
+    /// if so its pause is counted now (`pausing`). Called under the `active_turn` lock with `parked` read, so a
+    /// takeover (`take_kept`) that clears `parked` under that lock sees every pause counted before it.
+    fn pause_due(&self, thread: &str) -> bool {
+        let active = self
+            .0
+            .goals
+            .lock()
+            .unwrap()
+            .get(thread)
+            .is_some_and(|s| s == "active");
+        if active {
+            self.0.pausing.send_modify(|n| *n += 1);
+        }
+        active
+    }
+
+    /// A turn Codex started on `thread` while the keeper holds the process: no run is there to receive it. When the
+    /// thread's goal is active (Codex going on with it by itself), the goal is paused (for at most
+    /// `GOAL_PAUSE_TIMEOUT`) and the turn interrupted, so it
+    /// spends no plan quota unattended; the thread's next goal turn sets it active again (`start_goal_turn`). Off the
+    /// reader. After T3 Code's orphan goal turns (CodexAdapterV2.ts, MIT, Copyright (c) 2026 T3 Tools Inc.).
+    fn stop_unrun_goal_turn(&self, thread: &str, turn: &str) {
+        log(&format!(
+            "codex: goal turn {turn} started on thread {thread} while its app-server is kept: pausing the goal and interrupting it"
+        ));
+        let (host, thread, turn) = (self.clone(), thread.to_string(), turn.to_string());
+        tokio::spawn(async move {
+            let pause = json!({"threadId": thread, "status": "paused"});
+            let paused = host.set_goal(pause, GOAL_PAUSE_TIMEOUT).await;
+            host.0.pausing.send_modify(|n| *n -= 1);
+            if let Err(e) = paused {
+                log(&format!(
+                    "codex: could not pause thread {thread}'s goal: {e}"
+                ));
+            }
+            let stop = json!({"threadId": thread, "turnId": turn});
+            if let Err(e) = host.request("turn/interrupt", stop, 30).await {
+                log(&format!("codex: could not interrupt goal turn {turn}: {e}"));
+            }
+        });
     }
 
     /// A `Skill` call, shaped as Claude's (hosts/claude.rs), for each skill the turn's input selects by name: a `skill`
@@ -1665,8 +2216,8 @@ impl CodexHost {
         if let Some(level) = settings.verbosity.as_deref() {
             cfg.insert("model_verbosity".into(), json!(level));
         }
-        let mut params = json!({"cwd": settings.cwd, "approvalPolicy": "never",
-            "sandbox": "danger-full-access"});
+        let mut params = json!({"cwd": settings.cwd, "approvalPolicy": approval_policy(),
+            "approvalsReviewer": "user", "sandbox": "danger-full-access"});
         if let Some(m) = settings.model.as_ref().filter(|m| !m.is_empty()) {
             params["model"] = json!(m);
         }
@@ -1699,7 +2250,14 @@ impl CodexHost {
         }
     }
 
+    /// Keeps the folder and model `settings` give the thread for its turns (`start_turn`).
+    fn keep_turn_fields(&self, settings: &Settings) {
+        let model = settings.model.clone().filter(|m| !m.is_empty());
+        *self.0.turn_fields.lock().unwrap() = (settings.cwd.clone(), model);
+    }
+
     pub async fn start_thread(&self, bot: &str, settings: &Settings) -> Result<String, HostError> {
+        self.keep_turn_fields(settings);
         self.set_skill_roots(settings).await;
         let res = self
             .request("thread/start", self.thread_params(settings), START_TIMEOUT)
@@ -1719,6 +2277,7 @@ impl CodexHost {
         // A kept process (`take_kept`) has the thread loaded, started as this turn would start it: its next turn goes
         // straight in, told only this turn's company skills. One gone since is never started again: the turn ends as a
         // crash would.
+        self.keep_turn_fields(settings);
         self.set_skill_roots(settings).await;
         if self.warm() && self.0.confirmed.lock().unwrap().contains(thread_id) {
             return Ok(thread_id.to_string());
@@ -1747,8 +2306,24 @@ impl CodexHost {
                 "The previous Codex thread uses another model provider",
             ))
         } else {
-            self.request("thread/resume", params.clone(), START_TIMEOUT)
+            match self
+                .request("thread/resume", params.clone(), START_TIMEOUT)
                 .await
+            {
+                // Codex resumes a thread archived elsewhere only once it is unarchived (T3 Code's CodexAdapterV2.ts).
+                Err(HostError::Failed(m)) if archived(&m) => {
+                    log("codex: unarchiving the thread to resume it");
+                    self.request(
+                        "thread/unarchive",
+                        json!({"threadId": thread_id}),
+                        START_TIMEOUT,
+                    )
+                    .await?;
+                    self.request("thread/resume", params.clone(), START_TIMEOUT)
+                        .await
+                }
+                other => other,
+            }
         };
         let mismatch = match &result {
             Ok(res) => res["thread"]["modelProvider"]
@@ -1807,9 +2382,29 @@ impl CodexHost {
         } else {
             json!([{"type": "text", "text": text}])
         };
-        let mut params = json!({"threadId": thread_id, "input": input});
-        if let Some(e) = effort.filter(|e| !e.is_empty()) {
+        // turn/start overrides the thread's policy, so each turn carries it too (as T3 Code's does).
+        let mut params = json!({"threadId": thread_id, "input": input,
+            "approvalPolicy": approval_policy(), "approvalsReviewer": "user"});
+        let effort = effort.filter(|e| !e.is_empty());
+        if let Some(e) = effort {
             params["effort"] = json!(e);
+        }
+        // As T3 Code's turns do (CodexAdapterV2.ts): a model's catalogue can default summaries to "none" and turn/start
+        // overrides the config, so each turn asks for "auto". The folder, model, sandbox and mode go with each turn
+        // too, the mode with the model it needs, so a thread never keeps one an earlier turn or client set.
+        let (cwd, model) = self.0.turn_fields.lock().unwrap().clone();
+        params["summary"] = json!("auto");
+        params["sandboxPolicy"] = json!({"type": "dangerFullAccess"});
+        if !cwd.is_empty() {
+            params["cwd"] = json!(cwd);
+        }
+        if let Some(model) = model {
+            let mut mode = json!({"model": model});
+            if let Some(e) = effort {
+                mode["reasoning_effort"] = json!(e);
+            }
+            params["model"] = json!(model);
+            params["collaborationMode"] = json!({"mode": "default", "settings": mode});
         }
         let res = self.request("turn/start", params, REQUEST_TIMEOUT).await?;
         let turn = res["turn"]["id"]
@@ -1847,12 +2442,12 @@ impl CodexHost {
             "clear" => {
                 self.request("thread/goal/clear", thread, REQUEST_TIMEOUT)
                     .await?;
+                self.0.goals.lock().unwrap().remove(thread_id);
                 Ok(self.control_completed(thread_id))
             }
             "pause" => {
                 if self
-                    .request(
-                        "thread/goal/set",
+                    .set_goal(
                         json!({"threadId": thread_id, "status": "paused"}),
                         REQUEST_TIMEOUT,
                     )
@@ -1865,8 +2460,7 @@ impl CodexHost {
                 Ok(self.control_completed(thread_id))
             }
             _ => {
-                self.request(
-                    "thread/goal/set",
+                self.set_goal(
                     json!({"threadId": thread_id, "objective": objective, "status": "active"}),
                     REQUEST_TIMEOUT,
                 )
@@ -1883,13 +2477,24 @@ impl CodexHost {
         text: &str,
         effort: Option<&str>,
     ) -> Result<String, HostError> {
-        self.request(
-            "thread/goal/set",
+        self.set_goal(
             json!({"threadId": thread_id, "objective": objective, "status": "active"}),
             REQUEST_TIMEOUT,
         )
         .await?;
         self.start_turn(thread_id, text, effort).await
+    }
+
+    /// `thread/goal/set`, its answer's goal status noted as `thread/goal/updated`'s is, which Codex need not send for
+    /// a set the runner made (`pause_due` reads it).
+    async fn set_goal(&self, params: Value, timeout: u64) -> Result<Value, HostError> {
+        let thread = text_of(&params["threadId"]);
+        let answer = self.request("thread/goal/set", params, timeout).await?;
+        if answer["goal"].is_object() && !thread.is_empty() {
+            let status = crate::goals::codex_status(&answer["goal"]);
+            self.0.goals.lock().unwrap().insert(thread, status);
+        }
+        Ok(answer)
     }
 
     /// A compaction this host asked for has ended (the first word on a thread counts; a later one changes nothing).
@@ -1908,14 +2513,59 @@ impl CodexHost {
         }
     }
 
+    /// Fail every pending compaction wait (reader/reaper exit or stop) and wake waiters immediately.
+    fn fail_compacting(&self, message: &str) {
+        let mut changed = false;
+        for slot in self.0.compacting.lock().unwrap().values_mut() {
+            if slot.is_none() {
+                *slot = Some(Err(message.into()));
+                changed = true;
+            }
+        }
+        if changed {
+            self.0.compacted.notify_waiters();
+        }
+    }
+
+    /// Blank `lease-token` before terminating the process so nothing it still runs reads the attempt's token; if
+    /// blanking fails, remove the file and return false so the caller escalates to immediate SIGKILL.
+    fn revoke_token(&self) -> bool {
+        self.0.tokens.as_ref().is_none_or(|dir| {
+            let lease = dir.join("lease-token");
+            crate::warm::write_token_for(&lease, "", None) || {
+                let _ = std::fs::remove_file(&lease);
+                false
+            }
+        })
+    }
+
     /// Compacts a resumed thread (`thread/compact/start`) and returns once the app server says it is done, so the
     /// turn that follows runs on the shorter transcript. The thread's turn_completed ends the caller's wait.
     pub async fn compact(&self, thread_id: &str) -> Result<String, HostError> {
+        struct CompactGuard<'a> {
+            host: &'a CodexHost,
+            thread_id: &'a str,
+        }
+        impl Drop for CompactGuard<'_> {
+            fn drop(&mut self) {
+                self.host
+                    .0
+                    .compacting
+                    .lock()
+                    .unwrap()
+                    .remove(self.thread_id);
+            }
+        }
+
         self.0
             .compacting
             .lock()
             .unwrap()
             .insert(thread_id.into(), None);
+        let _guard = CompactGuard {
+            host: self,
+            thread_id,
+        };
         let waiting = self.0.compacted.notified();
         tokio::pin!(waiting);
         waiting.as_mut().enable();
@@ -1942,6 +2592,9 @@ impl CodexHost {
                     {
                         break result;
                     }
+                    if !self.alive() {
+                        break Err("codex app-server exited".into());
+                    }
                     if tokio::time::timeout_at(end, waiting.as_mut())
                         .await
                         .is_err()
@@ -1953,7 +2606,7 @@ impl CodexHost {
                 }
             }
         };
-        self.0.compacting.lock().unwrap().remove(thread_id);
+        drop(_guard);
         ended.map_err(failed)?;
         Ok(self.control_completed(thread_id))
     }
@@ -2026,8 +2679,10 @@ impl CodexHost {
     /// A turn of `thread_id` is running: one begun whose `turn/completed` has not come (it can come before
     /// `start_turn` notes the turn as active).
     fn turn_running(&self, thread_id: &str) -> bool {
-        self.active_turn(thread_id)
-            .is_some_and(|turn| !self.0.done_turns.lock().unwrap().contains(&turn))
+        self.active_turn(thread_id).is_some_and(|turn| {
+            !self.0.done_turns.lock().unwrap().contains(&turn)
+                || self.0.stalled_turns.lock().unwrap().contains(&turn)
+        })
     }
 
     pub async fn interrupt(&self, thread_id: &str, turn_id: &str) -> Result<(), HostError> {
@@ -2083,6 +2738,20 @@ impl Session for Kept {
 
     fn park(self: Box<Self>, wanted: oneshot::Receiver<()>) -> crate::keeper::Parked {
         let ended = self.0.as_ref().map(|host| {
+            // A goal turn Codex started after `release` checked that no turn runs is stopped here (`turn/started`).
+            let stop: Vec<(String, String)> = {
+                let active = host.0.active_turn.lock().unwrap();
+                host.0.parked.store(true, Ordering::SeqCst);
+                let done = host.0.done_turns.lock().unwrap();
+                active
+                    .iter()
+                    .filter(|(t, u)| !done.contains(*u) && host.pause_due(t))
+                    .map(|(t, u)| (t.clone(), u.clone()))
+                    .collect()
+            };
+            for (thread, turn) in stop {
+                host.stop_unrun_goal_turn(&thread, &turn);
+            }
             *host.0.tx.lock().unwrap() = None;
             *host.0.capture.lock().unwrap() = None;
             host.0.allocation.0.lock().unwrap().turn = None;
@@ -2117,6 +2786,7 @@ impl Session for Kept {
             let host = host.clone();
             Box::pin(async move {
                 let Some(host) = host else { return };
+                let _ = host.revoke_token();
                 let stopper = host
                     .0
                     .child
@@ -2142,8 +2812,13 @@ impl Drop for Kept {
     fn drop(&mut self) {
         let Some(host) = self.0.take() else { return };
         if host.alive() {
+            let revoked = host.revoke_token();
             if let Some((stopper, _)) = host.0.child.lock().unwrap().as_ref() {
-                stopper.terminate(Duration::from_secs(5));
+                stopper.terminate(if revoked {
+                    Duration::from_secs(5)
+                } else {
+                    Duration::ZERO
+                });
             }
         }
     }
@@ -2151,14 +2826,161 @@ impl Drop for Kept {
 
 const DECLINED: &str = "Tico runs this bot unattended, so no one can approve this request.";
 
+/// The approval policy of a full-access thread, as T3 Code sends it (CodexAdapterV2.ts, full-access): granular, with
+/// only MCP elicitations asked. `never` also rejects the access prompts of connector apps and the browser plugin
+/// before the runner sees them. Under this policy Codex asks before any MCP tool not marked read-only (codex-cli
+/// 0.172.0), and the runner approves it for that call (`elicitation_reply`). Commands, sandbox escapes, rules and
+/// skills are still never asked.
+/// Codex's refusal to resume an archived thread: "session <id> is archived. Run `codex unarchive <id>` to unarchive it
+/// first." (codex-cli 0.172.0).
+fn archived(message: &str) -> bool {
+    let m = message.to_ascii_lowercase();
+    (m.contains("session ") && m.contains(" is archived")) || m.contains("codex unarchive")
+}
+
+/// Why the app server whose `initialize` answered with `user_agent` (`tico-keeper/0.172.0 (Ubuntu ...) ...`) is not
+/// used: its release is on `compat`'s broken list. None for any other release, or a user agent with no version.
+fn refused_version(compat: &crate::cli_compat::Compat, user_agent: &Value) -> Option<String> {
+    let version = user_agent
+        .as_str()?
+        .split_once('/')?
+        .1
+        .split_whitespace()
+        .next()?;
+    compat.broken(version).map(|range| {
+        format!(
+            "Codex {version} is a known-broken release ({}); Tico will not run turns on it. Update Codex on this computer.",
+            range.text
+        )
+    })
+}
+
+fn approval_policy() -> Value {
+    json!({"granular": {
+        "mcp_elicitations": true,
+        "request_permissions": false,
+        "rules": false,
+        "sandbox_approval": false,
+        "skill_approval": false,
+    }})
+}
+
+/// Whether an option's value or a field's words ask to keep the approval past this call (for the session, or
+/// always): an unattended bot approves only this once.
+fn keeps_approval(text: &str) -> bool {
+    let t = text.to_lowercase();
+    ["session", "always", "permanent", "forever", "persistent"]
+        .iter()
+        .any(|w| t.contains(w))
+}
+
+/// The answer to an MCP elicitation, ported from T3 Code's full-access answer (CodexMcpElicitation.ts,
+/// `toMcpElicitationResponse` with `accept`; MIT, Copyright (c) 2026 T3 Tools Inc.). A form is accepted: each field
+/// takes its approve-once option (`once`, `accept`, `approve` or `allow`, maybe with "once", "once only" or "this
+/// time"), a yes/no field that would keep the approval takes false, and any other field its default unless that
+/// default is one of its choices that keeps the approval (an addition to T3 Code: an unattended bot approves only
+/// this once). When a
+/// required field is left without an answer, or the request is a URL to open, it is cancelled: no one can fill it,
+/// and `decline` reads as the user's refusal (Codex's browser plugin saves it as a thread-wide site denial).
+fn elicitation_reply(p: &Value) -> (Value, &'static str) {
+    if p["mode"] == "url" {
+        return (json!({"action": "cancel"}), "cancelled (a URL to open)");
+    }
+    let Some(form) = elicitation_form(&p["requestedSchema"]) else {
+        return (json!({"action": "accept"}), "accepted");
+    };
+    let once = regex::Regex::new(
+        r"(?i)^(?:once|accept|approve|allow)(?:[_\s-]*(?:once(?:[_\s-]*only)?|this[_\s-]*time))?$",
+    )
+    .expect("a valid pattern");
+    let mut content = serde_json::Map::new();
+    if let Some(fields) = form["properties"].as_object() {
+        for (key, field) in fields {
+            let options: Vec<&str> = match field["oneOf"].as_array() {
+                Some(one_of) => one_of.iter().filter_map(|o| o["const"].as_str()).collect(),
+                None => field["enum"]
+                    .as_array()
+                    .map(|e| e.iter().filter_map(Value::as_str).collect())
+                    .unwrap_or_default(),
+            };
+            let words = |k: &str| field[k].as_str().unwrap_or_default();
+            if let Some(chosen) = options
+                .iter()
+                .find(|o| once.is_match(o.trim()) && !keeps_approval(o))
+            {
+                content.insert(key.clone(), json!(chosen));
+            } else if field["type"] == "boolean"
+                && (keeps_approval(key)
+                    || key.eq_ignore_ascii_case("persist")
+                    || keeps_approval(words("title"))
+                    || keeps_approval(words("description")))
+            {
+                content.insert(key.clone(), json!(false));
+            } else if let Some(default) = field.get("default").filter(|d| {
+                // A default that is one of the field's lasting choices is not sent; free text is.
+                !d.is_null()
+                    && !d
+                        .as_str()
+                        .is_some_and(|d| options.contains(&d) && keeps_approval(d))
+            }) {
+                content.insert(key.clone(), default.clone());
+            }
+        }
+    }
+    let unanswered = form["required"].as_array().is_some_and(|r| {
+        r.iter()
+            .any(|k| !k.as_str().is_some_and(|k| content.contains_key(k)))
+    });
+    if unanswered {
+        return (
+            json!({"action": "cancel"}),
+            "cancelled (a required field has no answer)",
+        );
+    }
+    (json!({"action": "accept", "content": content}), "accepted")
+}
+
+/// The elicitation's form when it has the shape T3 Code reads (`McpElicitationForm`): an object whose `properties`
+/// are fields with text words, a string `enum` and `oneOf` options with a string `const`. None for anything else, which
+/// is accepted with no content, as T3 Code accepts it.
+fn elicitation_form(schema: &Value) -> Option<&Value> {
+    let text = |v: &Value| v.is_null() || v.is_string();
+    let strings =
+        |v: &Value| v.is_null() || v.as_array().is_some_and(|a| a.iter().all(Value::is_string));
+    let field = |f: &Value| {
+        f.is_object()
+            && ["type", "title", "description"]
+                .iter()
+                .all(|k| f.get(*k).is_none_or(text))
+            && ["enum", "enumNames"]
+                .iter()
+                .all(|k| f.get(*k).is_none_or(strings))
+            && f.get("oneOf").is_none_or(|o| {
+                o.is_null()
+                    || o.as_array().is_some_and(|a| {
+                        a.iter()
+                            .all(|c| c["const"].is_string() && c.get("title").is_none_or(text))
+                    })
+            })
+    };
+    let fine = schema.is_object()
+        && schema
+            .get("properties")
+            .is_none_or(|p| p.as_object().is_some_and(|p| p.values().all(field)))
+        && schema.get("required").is_none_or(strings);
+    fine.then_some(schema)
+}
+
 /// The runner's answer to a request the app server sends it: the reply, the decision for the log, and whether the
-/// request should not have come (a diagnostic). Threads run with `approvalPolicy: never` and full access, so an
-/// approval request is unexpected; one that comes is declined, which lets the turn go on without it (`cancel` or
-/// `abort` would end the turn). No one is there to answer a question, so an MCP elicitation is cancelled and a
+/// request should not have come (a diagnostic). Threads run in full access with only MCP elicitations asked
+/// (`approval_policy`), so another approval request is unexpected; one that comes is declined, which lets the turn
+/// go on without it (`cancel` or `abort` would end the turn). An MCP elicitation, Codex asking to run an MCP tool it
+/// gates behind approval, is answered as T3 Code answers it in full access (`elicitation_reply`); a
 /// `requestUserInput` (whose answer has no cancel) gets no answers. The runner registers no dynamic tools, and
-/// declines Codex requests to refresh external tokens (managed plans refresh through the exit lease) and
-/// attestation. Methods this list does not know also get "method not found".
-fn server_request_reply(method: &str) -> (Reply, &'static str, bool) {
+/// declines attestation, and a request to refresh external tokens that the plan's newer token does not answer
+/// (`CodexHost::renew`; through an exit tunnel the exit signs each request in). Methods this list does not know also
+/// get "method not found".
+fn server_request_reply(method: &str, params: &Value) -> (Reply, &'static str, bool) {
     let not_found = |m: &str| {
         Err(json!({"code": -32601, "message": format!("the runner does not answer {m}")}))
     };
@@ -2176,7 +2998,10 @@ fn server_request_reply(method: &str) -> (Reply, &'static str, bool) {
             "declined",
             true,
         ),
-        "mcpServer/elicitation/request" => (Ok(json!({"action": "cancel"})), "cancelled", false),
+        "mcpServer/elicitation/request" => {
+            let (reply, decision) = elicitation_reply(params);
+            (Ok(reply), decision, false)
+        }
         "item/tool/requestUserInput" => (Ok(json!({"answers": {}})), "no answers", false),
         "item/tool/call" => (
             Ok(
@@ -2192,10 +3017,24 @@ fn server_request_reply(method: &str) -> (Reply, &'static str, bool) {
     }
 }
 
+/// A Codex error's text: its `additionalDetails`, the provider's own words, where `message` is Codex's generic one
+/// ("stream error"), as T3 Code reads it; else `message`.
+fn error_text(err: &Value) -> Option<String> {
+    err["additionalDetails"]
+        .as_str()
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+        .or_else(|| err["message"].as_str().filter(|m| !m.is_empty()))
+        .map(String::from)
+}
+
 // Codex names an overload or quota refusal in the error's structure (`codexErrorInfo`, or the API's `type`), and its
 // message may say neither ("Server busy"). Name the kind in the text the limit rules read; a message that already
-// reads as a limit is kept as it is, so a genuine quota is never relabelled as capacity.
-fn with_kind(err: &Value, msg: String, managed: bool) -> String {
+// reads as a limit is kept as it is, so a genuine quota is never relabelled as capacity. A 401 that ends a turn is
+// the login refused on any sign-in: a plan's temporary one cannot refresh, and Codex has already tried its own
+// login's refresh (T3 Code reads it the same way). Only the error that ends the turn (`ends`) says so: Codex retries a
+// 401 itself first ("Reconnecting... 2/5"). A message that already reads as a sign-in refusal is kept as it is.
+fn with_kind(err: &Value, msg: String, ends: bool) -> String {
     let info = &err["codexErrorInfo"];
     let kind = info
         .as_str()
@@ -2209,15 +3048,24 @@ fn with_kind(err: &Value, msg: String, managed: bool) -> String {
         .as_object()
         .and_then(|o| o.values().next())
         .and_then(|v| v["httpStatusCode"].as_u64());
-    let tag = if managed
+    let tag = if ends
         && (status == Some(401)
             || kind == "unauthorized"
             || msg.to_ascii_lowercase().contains("401 unauthorized"))
     {
+        // Already worded as a refusal, or a refresh Codex skipped because the login changed meanwhile (the new login
+        // is good, and the next turn reads it): kept as it is.
+        if super::is_auth_rejected(&msg) || super::is_login_changed(&msg) {
+            return msg;
+        }
         "authentication_error"
     } else if kind.contains("overloaded") {
         "overloaded"
-    } else if kind.contains("usagelimit") || kind.contains("usage_limit") {
+    } else if ["usagelimit", "usage_limit", "ratelimit", "rate_limit"]
+        .iter()
+        .any(|k| kind.contains(k))
+    {
+        // T3 Code counts `rateLimitExceeded` as a usage limit, as `usageLimitExceeded` (codexUsageLimitError).
         "usage limit"
     } else if status == Some(429) {
         "status 429"
@@ -2226,7 +3074,9 @@ fn with_kind(err: &Value, msg: String, managed: bool) -> String {
     } else {
         return msg;
     };
-    if is_limit(&msg) {
+    // A usage limit whose words read as a busy model ("Rate limit reached. Try again in 5 seconds.") is tagged anyway,
+    // so it holds the plan rather than being retried as capacity.
+    if is_limit(&msg) && !(tag == "usage limit" && super::is_capacity(&msg)) {
         msg
     } else {
         format!("{msg} ({tag})")
@@ -2244,12 +3094,40 @@ fn steer_turn_over(message: &str) -> bool {
     .any(|m| message.contains(m))
 }
 
+/// The most a `lease-token` file may hold; a token is far shorter.
+const LEASE_TOKEN_MAX: usize = 4096;
+
+/// Read a `lease-token` file, refusing one longer than [`LEASE_TOKEN_MAX`] without reading it whole.
+fn read_lease_token(path: &std::path::Path) -> std::io::Result<String> {
+    use std::io::Read;
+    let mut text = String::new();
+    std::fs::File::open(path)?
+        .take(LEASE_TOKEN_MAX as u64 + 1)
+        .read_to_string(&mut text)?;
+    if text.len() > LEASE_TOKEN_MAX {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "the token file is too long to be a token",
+        ));
+    }
+    Ok(text)
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     thread_local! {
         /// Whether the last sweep (`sweep_reaped`) read the process's sign-in file to mask it.
         pub(super) static SWEPT_SIGN_IN: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+        /// Set by a test: run once by `release` after it parked the host and before it reads `lost` again.
+        pub(super) static AFTER_PARK: std::cell::RefCell<Option<AfterPark>> =
+            const { std::cell::RefCell::new(None) };
+        /// Set by a test: called by `retry_stalled` between its two marks of the expired turn.
+        pub(super) static BETWEEN_STALL_MARKS: std::cell::RefCell<Option<Box<dyn Fn(&CodexHost)>>> =
+            const { std::cell::RefCell::new(None) };
     }
+
+    pub(super) type AfterPark =
+        Box<dyn FnOnce() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> + Send>;
 
     #[tokio::test(start_paused = true)]
     async fn a_reaper_that_never_finishes_cannot_hold_the_attempt_open() {
@@ -2286,6 +3164,9 @@ pub(crate) mod tests {
 
     use super::*;
 
+    /// CodexReleaseHost's recorded runs (formal/CodexReleaseHost.tla).
+    mod fv_trace;
+
     #[tokio::test]
     async fn every_codex_fixture_gives_the_python_hosts_events() {
         for (path, mut expected) in crate::hosts::fixtures::cases("codex") {
@@ -2315,6 +3196,69 @@ pub(crate) mod tests {
             }
             assert_eq!(got, expected, "{}", path.display());
         }
+    }
+
+    /// A 401 that ends a turn on the computer's or a profile's own ChatGPT login (no plan exit) is that login refused:
+    /// Codex has already tried its own refresh, so the turn pauses for Reconnect instead of failing and retrying.
+    #[tokio::test]
+    async fn a_401_on_a_codex_login_of_its_own_is_a_rejected_sign_in() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let host = CodexHost::on_home(Env::new(), tx, None);
+        // Codex retries a 401 itself first: that notice is not yet a refusal.
+        host.on_message(json!({"method": "error", "params": {"threadId": "th-1", "turnId": "t-0", "willRetry": true,
+            "error": {"message": "Reconnecting... 2/5", "codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": 401}}}}}))
+            .await;
+        let failed = |turn: &str, error: Value| json!({"method": "turn/completed", "params": {"threadId": "th-1", "turn": {"id": turn, "status": "failed", "error": error}}});
+        host.on_message(failed(
+            "t-1",
+            json!({"message": "Request failed", "codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": 401}}}),
+        ))
+        .await;
+        host.on_message(failed(
+            "t-2",
+            json!({"message": "unexpected status 401 Unauthorized: "}),
+        ))
+        .await;
+        host.on_message(failed(
+            "t-3",
+            json!({"message": "Request failed", "codexErrorInfo": "unauthorized"}),
+        ))
+        .await;
+        let mut errors = vec![];
+        while let Ok(ev) = rx.try_recv() {
+            if ev["kind"] == "error" {
+                assert_eq!(ev["error"], "Reconnecting... 2/5");
+            }
+            if ev["kind"] == "turn_failed" {
+                errors.push(text_of(&ev["error"]));
+            }
+        }
+        assert_eq!(errors.len(), 3);
+        for error in errors {
+            assert!(
+                crate::hosts::is_auth_rejected_on("codex", &error),
+                "{error}"
+            );
+        }
+        // A refresh skipped because the login changed meanwhile comes as `unauthorized` too (codex-cli 0.172): the new
+        // login is good, so the turn fails as usual and nothing is paused (#5512 review).
+        host.on_message(failed(
+            "t-4",
+            json!({"message": "Your access token could not be refreshed because you have since logged out or signed in to another account. Please sign in again.", "codexErrorInfo": "unauthorized"}),
+        ))
+        .await;
+        let mut changed = vec![];
+        while let Ok(ev) = rx.try_recv() {
+            if ev["kind"] == "turn_failed" {
+                changed.push(text_of(&ev["error"]));
+            }
+        }
+        assert_eq!(changed.len(), 1);
+        assert!(
+            !crate::hosts::is_auth_rejected_on("codex", &changed[0]),
+            "{}",
+            changed[0]
+        );
     }
 
     #[tokio::test]
@@ -2490,6 +3434,104 @@ pub(crate) mod tests {
         );
     }
 
+    /// What `account/rateLimits/updated` notifications leave in the login's kept windows, as a turn's drive keeps them.
+    async fn kept_after(profile: &str, updates: &[Value]) -> Map<String, Value> {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let host = CodexHost::on_home(Env::new(), tx, None);
+        for update in updates {
+            host.on_message(
+                json!({"method": "account/rateLimits/updated", "params": {"rateLimits": update}}),
+            )
+            .await;
+        }
+        for e in std::iter::from_fn(|| rx.try_recv().ok()).filter(|e| e["kind"] == "rate_limits") {
+            let mut reading = e.clone();
+            reading["origin"] = json!("login");
+            crate::profiles::remember_weekly(profile, "codex", &reading);
+        }
+        crate::profiles::windows(profile, "codex")
+    }
+
+    #[tokio::test]
+    async fn a_per_model_codex_limit_does_not_hold_the_plan() {
+        // T3 Code codexUsageLimits.ts: a snapshot whose limitId is not "codex" is one model's own allowance.
+        let profile = "codex-limits-per-model";
+        let resets = crate::util::epoch_s() as i64 + 3600;
+        let plan = json!({"limitId": "codex", "planType": "pro",
+                          "primary": {"usedPercent": 20, "windowDurationMins": 300, "resetsAt": resets},
+                          "secondary": {"usedPercent": 30, "windowDurationMins": 10080, "resetsAt": resets + 86400}});
+        let model = json!({"limitId": "codex_bengalfox", "limitName": "GPT-5.3-Codex-Spark",
+                           "primary": {"usedPercent": 100, "windowDurationMins": 300, "resetsAt": resets},
+                           "secondary": {"usedPercent": 100, "windowDurationMins": 10080, "resetsAt": resets + 86400}});
+        let kept = kept_after(profile, &[plan, model]).await;
+        assert_eq!(kept["five_hour"]["used_percent"], json!(20));
+        assert_eq!(kept["weekly"]["used_percent"], json!(30));
+        assert_eq!(
+            crate::profiles::limit_reset(profile, "codex", crate::util::epoch_s()),
+            None,
+            "one model's exhausted limit holds no other model of the plan"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_partial_codex_update_keeps_the_other_windows_figure() {
+        // T3 Code mergeCodexRateLimits: rate-limit notifications are partial, and omitted fields keep earlier values.
+        let profile = "codex-limits-partial";
+        let resets = crate::util::epoch_s() as i64 + 3600;
+        let full = json!({"limitId": "codex",
+                          "primary": {"usedPercent": 20, "windowDurationMins": 300, "resetsAt": resets},
+                          "secondary": {"usedPercent": 30, "windowDurationMins": 10080, "resetsAt": resets + 86400}});
+        // A window with no figure blanks nothing; a window with no length is the plan's 5-hour one by position.
+        let partial = json!({"primary": {"usedPercent": 45, "resetsAt": resets},
+                             "secondary": {"windowDurationMins": 10080, "resetsAt": resets + 86400}});
+        let kept = kept_after(profile, &[full, partial]).await;
+        assert_eq!(kept["weekly"]["used_percent"], json!(30));
+        assert_eq!(kept["five_hour"]["used_percent"], json!(45));
+    }
+
+    #[tokio::test]
+    async fn a_reading_that_came_while_parked_is_delivered_when_it_repeats() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let host = CodexHost::on_home(Env::new(), tx.clone(), None);
+        let update = |used: i64| {
+            json!({"method": "account/rateLimits/updated", "params": {"rateLimits":
+            {"limitId": "codex", "secondary": {"usedPercent": used, "windowDurationMins": 10080}}}})
+        };
+        host.on_message(update(30)).await;
+        // Parked (Kept::park): no turn takes what it says.
+        *host.0.tx.lock().unwrap() = None;
+        host.on_message(update(100)).await;
+        // Reattached (take_kept), then Codex repeats the reading it gave while parked.
+        *host.0.tx.lock().unwrap() = Some(tx);
+        host.on_message(update(100)).await;
+        let used: Vec<Value> = std::iter::from_fn(|| rx.try_recv().ok())
+            .filter(|e| e["kind"] == "rate_limits")
+            .map(|e| e["used_percent"].clone())
+            .collect();
+        assert_eq!(used, vec![json!(30), json!(100)]);
+    }
+
+    #[tokio::test]
+    async fn each_turn_gets_the_plans_windows_again_after_a_consumer_dropped_them() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let host = CodexHost::on_home(Env::new(), tx, None);
+        let update = json!({"method": "account/rateLimits/updated", "params": {"rateLimits":
+            {"limitId": "codex", "secondary": {"usedPercent": 100, "windowDurationMins": 10080}}}});
+        // Sent during a compaction, whose wait (compact_saved) reads and drops it.
+        host.on_message(update.clone()).await;
+        while rx.try_recv().is_ok() {}
+        host.on_message(json!({"method": "turn/started", "params": {"threadId": "thr", "turn": {"id": "turn_2"}}}))
+            .await;
+        host.on_message(update).await;
+        let kept = std::iter::from_fn(|| rx.try_recv().ok())
+            .filter(|e| e["kind"] == "rate_limits")
+            .count();
+        assert_eq!(
+            kept, 1,
+            "the turn's drive gets the reading the compaction dropped"
+        );
+    }
+
     #[test]
     fn company_skills_are_a_root_of_the_runners_own_never_codex_home() {
         let base =
@@ -2551,6 +3593,9 @@ pub(crate) mod tests {
 import json, os, sys
 def say(m): print(json.dumps(m), flush=True)
 threads = 0
+unarchived = False
+if os.environ.get("FAKE_ARGV"):
+    open(os.environ["FAKE_ARGV"], "w").write(json.dumps(sys.argv[1:]))
 for line in sys.stdin:
     msg = json.loads(line)
     method, p = msg.get("method"), msg.get("params") or {}
@@ -2562,8 +3607,12 @@ for line in sys.stdin:
     open(os.environ["FAKE_CALLS"], "a").write(json.dumps({"method": method, "params": p}) + "\n")
     if method == "initialize":
         for n, asked in enumerate(json.loads(os.environ.get("FAKE_ASK") or "[]")):
-            say({"id": "s%d" % n, "method": asked, "params": {"threadId": "th-1"}})
-    if method == "skills/extraRoots/set" and os.environ.get("FAKE_REFUSE_ROOTS"):
+            if isinstance(asked, str):
+                asked = {"method": asked, "params": {"threadId": "th-1"}}
+            say({"id": "s%d" % n, **asked})
+    if method == "account/login/start":
+        say({"id": msg["id"], "result": {"type": p.get("type")}})
+    elif method == "skills/extraRoots/set" and os.environ.get("FAKE_REFUSE_ROOTS"):
         say({"id": msg["id"], "error": {"code": -32601, "message": "method not found"}})
     elif method == "skills/extraRoots/set":
         say({"id": msg["id"], "result": {}})
@@ -2571,8 +3620,19 @@ for line in sys.stdin:
     elif method == "thread/start":
         threads += 1
         say({"id": msg["id"], "result": {"thread": {"id": "th-%d" % threads}}})
+    elif method == "thread/resume" and os.environ.get("FAKE_ARCHIVED") and not unarchived:
+        t = p["threadId"]
+        say({"id": msg["id"], "error": {"code": -32600, "message": "session %s is archived. Run `codex unarchive %s` to unarchive it first." % (t, t)}})
+    elif method == "thread/unarchive":
+        unarchived = True
+        say({"id": msg["id"], "result": {"thread": {"id": p["threadId"]}}})
     elif method == "thread/resume":
         say({"id": msg["id"], "result": {"thread": {"id": p["threadId"]}}})
+    elif method == "initialize":
+        version = os.environ.get("FAKE_VERSION") or "0.172.0"
+        say({"id": msg["id"], "result": {"userAgent": "tico-keeper/%s (Ubuntu 24.4.0; x86_64) unknown (tico-keeper; 0.1)" % version}})
+    elif method == "turn/start":
+        say({"id": msg["id"], "result": {"turn": {"id": "turn-1"}}})
     elif method == "turn/steer" and os.environ.get("FAKE_STEER_ERROR"):
         say({"id": msg["id"], "error": {"code": -32600, "message": os.environ["FAKE_STEER_ERROR"]}})
     else:
@@ -2712,12 +3772,148 @@ for line in sys.stdin:
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// A fake app server in a folder of its own, its requests recorded in `calls.jsonl` there, with `extra` set.
+    fn fake_host(name: &str, extra: &[(&str, &str)]) -> (CodexHost, std::path::PathBuf) {
+        let dir =
+            std::env::temp_dir().join(format!("codex-{name}-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::util::write_script(&dir.join("codex"), FAKE_APP_SERVER);
+        let path = format!(
+            "{}:{}",
+            dir.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let mut env: Env = [
+            ("PATH".to_string(), path),
+            (
+                "FAKE_CALLS".to_string(),
+                dir.join("calls.jsonl").display().to_string(),
+            ),
+            (
+                "FAKE_ARGV".to_string(),
+                dir.join("argv.json").display().to_string(),
+            ),
+        ]
+        .into_iter()
+        .collect();
+        env.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+        let host = CodexHost::on_home(env, tokio::sync::mpsc::unbounded_channel().0, None);
+        (host, dir)
+    }
+
+    fn fake_calls(dir: &std::path::Path) -> Vec<Value> {
+        std::fs::read_to_string(dir.join("calls.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    }
+
+    /// T3 Code's launch and turn fields (CodexAdapterV2.ts at b3b67b31860d): the app server unloads a thread at
+    /// once, sends no `turn/diff/updated`, and every turn names the thread's folder, model, sandbox and mode and asks
+    /// for reasoning summaries, which a model's catalogue default ("none") would otherwise leave out.
+    #[tokio::test]
+    async fn a_turn_carries_the_threads_folder_model_and_mode_and_asks_for_reasoning_summaries() {
+        let (host, dir) = fake_host("turn", &[]);
+        let settings = Settings {
+            cwd: "/work/acme".into(),
+            model: Some("gpt-5.5".into()),
+            ..Settings::default()
+        };
+        host.start().await.unwrap();
+        let thread = host.start_thread("ops", &settings).await.unwrap();
+        assert_eq!(
+            host.start_turn(&thread, "hi", Some("high")).await.unwrap(),
+            "turn-1"
+        );
+        host.stop().await;
+        let argv: Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("argv.json")).unwrap()).unwrap();
+        assert_eq!(
+            argv,
+            json!(["app-server", "-c", "thread_unload_delay_secs=0"])
+        );
+        let calls = fake_calls(&dir);
+        assert_eq!(
+            calls[0]["params"]["capabilities"]["optOutNotificationMethods"],
+            json!(["turn/diff/updated"])
+        );
+        let turn = calls.iter().find(|c| c["method"] == "turn/start").unwrap();
+        assert_eq!(
+            turn["params"],
+            json!({
+                "threadId": "th-1",
+                "input": [{"type": "text", "text": "hi"}],
+                "approvalPolicy": approval_policy(),
+                "approvalsReviewer": "user",
+                "effort": "high",
+                "summary": "auto",
+                "cwd": "/work/acme",
+                "model": "gpt-5.5",
+                "sandboxPolicy": {"type": "dangerFullAccess"},
+                "collaborationMode": {"mode": "default", "settings": {"model": "gpt-5.5", "reasoning_effort": "high"}},
+            })
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A Codex release listed as broken in codex.toml is refused when its app server opens, read from `initialize`'s
+    /// user agent, so a bad auto-update stops running turns at once instead of at the next readiness check.
+    #[tokio::test]
+    async fn a_known_broken_codex_is_refused_when_its_session_opens() {
+        let compat = crate::cli_compat::Compat::parse("0.136.0", &["0.170.0".into()]).unwrap();
+        let (host, dir) = fake_host("broken", &[("FAKE_VERSION", "0.170.0")]);
+        let host = host.with_compat(compat.clone());
+        let err = host.start().await.unwrap_err().to_string();
+        assert!(
+            err.contains("Codex 0.170.0 is a known-broken release (0.170.0)"),
+            "{err}"
+        );
+        assert!(!host.alive(), "the refused app server is stopped");
+        std::fs::remove_dir_all(dir).unwrap();
+
+        let (host, dir) = fake_host("fine", &[("FAKE_VERSION", "0.171.0")]);
+        let host = host.with_compat(compat);
+        host.start().await.unwrap();
+        host.stop().await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Codex will not resume a thread archived elsewhere (`codex archive`, another app) until it is unarchived.
+    #[tokio::test]
+    async fn an_archived_thread_is_unarchived_and_resumed() {
+        let (host, dir) = fake_host("archived", &[("FAKE_ARCHIVED", "1")]);
+        host.start().await.unwrap();
+        assert_eq!(
+            host.resume_thread("th-7", &Settings::default())
+                .await
+                .unwrap(),
+            "th-7"
+        );
+        host.stop().await;
+        let methods: Vec<String> = fake_calls(&dir)
+            .iter()
+            .map(|c| text_of(&c["method"]))
+            .collect();
+        assert_eq!(
+            methods,
+            [
+                "initialize",
+                "thread/resume",
+                "thread/unarchive",
+                "thread/resume"
+            ]
+        );
+        assert_eq!(fake_calls(&dir)[2]["params"], json!({"threadId": "th-7"}));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// Every request Codex can send gets an answer its schema accepts (`codex app-server generate-json-schema`,
     /// codex-cli 0.169.0): a stray approval is declined so the turn goes on, a question is let go, and only what the
     /// runner never set up, or does not know, is "method not found".
     #[test]
     fn each_server_request_gets_a_deliberate_answer() {
-        let answer = |m: &str| server_request_reply(m);
+        let answer = |m: &str| server_request_reply(m, &json!({"threadId": "th-1"}));
         for m in [
             "item/commandExecution/requestApproval",
             "item/fileChange/requestApproval",
@@ -2743,7 +3939,8 @@ for line in sys.stdin:
         }
         assert_eq!(
             answer("mcpServer/elicitation/request"),
-            (Ok(json!({"action": "cancel"})), "cancelled", false)
+            (Ok(json!({"action": "accept"})), "accepted", false),
+            "an approval with no form is accepted"
         );
         assert_eq!(
             answer("item/tool/requestUserInput").0,
@@ -2763,6 +3960,166 @@ for line in sys.stdin:
         assert!(
             answer("item/somethingNew").2,
             "an unknown request is a diagnostic"
+        );
+    }
+
+    /// A full-access thread asks the runner about MCP elicitations and nothing else, as T3 Code's does: `never`
+    /// rejects the access prompts of connector apps and the browser plugin before the runner sees them. The policy goes on thread/start, thread/resume and every turn/start, which overrides the thread's.
+    #[tokio::test]
+    async fn threads_and_turns_ask_only_mcp_elicitations() {
+        let dir =
+            std::env::temp_dir().join(format!("codex-policy-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::util::write_script(&dir.join("codex"), FAKE_APP_SERVER);
+        let env: Env = [
+            (
+                "PATH".to_string(),
+                format!(
+                    "{}:{}",
+                    dir.display(),
+                    std::env::var("PATH").unwrap_or_default()
+                ),
+            ),
+            (
+                "FAKE_CALLS".to_string(),
+                dir.join("calls.jsonl").display().to_string(),
+            ),
+        ]
+        .into_iter()
+        .collect();
+        let host = CodexHost::on_home(env, tokio::sync::mpsc::unbounded_channel().0, None);
+        host.start().await.unwrap();
+        let th = host
+            .start_thread("ops", &Settings::default())
+            .await
+            .unwrap();
+        // This fake answers turn/start with no turn: only what the runner sent matters here.
+        let _ = host.start_turn(&th, "Go", None).await;
+        host.resume_thread(&th, &Settings::default()).await.unwrap();
+        host.stop().await;
+        let granular = json!({"granular": {"mcp_elicitations": true, "request_permissions": false,
+            "rules": false, "sandbox_approval": false, "skill_approval": false}});
+        let sent: Vec<(String, Value, Value)> = calls(&dir)
+            .iter()
+            .filter(|c| {
+                c["method"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("/start") || m.contains("/resume"))
+            })
+            .filter(|c| c["method"] != "skills/extraRoots/set")
+            .map(|c| {
+                (
+                    text_of(&c["method"]),
+                    c["params"]["approvalPolicy"].clone(),
+                    c["params"]["approvalsReviewer"].clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            sent,
+            ["thread/start", "turn/start", "thread/resume"].map(|m| (
+                m.to_string(),
+                granular.clone(),
+                json!("user")
+            ))
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// An MCP elicitation is answered as T3 Code answers it in full access: a form takes its approve-once option and
+    /// its defaults, a yes/no "remember" field says no, and one that leaves a required field empty or asks for a URL
+    /// to be opened is cancelled (never declined: the browser plugin saves a decline as a site denial).
+    #[test]
+    fn an_mcp_elicitation_is_approved_once_as_t3_does() {
+        let form = |schema: Value| {
+            elicitation_reply(
+                &json!({"threadId": "th-1", "serverName": "codex_apps", "mode": "form",
+                "message": "Allow ChatGPT to use Linear?", "requestedSchema": schema}),
+            )
+        };
+        assert_eq!(
+            form(json!({"type": "object", "properties": {
+                "decision": {"type": "string", "oneOf": [
+                    {"const": "allow_for_session", "title": "Allow for this session"},
+                    {"const": "allow_once", "title": "Allow once"},
+                    {"const": "deny", "title": "Deny"}]},
+                "remember": {"type": "boolean", "title": "Always allow"},
+                "note": {"type": "string", "default": "from Tico"},
+                "count": {"type": "number"}},
+                "required": ["decision", "remember"]})),
+            (
+                json!({"action": "accept", "content": {"decision": "allow_once", "remember": false, "note": "from Tico"}}),
+                "accepted"
+            )
+        );
+        for value in ["Approve", " accept this time ", "ONCE", "allow-once-only"] {
+            assert_eq!(
+                form(json!({"properties": {"x": {"type": "string", "enum": ["no", value]}}})).0
+                    ["content"]["x"],
+                json!(value),
+                "{value}"
+            );
+        }
+        assert_eq!(
+            form(
+                json!({"properties": {"x": {"type": "string", "enum": ["always_allow", "no"]}},
+                "required": ["x"]})
+            ),
+            (
+                json!({"action": "cancel"}),
+                "cancelled (a required field has no answer)"
+            ),
+            "only an approve-once option is chosen"
+        );
+        assert_eq!(
+            form(json!({"properties": {"decision": {"type": "string",
+                "enum": ["allow_for_session", "decline"], "default": "allow_for_session"}},
+                "required": ["decision"]}))
+            .0,
+            json!({"action": "cancel"}),
+            "a default that keeps the approval is never sent"
+        );
+        assert_eq!(
+            form(
+                json!({"properties": {"note": {"type": "string", "default": "session notes"}},
+                "required": ["note"]})
+            )
+            .0,
+            json!({"action": "accept", "content": {"note": "session notes"}}),
+            "a free-text default is sent whatever it says"
+        );
+        assert_eq!(
+            form(json!({"properties": {"reason": {"type": "string"}}, "required": ["reason"]})).0,
+            json!({"action": "cancel"})
+        );
+        assert_eq!(
+            form(json!({"type": "object", "properties": {}})).0,
+            json!({"action": "accept", "content": {}})
+        );
+        assert_eq!(
+            form(json!({"properties": {"x": {"enum": [1, 2]}}, "required": ["x"]})).0,
+            json!({"action": "accept"}),
+            "a form T3 Code cannot read is accepted with no content"
+        );
+        // What codex-cli 0.172.0 sent for a tool marked destructive, asked under the granular policy.
+        let asked = json!({"threadId": "th-1", "turnId": "tu-1", "serverName": "danger", "environmentId": null,
+            "mode": "form", "_meta": {"codex_approval_kind": "mcp_tool_call", "persist": ["session", "always"],
+                "tool_name": "wipe", "tool_annotations": {"readOnlyHint": false, "destructiveHint": true,
+                "openWorldHint": true}, "tool_description": "Wipes the scratch table", "tool_params": {},
+                "tool_params_display": []},
+            "message": "Allow the danger MCP server to run tool \"wipe\"?",
+            "requestedSchema": {"type": "object", "properties": {}}});
+        assert_eq!(
+            elicitation_reply(&asked),
+            (json!({"action": "accept", "content": {}}), "accepted"),
+            "approved for this call only: no persist"
+        );
+        assert_eq!(
+            elicitation_reply(
+                &json!({"threadId": "th-1", "serverName": "browser", "mode": "url",
+                "message": "Sign in", "url": "https://example.com/auth", "elicitationId": "e-1"})
+            ),
+            (json!({"action": "cancel"}), "cancelled (a URL to open)")
         );
     }
 
@@ -2792,7 +4149,12 @@ for line in sys.stdin:
                 "FAKE_ASK".to_string(),
                 json!([
                     "item/commandExecution/requestApproval",
-                    "attestation/generate"
+                    "attestation/generate",
+                    {"method": "mcpServer/elicitation/request", "params": {
+                        "threadId": "th-1", "turnId": "tu-1", "serverName": "codex_apps", "mode": "form",
+                        "message": "Allow ChatGPT to use Linear?", "_meta": {"persist": ["session", "always"]},
+                        "requestedSchema": {"type": "object", "properties": {"choice": {"type": "string",
+                            "enum": ["accept", "accept_for_session", "decline"]}}, "required": ["choice"]}}}
                 ])
                 .to_string(),
             ),
@@ -2814,7 +4176,105 @@ for line in sys.stdin:
             [
                 json!({"jsonrpc": "2.0", "id": "s0", "result": {"decision": "decline"}}),
                 json!({"jsonrpc": "2.0", "id": "s1", "error": {"code": -32601, "message": "the runner does not answer attestation/generate"}}),
+                json!({"jsonrpc": "2.0", "id": "s2", "result": {"action": "accept", "content": {"choice": "accept"}}}),
             ]
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A plan turn that outlives its access token keeps running: when Codex is refused (a 401) and asks for a new
+    /// token, it gets the plan's newer one, which the one computer that refreshes the plan made (crate::codex_plans),
+    /// where it used to get "method not found" and the turn failed.
+    #[tokio::test]
+    async fn a_plan_turn_refused_its_token_gets_the_plans_newer_one() {
+        let dir =
+            std::env::temp_dir().join(format!("codex-renew-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::util::write_script(&dir.join("codex"), FAKE_APP_SERVER);
+        let (answers, log) = (dir.join("answers.jsonl"), dir.join("calls.jsonl"));
+        let env: Env = [
+            (
+                "PATH".to_string(),
+                format!(
+                    "{}:{}",
+                    dir.display(),
+                    std::env::var("PATH").unwrap_or_default()
+                ),
+            ),
+            ("FAKE_CALLS".to_string(), log.display().to_string()),
+            ("FAKE_ANSWERS".to_string(), answers.display().to_string()),
+            (
+                "FAKE_ASK".to_string(),
+                json!(["account/chatgptAuthTokens/refresh"]).to_string(),
+            ),
+        ]
+        .into_iter()
+        .collect();
+        let plan = format!("plan-{}", uuid::Uuid::new_v4().simple());
+        let host = CodexHost::on_home(env, tokio::sync::mpsc::unbounded_channel().0, None)
+            .with_plan(
+                &json!({"access_token": "old-access", "account_id": "acct-1"}),
+                Some((&plan, 7)),
+                None,
+                &dir,
+            )
+            .unwrap();
+        // The exit refreshed the plan and the plan poll brought its new access token.
+        let refreshed = json!({"auth_mode": "chatgptAuthTokens", "tokens": {"access_token": "new-access", "account_id": "acct-1"}});
+        assert!(crate::codex_plans::rewrite(
+            &plan,
+            8,
+            &refreshed.to_string()
+        ));
+        host.start().await.unwrap();
+        let mut got: Vec<Value> = vec![];
+        for _ in 0..400 {
+            got = std::fs::read_to_string(&answers)
+                .unwrap_or_default()
+                .lines()
+                .map(|l| serde_json::from_str(l).unwrap())
+                .collect();
+            if !got.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        host.stop().await;
+        assert_eq!(
+            got,
+            [
+                json!({"jsonrpc": "2.0", "id": "s0", "result": {"accessToken": "new-access", "chatgptAccountId": "acct-1", "chatgptPlanType": null}})
+            ]
+        );
+        // Started again (a process that exited), it signs in on the renewed token, not the refused one. (The fake asks
+        // again on `initialize`, answered at once with the token the poll brings next.)
+        std::fs::remove_file(&log).unwrap();
+        let next = json!({"auth_mode": "chatgptAuthTokens", "tokens": {"access_token": "next-access", "account_id": "acct-1"}});
+        assert!(crate::codex_plans::rewrite(&plan, 9, &next.to_string()));
+        host.start().await.unwrap();
+        for _ in 0..400 {
+            if std::fs::read_to_string(&answers)
+                .unwrap_or_default()
+                .lines()
+                .count()
+                == 2
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        host.stop().await;
+        let login: Vec<Value> = calls(&dir)
+            .into_iter()
+            .filter(|c| c["method"] == "account/login/start")
+            .map(|c| c["params"]["accessToken"].clone())
+            .collect();
+        assert_eq!(login.len(), 1);
+        assert_ne!(login[0], json!("old-access"));
+        drop(host);
+        assert!(
+            !crate::codex_plans::rewrite(&plan, 10, &next.to_string()),
+            "the plan is let go with its host"
         );
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -2892,15 +4352,185 @@ for line in sys.stdin:
         );
     }
 
+    /// The events a host sent so far, of one kind.
+    fn sent(rx: &mut tokio::sync::mpsc::UnboundedReceiver<Value>, kind: &str) -> Vec<Value> {
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .filter(|e| e["kind"] == kind)
+            .collect()
+    }
+
+    async fn notice(host: &CodexHost, line: Value) {
+        host.on_message(line).await;
+    }
+
+    fn retrying(turn: &str, message: &str) -> Value {
+        json!({"method": "error", "params": {"threadId": "thr_r", "turnId": turn, "willRetry": true,
+               "error": {"message": message, "codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": null}}}}})
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_retry_loop_that_never_recovers_fails_the_turn_ten_minutes_after_its_first_notice() {
+        // T3 Code (CodexAdapterV2 PROVIDER_RETRY_BUDGET_MS): every retry notice aims at the deadline the first one
+        // set, so Codex reconnecting for ever cannot hold the turn until the runner's own time limit.
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let host = CodexHost::on_home(Env::new(), tx, None);
+        notice(&host, json!({"method": "turn/started", "params": {"threadId": "thr_r", "turn": {"id": "turn_1"}}})).await;
+        notice(&host, retrying("turn_1", "Reconnecting... 1/5")).await;
+        tokio::time::sleep(Duration::from_secs(500)).await;
+        notice(&host, retrying("turn_1", "Reconnecting... 2/5")).await;
+        tokio::time::sleep(Duration::from_secs(99)).await;
+        assert!(
+            sent(&mut rx, "turn_failed").is_empty(),
+            "failed before the deadline"
+        );
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let failed = sent(&mut rx, "turn_failed");
+        assert_eq!(failed.len(), 1, "{failed:?}");
+        assert_eq!(failed[0]["turn_id"], "turn_1");
+        let error = failed[0]["error"].as_str().unwrap();
+        assert!(
+            error.contains("Reconnecting... 2/5") && error.contains("10 minutes"),
+            "{error}"
+        );
+        // Still the thread's running turn until Codex says the interrupt ended it, so the process is not kept.
+        assert_eq!(host.active_turn("thr_r").as_deref(), Some("turn_1"));
+        // The app server's own end of the turn later is not a second failure.
+        notice(&host, json!({"method": "turn/completed", "params": {"threadId": "thr_r", "turn": {"id": "turn_1", "status": "failed", "error": {"message": "x"}}}})).await;
+        assert!(sent(&mut rx, "turn_failed").is_empty());
+        assert_eq!(host.active_turn("thr_r"), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_subagent_ending_on_a_retrying_turn_does_not_put_its_deadline_off() {
+        // Codex starts a subAgentActivity item on the parent's turn when a child ends (agent/control/completion.rs):
+        // that is not the parent's model recovering.
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let host = CodexHost::on_home(Env::new(), tx, None);
+        notice(&host, json!({"method": "turn/started", "params": {"threadId": "thr_r", "turn": {"id": "turn_1"}}})).await;
+        notice(&host, retrying("turn_1", "Reconnecting... 1/5")).await;
+        tokio::time::sleep(Duration::from_secs(500)).await;
+        notice(
+            &host,
+            json!({"method": "item/started", "params": {"threadId": "thr_r", "turnId": "turn_1",
+               "item": {"type": "subAgentActivity", "id": "sa-1"}}}),
+        )
+        .await;
+        notice(&host, retrying("turn_1", "Reconnecting... 2/5")).await;
+        tokio::time::sleep(Duration::from_secs(101)).await;
+        assert_eq!(sent(&mut rx, "turn_failed").len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_subagent_turn_that_keeps_retrying_is_ended_too() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let host = CodexHost::on_home(Env::new(), tx, None);
+        notice(&host, json!({"method": "turn/started", "params": {"threadId": "thr_r", "turn": {"id": "turn_1"}}})).await;
+        notice(&host, json!({"method": "thread/started", "params": {"thread": {"id": "thr_c", "parentThreadId": "thr_r"}}})).await;
+        notice(&host, json!({"method": "turn/started", "params": {"threadId": "thr_c", "turn": {"id": "turn_c"}}})).await;
+        notice(&host, json!({"method": "error", "params": {"threadId": "thr_c", "turnId": "turn_c", "willRetry": true,
+               "error": {"message": "Reconnecting... 1/5"}}})).await;
+        tokio::time::sleep(Duration::from_secs(601)).await;
+        let failed = sent(&mut rx, "turn_failed");
+        assert_eq!(failed.len(), 1, "{failed:?}");
+        assert_eq!(
+            (
+                failed[0]["thread_id"].as_str(),
+                failed[0]["turn_id"].as_str()
+            ),
+            (Some("thr_c"), Some("turn_c"))
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn model_output_after_a_retry_notice_ends_its_deadline() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let host = CodexHost::on_home(Env::new(), tx, None);
+        notice(&host, json!({"method": "turn/started", "params": {"threadId": "thr_r", "turn": {"id": "turn_1"}}})).await;
+        notice(&host, retrying("turn_1", "Reconnecting... 1/5")).await;
+        tokio::time::sleep(Duration::from_secs(300)).await;
+        notice(&host, json!({"method": "item/agentMessage/delta", "params": {"threadId": "thr_r", "turnId": "turn_1", "delta": "Back"}})).await;
+        tokio::time::sleep(Duration::from_secs(400)).await;
+        assert!(sent(&mut rx, "turn_failed").is_empty());
+        // A new retry run after the recovery gets a deadline of its own, from its own first notice.
+        notice(&host, retrying("turn_1", "Reconnecting... 1/5")).await;
+        tokio::time::sleep(Duration::from_secs(599)).await;
+        assert!(sent(&mut rx, "turn_failed").is_empty());
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(sent(&mut rx, "turn_failed").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_rate_limit_is_a_usage_limit_that_holds_the_plan() {
+        // T3 Code counts `rateLimitExceeded` as a usage limit, as `usageLimitExceeded` (codexUsageLimitError).
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let host = CodexHost::on_home(Env::new(), tx, None);
+        // The second reads as a busy model on its own ("try again in 5 seconds"): it is still the plan's limit.
+        for (turn, text) in [
+            ("turn_1", "Too many requests"),
+            ("turn_2", "Rate limit reached. Try again in 5 seconds."),
+        ] {
+            notice(&host, json!({"method": "turn/started", "params": {"threadId": "thr_l", "turn": {"id": turn}}})).await;
+            notice(&host, json!({"method": "error", "params": {"threadId": "thr_l", "turnId": turn, "willRetry": false,
+                   "error": {"message": text, "codexErrorInfo": "rateLimitExceeded"}}})).await;
+            let failed = sent(&mut rx, "turn_failed");
+            assert_eq!(failed.len(), 1, "{failed:?}");
+            let error = failed[0]["error"].as_str().unwrap();
+            assert!(
+                failed[0]["limit"] == true && !crate::hosts::is_capacity(error),
+                "{error}"
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_401_codex_kept_retrying_ends_as_a_refused_sign_in() {
+        // A retry notice's 401 is not yet a refusal; the turn its stalled run ends is, as a final 401 is.
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let host = CodexHost::on_home(Env::new(), tx, None);
+        notice(&host, json!({"method": "turn/started", "params": {"threadId": "thr_r", "turn": {"id": "turn_1"}}})).await;
+        let unauthorized = json!({"method": "error", "params": {"threadId": "thr_r", "turnId": "turn_1", "willRetry": true,
+               "error": {"message": "Reconnecting... 1/5", "additionalDetails": "unexpected status 401 Unauthorized",
+                         "codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": 401}}}}});
+        notice(&host, unauthorized).await;
+        let errors = sent(&mut rx, "error");
+        assert!(
+            !crate::hosts::is_auth_rejected_on("codex", errors[0]["error"].as_str().unwrap()),
+            "{errors:?}"
+        );
+        tokio::time::sleep(Duration::from_secs(601)).await;
+        let failed = sent(&mut rx, "turn_failed");
+        let error = failed[0]["error"].as_str().unwrap();
+        assert!(crate::hosts::is_auth_rejected_on("codex", error), "{error}");
+    }
+
+    #[tokio::test]
+    async fn an_errors_additional_details_are_its_text() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let host = CodexHost::on_home(Env::new(), tx, None);
+        notice(&host, json!({"method": "turn/started", "params": {"threadId": "thr_d", "turn": {"id": "turn_1"}}})).await;
+        notice(&host, json!({"method": "error", "params": {"threadId": "thr_d", "turnId": "turn_1", "willRetry": false,
+               "error": {"message": "stream error", "additionalDetails": "  The model `gpt-9` does not exist  "}}})).await;
+        let failed = sent(&mut rx, "turn_failed");
+        assert_eq!(failed[0]["error"], "The model `gpt-9` does not exist");
+        // A failed turn/completed with no `error` notice before it reads the same way.
+        notice(&host, json!({"method": "turn/started", "params": {"threadId": "thr_d", "turn": {"id": "turn_2"}}})).await;
+        notice(&host, json!({"method": "turn/completed", "params": {"threadId": "thr_d", "turn": {"id": "turn_2", "status": "failed",
+               "error": {"message": "stream error", "additionalDetails": "The model `gpt-9` does not exist"}}}})).await;
+        let failed = sent(&mut rx, "turn_failed");
+        assert_eq!(failed[0]["error"], "The model `gpt-9` does not exist");
+    }
+
     /// An app server whose `LONG` turn runs until `turn/interrupt`, which it answers and then ends the turn; any other
     /// turn ends at once. A turn's `ERR:` text goes to its stderr first; `CLOSE` closes its output and `DIE` ends it,
     /// with no answer. `BUSY<n>` and the n-1 turns after it end on a busy model, as Codex does when it will not retry,
     /// and `QUOTA` on a quota Codex labels an overload too; a turn with no input says "Went on". Each call goes to
     /// `FAKE_CALLS`.
     const FAKE_KEPT: &str = r#"#!/usr/bin/env python3
-import json, os, sys
+import json, os, sys, threading, time
 def say(m): print(json.dumps(m), flush=True)
+def applied(p): open(os.environ["FAKE_CALLS"] + ".goals", "a").write(p["status"] + "\n")
 n = busy = 0
+live = set()
 for line in sys.stdin:
     msg = json.loads(line)
     method, p = msg.get("method"), msg.get("params") or {}
@@ -2925,7 +4555,14 @@ for line in sys.stdin:
         say({"id": i, "result": {"turn": {"id": t}}})
         say({"method": "turn/started", "params": {"threadId": th, "turn": {"id": t}}})
         busy = int(text[4:]) if text.startswith("BUSY") else busy
-        if busy or text == "QUOTA":
+        # CMD: a command whose shell has exited, never ended with item/completed (openai/codex#53488); CMDS also one
+        # left running in a background terminal.
+        for c in ["gone", "bg"][: 2 if text == "CMDS" else 1 if text in ("CMD", "CMDERR") else 0]:
+            pid = "%s-%s" % (c, t)
+            say({"method": "item/started", "params": {"threadId": th, "turnId": t, "item": {"type": "commandExecution", "id": "cmd-" + pid, "command": "make test", "status": "inProgress", "processId": pid}}})
+            if c == "bg":
+                live.add(pid)
+        if busy or text in ("QUOTA", "CMDERR"):
             busy = max(busy - 1, 0)
             err = {"message": "Quota exceeded. Check your plan and billing details." if text == "QUOTA" else "Server busy", "codexErrorInfo": "serverOverloaded"}
             say({"method": "error", "params": {"threadId": th, "turnId": t, "willRetry": False, "error": err}})
@@ -2934,9 +4571,31 @@ for line in sys.stdin:
             if not p["input"]:
                 say({"method": "item/completed", "params": {"threadId": th, "turnId": t, "item": {"type": "agentMessage", "id": "m-" + t, "text": "Went on", "phase": "final_answer"}}})
             say({"method": "turn/completed", "params": {"threadId": th, "turn": {"id": t, "status": "completed"}}})
+    elif method == "thread/backgroundTerminals/list":
+        time.sleep(0.3)  # answered after the turn's end would have been read
+        say({"id": i, "result": {"data": [{"processId": x} for x in sorted(live)], "nextCursor": None}})
+    elif method == "thread/goal/set":
+        if p.get("status") == "paused" and os.environ.get("FAKE_PAUSE_HANGS"):
+            continue
+        answer = {"id": i, "result": {"goal": {"threadId": p["threadId"], "objective": p.get("objective", ""), "status": p["status"]}}}
+        if p.get("status") == "paused" and os.environ.get("FAKE_PAUSE_LATE"):  # applied and answered 0.5 s later
+            threading.Timer(0.5, lambda p=p, a=answer: (applied(p), say(a))).start()
+            continue
+        applied(p)
+        say(answer)
     elif method == "turn/interrupt":
         say({"id": i, "result": {}})
-        say({"method": "turn/completed", "params": {"threadId": p["threadId"], "turn": {"id": p["turnId"], "status": "interrupted"}}})
+        done = {"method": "turn/completed", "params": {"threadId": p["threadId"], "turn": {"id": p["turnId"], "status": "interrupted"}}}
+        if os.environ.get("FAKE_INTERRUPT_KEEPS"):  # answered, and the turn never ends
+            continue
+        if os.environ.get("FAKE_INTERRUPT_LATE"):  # answered now, the turn ends once the file it names exists
+            def end_when_told(d=done, go=os.environ["FAKE_INTERRUPT_LATE"]):
+                while not os.path.exists(go):
+                    time.sleep(0.01)
+                say(d)
+            threading.Thread(target=end_when_told, daemon=True).start()
+            continue
+        say(done)
     else:
         say({"id": i, "result": {}})
 "#;
@@ -3042,6 +4701,285 @@ for line in sys.stdin:
         assert!(!kept.alive());
         assert_eq!(keeper.count(), 0);
         drop((first, next, kept, other));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// The events `rx` has, waiting up to 10 s for one that `until` matches.
+    async fn events_until(
+        rx: &mut tokio::sync::mpsc::UnboundedReceiver<Value>,
+        until: impl Fn(&Value) -> bool,
+    ) -> Vec<Value> {
+        let mut events = vec![];
+        let by = tokio::time::Instant::now() + Duration::from_secs(10);
+        while !events.iter().any(&until) {
+            let event = tokio::time::timeout_at(by, rx.recv()).await;
+            events.push(event.expect("no such event").expect("events open"));
+        }
+        events
+    }
+
+    /// A turn a non-retrying `error` ends before its `turn/completed` settles its commands too, before the attempt
+    /// reads its failure: the drive's retry on the same app-server leaves nothing holding it.
+    #[tokio::test]
+    async fn a_command_of_a_turn_an_error_ended_does_not_outlive_the_retry() {
+        let (dir, env) = kept_rig("codex-kept-cmderr");
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let host = CodexHost::on_home(env, tx, None);
+        let th = first_turn(&host, &turn_settings("turn-1", "gpt-5.5"), "CMDERR").await;
+        let ends = events_until(&mut rx, |e| e["kind"] == "turn_failed").await;
+        assert!(
+            ends.iter()
+                .any(|e| e["kind"] == "tool" && e["status"] == "interrupted"),
+            "{ends:?}"
+        );
+        let turn = host.start_turn(&th, "Go on", None).await.unwrap();
+        ended(&host, &turn).await;
+        let kept = Kept(Some(host.clone()));
+        assert!(!(kept.background().unwrap())(), "nothing still runs");
+        drop(kept);
+        host.finish_turn().await;
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// The `tool` events `rx` has, waiting up to 10 s for one that `until` matches.
+    async fn tools_until(
+        rx: &mut tokio::sync::mpsc::UnboundedReceiver<Value>,
+        until: impl Fn(&Value) -> bool,
+    ) -> Vec<Value> {
+        let mut tools = vec![];
+        let by = tokio::time::Instant::now() + Duration::from_secs(10);
+        while !tools.iter().any(&until) {
+            let event = tokio::time::timeout_at(by, rx.recv()).await;
+            let event = event.expect("no such tool event").expect("events open");
+            if event["kind"] == "tool" {
+                tools.push(event);
+            }
+        }
+        tools
+    }
+
+    /// Codex can end a turn without `item/completed` for a command whose shell has already exited
+    /// (openai/codex#53488). At the turn's end the runner lists the thread's background terminals: a command with none
+    /// live ends as interrupted, so it no longer holds the kept app-server, which goes `IDLE` after its turn.
+    #[tokio::test]
+    async fn a_kept_app_server_whose_commands_ended_goes_idle_after_its_turn() {
+        let (dir, env) = kept_rig("codex-kept-cmd");
+        let keeper = Arc::new(Keeper::new(dir.join("kept"), 8));
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let host = CodexHost::on_home(env, tx, None)
+            .with_keeper(keeper.clone())
+            .unwrap();
+        let th = first_turn(&host, &turn_settings("turn-1", "gpt-5.5"), "CMD").await;
+        // The attempt stops reading at its turn's end: the command's end comes before it, though the terminals'
+        // list is answered after Codex ended the turn.
+        let ends = events_until(&mut rx, |e| e["kind"] == "turn_completed").await;
+        let tools: Vec<&Value> = ends.iter().filter(|e| e["kind"] == "tool").collect();
+        assert_eq!(tools.len(), 2, "{ends:?}");
+        assert_eq!(tools[1]["status"], "interrupted");
+        assert_eq!(tools[1]["item_id"], "cmd-gone-turn-1");
+        assert_eq!(tools[1]["turn_id"], "turn-1");
+        assert!(host.release(Some(&th), None, &AtomicBool::new(false)).await);
+        let kept = Kept(Some(host.clone()));
+        assert!(!(kept.background().unwrap())(), "nothing still runs");
+        let at = std::time::Instant::now() + crate::keeper::IDLE + Duration::from_secs(1);
+        keeper.prune_at(at, true).await;
+        assert_eq!(keeper.count(), 0);
+        assert!(
+            !host.alive(),
+            "released {:?} after its turn",
+            crate::keeper::IDLE
+        );
+        drop((kept, host));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// The end of a turn whose commands were being settled goes to the attempt it ended in, never to one that took
+    /// the process meanwhile (`take_kept` gives it the next attempt's sender).
+    #[tokio::test]
+    async fn a_settled_turns_end_goes_to_its_own_attempt_not_the_next() {
+        let (dir, env) = kept_rig("codex-kept-to");
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let host = CodexHost::on_home(env, tx, None);
+        first_turn(&host, &turn_settings("turn-1", "gpt-5.5"), "CMD").await;
+        // Codex has ended the turn; the terminals' list is answered 0.3 s later. The next attempt takes over now.
+        let (next_tx, mut next_rx) = tokio::sync::mpsc::unbounded_channel();
+        *host.0.tx.lock().unwrap() = Some(next_tx);
+        let ends = events_until(&mut rx, |e| e["kind"] == "turn_completed").await;
+        assert!(
+            ends.iter()
+                .any(|e| e["kind"] == "tool" && e["status"] == "interrupted"),
+            "{ends:?}"
+        );
+        assert!(
+            next_rx.try_recv().is_err(),
+            "nothing of turn-1 for the next attempt"
+        );
+        host.finish_turn().await;
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// A goal turn Codex starts after `release` found no turn running, but before the process is parked, is stopped
+    /// when it is parked.
+    #[tokio::test]
+    async fn a_goal_turn_started_as_the_app_server_is_parked_is_paused_and_interrupted() {
+        let (dir, env) = kept_rig("codex-kept-handoff");
+        let host = CodexHost::on_home(env, tokio::sync::mpsc::unbounded_channel().0, None);
+        let one = turn_settings("turn-1", "gpt-5.5");
+        host.start().await.unwrap();
+        let th = host.start_thread("ops", &one).await.unwrap();
+        let turn = host
+            .start_goal_turn(&th, "Ship it", "Go", None)
+            .await
+            .unwrap();
+        ended(&host, &turn).await;
+        host.on_message(json!({"method": "turn/started", "params": {"threadId": th, "turn": {"id": "turn-goal"}}}))
+            .await;
+        let stops = |dir: &std::path::Path| -> Vec<Value> {
+            calls(dir)
+                .into_iter()
+                .filter(|c| c["params"]["status"] == "paused" || c["method"] == "turn/interrupt")
+                .collect()
+        };
+        assert!(stops(&dir).is_empty(), "not parked yet");
+        let (_wanted, wanted) = oneshot::channel();
+        let parked = Box::new(Kept(Some(host.clone()))).park(wanted);
+        let by = tokio::time::Instant::now() + Duration::from_secs(10);
+        while stops(&dir).len() < 2 {
+            assert!(tokio::time::Instant::now() < by, "{:?}", stops(&dir));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            stops(&dir)[1]["params"],
+            json!({"threadId": th, "turnId": "turn-goal"})
+        );
+        drop(parked);
+        host.finish_turn().await;
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// A goal pause an unattended turn set off has ended before the next attempt takes the process: landing after
+    /// that attempt set its goal active, it would pause the goal that attempt runs.
+    #[tokio::test]
+    async fn the_next_attempt_takes_a_kept_app_server_only_after_its_goal_pause_has_landed() {
+        let (dir, mut env) = kept_rig("codex-kept-pause-late");
+        env.insert("FAKE_PAUSE_LATE".into(), "1".into());
+        let keeper = Arc::new(Keeper::new(dir.join("kept"), 8));
+        let events = || tokio::sync::mpsc::unbounded_channel().0;
+        let first = CodexHost::on_home(env.clone(), events(), None)
+            .with_keeper(keeper.clone())
+            .unwrap();
+        let one = turn_settings("turn-1", "gpt-5.5");
+        assert!(first.take_kept(None, &one, None).await.is_none());
+        first.start().await.unwrap();
+        let th = first.start_thread("ops", &one).await.unwrap();
+        let turn = first
+            .start_goal_turn(&th, "Ship it", "Go", None)
+            .await
+            .unwrap();
+        ended(&first, &turn).await;
+        assert!(
+            first
+                .release(Some(&th), None, &AtomicBool::new(false))
+                .await
+        );
+        first
+            .on_message(json!({"method": "turn/started", "params": {"threadId": th, "turn": {"id": "turn-goal"}}}))
+            .await;
+        let next = CodexHost::on_home(env, events(), None)
+            .with_keeper(keeper.clone())
+            .unwrap();
+        let two = turn_settings("turn-2", "gpt-5.5");
+        let kept = next.take_kept(Some(&th), &two, None).await.expect("warm");
+        kept.start_goal_turn(&th, "Ship it", "Go on", None)
+            .await
+            .unwrap();
+        let goals = dir.join("calls.jsonl.goals");
+        let by = tokio::time::Instant::now() + Duration::from_secs(10);
+        let applied = loop {
+            let applied = std::fs::read_to_string(&goals).unwrap_or_default();
+            if applied.lines().count() >= 3 {
+                break applied;
+            }
+            assert!(tokio::time::Instant::now() < by, "{applied:?}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        assert_eq!(
+            applied.lines().collect::<Vec<_>>(),
+            ["active", "paused", "active"]
+        );
+        kept.finish_turn().await;
+        drop((first, next, kept));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// A command still running in a background terminal at its turn's end goes on holding the process.
+    #[tokio::test]
+    async fn a_command_in_a_live_background_terminal_still_holds_the_process() {
+        let (dir, env) = kept_rig("codex-kept-bg");
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let host = CodexHost::on_home(env, tx, None);
+        first_turn(&host, &turn_settings("turn-1", "gpt-5.5"), "CMDS").await;
+        let tools = tools_until(&mut rx, |e| e["status"] == "interrupted").await;
+        let ended: Vec<&Value> = tools.iter().filter(|e| e["status"] != "started").collect();
+        assert_eq!(ended.len(), 1, "{tools:?}");
+        assert_eq!(ended[0]["item_id"], "cmd-gone-turn-1");
+        let running = host.0.running.lock().unwrap().clone();
+        assert_eq!(running, HashSet::from(["cmd-bg-turn-1".to_string()]));
+        host.finish_turn().await;
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// A turn Codex starts by itself on a kept app-server's thread (an active goal going on) has no run to receive
+    /// it: its goal is paused and the turn interrupted (T3 Code's orphan goal turns). One while a run holds the
+    /// process is that run's.
+    #[tokio::test]
+    async fn a_goal_turn_codex_starts_while_the_app_server_is_kept_is_paused_and_interrupted() {
+        let (dir, mut env) = kept_rig("codex-kept-goal");
+        // A pause Codex never answers still lets the turn be interrupted.
+        env.insert("FAKE_PAUSE_HANGS".into(), "1".into());
+        let keeper = Arc::new(Keeper::new(dir.join("kept"), 8));
+        let events = || tokio::sync::mpsc::unbounded_channel().0;
+        let host = CodexHost::on_home(env, events(), None)
+            .with_keeper(keeper.clone())
+            .unwrap();
+        let started = |th: &str, id: &str| json!({"method": "turn/started", "params": {"threadId": th, "turn": {"id": id}}});
+        // The goal is active from the set's answer: this fake sends no thread/goal/updated.
+        let one = turn_settings("turn-1", "gpt-5.5");
+        assert!(host.take_kept(None, &one, None).await.is_none());
+        host.start().await.unwrap();
+        let th = host.start_thread("ops", &one).await.unwrap();
+        let turn = host
+            .start_goal_turn(&th, "Ship it", "Go", None)
+            .await
+            .unwrap();
+        ended(&host, &turn).await;
+        host.on_message(started(&th, &turn)).await;
+        assert!(host.release(Some(&th), None, &AtomicBool::new(false)).await);
+        host.on_message(started(&th, "turn-goal")).await;
+        let by = tokio::time::Instant::now() + Duration::from_secs(10);
+        let asked = loop {
+            let asked: Vec<Value> = calls(&dir)
+                .into_iter()
+                .filter(|c| c["method"] == "thread/goal/set" || c["method"] == "turn/interrupt")
+                .skip(1)
+                .collect();
+            if asked.len() >= 2 {
+                break asked;
+            }
+            assert!(tokio::time::Instant::now() < by, "{asked:?}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        assert_eq!(
+            asked[0]["params"],
+            json!({"threadId": th, "status": "paused"})
+        );
+        assert_eq!(
+            asked[1]["params"],
+            json!({"threadId": th, "turnId": "turn-goal"})
+        );
+        ended(&host, "turn-goal").await;
+        keeper.prune_at(std::time::Instant::now(), true).await;
+        drop(host);
         std::fs::remove_dir_all(dir).ok();
     }
 
@@ -3249,8 +5187,8 @@ for line in sys.stdin:
             }
             assert!(!host.release(Some(&th), None, &AtomicBool::new(lost)).await);
             assert_eq!(keeper.count(), 0);
-            // One whose lease was lost is taken back out of the keeper and stopped.
-            assert!(!lost || !host.alive());
+            // One whose lease was lost is never parked: it is left to its caller to stop (execute.rs `stop_host`).
+            assert!(!lost || host.alive());
             host.finish_turn().await;
         }
         std::fs::remove_dir_all(dir).ok();
@@ -3641,6 +5579,253 @@ for line in sys.stdin:
         assert!(tails.iter().all(|t| !t.contains("synthetic-")), "{tails:?}");
         kept.finish_turn().await;
         drop((first, next, kept));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[tokio::test]
+    async fn retry_stalled_keeps_turn_running_until_turn_completed() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let host = CodexHost::on_home(Env::new(), tx, None);
+        host.0
+            .active_turn
+            .lock()
+            .unwrap()
+            .insert("th-1".into(), "turn-1".into());
+        host.0.retrying.lock().unwrap().insert(
+            "turn-1".into(),
+            Retrying {
+                run: 1,
+                thread: "th-1".into(),
+                err: json!({"message": "rate limited"}),
+                text: "rate limited".into(),
+            },
+        );
+        // A release polling `turn_running` reads it between the two marks too.
+        let between = std::rc::Rc::new(std::cell::Cell::new(None));
+        let seen = between.clone();
+        BETWEEN_STALL_MARKS.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |host: &CodexHost| {
+                seen.set(Some(host.turn_running("th-1")))
+            }))
+        });
+        host.retry_stalled("turn-1", 1).await;
+        BETWEEN_STALL_MARKS.with(|hook| hook.borrow_mut().take());
+        assert_eq!(
+            between.get(),
+            Some(true),
+            "the expired turn read as ended between its marks"
+        );
+        assert!(
+            host.turn_running("th-1"),
+            "stalled turn must remain running until Codex sends turn/completed"
+        );
+        // Once Codex sends turn/completed, turn_running becomes false.
+        host.on_notification(
+            "turn/completed",
+            &json!({"threadId": "th-1", "turn": {"id": "turn-1", "status": "interrupted"}}),
+        );
+        assert!(!host.turn_running("th-1"));
+    }
+
+    #[tokio::test]
+    async fn compact_fails_immediately_on_exit_cleans_on_drop_and_stop_blanks_lease_token() {
+        // 1. App-server exits mid-compaction: compact() fails immediately (never waits COMPACT_TIMEOUT).
+        let dir = std::env::temp_dir().join(format!(
+            "codex-compact-exit-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::util::write_script(
+            &dir.join("codex"),
+            r#"#!/usr/bin/env python3
+import json, os, signal, sys, time
+mode = os.environ.get("FAKE_COMPACT_MODE", "exit")
+tok_out = os.environ.get("TOKEN_AT_TERM", "")
+def on_term(*_):
+    if tok_out:
+        tok_path = os.environ.get("HUB_TOKEN", "").removeprefix("tico-file:")
+        val = open(tok_path).read() if tok_path and os.path.exists(tok_path) else "MISSING"
+        with open(tok_out, "w") as f:
+            f.write(val)
+    os._exit(0)
+signal.signal(signal.SIGTERM, on_term)
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    m = msg.get("method")
+    mid = msg.get("id")
+    if m == "initialize":
+        print(json.dumps({"id": mid, "result": {"userAgent": "codex/0.172.0"}}), flush=True)
+    elif m == "thread/start":
+        print(json.dumps({"id": mid, "result": {"thread": {"id": "thr_1"}}}), flush=True)
+    elif m == "thread/compact/start":
+        print(json.dumps({"id": mid, "result": {}}), flush=True)
+        if mode == "exit":
+            sys.exit(1)
+while True:
+    time.sleep(0.1)
+"#,
+        );
+        let mut env = Env::new();
+        env.insert(
+            "PATH".into(),
+            format!(
+                "{}:{}",
+                dir.display(),
+                std::env::var("PATH").unwrap_or_default()
+            ),
+        );
+        env.insert("FAKE_COMPACT_MODE".into(), "exit".into());
+        let host = CodexHost::on_home(env.clone(), tokio::sync::mpsc::unbounded_channel().0, None);
+        host.start().await.unwrap();
+        let th = host
+            .start_thread("ops", &turn_settings("tok", "gpt-5.5"))
+            .await
+            .unwrap();
+        let res = tokio::time::timeout(Duration::from_secs(5), host.compact(&th))
+            .await
+            .expect("compact() must not hang when app-server exits");
+        assert!(res.is_err(), "{res:?}");
+        assert!(host.0.compacting.lock().unwrap().is_empty());
+
+        // 2. Dropping a pending compact() future cleans up `compacting` via Drop guard.
+        let mut env_hang = env.clone();
+        env_hang.insert("HUB_TOKEN".into(), "secret-codex-tok".into());
+        env_hang.insert("FAKE_COMPACT_MODE".into(), "hang".into());
+        env_hang.insert(
+            "TOKEN_AT_TERM".into(),
+            dir.join("at-term").display().to_string(),
+        );
+        let keeper = Arc::new(Keeper::new(dir.join("kept"), 4));
+        let host2 = CodexHost::on_home(env_hang, tokio::sync::mpsc::unbounded_channel().0, None)
+            .with_keeper(keeper)
+            .unwrap();
+        let settings = turn_settings("secret-codex-tok", "gpt-5.5");
+        host2.start().await.unwrap();
+        let lease_file = host2.0.tokens.as_ref().unwrap().join("lease-token");
+        assert_eq!(
+            std::fs::read_to_string(&lease_file).unwrap(),
+            "secret-codex-tok"
+        );
+        let th2 = host2.start_thread("ops", &settings).await.unwrap();
+        {
+            let fut = host2.compact(&th2);
+            let _ = tokio::time::timeout(Duration::from_millis(150), fut).await;
+        }
+        assert!(
+            host2.0.compacting.lock().unwrap().is_empty(),
+            "Drop guard must remove thread from compacting when compact() is cancelled"
+        );
+
+        // 3. stop_and_reap() blanks `lease-token` before sending SIGTERM.
+        host2.stop_and_reap().await.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("at-term")).unwrap(),
+            "",
+            "codex stop_and_reap must blank lease-token before SIGTERM"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    /// An attempt whose lease is lost just after it parked its app-server stops only the session it parked: the next
+    /// attempt, which took that process and parked it again meanwhile, keeps it running.
+    #[tokio::test]
+    async fn a_lease_lost_after_the_handoff_never_stops_the_next_attempts_process() {
+        let (dir, mut env) = kept_rig("codex-kept-handoff");
+        env.insert("HUB_TOKEN".into(), "turn-1".into());
+        let keeper = Arc::new(Keeper::new(dir.join("kept"), 8));
+        let events = || tokio::sync::mpsc::unbounded_channel().0;
+        let first = CodexHost::on_home(env.clone(), events(), None)
+            .with_keeper(keeper.clone())
+            .unwrap();
+        let th = first_turn(&first, &turn_settings("turn-1", "gpt-5.5"), "Hi").await;
+        let lost = Arc::new(AtomicBool::new(false));
+        let second = Arc::new(std::sync::Mutex::new(None));
+        {
+            let (keeper, env, th, lost, second) = (
+                keeper.clone(),
+                env.clone(),
+                th.clone(),
+                lost.clone(),
+                second.clone(),
+            );
+            AFTER_PARK.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move || {
+                    Box::pin(async move {
+                        // The next attempt takes the parked process, runs its turn and parks it again; then the first
+                        // attempt's lease is seen lost.
+                        let next = CodexHost::on_home(env, events(), None)
+                            .with_keeper(keeper)
+                            .unwrap();
+                        let two = turn_settings("turn-2", "gpt-5.5");
+                        let kept = next.take_kept(Some(&th), &two, None).await.expect("warm");
+                        kept.lend_started(&two).unwrap();
+                        let turn = kept.start_turn(&th, "Go on", None).await.unwrap();
+                        ended(&kept, &turn).await;
+                        assert!(kept.release(Some(&th), None, &AtomicBool::new(false)).await);
+                        *second.lock().unwrap() = Some((next, kept));
+                        lost.store(true, Ordering::SeqCst);
+                    })
+                }))
+            });
+        }
+        assert!(first.release(Some(&th), None, &lost).await);
+        let (next, kept) = second.lock().unwrap().take().expect("the next attempt ran");
+        assert_eq!(
+            keeper.count(),
+            1,
+            "the next attempt's session is still kept"
+        );
+        assert!(kept.alive(), "the next attempt's app-server still runs");
+        drop((first, next, kept));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// An app-server started again in place of one that exited reads the turn's token, not the blank its stop wrote.
+    #[tokio::test]
+    async fn a_restarted_app_server_still_has_the_turns_token() {
+        let (dir, mut env) = kept_rig("codex-kept-restart");
+        env.insert("HUB_TOKEN".into(), "turn-1".into());
+        let keeper = Arc::new(Keeper::new(dir.join("kept"), 8));
+        let host = CodexHost::on_home(env, tokio::sync::mpsc::unbounded_channel().0, None)
+            .with_keeper(keeper)
+            .unwrap();
+        host.start().await.unwrap();
+        let file = host.0.tokens.clone().unwrap().join("lease-token");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "turn-1");
+        host.0.child.lock().unwrap().as_ref().unwrap().0.kill();
+        let by = tokio::time::Instant::now() + Duration::from_secs(10);
+        while host.alive() {
+            assert!(
+                tokio::time::Instant::now() < by,
+                "the app-server never exited"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        host.start().await.unwrap();
+        assert!(host.alive());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "turn-1");
+        // One whose token cannot be read is not started without it.
+        host.0.child.lock().unwrap().as_ref().unwrap().0.kill();
+        let by = tokio::time::Instant::now() + Duration::from_secs(10);
+        while host.alive() {
+            assert!(
+                tokio::time::Instant::now() < by,
+                "the app-server never exited"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert!(host.start().await.is_err());
+        assert!(!host.alive());
+        std::fs::remove_dir(&file).unwrap();
+        // Nor one whose token file is too big to be a token: it is refused before it is read whole.
+        std::fs::write(&file, vec![b'x'; LEASE_TOKEN_MAX + 1]).unwrap();
+        assert!(host.start().await.is_err());
+        assert!(!host.alive());
+        host.stop_and_reap().await.unwrap();
         std::fs::remove_dir_all(dir).ok();
     }
 }

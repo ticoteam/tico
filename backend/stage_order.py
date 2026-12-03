@@ -24,14 +24,23 @@ you's, under LABEL."""
 
 import json
 import logging
-from typing import Any
+import sqlite3
+from contextlib import AbstractContextManager
+from typing import Any, cast
 
+from fastapi import Request
+from pydantic import Field
+
+from . import api_routing
 from . import events as events_
 from . import names as names_
 from . import needs_order as N
 from . import waiting_on as waiting_on_
 from .store import H as H_
 from .store import Problem
+from .api_contract import api_v2, error
+from .deps import Injected
+from .models import Contract
 
 Row = dict[str, Any]
 # Untyped helpers, as Any so this strict module checks its own code (as backend/needs_order.py does).
@@ -227,32 +236,31 @@ def start(store: Any, auth: Any, who: Any, stage: str, ids: list[str]) -> Row:
     )
 
 
-def install(app: Any, store: Any, auth: Any) -> None:
-    from fastapi import Request
-    from pydantic import Field
+class StageSortAsk(Contract):
+    ids: list[str] = Field(max_length=MAX_IDS)
 
-    from .api_contract import api_v2, error
-    from .models import Contract
 
-    class StageSortAsk(Contract):
-        ids: list[str] = Field(max_length=MAX_IDS)
+router = api_routing.router()
 
-    @app.post(
-        "/api/v2/stages/{stage_id}/sort",
-        **api_v2(
-            "Tasks",
-            "sortStage",
-            "Ask Tico to sort a stage's open tasks for you (`ids`: the tasks your list of it shows) when it is due: it "
-            "runs in the background, `sorting` until `sorting_until`, and a `setup` event (area `stage_order`, `stage`) "
-            "follows for you alone; `GET /api/v2/tasks?stage=<id>&sort=priority` reads the order. Only you, for your own "
-            "list",
-            "NeedsYouSort",
-            responses={"404": error("not_found: no such stage")},
-            idempotency="Not needed: a repeat finds the sort running or not due and starts nothing.",
-        ),
-    )
-    def stage_sort(request: Request, stage_id: str, body: StageSortAsk) -> Row:  # pyright: ignore[reportUnusedFunction]
-        with store.read_transaction() as c:
-            if not c.execute("SELECT 1 FROM stages WHERE id=? AND retired_at IS NULL", (stage_id,)).fetchone():
-                raise Problem("not_found", "No such stage", 404)
-        return start(store, auth, request.state.identity, stage_id, [str(i) for i in body.ids])
+
+@router.post(
+    "/api/v2/stages/{stage_id}/sort",
+    **api_v2(
+        "Tasks",
+        "sortStage",
+        "Ask Tico to sort a stage's open tasks for you (`ids`: the tasks your list of it shows) when it is due: it "
+        "runs in the background, `sorting` until `sorting_until`, and a `setup` event (area `stage_order`, `stage`) "
+        "follows for you alone; `GET /api/v2/tasks?stage=<id>&sort=priority` reads the order. Only you, for your own "
+        "list",
+        "NeedsYouSort",
+        responses={"404": error("not_found: no such stage")},
+        idempotency="Not needed: a repeat finds the sort running or not due and starts nothing.",
+    ),
+)
+def stage_sort(request: Request, stage_id: str, body: StageSortAsk, deps: Injected) -> Row:
+    store = deps.store
+    auth = deps.auth
+    with cast(AbstractContextManager[sqlite3.Connection], store.read_transaction()) as c:
+        if not c.execute("SELECT 1 FROM stages WHERE id=? AND retired_at IS NULL", (stage_id,)).fetchone():
+            raise Problem("not_found", "No such stage", 404)
+    return start(store, auth, request.state.identity, stage_id, [str(i) for i in body.ids])

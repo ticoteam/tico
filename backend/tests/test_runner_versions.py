@@ -4,6 +4,7 @@ import pytest
 
 from backend import releases, runner_online, runner_versions
 from backend.tests.helpers.api import assign, get, post, ready, runner  # noqa: F401
+from backend.tests.helpers.events import live  # noqa: F401
 
 
 @pytest.fixture(autouse=True)
@@ -423,6 +424,8 @@ def test_a_stuck_updates_way_out_changing_wakes_its_task_once(api):
     assert "Fix:\nAgent Ops: turns still run on Test Mac but nothing has moved" in note
     check_health(api)
     assert len(said(task)) == 1  # said once
+    with api.app.state.store.transaction() as c:  # a person took it on: a clear leaves it open for them
+        H.task_comment(c, "human:ana", task, "I am watching this computer.", wake=False)
     report(api, r, "0.3.0")  # it updated: the finding clears
     assert key in check_health(api)[0]["details"]["cleared"]
     report(api, r, "0.3.0", update={"state": "updating", "target": "0.3.1", "error": ""})
@@ -481,3 +484,215 @@ def test_a_stuck_computers_full_disk_still_shows(api):
     _, stored = check_health(api)
     assert "update_stuck:" + r["runner_id"] in present(stored)
     assert "page:disk:" + r["runner_id"] in present(stored)
+
+
+def test_computers_show_which_start_through_the_old_runner_package(api):
+    """R-2 deletes runner/ only once no computer starts through it: each computer says which package started it, and a
+    computer that cannot say (a release from before the report, or offline now) is never counted as clear."""
+    old, new, before, gone = (runner(api, label=name) for name in ("Old Mac", "New Mac", "Before", "Gone"))
+    assert get(api, "runners/desired", token=old["token"])["features"]["runner_entry"] is True
+    report(api, old, "0.3.0", entry="runner")
+    report(api, new, "0.3.0", entry="runner_support")
+    report(api, before, "0.3.0")  # a runner from before this change sends no entry
+    report(api, gone, "0.3.0", entry="runner_support")
+    ago(api, "runner_states", "last_seen_at", 10, gone["runner_id"])
+    starts = {
+        row["label"]: (row["update"]["starts"], row["update"]["starts_label"])
+        for row in get(api, "computers")["computers"]
+    }
+    assert starts == {
+        "Old Mac": ("old_package", "Starts through the old runner package"),
+        "New Mac": ("runner_support", "Starts through runner_support"),
+        "Before": ("not_reported", "Not reported"),
+        "Gone": ("not_reported", "Not reported"),
+    }
+    # The Computers page reads the operations list: it says the same.
+    assert {
+        row["label"]: (row["update"]["starts"], row["update"]["starts_label"])
+        for row in get(api, "operations")["computers"]
+    } == starts
+    # A later report without the field (the runner went back to an older release) is not reported again, not stale.
+    report(api, new, "0.3.0")
+    assert (
+        next(r for r in get(api, "computers")["computers"] if r["label"] == "New Mac")["update"]["starts"]
+        == "not_reported"
+    )
+    # A heartbeat with no release report at all (a runner that has not yet read runners/desired) is not reported either.
+    report(api, old, "0.3.0", entry="runner_support")
+    post(
+        api,
+        "runners/heartbeat",
+        {"version": "test", "platform": "test", "readiness": {"ops": True}},
+        token=old["token"],
+    )
+    assert next(r for r in get(api, "computers")["computers"] if r["label"] == "Old Mac")["update"]["starts"] == (
+        "not_reported"
+    )
+    # Only the exact clear value is clear: anything else stored (a value from a later release) is not reported.
+    assert runner_versions.starts("x", True)["starts"] == "not_reported"
+    # A value the server does not know is refused, not stored.
+    refused = api.post(
+        "/api/v2/runners/heartbeat",
+        json={"version": "test", "platform": "test", "readiness": {}, "release": "0.3.0", "kind": "mac", "entry": "x"},
+        headers={"Authorization": f"Bearer {old['token']}"},
+    )
+    assert refused.status_code == 422
+
+
+def test_a_bot_reads_each_computers_release_and_how_it_starts(api):
+    """`tico computer versions` run by a bot listed a computer closed to it (a bot's own cloud computer, owned by its
+    operator) with no release, no update state and "Not reported", although the computer reported both (#4374). A bot
+    sees each computer's release, runner version, update state and how it starts; the update's error text, its owner,
+    repositories and bots stay with the people who may read them."""
+    from backend.tests.helpers.tasks_board import bot_token
+
+    closed = runner(api, operator="ben", label="Builder (cloud)")
+    update = {"state": "failed", "target": "0.3.0", "error": "cannot write /home/ben/tico"}
+    report(api, closed, "0.3.0", kind="linux", entry="runner", update=update)
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE runners SET accepts_member_bots=0 WHERE id=?", (closed["runner_id"],))
+    bot = bot_token(api)
+    row = next(r for r in get(api, "computers", token=bot)["computers"] if r["id"] == closed["runner_id"])
+    assert row["release"] == "0.3.0" and row["version"] == "test"
+    assert row["update"]["starts"] == "old_package"
+    assert row["update"]["starts_label"] == "Starts through the old runner package"
+    assert row["update"]["state"] == "current" and row["update"]["update_state"] == "failed"
+    assert row["update"]["wanted_release"] == "0.3.0"
+    assert "error" not in row["update"]
+    assert not {"owner_id", "bots", "repositories", "readiness"} & set(row)
+
+
+def test_a_checkout_runner_below_the_transitional_release_is_told_that_release_first(api, monkeypatch):
+    """R-2 deletes the legacy runner/ package. A checkout computer's update runs on its old release's code, and its
+    supervisor then starts whatever command its units name; one from before the units moved (v0.6.315, v0.6.351) that
+    jumped straight past the deletion would start the old command, fail, roll back and stay stuck. So a Mac or Linux
+    runner below TRANSITIONAL_RUNNER_RELEASE, or one that reported no release, is told that release first, and the
+    server's own once it is on it. A Docker runner is image based and follows the server's release."""
+    monkeypatch.setenv("TICO_VERSION", "0.6.400")
+    via = runner_versions.TRANSITIONAL_RUNNER_RELEASE
+    assert via == "0.6.351"
+    linux, docker, unreported = (runner(api, label=name) for name in ("Linux", "Docker", "Unreported"))
+    report(api, linux, "0.6.300", kind="linux")
+    report(api, docker, "0.6.300", kind="docker")
+    told = lambda r: get(api, "runners/desired", token=r["token"])["version"]
+    assert told(linux) == via
+    assert told(docker) == "0.6.400"
+    assert told(unreported) == via  # never a jump past it
+    report(api, linux, via, kind="linux", entry="runner_support")
+    assert told(linux) == "0.6.400"
+    # A server not yet past the transitional release names its own, as before.
+    monkeypatch.setenv("TICO_VERSION", "0.6.340")
+    report(api, linux, "0.6.300", kind="linux")
+    assert told(linux) == "0.6.340"
+
+
+def test_a_checkout_that_does_not_start_through_runner_support_is_held_on_its_own_release(api, monkeypatch):
+    """`python -m runner` is deleted. A Mac whose launchd job still runs it (v0.6.351 rewrote the plist on disk but cannot
+    reload its own job) would update, be started by the old command, fail and roll back. So a Mac or Linux checkout past
+    the transitional release that does not report runner_support stays on its own release until it does, and Computers
+    says why. Docker starts through its image and follows the server."""
+    monkeypatch.setenv("TICO_VERSION", "0.6.400")
+    old, newer, silent, clear, docker = (
+        runner(api, label=name) for name in ("Old job", "Newer", "Silent", "Clear", "Docker")
+    )
+    report(api, old, "0.6.351", kind="mac", entry="runner")
+    report(api, newer, "0.6.360", kind="mac", entry="runner")
+    report(api, silent, "0.6.351", kind="linux")
+    report(api, clear, "0.6.351", kind="mac", entry="runner_support")
+    report(api, docker, "0.6.351", kind="docker")
+    told = lambda r: get(api, "runners/desired", token=r["token"])["version"]
+    assert [told(r) for r in (old, newer, silent, clear, docker)] == [
+        "0.6.351",
+        "0.6.360",
+        "0.6.351",
+        "0.6.400",
+        "0.6.400",
+    ]
+    rows = {row["label"]: row["update"] for row in get(api, "computers")["computers"]}
+    assert rows["Old job"]["label"] == runner_versions.HELD_LABEL.format("0.6.351")
+    assert rows["Old job"]["wanted_release"] == "0.6.351" and rows["Old job"]["through"] == ""
+    assert rows["Clear"]["label"] == "Needs update" and rows["Clear"]["wanted_release"] == "0.6.400"
+    # Reloading the job (scripts/tico-computer install) starts it through runner_support: the next ask moves it on.
+    report(api, old, "0.6.351", kind="mac", entry="runner_support")
+    assert told(old) == "0.6.400"
+
+
+def test_the_event_stream_names_the_same_release_as_runners_desired(api, live, monkeypatch):
+    """A runner also reads the release from its event stream's `ready` frame, and moves when the two differ: the stream
+    names the transitional release to a computer below it, as runners/desired does."""
+    from backend.tests.helpers.events import topic
+
+    monkeypatch.setenv("TICO_VERSION", "0.6.400")
+    old, new = runner(api, label="Old"), runner(api, label="New")
+    report(api, old, "0.6.300", kind="mac")
+    report(api, new, "0.6.351", kind="mac", entry="runner_support")
+    said = lambda r: live(r["token"], path="/api/v2/runners/me/events").until(topic("ready"))["data"]["release"]
+    assert (said(old), said(new)) == ("0.6.351", "0.6.400")
+
+
+def test_computers_say_a_computer_is_updating_through_the_transitional_release_first(api, monkeypatch):
+    """So nobody reads a computer held on the transitional release as stuck, Computers, the operations list the web
+    reads and Health say it is updating through that release first."""
+    from backend import health
+
+    monkeypatch.setenv("TICO_VERSION", "0.6.400")
+    old, docker = runner(api, label="Old Mac"), runner(api, label="Docker")
+    report(api, old, "0.6.300", kind="mac", update={"state": "updating", "target": "0.6.351"})
+    report(api, docker, "0.6.300", kind="docker")
+    rows = {row["label"]: row["update"] for row in get(api, "computers")["computers"]}
+    assert rows["Old Mac"]["through"] == "0.6.351"
+    assert rows["Old Mac"]["label"] == "Updating through 0.6.351 first"
+    assert rows["Old Mac"]["wanted_release"] == "0.6.351"
+    assert rows["Docker"]["through"] == "" and rows["Docker"]["label"] == "Needs update"
+    web = {row["label"]: row["update"] for row in get(api, "operations")["computers"]}
+    assert web["Old Mac"]["label"] == "Updating through 0.6.351 first"
+    line = runner_versions.health_check([{"online": True, "label": "Old Mac", "update": rows["Old Mac"]}])
+    assert "Old Mac (updating through 0.6.351 first)" in line["summary"]
+
+
+def test_fresh_installs_are_offered_the_servers_release_not_the_transitional_one(api, monkeypatch):
+    """Add computer builds its installer and plain Docker image tag from GET config's runner_compat: a fresh install
+    must get the server's release, never be pinned to the transitional one."""
+    monkeypatch.setenv("TICO_VERSION", "0.6.400")
+    assert get(api, "config")["runner_compat"]["version"] == "0.6.400"
+
+
+def test_a_docker_runner_is_not_held_before_it_reports_a_release(api, live, monkeypatch):
+    """A runner asks for its release before its first report: a Docker runner says its kind on that first ask (and its
+    event stream), and a heartbeat that names Docker without a release keeps that kind, so Docker is never held."""
+    from backend.tests.helpers.events import topic
+
+    monkeypatch.setenv("TICO_VERSION", "0.6.400")
+    first, later, checkout = runner(api, label="First"), runner(api, label="Later"), runner(api, label="Checkout")
+    assert get(api, "runners/desired?kind=docker", token=first["token"])["version"] == "0.6.400"
+    stream = live(first["token"], path="/api/v2/runners/me/events?kind=docker")
+    assert stream.until(topic("ready"))["data"]["release"] == "0.6.400"
+    assert get(api, "runners/desired?kind=linux", token=checkout["token"])["version"] == "0.6.351"
+    post(
+        api,
+        "runners/heartbeat",
+        {"version": "test", "platform": "test", "readiness": {"ops": True}, "kind": "docker"},
+        token=later["token"],
+    )
+    assert get(api, "runners/desired", token=later["token"])["version"] == "0.6.400"
+
+
+def test_computers_explain_the_transitional_step_whenever_a_computer_is_given_it(api, monkeypatch):
+    """A checkout given the transitional release says so on Computers even when it reported no release, and one below
+    the oldest accepted release keeps its paused state while saying it too."""
+    monkeypatch.setenv("TICO_VERSION", "0.6.400")
+    monkeypatch.setattr(runner_versions, "MIN_RUNNER_RELEASE", "0.6.200")
+    silent, ancient = runner(api, label="Silent"), runner(api, label="Ancient")
+    post(
+        api,
+        "runners/heartbeat",
+        {"version": "test", "platform": "test", "readiness": {"ops": True}, "kind": "linux"},
+        token=silent["token"],
+    )
+    report(api, ancient, "0.6.100", kind="linux")
+    assert get(api, "runners/desired", token=silent["token"])["version"] == "0.6.351"
+    rows = {row["label"]: row["update"] for row in get(api, "computers")["computers"]}
+    assert rows["Silent"]["through"] == "0.6.351"
+    assert rows["Silent"]["label"] == "Updating through 0.6.351 first"
+    assert rows["Ancient"]["through"] == "0.6.351" and rows["Ancient"]["state"] == "incompatible"
+    assert rows["Ancient"]["label"] == "Incompatible (bots paused); updating through 0.6.351 first"

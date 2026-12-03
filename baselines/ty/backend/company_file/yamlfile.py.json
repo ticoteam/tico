@@ -1,0 +1,25 @@
+{
+  "version": 0,
+  "files": {
+    "backend/company_file/yamlfile.py": [
+      {
+        "rule": "unsupported-operator",
+        "startColumn": 4,
+        "endColumn": 5,
+        "lineCount": 5
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 21,
+        "endColumn": 97,
+        "lineCount": 1
+      },
+      {
+        "rule": "not-subscriptable",
+        "startColumn": 21,
+        "endColumn": 59,
+        "lineCount": 1
+      }
+    ]
+  }
+}

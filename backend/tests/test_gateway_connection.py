@@ -809,6 +809,108 @@ def ended(api, attempt):
         return H.status(c, "ops"), job
 
 
+def test_gateway_credit_refusal_after_an_outside_action_waits_for_review(api, monkeypatch):
+    from backend.execution import STALL_MAX
+    from backend.tests.helpers.run_failures import at
+
+    machine, attempt = tico_run(api, monkeypatch)
+    now = H.now()
+    at(monkeypatch, api, now)
+    finish(api, machine, attempt, OUT_OF_CREDIT[0], limited=True)
+    at(monkeypatch, api, H.shift(now, seconds=63))
+    ready(api, machine, ["ops"])
+    retry = claim(api, machine, "ops")
+    assert retry and retry["job_id"] == attempt["job_id"]
+    attempt = retry
+    aid = attempt["id"]
+    post(api, f"attempts/{aid}/started", {"thread_id": "gateway"}, machine["token"])
+    post(
+        api,
+        f"attempts/{aid}/events",
+        {
+            "events": [
+                {"seq": 1, "kind": "tool", "payload": {"tool": "send_email", "status": "completed"}},
+                {"seq": 2, "kind": "error", "payload": {"error": OUT_OF_CREDIT[0], "limit": True}},
+            ]
+        },
+        machine["token"],
+    )
+    post(api, f"attempts/{aid}/complete", {"outcome": "failed", "last_seq": 2, "limited": True}, machine["token"])
+    status, job = ended(api, attempt)
+    assert job == "uncertain"
+    assert status["state"] == "limited" and status["focus"].startswith(G.PAUSED_MESSAGE)
+    at(monkeypatch, api, H.shift(now, seconds=63 + max(63, STALL_MAX) + 1))
+    ready(api, machine, ["ops"])
+    with api.app.state.store.transaction() as c:
+        api.app.state.execution.auto_reconcile(c, attempt_id=aid)
+    assert ended(api, attempt)[1] == "uncertain"
+    assert claim(api, machine, "ops") is None
+
+
+def test_gateway_credit_refusals_give_back_the_task_run_reservation(api, monkeypatch):
+    from backend import task_engine, task_wakes
+    from backend.tests.helpers.run_failures import at
+
+    setup(api, monkeypatch)
+    put_bot_on(api, "ops", "tico-medium-1.0")
+    machine = runner(api)
+    assign(api, machine, "ops")
+    ready(api, machine, ["ops"])
+    now = H.now()
+    task = post(api, "tasks", {"owner": "ops", "title": "Review change", "body": "Please review it."})["id"]
+    original_job = None
+    for n in range(8):
+        attempt = claim(api, machine, "ops")
+        assert attempt, f"claim {n + 1}"
+        original_job = original_job or attempt["job_id"]
+        assert attempt["job_id"] == original_job
+        with api.app.state.store.read() as c:
+            assert task_wakes.runs_since(c, task_engine.task(c, task), starting=True) == 1
+        if n == 7:
+            break
+        finish(api, machine, attempt, OUT_OF_CREDIT[0], limited=True)
+        with api.app.state.store.read() as c:
+            row = task_engine.task(c, task)
+            task_wakes.prime(c, [row], {})
+            assert task_wakes.runs_since(c, row) == 0
+            assert task_wakes.runs_since(c, row, starting=True) == 0
+        now = H.shift(now, seconds=63)
+        at(monkeypatch, api, now)
+        ready(api, machine, ["ops"])
+
+
+def test_health_reports_gateway_credit_and_only_the_owner_can_add_it(api, monkeypatch):
+    from backend import queue_refusals
+    from backend.tests.helpers.run_failures import at
+
+    machine, attempt = tico_run(api, monkeypatch)
+    now = H.now()
+    at(monkeypatch, api, now)
+    with api.app.state.store.transaction() as c:
+        job = attempt["job_id"]
+        old = H.shift(now, seconds=-180)
+        c.execute("UPDATE jobs SET created_at=? WHERE id=?", (old, job))
+        c.execute("UPDATE messages SET created_at=? WHERE id=(SELECT message_id FROM jobs WHERE id=?)", (old, job))
+    with fake_gateway() as fake:
+        fake.active(KEY, 0.1)
+        save(api, fake)
+        finish(api, machine, attempt, OUT_OF_CREDIT[0], limited=True)
+        owner = get(api, "health")
+        check = next(row for row in owner["checks"] if row["id"] == "gateway")
+        assert check["status"] == "bad"
+        assert [fix["label"] for fix in check["fixes"]] == ["Add credit"]
+        blocked = next(row for row in owner["stuck"] if row["bot"] == "ops")
+        assert blocked["reason"] == "cooling_off" and blocked["why"] == G.PAUSED_MESSAGE
+        assert all(row["id"] != "gateway" for row in get(api, "health", "ben-test")["checks"])
+        store = api.app.state.store
+        with store.read() as c:
+            refusal = queue_refusals.current(c, store.settings, "ops")
+            assert refusal["reason"] == "cooling_off"
+            assert refusal["payer"]["cause"] == G.OUT_OF_CREDIT
+        at(monkeypatch, api, H.shift(now, seconds=63))
+        assert all(row["id"] != "gateway" for row in get(api, "health")["checks"])
+
+
 @pytest.mark.parametrize("reported", [False, True])
 def test_a_rate_limited_gateway_waits_its_retry_after_and_is_not_called_a_cap(api, monkeypatch, reported):
     machine, attempt = tico_run(api, monkeypatch)
@@ -1409,10 +1511,10 @@ def test_a_new_bot_on_the_gateway_default_takes_its_templates_level(api, monkeyp
             "providers",
             {"enabled": ["anthropic"], "model": "tico-medium-1.0", "expected_revision": view["revision"]},
         )
-        # The Inbox template says Low; a bot with no template, or one that names its own model, is not touched.
-        made = new_bot(api, "mailwatch", template="inbox-manager")
+        # The Dispatcher template says Low; a bot with no template, or one that names its own model, is not touched.
+        made = new_bot(api, "mailwatch", template="dispatcher")
         plain = new_bot(api, "plain")
-        own = new_bot(api, "chosen", template="inbox-manager", model="tico-high-1.0", harness="pi", effort="high")
+        own = new_bot(api, "chosen", template="dispatcher", model="tico-high-1.0", harness="pi", effort="high")
         with api.app.state.store.read() as c:
             models = dict(
                 c.execute(

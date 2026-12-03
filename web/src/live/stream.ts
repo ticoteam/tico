@@ -4,6 +4,7 @@ import { ApiError, api } from '@/api/client';
 import type { GetMeResponse } from '@/api/schema';
 import { clearHeld, connectionChanged } from '@/data/held';
 import { keys } from '@/data/keys';
+import { invalidateOnScreen } from '@/data/onScreen';
 import { refetchQuiet } from '@/data/optimistic';
 import { queryClient } from '@/data/query-client';
 import { sawBuild } from '@/lib/build';
@@ -55,7 +56,10 @@ const MAX_FILTER = 20; // backend/events.py MAX_FILTER
 const FIRST_RETRY_MS = 250; // a stream the server ended on time reconnects at once
 const BACKOFF_MS = [1000, 2000, 5000, 10_000]; // then 10 s steady (platforms.md 2.11), with jitter
 const OFFLINE_AFTER_MS = 10_000; // under this a drop shows nothing (platforms.md 7)
-const AWAY_MS = 30_000; // a tab hidden this long reconnects when shown: iOS drops streams silently
+// A tab hidden this long reconnects when shown: iOS drops streams silently. The reconnect resumes from the newest
+// change seen, so the server replays what was missed (or says `reset`); the quiet areas are not read again for it, as
+// they would not have been had the tab stayed in view (patch.ts reads what went stale while hidden as it shows).
+const AWAY_MS = 30_000;
 const RESTART_MS = 30; // several follows changing at once reconnect once
 
 let scopeOf: () => StreamScope = () => ({
@@ -169,7 +173,6 @@ function connect(): void {
 
   source.addEventListener('ready', (e) => {
     if (!mine()) return;
-    clearOffline();
     const d = parse(e);
     sawBuild(d?.build);
     if (after == null) {
@@ -181,6 +184,8 @@ function connect(): void {
       isLive();
       if (heldRestart) {
         heldRestart = false;
+        // A ready with no change number may come twice: one held restart, never two.
+        clearTimeout(restartTimer);
         restartTimer = setTimeout(connect, RESTART_MS);
       }
       return;
@@ -199,7 +204,8 @@ function connect(): void {
     // Further behind than the server keeps: what is queued is older than what a read in full will bring.
     after = seqOf(parse(e)) ?? after;
     dropFrame();
-    void queryClient.invalidateQueries(undefined, { cancelRefetch: false });
+    // a hidden tab reads it all once it shows (data/onScreen.ts), not while nothing of it can be seen
+    invalidateOnScreen({}, { cancelRefetch: false });
     dispatch('reset', [{ seq: after }]);
   });
   source.addEventListener('expired', () => {
@@ -230,11 +236,13 @@ function connect(): void {
     const wait = tries === 0 ? FIRST_RETRY_MS : jitter(BACKOFF_MS[Math.min(tries - 1, BACKOFF_MS.length - 1)] as number);
     // A second failure in a row with the network up may be a sign-out: EventSource cannot say 401.
     if (tries++ > 0 && navigator.onLine !== false) void probe(false);
+    clearTimeout(retryTimer);
     retryTimer = setTimeout(connect, wait);
   };
 }
 
 function isLive(): void {
+  clearOffline();
   const again = status !== 'live' || wasDown;
   setStatus('live');
   if (wasDown) {
@@ -258,6 +266,8 @@ function down(source: EventSource): void {
 /** Offline once not live for OFFLINE_AFTER_MS, counted from the first failure: failing retries do not push it back. */
 function armOffline(): void {
   if (status !== 'connecting' || offlineTimer !== undefined) return;
+  // Nothing is pending after the return above; the clear keeps a later edit from leaving two.
+  clearTimeout(offlineTimer);
   offlineTimer = setTimeout(() => {
     offlineTimer = undefined;
     if (status === 'connecting') setStatus('offline');
@@ -282,7 +292,7 @@ async function probe(reconnect: boolean): Promise<boolean> {
   } catch (err) {
     if (err instanceof ApiError && err.status === 401) refused = err;
   }
-  if (!started) return false;
+  if (!started || status === 'signed-out') return false;
   if (refused) {
     signedOut(refused);
     return false;
@@ -293,7 +303,10 @@ async function probe(reconnect: boolean): Promise<boolean> {
     return false;
   }
   // Still signed in (another tab signed in again after `expired`): reconnect after a pause.
-  if (reconnect && !es) retryTimer = setTimeout(connect, jitter(BACKOFF_MS[BACKOFF_MS.length - 1] as number));
+  if (reconnect && !es) {
+    clearTimeout(retryTimer);
+    retryTimer = setTimeout(connect, jitter(BACKOFF_MS[BACKOFF_MS.length - 1] as number));
+  }
   return true;
 }
 
@@ -338,7 +351,6 @@ function onVisibility(): void {
   }
   const away = hiddenAt ? Date.now() - hiddenAt : 0;
   hiddenAt = 0;
-  if (away > AWAY_MS) wasDown = true;
   if (status !== 'live' || away > AWAY_MS) wake();
 }
 const onPageShow = (e: PageTransitionEvent) => {
@@ -358,6 +370,7 @@ export function startLive(): void {
   if (started) {
     if (status === 'signed-out') {
       setStatus('connecting');
+      armOffline();
       connect();
     }
     return;

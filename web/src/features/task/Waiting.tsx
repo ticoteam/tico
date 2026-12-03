@@ -1,11 +1,8 @@
 import { useQueries, useQuery } from '@tanstack/react-query';
-import { useNavigate } from '@tanstack/react-router';
 import { matterWhen } from '@/features/company/exports';
 import { meQuery } from '@/data';
-import { Button } from '@/kit/Button';
 import { Markdown } from '@/kit/Markdown';
-import { answeringOf, changesAskedOf, decisionName, decisionOf, emailOf, personOf, sendTitle, tabAddress } from './model';
-import { AskCard } from './AskCard';
+import { answeringOf, changesAskedOf, decisionOf, emailOf, tabAddress } from './model';
 import { Go } from './parts';
 import { emailSendQuery, taskDetailQuery, type TaskData } from './queries';
 import { isSendTask, sendTasksOf, sendToGo } from './waits';
@@ -37,44 +34,6 @@ export function useWaiting(t: TaskData | undefined): { items: Waiting[]; settled
   const items = subs.filter(({ sub, send }) => !send || sendToGo(sub, send));
   const settled = reads.every((q) => !q.isPending);
   return { items, settled };
-}
-
-/** An email that waits on the person, as a pointer on the matter's other pages: the email is not on screen there, so
-    there is no Approve; Open goes to the Email tab, where the decision sits over the email itself. */
-function Pointer({ sub, to }: { sub: TaskData; send: string; to: string }) {
-  const navigate = useNavigate();
-  const r = decisionOf(sub);
-  if (!r) return null;
-  // Named from the OK task's title ("Send: <subject> → <to>"): reading the email's preview counts as showing it.
-  const who = sendTitle(sub.title)?.to;
-  return <AskCard name={decisionName(sub, r, who ? personOf(who) : undefined)} label="Waits on you" end={<Button onClick={() => navigate({ to: to as never })}>Open</Button>} />;
-}
-
-/** At the top of a task's other pages: each email that waits on the person, pointing to its Email tab. */
-export function WaitingOnYou({ items }: { items: { sub: TaskData; send: string; to: string }[] }) {
-  if (!items.some((x) => decisionOf(x.sub))) return null;
-  return (
-    <div className="tv-waits">
-      {items.map((x) => (
-        <Pointer key={x.sub.id} {...x} />
-      ))}
-    </div>
-  );
-}
-
-/** At the top of a task's other pages: each email whose OK waits on the person on this task itself, pointing to its
-    Email tab. Named without reading the email: a read of its preview counts as showing it to them. */
-export function EmailPointers({ t, items }: { t: TaskData; items: { send: string; to: string }[] }) {
-  const navigate = useNavigate();
-  if (!items.length) return null;
-  return (
-    <div className="tv-waits">
-      {items.map((x) => {
-        const r = decisionOf(t, x.send);
-        return r ? <AskCard key={x.send} name={decisionName(t, r)} label="Waits on you" end={<Button onClick={() => navigate({ to: x.to as never })}>Open</Button>} /> : null;
-      })}
-    </div>
-  );
 }
 
 /** A task's note, the case in brief, read before what it asks: nothing when it has none. */

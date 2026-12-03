@@ -61,7 +61,10 @@ import {
 } from './queries';
 
 import type { ListenSource, OnlyIf, OrgRule, Routine, StageRule, Trigger } from './types';
+import { ROUTINE_STATES, RULE_TABS, RUNS_RANGE, type RuleTab } from './addresses';
 import { browserZone } from './words';
+
+export { ROUTINE_STATES, RULE_TABS, RUNS_RANGE, type RoutineState, type RuleTab } from './addresses';
 
 /* Every change and every move a person makes on Routines, Rules and Listening. A tab is `?tab=` and one routine, rule
    or webhook opens in `?panel=`, so Back closes it; one watch is `/company/listening?watch=<id>`. Removing asks first in the page (the confirm is the control's, not the
@@ -71,9 +74,6 @@ export const ROUTINES = '/company/routines';
 export const RULES = '/company/rules';
 export const LISTENING = '/company/listening';
 
-/** The Rules tabs, in the mock's order: `?tab=` ('' is Company). */
-export const RULE_TABS = ['', 'stages', 'built-in', 'outside', 'due', 'wakes', 'on-tasks', 'suggested'] as const;
-export type RuleTab = (typeof RULE_TABS)[number];
 export const BUILTINS = ['maintenance', 'heartbeat', 'system'] as const;
 export type Builtin = (typeof BUILTINS)[number];
 
@@ -85,8 +85,6 @@ const name = z.string().check(z.minLength(1), z.maxLength(200));
 const owner = z.string().check(z.minLength(1), z.maxLength(200), z.regex(/^(bot|human):\S+$/), z.describe('bot:<id> or human:<id>'));
 const day = z.string().check(z.minLength(10), z.maxLength(10), z.regex(/^\d{4}-\d{2}-\d{2}$/), z.describe('a day, YYYY-MM-DD'));
 const REPEATS = ['once', 'weekly', 'monthly', 'quarterly', 'yearly'] as const;
-/** The range the Runs tab shows when the address names none: the last hour, as the old app opened it. */
-export const RUNS_RANGE = '1h';
 
 const go = (router: AnyRouter, to: string, search: Record<string, string | undefined> = {}) => router.navigate({ to, search });
 const panelOff = (router: AnyRouter) =>
@@ -455,8 +453,6 @@ export const setJobScheduleAction = defineAction({
 });
 
 /** Search and filter the routines list; both live in the address. */
-export const ROUTINE_STATES = ['on', 'failed', 'hold', 'off'] as const;
-export type RoutineState = (typeof ROUTINE_STATES)[number];
 
 export const listRoutines = defineAction({
   id: 'routines.list',
@@ -757,7 +753,7 @@ const orgFields = {
   source: z.optional(id),
   newSource: z.optional(z.strictObject({ name: z.string().check(z.minLength(1), z.maxLength(200)), kind: z.enum(SOURCE_KINDS) })),
 };
-type OrgIn = { text: string; ifBroken: 'block' | 'escalate' | 'warn'; reviewer?: string; who?: string[]; outside?: boolean; source?: string; newSource?: { name: string; kind: string } };
+type OrgIn = { text: string; ifBroken: 'block' | 'escalate' | 'warn'; reviewer?: string; who?: string[]; outside?: boolean; source?: string; newSource?: { name: string; kind: (typeof SOURCE_KINDS)[number] } };
 
 /** An outside rule's From: the one picked, or a new one made first. */
 async function sourceOf(o: OrgIn, was?: string): Promise<string | undefined> {

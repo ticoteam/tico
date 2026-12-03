@@ -89,7 +89,10 @@ def replayed_refusal(c, principal, result):
     extra = task_engine.refusal_extra(c, principal, again)
     if extra is None:
         return result
-    return {**result, "_refusal": {**refusal, "extra": {**(refusal.get("extra") or {}), **extra}}}
+    kept = {**(refusal.get("extra") or {}), **extra}
+    if "next" not in extra:
+        kept.pop("next", None)  # said again or not at all: the kept list may offer what is no longer allowed
+    return {**result, "_refusal": {**refusal, "extra": kept}}
 
 
 # A client retries a failed write with the same Idempotency-Key within seconds, so two
@@ -116,7 +119,7 @@ def is_poll(operation, result):
     if operation.endswith("/inputs"):
         return isinstance(result, dict) and not result.get("messages")
     if operation.endswith("/complete"):
-        from .call_sessions import CLOSED_COMPLETION
+        from .channel_hooks import CLOSED_COMPLETION
 
         # A call's closed lease has a content-free, repeatable acknowledgement.
         return result == CLOSED_COMPLETION
@@ -188,6 +191,87 @@ def sweep_idempotency(store, now=None, batch=5000):
 
 DELTA_RETENTION_DAYS = 1
 DELTA_SWEEP_MAX = 200_000  # rows one hourly pass deletes at most, so a first backlog drains over hours
+# A run the creation-order walk passes before it can be swept (still running, finished inside the retention, held for
+# review, not yet settled) waits in a list beside the walk's mark and is looked at again first on each pass. The list
+# keeps the newest SWEEP_WAITING_MAX and lets go of a run begun more than SWEEP_WAITING_DAYS ago, which keeps its rows.
+SWEEP_WAITING_MAX = 2000
+SWEEP_WAITING_DAYS = 30
+SWEEP_RUN_PAGE = 200  # runs read per read transaction
+_UNCERTAIN = "EXISTS(SELECT 1 FROM jobs j WHERE j.attempt_id=a.id AND j.state='uncertain')"
+
+
+def _sweep_runs(store, key, ready, wait, delete, created_before, cutoff, at, batch, most):
+    """Delete `delete`'s rows (attempt_events of the runs it names in `%s`, ending in `LIMIT ?`) of every run that
+    `ready` (SQL over `attempts a`, `:cutoff` bound) holds for, in short writes; returns the count.
+
+    Runs begun before `created_before` are walked in creation order from the mark kept under `key`, so a pass never
+    rescans the table. A run passed while `wait` holds (it may still become ready) is kept under `<key>-waiting` and
+    read again by id at the start of each pass, until it is swept, can no longer become ready, or is let go."""
+    waiting_key = key + "-waiting"
+    with store.read() as c:
+        saved = dict(
+            tuple(row)
+            for row in c.execute("SELECT key,value FROM registry_metadata WHERE key IN (?,?)", (key, waiting_key))
+        )
+    # On first run after upgrade (before `<key>-waiting` exists), start from ["", ""] once so late-finishing
+    # historical runs passed by an earlier cursor are swept in bounded hourly batches.
+    mark = json.loads(saved[key]) if key in saved and waiting_key in saved else ["", ""]
+    waiting = {ident: created for created, ident in json.loads(saved.get(waiting_key) or "[]")}
+    columns = f"SELECT a.id,a.created_at,coalesce({ready},0) AS ready,coalesce({wait},0) AS wait FROM attempts a"
+    deleted = 0
+
+    def drain(ids):
+        """Delete the runs' rows; whether none were left behind by the cap."""
+        nonlocal deleted
+        while ids and deleted < most:
+            limit = min(batch, most - deleted)
+            removed = _delete_in_writes(store, delete % ",".join("?" * len(ids)), tuple(ids), limit)
+            deleted += removed
+            if removed < limit:
+                return True
+        return not ids
+
+    def save():
+        give_up = H.shift(at, days=-SWEEP_WAITING_DAYS)
+        kept = sorted(((created, ident) for ident, created in waiting.items() if created >= give_up), reverse=True)
+        with store.transaction() as c:
+            for name, value in ((key, mark), (waiting_key, kept[:SWEEP_WAITING_MAX])):
+                c.execute(
+                    "INSERT INTO registry_metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    (name, json.dumps(value)),
+                )
+
+    names = list(waiting)
+    for start in range(0, len(names), SWEEP_RUN_PAGE):
+        part = names[start : start + SWEEP_RUN_PAGE]
+        holes = ",".join(f":w{n}" for n in range(len(part)))
+        with store.read() as c:
+            rows = c.execute(
+                f"{columns} WHERE a.id IN ({holes})", {"cutoff": cutoff, **{f"w{n}": v for n, v in enumerate(part)}}
+            ).fetchall()
+        found = {row["id"]: row for row in rows}
+        for ident in part:
+            if ident not in found or not (found[ident]["ready"] or found[ident]["wait"]):
+                del waiting[ident]  # gone, or passed for good (its reply is not whole anywhere, nothing settled it)
+        swept = [row["id"] for row in rows if row["ready"]]
+        if drain(swept):
+            for ident in swept:
+                del waiting[ident]
+    while deleted < most:
+        with store.read() as c:
+            rows = c.execute(
+                f"{columns} WHERE a.created_at<:before AND (a.created_at,a.id)>(:at,:id) "
+                f"ORDER BY a.created_at,a.id LIMIT {SWEEP_RUN_PAGE}",
+                {"cutoff": cutoff, "before": created_before, "at": mark[0], "id": mark[1]},
+            ).fetchall()
+        if not rows or not drain([row["id"] for row in rows if row["ready"]]):
+            break  # done, or the cap was reached inside this page: it is taken up again next pass
+        waiting.update((row["id"], row["created_at"]) for row in rows if row["wait"] and not row["ready"])
+        mark = [rows[-1]["created_at"], rows[-1]["id"]]
+        if len(rows) < SWEEP_RUN_PAGE:
+            break
+    save()
+    return deleted
 
 
 def sweep_deltas(store, now=None, batch=5000, most=DELTA_SWEEP_MAX):
@@ -198,54 +282,29 @@ def sweep_deltas(store, now=None, batch=5000, most=DELTA_SWEEP_MAX):
     it. A run still held for review (a job 'uncertain') keeps them: review_jobs shows its output, and
     auto_reconcile reads the deltas (hop_failed, empty_fallback_interruption) to decide. The pieces only typed the
     live reply (turns.reply_parts, read while a run is live). Thought deltas stay: a turn's steps show them (turns.py).
-    Attempts are walked in creation order from a mark kept in registry_metadata, so a pass never rescans the table;
-    one created before the cutoff and still unfinished, or not whole, is passed over for good (its pieces stay)."""
+    Runs are walked from the mark 'delta-sweep-mark' (`_sweep_runs`); one still running, finished inside the day or
+    held for review when the walk passes it waits under 'delta-sweep-mark-waiting' and is swept once it may be. One
+    finished with no whole reply keeps its pieces."""
     at = now or H.now()
-    cutoff = H.shift(at, days=-DELTA_RETENTION_DAYS)
-    created_before = H.shift(at, days=-DELTA_RETENTION_DAYS - 1)  # a run finishing a day after it began is late
-    with store.read() as c:
-        mark = c.execute("SELECT value FROM registry_metadata WHERE key='delta-sweep-mark'").fetchone()
-    mark = json.loads(mark[0]) if mark else ["", ""]
-    deleted = 0
-    while deleted < most:
-        with store.read() as c:
-            rows = c.execute(
-                "SELECT a.id,a.created_at,a.finished_at,"
-                "((a.final_text IS NOT NULL AND a.final_text<>'') OR EXISTS(SELECT 1 FROM attempt_events m "
-                "WHERE m.attempt_id=a.id AND m.kind='message' AND json_valid(m.payload) "
-                "AND json_extract(m.payload,'$.final')=1)) "
-                "AND NOT EXISTS(SELECT 1 FROM jobs j WHERE j.attempt_id=a.id AND j.state='uncertain') AS whole "
-                "FROM attempts a WHERE a.created_at<? AND (a.created_at,a.id)>(?,?) ORDER BY a.created_at,a.id LIMIT 200",
-                (created_before, *mark),
-            ).fetchall()
-        done = [r["id"] for r in rows if r["whole"] and r["finished_at"] and r["finished_at"] < cutoff]
-        while done and deleted < most:
-            removed = _delete_in_writes(
-                store,
-                "DELETE FROM attempt_events WHERE id IN (SELECT id FROM attempt_events WHERE attempt_id IN (%s) "
-                "AND kind='delta' AND CASE WHEN json_valid(payload) THEN "
-                "json_extract(payload,'$.delta_kind') END IS NOT 'thought' LIMIT ?)" % ",".join("?" * len(done)),
-                tuple(done),
-                batch,
-            )
-            deleted += removed
-            if removed < batch:
-                break
-        else:
-            if done:
-                break  # the cap was reached inside this group: it is taken up again next pass
-        if not rows:
-            break
-        mark = [rows[-1]["created_at"], rows[-1]["id"]]
-        with store.transaction() as c:
-            c.execute(
-                "INSERT INTO registry_metadata VALUES('delta-sweep-mark',?) "
-                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                (json.dumps(mark),),
-            )
-        if len(rows) < 200:
-            break
-    return deleted
+    whole = (
+        "((a.final_text IS NOT NULL AND a.final_text<>'') OR EXISTS(SELECT 1 FROM attempt_events m "
+        "WHERE m.attempt_id=a.id AND m.kind='message' AND json_valid(m.payload) "
+        "AND json_extract(m.payload,'$.final')=1))"
+    )
+    return _sweep_runs(
+        store,
+        "delta-sweep-mark",
+        f"a.finished_at<:cutoff AND {whole} AND NOT {_UNCERTAIN}",
+        f"a.finished_at IS NULL OR a.finished_at>=:cutoff OR {_UNCERTAIN}",
+        "DELETE FROM attempt_events WHERE id IN (SELECT id FROM attempt_events WHERE attempt_id IN (%s) "
+        "AND kind='delta' AND CASE WHEN json_valid(payload) THEN "
+        "json_extract(payload,'$.delta_kind') END IS NOT 'thought' LIMIT ?)",
+        H.shift(at, days=-DELTA_RETENTION_DAYS - 1),  # a run finishing a day after it began is late
+        H.shift(at, days=-DELTA_RETENTION_DAYS),
+        at,
+        batch,
+        most,
+    )
 
 
 TOKEN_RETENTION_DAYS = 7
@@ -258,48 +317,23 @@ def sweep_tokens(store, now=None, batch=5000, most=DELTA_SWEEP_MAX):
     Money and usage never come from these rows: a run's totals are its attempts row (input_tokens, cached_tokens,
     output_tokens, est_cost_usd, written by turn_finish), usage_facts and attempts.result. The rows go only
     once that run is settled with its totals written, and no job of the run is 'uncertain': auto_reconcile's hop_failed
-    and review_jobs read them there. Attempts are walked in creation order from the mark 'tokens-sweep-mark', as
-    sweep_deltas does; one still unfinished when the walk passes it keeps its rows."""
+    and review_jobs read them there. Runs are walked from the mark 'tokens-sweep-mark' as sweep_deltas does; one not
+    yet finished a week, settled or out of review waits under 'tokens-sweep-mark-waiting'."""
     at = now or H.now()
-    cutoff = H.shift(at, days=-TOKEN_RETENTION_DAYS)
-    created_before = H.shift(at, days=-TOKEN_RETENTION_DAYS - 1)  # a run finishing a day after it began is late
-    with store.read() as c:
-        mark = c.execute("SELECT value FROM registry_metadata WHERE key='tokens-sweep-mark'").fetchone()
-    mark = json.loads(mark[0]) if mark else ["", ""]
-    deleted = 0
-    while deleted < most:
-        with store.read() as c:
-            rows = c.execute(
-                "SELECT a.id,a.created_at,a.finished_at,(a.settled_at IS NOT NULL "
-                "AND (a.input_tokens IS NOT NULL OR a.usage_reason IS NOT NULL)) "
-                "AND NOT EXISTS(SELECT 1 FROM jobs j WHERE j.attempt_id=a.id AND j.state='uncertain') AS recorded "
-                "FROM attempts a WHERE a.created_at<? AND (a.created_at,a.id)>(?,?) ORDER BY a.created_at,a.id LIMIT 200",
-                (created_before, *mark),
-            ).fetchall()
-        if not rows:
-            break
-        done = [r["id"] for r in rows if r["recorded"] and r["finished_at"] and r["finished_at"] < cutoff]
-        while done:
-            removed = _delete_in_writes(
-                store,
-                "DELETE FROM attempt_events WHERE id IN (SELECT id FROM attempt_events "
-                "WHERE attempt_id IN (%s) AND kind='tokens' LIMIT ?)" % ",".join("?" * len(done)),
-                tuple(done),
-                batch,
-            )
-            deleted += removed
-            if removed < batch:
-                break
-        mark = [rows[-1]["created_at"], rows[-1]["id"]]
-        with store.transaction() as c:
-            c.execute(
-                "INSERT INTO registry_metadata VALUES('tokens-sweep-mark',?) "
-                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                (json.dumps(mark),),
-            )
-        if len(rows) < 200:
-            break
-    return deleted
+    return _sweep_runs(
+        store,
+        "tokens-sweep-mark",
+        "a.finished_at<:cutoff AND a.settled_at IS NOT NULL "
+        f"AND (a.input_tokens IS NOT NULL OR a.usage_reason IS NOT NULL) AND NOT {_UNCERTAIN}",
+        f"a.finished_at IS NULL OR a.finished_at>=:cutoff OR a.settled_at IS NULL OR {_UNCERTAIN}",
+        "DELETE FROM attempt_events WHERE id IN (SELECT id FROM attempt_events "
+        "WHERE attempt_id IN (%s) AND kind='tokens' LIMIT ?)",
+        H.shift(at, days=-TOKEN_RETENTION_DAYS - 1),  # a run finishing a day after it began is late
+        H.shift(at, days=-TOKEN_RETENTION_DAYS),
+        at,
+        batch,
+        most,
+    )
 
 
 # The `events` log keeps every action except these bookkeeping ones, which the hourly sweep drops once they are older
@@ -340,6 +374,12 @@ EVENT_SWEEP_BATCH = 500
 EVENT_SWEEP_MAX = 20000  # rows one hourly pass deletes at most; a larger backlog drains over later passes
 
 
+EVENT_TIER_SQL = (
+    "SELECT rowid,created_at FROM events INDEXED BY events_action_ts WHERE action=? "
+    "AND created_at>=? AND created_at<? ORDER BY created_at,rowid LIMIT ?"
+)
+
+
 def sweep_events(store, now=None, batch=EVENT_SWEEP_BATCH, most=EVENT_SWEEP_MAX):
     """Delete the bookkeeping rows past their tier's days (EVENT_NOISE_ACTIONS after EVENT_NOISE_RETENTION_DAYS,
     EVENT_SWEEP_ACTIONS after EVENT_RETENTION_DAYS); returns the count. The tiers share no action and keep separate
@@ -356,27 +396,27 @@ def sweep_events(store, now=None, batch=EVENT_SWEEP_BATCH, most=EVENT_SWEEP_MAX)
 
 
 def _sweep_event_tier(store, key, actions, cutoff, batch, most):
-    """One tier of sweep_events: the `actions` rows older than `cutoff`, walked forward on `events_ts` from the mark
-    kept under `key`; returns the count.
+    """One tier of sweep_events: the `actions` rows older than `cutoff`, walked forward in time from the mark kept
+    under `key`; returns the count.
 
     The scan walks the index from the mark, so a pass reads only the time since the last one (and not the kept rows
-    before it again). The scan runs outside the write lock; each batch's delete is its own short transaction, like
+    before it again). Each action is read on `events_action_ts(action, created_at)`, which holds all the scan needs
+    (the rowid too), so it never reads the wide audit rows nor steps past the actions it keeps; the first `batch` of
+    each action, merged by (created_at, rowid), are the first `batch` of the tier. The scan runs outside the write lock; each batch's delete is its own short transaction, like
     `sweep_idempotency`. Events are only ever written with the current time, so once a pass has reached the cutoff,
     nothing older than it is left behind."""
     if most <= 0:
         return 0
-    marks = ",".join("?" * len(actions))
     with store.read() as c:
         saved = c.execute("SELECT value FROM registry_metadata WHERE key=?", (key,)).fetchone()
     mark = json.loads(saved[0]) if saved else ""
     deleted = 0
     while deleted < most:
         with store.read() as c:
-            rows = c.execute(
-                f"SELECT rowid,created_at FROM events INDEXED BY events_ts WHERE created_at>=? AND created_at<? "
-                f"AND action IN ({marks}) ORDER BY created_at LIMIT ?",
-                (mark, cutoff, *actions, batch),
-            ).fetchall()
+            found = []
+            for action in actions:
+                found += c.execute(EVENT_TIER_SQL, (action, mark, cutoff, batch)).fetchall()
+        rows = sorted(found, key=lambda row: (row["created_at"], row["rowid"]))[:batch]
         if not rows:
             mark = cutoff
             break
@@ -704,14 +744,57 @@ class Problem(Exception):
 
 
 # The 40 request threads (anyio's default): a burst reuses warm connections instead of opening ones that parse the whole
-# schema first. Each keeps up to 16 MB of page cache (cache_size below), so this also bounds that memory.
+# schema first. Each keeps up to CACHE_MIB of page cache (cache_size below), so this also bounds that memory.
 POOL_IDLE = 40  # read connections kept open between reads
 POOL_WARM = 16  # of those, the ones that keep their page cache
 
 
+def _cache_mib():
+    """Each connection's page cache in MiB (TICO_SQLITE_CACHE_MIB, 8 by default): every open connection may fill its
+    own, so 40 busy readers hold up to 40 times this."""
+    try:
+        return max(1, int(os.environ.get("TICO_SQLITE_CACHE_MIB", "8")))
+    except ValueError:
+        return 8
+
+
+def _argument(args, kwargs, at, name):
+    return args[at] if len(args) > at else kwargs.get(name)
+
+
+# A caller's progress handler, authorizer or function, and whether the call clears it: what one caller installs for its
+# own read and clears again before giving the connection back. A connection still holding one is closed, not reused.
+_SCOPED = {
+    "set_progress_handler": lambda a, k: ("progress", _argument(a, k, 0, "progress_handler") is None),
+    "set_authorizer": lambda a, k: ("authorizer", _argument(a, k, 0, "authorizer_callback") is None),
+    "create_function": lambda a, k: (
+        ("function", str(_argument(a, k, 0, "name")).lower(), _argument(a, k, 1, "narg")),
+        _argument(a, k, 2, "func") is None,
+    ),
+}
+
+
 def _pooled(base):
-    """`base` for pooled reads: one a caller changed (a function, an authorizer, a progress handler, a pragma that
-    lasts) is closed after its read instead of reused, so no state reaches another caller's read."""
+    """`base` for pooled reads: one a caller changed (an aggregate, a collation, a trace, a pragma that lasts) is closed
+    after its read instead of reused, so no state reaches another caller's read. A progress handler, an authorizer or a
+    function the caller cleared again goes back to the pool; one left installed, or whose clearing failed, does not."""
+
+    def scoped(name):
+        method = getattr(base, name)
+
+        def changed(self, *args, **kwargs):
+            key, clears = _SCOPED[name](args, kwargs)
+            if hasattr(self, "read_cache"):
+                self.read_cache.clear()
+            if not clears:
+                self.installed = self.installed | {key}
+                return method(self, *args, **kwargs)
+            # Counted as cleared only once SQLite accepted it: removing a function a statement still runs fails.
+            result = method(self, *args, **kwargs)
+            self.installed = self.installed - {key}
+            return result
+
+        return changed
 
     def taint(name):
         method = getattr(base, name)
@@ -725,18 +808,16 @@ def _pooled(base):
         return changed
 
     names = (
-        "create_function",
         "create_aggregate",
         "create_window_function",
         "create_collation",
-        "set_authorizer",
-        "set_progress_handler",
         "set_trace_callback",
         "enable_load_extension",
         "setlimit",
         "executescript",
     )
     body = {name: taint(name) for name in names if hasattr(base, name)}
+    body.update({name: scoped(name) for name in _SCOPED})
 
     def clear(self):
         if hasattr(self, "read_cache"):
@@ -767,6 +848,7 @@ def _pooled(base):
 
     body.update(execute=execute, commit=finish("commit"), rollback=finish("rollback"))
     body["tainted"] = False
+    body["installed"] = frozenset()  # the progress handler, authorizer and functions a caller has not cleared
     body["pool_file"] = None
     body["tables_seen"] = {}  # {pool_file: tables seen to exist}, shared by this store's connections (hubdb._has_table)
     return type("Pooled" + base.__name__, (base,), body)
@@ -866,6 +948,17 @@ class Store:
         from .row_clock import Cache as RowCache
 
         self.row_cache = RowCache()
+        if path is not None:
+            from . import store_hooks
+
+            store_hooks.opened(self)  # a new Store on this file starts with no store hooks (backend/store_hooks.py)
+        from . import module_state
+
+        # How each optional module runs in this process: read from the database once, at the first start
+        # (boot_modules: create_app, before it adds routes, or initialize).
+        self.module_boot = dict(module_state.BOOT_DEFAULT)
+        self.module_checks: dict[str, str] = {}  # what each module's final check at this start came to (A-6)
+        self.modules_booted = False
 
     def connect(self, factory=None, check_same_thread=True):
         path = self.settings.db_path
@@ -899,9 +992,10 @@ class Store:
         # waiting behind other disk writes on the host held every writer for seconds. The database cannot
         # corrupt; an OS crash or power loss can lose the last commits, as with hubdb.connect.
         c.execute(f"PRAGMA synchronous={H.synchronous('NORMAL')}")
-        # The 2 MB default page cache re-read hot index pages on every read of a multi-GB file. 16 MB per connection
-        # (POOL_IDLE kept, a few dozen at peak) fills lazily; the mmap is the OS page cache, shared by all of them.
-        c.execute("PRAGMA cache_size=-16384")
+        # The 2 MB default page cache re-read hot index pages on every read of a multi-GB file. CACHE_MIB per
+        # connection (POOL_WARM keep theirs, a few dozen at peak) fills lazily; the mmap is the OS page cache, shared by
+        # all of them.
+        c.execute(f"PRAGMA cache_size=-{_cache_mib() * 1024}")
         c.execute("PRAGMA temp_store=MEMORY")
         c.execute("PRAGMA mmap_size=268435456")
         # The WAL file is cut back to this size after a checkpoint; a large write (a migration) otherwise keeps its peak.
@@ -984,10 +1078,20 @@ class Store:
                 from . import plan_exits
 
                 plan_exits.initialize(c)
-                self.seed_goals(c)
-                from .public_roadmaps import seed_secret as seed_roadmap_secret
+                # Every module fills Core's hooks first (backend/api_routing.py `register_modules`: no database work), so
+                # the steps below reach Market through its hook (backend/area_hooks.py) in the order they always ran.
+                # Every process that initializes registers here, a standalone backup restore or `manage.py init`
+                # included.
+                from . import area_hooks
+                from .api_routing import register_modules
 
-                seed_roadmap_secret(c)
+                register_modules()
+                # Market's curator step (the Librarian's market routines, the old Market Analyst retired) right after a
+                # goals file is read, before temporary assignments retire below: an assignment from a retired Market
+                # Analyst keeps its open tasks. A restore with no goals file (backend/backup.py, seed_market=False) never
+                # reaches it and leaves the restored bots as they were.
+                if self.seed_goals(c) is not None:
+                    area_hooks.market().ensure_curator(c)
                 # Notes a completed run carried are settled (hubdb.notes_settle): one pass settles the ones from before the
                 # column, in one UPDATE. Unversioned and idempotent; it reads only the small unsettled-carried index.
                 H.notes_settle_catch_up(c, None)
@@ -1010,28 +1114,30 @@ class Store:
 
                 retire_assignments(c)
                 # Triggers made from lists in the code, so a start brings them in line with this release: the wake hold
-                # (backend/wake_presets.py), the change log live events are read from (backend/events.py) and Finance's
-                # org-chart triggers (backend/finance/store/tico.py watch_org).
+                # (backend/wake_presets.py) and the change log live events are read from (backend/events.py). A module's
+                # own (Finance's org-chart triggers) are its custody's start step, below.
                 from .wake_presets import ensure as ensure_wake_presets
 
                 ensure_wake_presets(c)
                 from .events import ensure as ensure_changes
 
                 ensure_changes(c)
-                from .finance.store import tico as _finance_tico
+                # The channels' own start-up steps (backend/channel_hooks.py started): Calls finishes a meeting left
+                # waiting on audio or transcription with what it has. Idempotent, no migration number. Every process
+                # that initializes registers first, a standalone backup restore or `manage.py init` included, so the
+                # step runs before a restore requeues service jobs (backend/backup.py restore_snapshot).
+                from .channel_hooks import started as channels_started
 
-                _finance_tico.watch_org(c)
-                # Tico no longer records: a meeting left waiting on audio or transcription is
-                # finished with what it has (backend/meetings.py). Idempotent, no migration number.
-                from .meetings import retire_capture
+                # Each module's schema compatibility step (backend/custody_hooks.py `on_init`), whether or not it runs
+                # for this company: Finance's org-chart triggers (backend/modules/finance/finance/store/tico.py watch_org).
+                from . import custody_hooks
 
-                retire_capture(c)
+                custody_hooks.on_init(c)
+                channels_started(c)
                 retire_health_rows(c)
                 if seed_market and not self.settings.test_identities:
-                    from . import market as Market
-
-                    Market.ensure_curator(c)
-                    Market.seed(c, document=Market.load_snapshot(self.settings.registry_dir))
+                    area_hooks.market().ensure_curator(c)
+                    area_hooks.market().seed_snapshot(c, self.settings.registry_dir)
                 # The Directory's boot step: flags Market's company/self as self, and the kind of each organization Market
                 # wrote without one (backend/entities/store.py boot). Idempotent.
                 from .entities import store as Directory
@@ -1104,6 +1210,43 @@ class Store:
         # Once per install: routines and wake rules become automations (backend/redesign_migration.py). Each object
         # in its own write, so a restart part way goes on where it stopped.
         redesign_migration.cutover(self, new=self.new_file)
+        # Last: how each optional module runs from this start (backend/module_state.py). Every entry point that starts
+        # a store reads it here, if create_app did not already: the server and the demo (backend/app.py), manage.py.
+        self.boot_modules()
+
+    def boot_modules(self):
+        """How each optional module runs on this store, read from its database once (backend/module_state.py `boot`),
+        and a module booted off bound Off for this store alone (backend/api_routing.py `boot_store`): Finance keeps
+        only its custody. Later calls change nothing, so the routes create_app added and the hooks the store bound
+        always agree with `module_boot`; a stored change takes effect at the next start. A store started again after
+        close (which drops its hooks) binds the modes it booted with again, without reading the database."""
+        if self.modules_booted:
+            from . import api_routing
+
+            api_routing.boot_store(self)
+            return self.module_boot
+        from . import api_routing, module_state
+
+        # A module turning off with its restart confirmed is checked first, in one BEGIN IMMEDIATE write before any of
+        # its workers or routes: it boots off below only when its final check found nothing open (A-6).
+        self.module_checks = module_state.final_checks(self)
+        with self.read() as c:
+            self.module_boot = module_state.boot(c)
+        self.modules_booted = True
+        api_routing.boot_store(self)
+        return self.module_boot
+
+    def module_state(self, module=None):
+        """The stored state of every optional module by id, or of one (backend/module_state.py)."""
+        from . import module_state
+
+        return module_state.of(self, module)
+
+    def update_module_state(self, module, actor, *, state=None, off_at_restart=None):
+        """Move a module's state, or set its off_at_restart, in one write (backend/module_state.py `update`)."""
+        from . import module_state
+
+        return module_state.change(self, module, actor, state=state, off_at_restart=off_at_restart)
 
     def close(self):
         """Closes the store's idle read connections now, as the finalizer does once the store is freed. A connection
@@ -1113,6 +1256,10 @@ class Store:
         sql_pool = getattr(self, "_sql_pool", None)
         if sql_pool is not None:
             sql_pool.close()
+        if getattr(self.settings, "db_path", None) is not None:
+            from . import store_hooks
+
+            store_hooks.closed(self)  # the hooks this store bound go with it (backend/store_hooks.py)
 
     @contextmanager
     def read(self):
@@ -1196,7 +1343,7 @@ class Store:
                     self.roster_rows = {}
                     self.row_cache = RowCache()
                 else:
-                    c = self.pool.pop() if self.pool else None
+                    c = self.pool.pop(self._warmest()) if self.pool else None
                 policy, burst = self.plan_exit_policy, self.burst_rehome
             if c is None:
                 c = self.connect(factory=self.pooled, check_same_thread=False)
@@ -1206,13 +1353,15 @@ class Store:
             break
         c.store_token = self.token  # pyright: ignore[reportAttributeAccessIssue] - the pooled subclass carries this field
         c.pool_file = identity  # pyright: ignore[reportAttributeAccessIssue] - the pooled subclass carries this field
-        # The server's file reader as the app has it configured now (media.install_media): work that holds only the
+        # The server's file reader as the app has it configured now (media.wire): work that holds only the
         # connection reads a company page's logo through it, so one saved in the company's own places is found.
         c.burst_rehome = burst  # pyright: ignore[reportAttributeAccessIssue] - the pooled subclass carries this field
         c.blobs = self.blobs
         c.credential_cipher = (  # pyright: ignore[reportAttributeAccessIssue] - the pooled subclass carries this field
             self.credential_vault.cipher if self.credential_vault else None
         )
+        # The vault itself, for what needs more than its cipher (Finance's sealing, backend/modules/finance/finance/store/tico.py).
+        c.credential_vault = self.credential_vault  # pyright: ignore[reportAttributeAccessIssue] - the pooled subclass carries this field
         c.read_cache = {}
         c.provenance_cache = self.provenance_cache
         c.roster_rows = self.roster_rows
@@ -1231,6 +1380,8 @@ class Store:
 
     def _give(self, c):
         c.read_cache.clear()
+        # The vault holds its store: an idle connection still carrying it would keep a freed store, and its pool, alive.
+        c.credential_vault = None  # pyright: ignore[reportAttributeAccessIssue] - the pooled subclass carries this field
         getattr(
             c, "relay_pending", []
         ).clear()  # no relay a rolled-back write owed outlives it on the pooled connection
@@ -1248,12 +1399,15 @@ class Store:
             if (
                 self._pool_finalizer.alive
                 and not c.tainted
+                and not c.installed
                 and c.pool_file == self.pool_file
                 and len(self.pool) < POOL_IDLE
             ):
-                if len(self.pool) >= POOL_WARM:
-                    # Past the first POOL_WARM, an idle connection keeps its parsed schema (the costly part of opening
-                    # one) but hands back its page cache, so a burst does not leave POOL_IDLE x 16 MB held.
+                warm = sum(1 for idle in self.pool if getattr(idle, "pool_warm", False))
+                c.pool_warm = warm < POOL_WARM  # pyright: ignore[reportAttributeAccessIssue] - the pooled subclass carries this field
+                if not c.pool_warm:
+                    # Past POOL_WARM warm ones, an idle connection keeps its parsed schema (the costly part of opening
+                    # one) but hands back its page cache, so a burst does not leave POOL_IDLE x CACHE_MIB held.
                     try:
                         c.execute("PRAGMA shrink_memory")
                     except sqlite3.Error:
@@ -1261,6 +1415,15 @@ class Store:
                 self.pool.append(c)
                 return
         c.close()
+
+    def _warmest(self):
+        """Where in the idle pool the most recently given back warm connection is (the last one when none is warm):
+        a read takes it before a cold one, whose page cache was handed back, so the warm ones stay the working set.
+        Called under the pool lock."""
+        for at in range(len(self.pool) - 1, -1, -1):
+            if getattr(self.pool[at], "pool_warm", False):
+                return at
+        return -1
 
     def _commit_plan_exit(self, c):
         """Commit a write that changed plan exit routing, and publish the new policy with it."""
@@ -1353,21 +1516,17 @@ class Store:
         company and team goals. After that the hub's rows are the goals, and the
         file is never read for a goal that already exists. A goal whose owner is not on the
         roster yet is skipped and tried again at the next start, so the order of seeding bots
-        and goals does not matter."""
+        and goals does not matter. None when there is no goals file to read (missing or not YAML)."""
         path = self.settings.registry_dir / "goals.yaml"
         if not path.exists():
-            return []
+            return None
         try:
             document = yaml.safe_load(path.read_text()) or {}
         except yaml.YAMLError:
-            return []
+            return None
         from . import goals as G  # local: keeps goals out of the selector's fan-in
 
-        added = G.seed(c, document, lambda owner: H.resolve_actor(c, owner))
-        from . import market as Market
-
-        Market.ensure_curator(c)
-        return added
+        return G.seed(c, document, lambda owner: H.resolve_actor(c, owner))
 
     def seed(self, entries=None, roster=None):
         """Explicit initial import only; stale local checkouts never overwrite assignments."""
@@ -1433,7 +1592,12 @@ class Store:
                     # A first import's agents are new agents: New agents get, unless the registry names their access.
                     declared.update(NEW_BOT_ACCESS[new_bot_default(c)])
                 BS.write(c, slug, declared)
-            self.seed_goals(c)
+            # A Librarian the roster brings gets its market routines now, not at the next start, when a goals file was
+            # read, as before M-1 (initialize registered Market before any import).
+            if self.seed_goals(c) is not None:
+                from . import area_hooks
+
+                area_hooks.market().ensure_curator(c)
             from . import groups as Groups
 
             Groups.migrate(c, self.settings)
@@ -1535,12 +1699,15 @@ class Store:
                 for task_id in task_ids:
                     replay_auth.task(c, replay_principal, task_id)
                 # A replayed claim is checked as the first answer was (task_privacy.require_payload): a person's own
-                # Assistant room turn as that person.
-                privacy.require_payload(c, replay_principal, result, privacy.attempt_reader(c, replay_principal, aid))
+                # Assistant room turn as that person, its room history without what the run no longer reads.
+                reader = privacy.attempt_reader(c, replay_principal, aid)
+                if operation == "/api/v2/jobs/claim":
+                    privacy.drop_unreadable_history(c, replay_principal, result, reader)
+                privacy.require_payload(c, replay_principal, result, reader)
                 if '/meetings/' in operation or operation.endswith('/meetings'):
-                    from .meeting_items import redact
+                    from .channel_hooks import calls
 
-                    result = redact(c, replay_principal, replay_auth, result)
+                    result = calls().redact(c, replay_principal, replay_auth, result)
                 if operation.startswith('/api/v2/products'):
                     from .products import replayed as products_replayed
 

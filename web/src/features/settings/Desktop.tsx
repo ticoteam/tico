@@ -12,14 +12,14 @@ import { Version } from './Version';
 /* General › Tico (t-settings-general): the version this company runs. Inside the desktop app (a browser has no bridge)
    also its update (restarting is refused while a call is on) and whether it opens at login: this computer's own. */
 
-const WORD: Record<UpdateState['state'], string> = { none: 'Up to date', downloading: 'Downloading', ready: 'Ready', error: 'Update failed' };
 const AFTER_CALL = 'Restart after the call ends';
+const vPrefix = (v: string) => (/^\d/.test(v) ? `v${v}` : v);
 
 export function TicoSection({ version, update, owner = false }: { version?: string; update?: ReleaseOffer; owner?: boolean }) {
   return (
     <Section name="Tico" target="setting:tico">
       <Facts label="Tico">
-        {update ? <Version update={update} owner={owner} /> : <LabelValue label="Version">{version}</LabelValue>}
+        {update ? <Version update={update} owner={owner} desktop={!!desktopApp()} /> : <LabelValue label="Version">{version}</LabelValue>}
         {desktopApp() && <Desktop />}
       </Facts>
     </Section>
@@ -71,10 +71,16 @@ function Desktop() {
     }
   };
 
+  const appVersion = desktopApp()?.version ?? '';
+  const STATE_WORD: Record<UpdateState['state'], string> = { none: 'up to date', downloading: 'downloading', ready: 'ready', error: 'update failed' };
+  const stateText = update ? STATE_WORD[update.state] : '';
+  const targetVersion = update?.state === 'ready' || update?.state === 'downloading' ? update.version : '';
+  const display = [appVersion && vPrefix(appVersion), targetVersion ? `${vPrefix(targetVersion)} ${stateText}` : stateText].filter(Boolean).join(' · ');
+
   return (
     <>
-        <Line label="Updates" target="setting:updates">
-          {update ? WORD[update.state] : ''}
+        <Line label="Desktop app" target="setting:updates">
+          {display}
           {update?.state === 'ready' && <Verb onClick={() => void restart()}>Restart to update</Verb>}
           {refused && (
             <span className="set-cmd-note" role="status">

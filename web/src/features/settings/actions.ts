@@ -2,13 +2,15 @@ import * as z from 'zod/mini';
 import { defineAction } from '@/actions';
 import type { Ctx } from '@/actions';
 import { refused, run } from '@/actions/run';
-import { forgetRecentViews, meQuery } from '@/data';
+import { clearHeld, forgetRecentViews, meQuery } from '@/data';
 import { desktopApp, tellDesktopSigningOut } from '@/desktop';
 import { agentsQuery, computersQuery, moveAgentWithFeedback, routeTo } from '@/features/team/routing';
 import { setMotionChoice } from '@/motion';
 import { setThemeChoice, type Theme } from '@/prefs';
+import { restoredText } from './leaving';
 import {
   addPerson,
+  setAssistantOks,
   addSubscription,
   cancelSignIn,
   createToken,
@@ -16,6 +18,7 @@ import {
   enrollComputer,
   labelComputer,
   refreshSubscription,
+  tryPlanNow,
   replaceSubscriptionSecret,
   removeComputer,
   removePerson,
@@ -32,7 +35,6 @@ import {
   setMyNotice,
   setPageOwner,
   setPlanExit,
-  setRoadmap,
   addContactField,
   addProductUpdate,
   changeOwnerEmail,
@@ -93,11 +95,11 @@ import {
   healthQuery,
   markChangelogRead,
   resetAsk,
-  roadmapQuery,
   saveAsk,
 } from './queries';
 import { renameCompany } from './queries';
 import { askDestination } from './Destination';
+import { LIMIT_PERIODS } from './routing';
 import { SECTION_IDS } from './sections';
 
 /* Every change on Settings and Usage. Appearance is this device's own (prefs); the rest goes to the server. Anything
@@ -177,6 +179,7 @@ export const signOut = defineAction({
   // the desktop app hears first, so it drops the person's count and small call window before the page leaves
   run: async () => {
     await tellDesktopSigningOut();
+    clearHeld();
     // nothing of the person's is left on this device: their Recent views go (data/recentViews.ts)
     forgetRecentViews();
     location.assign('/api/v2/logout');
@@ -396,13 +399,25 @@ export const reportsDirect = defineAction({
   target: () => setting('reports'),
 });
 
+export const assistantGivesOks = defineAction({
+  id: 'settings.assistantGivesOks',
+  title: 'Give OKs for me when I tell you to',
+  kind: 'change',
+  input: z.strictObject({ on: z.boolean() }),
+  // Whether the Assistant gives OKs for the person is theirs alone to choose: their own press, never Tico's.
+  tico: false,
+  run: (_ctx, { on }) => setAssistantOks(on),
+  did: ({ on }) => (on ? 'Turned on' : 'Turned off'),
+  target: () => setting('assistant'),
+});
+
 // ---------------------------------------------------------------- security
 
 export const screenMode = defineAction({
   id: 'settings.setScreening',
   title: 'Change how a door is screened',
   kind: 'change',
-  input: z.strictObject({ door: z.enum(['webhook', 'mail', 'idea', 'watcher', 'document', 'slack'] as const), mode: z.enum(['off', 'warn', 'hold'] as const) }),
+  input: z.strictObject({ door: z.enum(['webhook', 'mail', 'watcher', 'document', 'slack'] as const), mode: z.enum(['off', 'warn', 'hold'] as const) }),
   // Holding is the strict side and stays Tico's; anything looser is the person's own press.
   can: (ctx, { mode }) => !(mode !== 'hold' && ctx.via === 'tico'),
   run: (_ctx, { door, mode }) => setScreening({ [door]: mode }),
@@ -541,6 +556,16 @@ export const refreshSub = defineAction({
   input: z.strictObject({ subscription: id('a subscription id') }),
   run: (_ctx, { subscription }) => refreshSubscription(subscription),
   did: () => 'Checked',
+  target: ({ subscription }) => sub(subscription),
+});
+
+export const trySubNow = defineAction({
+  id: 'settings.tryPlanNow',
+  title: 'Try a plan at its usage limit now',
+  kind: 'change',
+  input: z.strictObject({ subscription: id('a subscription id') }),
+  run: (_ctx, { subscription }) => tryPlanNow(subscription),
+  did: () => 'Trying now',
   target: ({ subscription }) => sub(subscription),
 });
 
@@ -831,30 +856,6 @@ export const settleRun = defineAction({
 
 // ---------------------------------------------------------------- tasks and contacts
 
-export const roadmapLabels = defineAction({
-  id: 'settings.roadmapLabels',
-  title: 'Change the labels on the public roadmap',
-  kind: 'change',
-  input: z.strictObject({ labels: z.array(z.string().check(z.minLength(1), z.maxLength(200))).check(z.maxLength(50)) }),
-  // What the public sees: Tico may only take a label off (shows less); putting one on is the person's own press.
-  can: (ctx, { labels }) => ctx.via !== 'tico' || labels.every((l) => ctx.queryClient.getQueryData(roadmapQuery.queryKey)?.labels.includes(l)),
-  run: (_ctx, { labels }) => setRoadmap({ labels }),
-  did: () => 'Roadmap changed',
-  target: () => setting('roadmap'),
-});
-
-export const roadmapApproval = defineAction({
-  id: 'settings.roadmapApproval',
-  title: "Ask a person before an agent's words go public",
-  kind: 'change',
-  input: z.strictObject({ on: z.boolean() }),
-  // Asking first is Tico's; dropping the ask lets an agent's words leave the company unread.
-  can: (ctx, { on }) => !(!on && ctx.via === 'tico'),
-  run: (_ctx, { on }) => setRoadmap({ bot_public_approval: on }),
-  did: ({ on }) => (on ? 'Turned on' : 'Turned off'),
-  target: () => setting('roadmap-approval'),
-});
-
 export const addField = defineAction({
   id: 'settings.addField',
   title: 'Add a contact field',
@@ -906,6 +907,7 @@ export const openUsage = defineAction({
     range: z.optional(z.enum(['today', '7d', '30d', 'month'] as const)),
     by: z.optional(z.enum(['model'] as const)),
     open: z.optional(z.string().check(z.maxLength(120))),
+    limit: z.optional(z.enum(LIMIT_PERIODS)),
   }),
   run: ({ router }, search) => router.navigate({ to: '/company/usage', search }),
   show: ({ router }, search) => router.navigate({ to: '/company/usage', search }),
@@ -915,16 +917,21 @@ export const openUsage = defineAction({
 
 export const limit = defineAction({
   id: 'usage.setLimit',
-  title: "Change an agent's monthly limit",
+  title: "Change an agent's monthly limit, or another period's",
   kind: 'change',
-  input: z.strictObject({ agent: id('an agent slug'), monthly: money }),
+  // `monthly` is the amount: a month's, or the limit `period` names (a hold's Fix opens the one that holds it)
+  input: z.strictObject({ agent: id('an agent slug'), monthly: money, period: z.optional(z.enum(LIMIT_PERIODS)) }),
   // Raising or removing a spending limit is budget, the person's own press; Tico may only lower one.
-  can: (ctx, { agent, monthly }) => {
+  // An hour's limit is stored as the half hour that replaces it (backend/usage.py amounts: half, up to the next $0.10)
+  // and the hour is cleared, so it lowers only when that half hour lowers the 30-minute cap in force and the amount
+  // lowers the hour's it clears.
+  can: (ctx, { agent, monthly, period = 'monthly' }) => {
     if (ctx.via !== 'tico') return true;
     const now = ctx.queryClient.getQueryData(limitsQuery.queryKey)?.bots[agent];
-    return lowers(now ? now.monthly_usd : undefined, monthly);
+    if (period === 'hourly') return lowers(now ? now.per_30m_usd : undefined, monthly == null ? monthly : halfHour(monthly)) && lowers(now ? now.hourly_usd : undefined, monthly);
+    return lowers(now ? now[`${period}_usd`] : undefined, monthly);
   },
-  run: (_ctx, { agent, monthly }) => setLimit(agent, monthly ?? null),
+  run: (_ctx, { agent, monthly, period }) => setLimit(agent, monthly ?? null, period),
   did: ({ monthly }) => (monthly == null ? 'Limit removed' : `Limit set to $${monthly}`),
   target: ({ agent }) => ({ kind: 'limit', id: agent }),
 });
@@ -1021,6 +1028,10 @@ export const openAtLogin = defineAction({
 });
 
 // ---- gap wave (the Usage builder): pools, task caps, Gateway checks ----
+
+/** An hour's limit as the half hour the server stores in its place: half of it, rounded up to the next $0.10
+    (backend/usage_limits.py half). */
+export const halfHour = (hourly: number): number => Math.ceil(Number(((hourly / 2) * 10).toFixed(6))) / 10;
 
 /** True when `next` lowers (or keeps) the limit in force now (null: none). Unread (undefined) or removed: false. */
 function lowers(now: number | null | undefined, next: number | null | undefined): boolean {
@@ -1120,7 +1131,7 @@ export const restoreLeft = defineAction({
   // Gives someone their sign-in back.
   tico: false,
   run: (_ctx, { person: p }) => restorePerson(p),
-  did: () => 'Restored',
+  did: (_input, out) => restoredText(out, 'They'),
   target: ({ person: p }) => person(p),
 });
 

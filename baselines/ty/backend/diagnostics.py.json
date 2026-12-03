@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "backend/diagnostics.py": [
+      {
+        "rule": "invalid-context-manager",
+        "startColumn": 13,
+        "endColumn": 22,
+        "lineCount": 1
+      }
+    ]
+  }
+}

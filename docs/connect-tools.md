@@ -408,6 +408,7 @@ write route has no command, or a command calls another route.
 | List tools, status, who can use each | `GET tool-index` | `tico tool index` | `tico_tool_index` |
 | One tool: keys, levels, settings | `GET api-tools/{id}` | `tico tool detail` | `tico_tool_detail` |
 | One vendor's tools | `GET tool-vendors/{vendor}` | `tico tool vendor` | `tico_tool_vendor` |
+| How Google mail and calendar connect (Workspace key, OAuth app), and each person's mailbox status for an admin, Agent Ops or the Tools Owner | `GET google`, `GET google/people` | `tico tool google` | `tico_tool_google` |
 | Add an API tool | `POST api-tools` | `tico tool create` | `tico_tool_create` |
 | Rename; address, auth, check path; vendor (`service`); delivery (Move to proxy); Everyone can read; Only listed | `PATCH api-tools/{id}` | `tico tool edit` | `tico_tool_edit` |
 | Delete a tool | `DELETE api-tools/{id}` | `tico tool delete` | `tico_tool_delete` |

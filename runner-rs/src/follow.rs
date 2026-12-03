@@ -88,6 +88,69 @@ pub fn kind() -> &'static str {
     }
 }
 
+/// `kind=<kind>` for `runners/desired` and the event stream: a runner asks for its release before its first report,
+/// and the server holds a Mac or Linux checkout on its transitional release, never a Docker one
+/// (backend/runner_versions.py `through`). A server from before this ignores it.
+pub fn kind_query() -> String {
+    format!("kind={}", kind())
+}
+
+/// The machine's /etc: a cloud machine has `tico/cloud-machine.json` (runner_support/cloud_machine.py MARKER), its boot
+/// writes `tico/boot-entry` ("runner" or "runner_support", ENTRY_FILE) and its root boot unit is
+/// `systemd/system/tico-cloud-machine.service` (UNIT).
+#[cfg_attr(test, allow(dead_code))]
+const ETC: &str = "/etc";
+
+#[cfg(test)]
+thread_local! {
+    static ETC_AT: std::cell::RefCell<PathBuf> = std::cell::RefCell::new(PathBuf::from("/nonexistent/etc"));
+}
+
+fn etc() -> PathBuf {
+    #[cfg(test)]
+    return ETC_AT.with(|p| p.borrow().clone());
+    #[cfg(not(test))]
+    PathBuf::from(ETC)
+}
+
+/// Which package starts this runner, sent beside the release so Computers shows which computers still start through
+/// the legacy `runner/` package. "runner" when TICO_RUNNER_ENTRY says so (the deleted
+/// runner/__main__.py set it through runner_support/__main__.py), when this cloud machine's boot record says so, or when its
+/// boot unit still names the old module (its next boot needs it). The record is written by each boot and, once the unit
+/// names runner_support, by the runner's start (runner_support/cloud_machine.py move_at_start). On a cloud machine with
+/// no clear "runner_support" record (a failed write or move), or whose boot unit is missing, unreadable or names neither
+/// module, None: the server shows it as not reported, never as clear.
+/// Anywhere else, "runner_support".
+pub fn entry() -> Option<&'static str> {
+    if std::env::var("TICO_RUNNER_ENTRY").as_deref() == Ok("runner") {
+        return Some("runner");
+    }
+    let etc = etc();
+    if !etc.join("tico/cloud-machine.json").exists() {
+        return Some("runner_support");
+    }
+    let unit = std::fs::read_to_string(etc.join("systemd/system/tico-cloud-machine.service"))
+        .unwrap_or_default();
+    if unit.contains("-m runner.cloud_machine") {
+        return Some("runner");
+    }
+    // Clear only with the unit's own word for it: a record left from before is no proof when the unit is gone,
+    // unreadable or names something else.
+    // ... on the line systemd runs, never a comment.
+    let unit_clear = unit.lines().any(|line| {
+        line.trim_start().starts_with("ExecStart=")
+            && line.contains("-m runner_support.cloud_machine")
+    });
+    match std::fs::read_to_string(etc.join("tico/boot-entry"))
+        .as_deref()
+        .map(str::trim)
+    {
+        Ok("runner") => Some("runner"),
+        Ok("runner_support") if unit_clear => Some("runner_support"),
+        _ => None,
+    }
+}
+
 /// launchd's job label, the systemd unit `scripts/tico-computer install` writes, or TICO_SUPERVISED=1 (service.py supervised).
 pub fn supervised() -> bool {
     let var = |k: &str| std::env::var(k).unwrap_or_default();
@@ -763,12 +826,18 @@ struct Inner {
     pending: Option<String>,
     pending_since: Option<Instant>,
     running: bool,
+    /// Monotonic generation bumped when `blocks_claims` launches or updates `running`/`pending`, so a concurrent
+    /// `decide()` whose `.await` started earlier never clobbers an in-progress launch.
+    epoch: u64,
     /// The last disk-full failure seen and the free bytes then: (marker, baseline) (release_update.py space_freed).
     disk_failure: Option<(String, u64)>,
     /// The commit this process runs; a pull that changes no runner code moves it without a restart.
     revision: String,
     checkout: Option<Value>,
     checkout_at: Option<Instant>,
+    /// A check of main (follow_main) or a Restart's take_main is under way, preparation and rollback included: the
+    /// other waits for none and starts nothing (MainTurn). A preparation can outlast CHECKOUT_EVERY (PREPARE_LIMIT_S).
+    main_busy: bool,
     update_note: String,
     /// A main whose runner could not be prepared was backed out; main is not taken again before this.
     prepare_after: Option<Instant>,
@@ -802,6 +871,15 @@ pub struct Follower {
     /// When this process started (epoch seconds): an update refused before it is tried again once.
     born: f64,
     inner: Mutex<Inner>,
+}
+
+/// Clears `Inner::main_busy` when the check or take_main holding it ends, a cancelled or panicking one included.
+struct MainTurn<'a>(&'a Follower);
+
+impl Drop for MainTurn<'_> {
+    fn drop(&mut self) {
+        self.0.inner.lock().unwrap().main_busy = false;
+    }
 }
 
 static SHARED: OnceLock<Follower> = OnceLock::new();
@@ -874,7 +952,10 @@ impl Follower {
     pub async fn poll(&self, client: &Client, desired: Option<String>) {
         let desired = match desired {
             Some(d) => d,
-            None => match client.get("runners/desired").await {
+            None => match client
+                .get(&format!("runners/desired?{}", kind_query()))
+                .await
+            {
                 Ok(answer) => {
                     self.inner.lock().unwrap().features = answer["features"].clone();
                     text_of(&answer["version"])
@@ -1197,13 +1278,10 @@ impl Follower {
     }
 
     async fn decide(&self) {
-        let want = self
-            .inner
-            .lock()
-            .unwrap()
-            .desired
-            .clone()
-            .unwrap_or_default();
+        let (want, epoch) = {
+            let s = self.inner.lock().unwrap();
+            (s.desired.clone().unwrap_or_default(), s.epoch)
+        };
         let verdict: Option<(String, String)> = if let Some(error) = self.unsettled().await {
             Some(("updating".into(), error))
         } else if want.is_empty() || !behind(&self.release, &want) {
@@ -1221,6 +1299,18 @@ impl Follower {
             self.outcome(&want).await
         };
         let mut s = self.inner.lock().unwrap();
+        if s.epoch != epoch {
+            // A launch or deferral since this check began: its verdict never replaces that newer state, but an update
+            // it saw under way (an unsettled Docker hold, a pull or restart) still closes claims until a later check.
+            if let Some((state, error)) = verdict.filter(|(state, _)| state == "updating") {
+                if !s.running {
+                    s.running = true;
+                    s.state = state;
+                    s.error = error;
+                }
+            }
+            return;
+        }
         s.target = want.clone();
         s.pending = None;
         s.running = false;
@@ -1266,6 +1356,21 @@ impl Follower {
             }
         };
         if !active {
+            // A check of main may be preparing or rolling back this checkout: the release update starts after it.
+            if self.main_busy() {
+                return true;
+            }
+            {
+                let mut s = self.inner.lock().unwrap();
+                if s.running || s.pending.as_deref() != Some(pending.as_str()) {
+                    return s.running || s.pending.is_some() || s.restart_due;
+                }
+                s.pending = None;
+                s.pending_since = None;
+                s.running = true;
+                s.state = "updating".into();
+                s.epoch += 1;
+            }
             self.launch(&pending).await;
             return self.draining();
         }
@@ -1289,11 +1394,23 @@ impl Follower {
                 "this computer still has work running",
                 true,
             );
+            #[cfg(test)]
+            tests::BEFORE_DEFERRAL.with(|hook| {
+                if let Some(hook) = hook.borrow().as_ref() {
+                    hook(self);
+                }
+            });
             let mut s = self.inner.lock().unwrap();
+            // Only the update this deferred: one started meanwhile, or a newer target a check put in its place,
+            // still holds claims.
+            if s.running || s.pending.as_deref() != Some(pending.as_str()) {
+                return s.running || s.pending.is_some() || s.restart_due;
+            }
             s.pending = None;
             s.pending_since = None;
             s.state = state;
             s.error = error;
+            s.epoch += 1;
             return false;
         }
         drain || since.is_some_and(|t| t.elapsed().as_secs() >= DRAIN_S)
@@ -1322,6 +1439,7 @@ impl Follower {
         let mut s = self.inner.lock().unwrap();
         s.pending = None;
         s.pending_since = None;
+        s.epoch += 1;
         match started {
             Ok(()) => {
                 log(&format!("Tico runner: updating to {want}"));
@@ -1492,6 +1610,11 @@ impl Follower {
         if s.features["runner_commit"] == true && !self.commit.is_empty() {
             body["commit"] = json!(self.commit);
         }
+        if s.features["runner_entry"] == true {
+            if let Some(entry) = entry() {
+                body["entry"] = json!(entry);
+            }
+        }
         body["update"] = json!({"state": s.state, "target": s.target, "error": s.error.chars().take(300).collect::<String>()});
     }
 
@@ -1505,17 +1628,54 @@ impl Follower {
             .is_some_and(|d| !d.is_empty())
     }
 
+    /// `follow_main` off the caller's path. Its `git fetch` of origin/main may take until its own timeout when GitHub is
+    /// slow or unreachable, and the heartbeat that starts it must not wait for it: a runner's first heartbeat came 30 s
+    /// late, past the conformance test's wait (#4704). `looked` runs once a check has finished, so the next heartbeat
+    /// carries what it found; a pass that was not due (or a check still running) does not call it.
+    pub fn follow_main_soon(
+        &'static self,
+        restarting: bool,
+        looked: impl FnOnce() + Send + 'static,
+    ) {
+        tokio::spawn(async move {
+            if self.follow_main(restarting).await {
+                looked();
+            }
+        });
+    }
+
+    /// A check of main or a Restart's take_main is under way, preparation and rollback included. The loop does not exit
+    /// for a restart meanwhile, and a release update does not start: both would cut it off mid-checkout.
+    pub fn main_busy(&self) -> bool {
+        self.inner.lock().unwrap().main_busy
+    }
+
+    /// The one check-and-update of main allowed at a time, or None while another runs.
+    fn main_turn(&self) -> Option<MainTurn<'_>> {
+        let mut s = self.inner.lock().unwrap();
+        if s.main_busy {
+            return None;
+        }
+        s.main_busy = true;
+        Some(MainTurn(self))
+    }
+
     /// On a server that names no release, every CHECKOUT_EVERY: how the checkout stands against origin/main, and,
     /// when supervised and only behind, fast-forward it and restart onto it once no turn runs; a pull that changes
-    /// no runner code is adopted without one (service.py maintain). `restarting`: a restart is already due.
-    pub async fn follow_main(&self, restarting: bool) {
+    /// no runner code is adopted without one (service.py maintain). `restarting`: a restart is already due. True when
+    /// it looked, false when it was not due.
+    pub async fn follow_main(&self, restarting: bool) -> bool {
         if self.kind == "docker" || self.following() {
-            return;
+            return false;
         }
+        // Held to the end, through any update's preparation and rollback: a pass due again meanwhile skips.
+        let Some(_turn) = self.main_turn() else {
+            return false;
+        };
         let running = {
             let mut s = self.inner.lock().unwrap();
             if s.checkout_at.is_some_and(|t| t.elapsed() < CHECKOUT_EVERY) {
-                return;
+                return false;
             }
             s.checkout_at = Some(Instant::now());
             s.revision.clone()
@@ -1525,7 +1685,13 @@ impl Follower {
         let stands = checkout.clone().unwrap_or(json!({}));
         let stale =
             stands["behind"].as_u64().unwrap_or(0) > 0 || stands["head"] != stands["running"];
-        if !restarting && self.self_update && stands["ahead"].as_u64().unwrap_or(0) == 0 && stale {
+        // The server may have named a release while the fetch ran: that release's update takes the checkout, not main.
+        if !restarting
+            && !self.following()
+            && self.self_update
+            && stands["ahead"].as_u64().unwrap_or(0) == 0
+            && stale
+        {
             let note = match self.advance(&running).await {
                 Moved::Adopted(head) => {
                     if let Some(c) = checkout.as_mut() {
@@ -1555,14 +1721,22 @@ impl Follower {
             c["blocked"] = json!(s.update_note.chars().take(300).collect::<String>());
         }
         s.checkout = checkout;
+        true
     }
 
     /// The Restart button on a server that names no release: take main first when that is safe (service.py maintain).
-    pub async fn take_main(&self) {
-        if self.kind != "docker" && !self.following() {
-            let running = self.inner.lock().unwrap().revision.clone();
-            self.advance(&running).await;
+    /// False when it did not try: on a release, or while a check of main runs (that check takes main itself, and the
+    /// Restart does not wait out its preparation).
+    pub async fn take_main(&self) -> bool {
+        if self.kind == "docker" || self.following() {
+            return false;
         }
+        let Some(_turn) = self.main_turn() else {
+            return false;
+        };
+        let running = self.inner.lock().unwrap().revision.clone();
+        self.advance(&running).await;
+        true
     }
 
     /// Fast-forward to main and say what that means for this process. New runner code is only restarted onto once
@@ -1653,6 +1827,97 @@ impl Follower {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        /// Set by a test: called by the drain timeout after it wrote its deferral and before it takes the lock again.
+        pub(super) static BEFORE_DEFERRAL: std::cell::RefCell<Option<Box<dyn Fn(&Follower)>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// RunnerUpdateDrain's recorded runs (formal/RunnerUpdateDrain.tla).
+    mod fv_trace;
+
+    /// A check that saw the Docker updater restarting the runner still closes claims when a launch failure since then
+    /// made its verdict stale: here `/update` failed while the check's `/status` (answering `restarting`) waited.
+    #[tokio::test]
+    async fn a_docker_restart_seen_by_a_stale_check_still_holds_claims() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let dir =
+            std::env::temp_dir().join(format!("tico-follow-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (asked, open) = (
+            std::sync::Arc::new(tokio::sync::Notify::new()),
+            std::sync::Arc::new(tokio::sync::Notify::new()),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        {
+            let (asked, open) = (asked.clone(), open.clone());
+            tokio::spawn(async move {
+                while let Ok((mut stream, _)) = listener.accept().await {
+                    let (asked, open) = (asked.clone(), open.clone());
+                    tokio::spawn(async move {
+                        let mut buf = [0u8; 4096];
+                        let _ = stream.read(&mut buf).await;
+                        asked.notify_one();
+                        open.notified().await;
+                        let text = r#"{"state": "restarting", "to": "v0.3.47"}"#;
+                        let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len());
+                        let _ = stream.write_all(reply.as_bytes()).await;
+                    });
+                }
+            });
+        }
+        let f = docker_follower(&dir, &url, "0.3.46");
+        f.inner.lock().unwrap().desired = Some("0.3.47".into());
+        let race = async {
+            asked.notified().await;
+            // The launch's `/update` failed meanwhile (the updater took it, its answer was lost).
+            f.launched("0.3.47", Err("the updater did not answer".into()));
+            assert!(!f.inner.lock().unwrap().running);
+            open.notify_one();
+            std::future::pending::<()>().await;
+        };
+        tokio::select! {
+            _ = f.decide() => {}
+            _ = race => unreachable!(),
+            _ = tokio::time::sleep(Duration::from_secs(20)) => panic!("the check never ended"),
+        }
+        assert!(
+            f.inner.lock().unwrap().running,
+            "claims opened while Docker restarted the runner"
+        );
+        assert!(f.blocks_claims(false).await && f.blocks_claims(true).await);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A drain timeout gives claims back only for the update it deferred: a check that put a newer target in its
+    /// place meanwhile keeps that one pending, and claims stay closed for it.
+    #[tokio::test]
+    async fn a_drain_timeout_never_clears_a_newer_pending_update() {
+        let f = checkout_follower();
+        {
+            let mut s = f.inner.lock().unwrap();
+            s.desired = Some("0.3.45".into());
+            s.pending = Some("0.3.45".into());
+            s.pending_since = Instant::now().checked_sub(f.drain_timeout.unwrap());
+            s.features = json!({"runner_drain": true});
+        }
+        BEFORE_DEFERRAL.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(|f: &Follower| {
+                // `decide` saw a newer release meanwhile.
+                let mut s = f.inner.lock().unwrap();
+                s.desired = Some("0.3.46".into());
+                s.pending = Some("0.3.46".into());
+            }))
+        });
+        let blocks = f.blocks_claims(true).await;
+        BEFORE_DEFERRAL.with(|hook| hook.borrow_mut().take());
+        assert!(blocks, "claims opened while 0.3.46 was pending");
+        assert_eq!(f.inner.lock().unwrap().pending.as_deref(), Some("0.3.46"));
+        assert!(f.draining());
+        let _ = std::fs::remove_dir_all(&f.directory);
+    }
 
     fn checkout_follower() -> Follower {
         let dir = std::env::temp_dir().join(format!(
@@ -1993,6 +2258,112 @@ scope['main'](sys.argv[1:])
             }
         }
         std::fs::remove_dir_all(f.directory).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_release_update_waits_for_a_check_of_main_to_end_before_it_starts() {
+        let dir =
+            std::env::temp_dir().join(format!("tico-follow-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Nothing listens on the discard port: a launch that happens fails at once and clears `pending`.
+        let f = docker_follower(&dir, "http://127.0.0.1:9", "0.3.47");
+        let pending = |f: &Follower| f.inner.lock().unwrap().pending.clone();
+        f.inner.lock().unwrap().pending = Some("0.3.47".into());
+        let turn = f.main_turn().unwrap();
+        assert!(f.blocks_claims(false).await);
+        assert_eq!(
+            pending(&f).as_deref(),
+            Some("0.3.47"),
+            "launched during a check of main"
+        );
+        drop(turn);
+        f.blocks_claims(false).await;
+        assert_eq!(pending(&f), None, "never launched once the check ended");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_check_of_main_waiting_on_its_fetch_holds_no_heartbeat_and_says_when_it_has_looked() {
+        // #4704: GitHub was slow, the heartbeat awaited this check's `git fetch origin main`, and a runner's first
+        // heartbeat came after the conformance test's 30 s. Here origin's upload-pack waits for a file the test writes.
+        let mut f = checkout_follower();
+        f.root = f.directory.join("checkout");
+        f.inner.lock().unwrap().desired = Some(String::new()); // the server names no release: follow main
+        let (origin, asked, release) = (
+            f.directory.join("origin.git"),
+            f.directory.join("asked"),
+            f.directory.join("release"),
+        );
+        let slow = f.directory.join("slow-upload-pack.sh");
+        std::fs::write(
+            &slow,
+            format!(
+                "touch '{}'\nwhile [ ! -e '{}' ]; do sleep 0.05; done\nexec git-upload-pack \"$1\"\n",
+                asked.display(),
+                release.display()
+            ),
+        )
+        .unwrap();
+        std::fs::create_dir(&f.root).unwrap();
+        let git = |args: &[&str]| {
+            let out = Command::new("git")
+                .arg("-C")
+                .arg(&f.root)
+                .args([
+                    "-c",
+                    "user.name=Fixture",
+                    "-c",
+                    "user.email=fixture@acme.example",
+                ])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "one"]);
+        git(&["clone", "-q", "--bare", ".", &origin.to_string_lossy()]);
+        git(&["remote", "add", "origin", &origin.to_string_lossy()]);
+        git(&[
+            "config",
+            "remote.origin.uploadpack",
+            &format!("sh '{}'", slow.display()),
+        ]);
+        let f: &'static Follower = Box::leak(Box::new(f));
+        let (looked, mut told) = tokio::sync::oneshot::channel();
+        f.follow_main_soon(false, move || {
+            let _ = looked.send(());
+        });
+        // The caller (the heartbeat) is back at once while the fetch waits on origin; nothing is reported yet.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !asked.exists() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(asked.exists(), "the check never fetched from origin");
+        assert!(told.try_recv().is_err() && f.inner.lock().unwrap().checkout.is_none());
+        // A second pass while it runs starts no second check and never says it looked, even once the check is due again
+        // (a preparation can outlast CHECKOUT_EVERY); a Restart's take_main does not start an update beside it either.
+        assert!(!f.follow_main(false).await);
+        f.inner.lock().unwrap().checkout_at = Some(Instant::now() - CHECKOUT_EVERY);
+        assert!(!f.follow_main(false).await);
+        assert!(!f.take_main().await);
+        assert!(f.main_busy()); // the loop does not exit for a restart meanwhile
+        std::fs::write(&release, "").unwrap();
+        tokio::time::timeout(Duration::from_secs(20), &mut told)
+            .await
+            .expect("told once the check has looked")
+            .unwrap();
+        let checkout = f.inner.lock().unwrap().checkout.clone().unwrap();
+        assert_eq!(
+            (checkout["ahead"].clone(), checkout["behind"].clone()),
+            (json!(0), json!(0))
+        );
+        assert!(!f.main_busy(), "the check's turn ends with it");
+        std::fs::remove_dir_all(&f.directory).unwrap();
     }
 
     #[tokio::test]
@@ -2471,6 +2842,84 @@ scope['main'](sys.argv[1:])
         assert!(f.blocks_claims(true).await);
     }
 
+    #[test]
+    fn the_release_report_says_whether_this_runner_started_through_the_old_runner_package() {
+        let etc =
+            std::env::temp_dir().join(format!("tico-entry-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(etc.join("tico")).unwrap();
+        std::fs::create_dir_all(etc.join("systemd/system")).unwrap();
+        let f = checkout_follower();
+        f.inner.lock().unwrap().desired = Some("0.6.341".into());
+        f.inner.lock().unwrap().features = json!({"runner_entry": true});
+        ETC_AT.with(|p| *p.borrow_mut() = etc.clone());
+        let said = |f: &Follower| {
+            let mut body = json!({});
+            f.fields(&mut body);
+            body.get("entry").cloned()
+        };
+        let (marker, boot, unit) = (
+            etc.join("tico/cloud-machine.json"),
+            etc.join("tico/boot-entry"),
+            etc.join("systemd/system/tico-cloud-machine.service"),
+        );
+        // Not a cloud machine: `python -m runner_support run`, or the Docker image running the binary itself.
+        std::env::set_var("TICO_RUNNER_ENTRY", "runner_support");
+        assert_eq!(said(&f), Some(json!("runner_support")));
+        std::env::remove_var("TICO_RUNNER_ENTRY");
+        assert_eq!(said(&f), Some(json!("runner_support")));
+        // `python -m runner run` (runner/__main__.py): the old package.
+        std::env::set_var("TICO_RUNNER_ENTRY", "runner");
+        assert_eq!(said(&f), Some(json!("runner")));
+        std::env::set_var("TICO_RUNNER_ENTRY", "runner_support");
+        // A cloud machine updated and restarted but not booted since this release: no boot record, so not clear.
+        std::fs::write(&marker, "{}").unwrap();
+        assert_eq!(said(&f), None);
+        // Its boot came through `python -m runner.cloud_machine boot`: the old package, read again at each report.
+        std::fs::write(&boot, "runner\n").unwrap();
+        assert_eq!(said(&f), Some(json!("runner")));
+        // A clear record with no boot unit to back it (gone or unreadable): not clear.
+        std::fs::write(&boot, "runner_support\n").unwrap();
+        assert_eq!(said(&f), None);
+        // ... nor with a unit that names neither module.
+        std::fs::write(&unit, "[Service]\nExecStart=/bin/true\n").unwrap();
+        assert_eq!(said(&f), None);
+        std::fs::write(
+            &unit,
+            "[Service]\n# was: /py -m runner_support.cloud_machine boot\nExecStart=/bin/true\n",
+        )
+        .unwrap();
+        assert_eq!(said(&f), None);
+        std::fs::write(
+            &unit,
+            "[Service]\nExecStart=/home/user/tico/runtime/runner-venv/bin/python -m runner_support.cloud_machine boot\n",
+        )
+        .unwrap();
+        assert_eq!(said(&f), Some(json!("runner_support")));
+        std::fs::remove_file(&unit).unwrap();
+        // A boot record it cannot trust (a half-written file): not clear.
+        std::fs::write(&boot, "").unwrap();
+        assert_eq!(said(&f), None);
+        // Its boot unit still names the old module, whatever the last boot said: its next boot needs the old package.
+        std::fs::write(&boot, "runner_support\n").unwrap();
+        std::fs::write(
+            &unit,
+            "[Service]\nExecStart=/home/user/tico/runtime/runner-venv/bin/python -m runner.cloud_machine boot\n",
+        )
+        .unwrap();
+        assert_eq!(said(&f), Some(json!("runner")));
+        std::fs::write(
+            &unit,
+            "[Service]\nExecStart=/home/user/tico/runtime/runner-venv/bin/python -m runner_support.cloud_machine boot\n",
+        )
+        .unwrap();
+        assert_eq!(said(&f), Some(json!("runner_support")));
+        // A server that does not take the field gets none (its heartbeat model refuses unknown fields).
+        f.inner.lock().unwrap().features = json!({});
+        assert_eq!(said(&f), None);
+        std::env::remove_var("TICO_RUNNER_ENTRY");
+        std::fs::remove_dir_all(&etc).ok();
+    }
+
     #[tokio::test]
     async fn a_failed_update_waits_and_a_due_one_starts_once_idle() {
         let dir =
@@ -2685,6 +3134,92 @@ scope['main'](sys.argv[1:])
         let f = docker_follower(&dir, "http://127.0.0.1:9", "0.3.46");
         f.decide().await;
         assert!(!f.blocks_claims(false).await);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A check that started before an update launched never writes its older verdict over it: here the updater's
+    /// `/status` is slow, the runner goes idle meanwhile and starts the pending update, and the check then ends.
+    #[tokio::test]
+    async fn a_check_that_ends_after_the_update_started_leaves_it_running() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let dir =
+            std::env::temp_dir().join(format!("tico-follow-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // The check's first `/status` says it came (`asked`) and waits for `open`; every other request answers at once.
+        let (asked, open) = (
+            std::sync::Arc::new(tokio::sync::Notify::new()),
+            std::sync::Arc::new(tokio::sync::Notify::new()),
+        );
+        let (statuses, posted) = (
+            std::sync::Arc::new(AtomicUsize::new(0)),
+            std::sync::Arc::new(AtomicUsize::new(0)),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        {
+            let (asked, open, statuses, posted) = (
+                asked.clone(),
+                open.clone(),
+                statuses.clone(),
+                posted.clone(),
+            );
+            tokio::spawn(async move {
+                while let Ok((mut stream, _)) = listener.accept().await {
+                    let (asked, open, statuses, posted) = (
+                        asked.clone(),
+                        open.clone(),
+                        statuses.clone(),
+                        posted.clone(),
+                    );
+                    tokio::spawn(async move {
+                        let mut buf = [0u8; 4096];
+                        let n = stream.read(&mut buf).await.unwrap_or(0);
+                        if buf[..n].starts_with(b"GET") {
+                            if statuses.fetch_add(1, Ordering::SeqCst) == 0 {
+                                asked.notify_one();
+                                open.notified().await;
+                            }
+                        } else {
+                            posted.fetch_add(1, Ordering::SeqCst);
+                        }
+                        let text = r#"{"state": "idle", "to": ""}"#;
+                        let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len());
+                        let _ = stream.write_all(reply.as_bytes()).await;
+                    });
+                }
+            });
+        }
+        let f = docker_follower(&dir, &url, "0.3.46");
+        {
+            let mut s = f.inner.lock().unwrap();
+            s.desired = Some("0.3.47".into());
+            s.state = "waiting".into();
+            s.pending = Some("0.3.47".into());
+            s.pending_since = Some(Instant::now());
+        }
+        let race = async {
+            asked.notified().await;
+            // Idle while the check waits: the pending update starts.
+            assert!(f.blocks_claims(false).await);
+            assert_eq!(posted.load(Ordering::SeqCst), 1, "the update was launched");
+            open.notify_one();
+            std::future::pending::<()>().await;
+        };
+        tokio::select! {
+            _ = f.decide() => {}
+            _ = race => unreachable!(),
+            _ = tokio::time::sleep(Duration::from_secs(20)) => panic!("the check never ended"),
+        }
+        let s = f.inner.lock().unwrap();
+        assert!(
+            s.running && s.pending.is_none() && s.state == "updating",
+            "the check overwrote the launched update: running {} pending {:?} state {}",
+            s.running,
+            s.pending,
+            s.state
+        );
+        drop(s);
         let _ = std::fs::remove_dir_all(dir);
     }
 

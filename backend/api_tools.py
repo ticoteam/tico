@@ -55,13 +55,13 @@ not on Tools, not in a bot's tools, not by a name an Add would collide with. The
 can see the tool, changes it (`set_audience`, event `tool.audience_changed`); a non-owner who narrows it stays on the
 list. The proxy follows grants alone, so it keeps working for whoever can use the tool.
 
-A Finance connection (`fin_connections.credential_ref`, backend/finance) that reads one of a tool's keys shows under
+A Finance connection (`fin_connections.credential_ref`, backend/modules/finance/finance) that reads one of a tool's keys shows under
 Who can use it as Finance, read-only: it goes when the source is disconnected. Finance is not on the audience. While
 it reads a key, deleting that key or its tool (or the vault's credential) is a 409 `key_in_use`; replacing its value
 is fine.
 
 tool-index rows other than API tools come from backend/connections.py's gatherers with their visibility already
-applied (mailboxes from backend/mailboxes.py, whose rows say who may use each): Tico addresses and numbers, mailing
+applied (mailboxes from backend/modules/channels/mail/mailboxes.py, whose rows say who may use each): Tico addresses and numbers, mailing
 mail, Slack, GitHub, meeting importers, Listening and outgoing webhooks. Incoming webhooks and triggers are not tools:
 they live in Automations. A tool a bot's bot.yaml declares with no tools row of its own is a `declared` row. tool_calls
 and tool_checks older than RETENTION_DAYS go with the storage trim (`sweep`).
@@ -73,11 +73,12 @@ import re
 import sqlite3
 import threading
 from datetime import date, datetime, timedelta, timezone
-from typing import Literal, NamedTuple
+from typing import TYPE_CHECKING, Annotated, Literal, NamedTuple
 
 from fastapi import Query, Request
 from pydantic import ConfigDict, Field, SecretStr
 
+from . import api_routing
 from . import mcp_connect
 from . import tool_services as TS
 from . import tool_settings
@@ -85,11 +86,16 @@ from . import access_requests
 from . import tool_templates
 from . import default_read
 from . import reconnect_tasks
+from . import issue_sync
 from . import tool_access as TA
 from .credentials import CredentialWrite, administrator, effective_grant, may_remove, owned, set_grant_level
 from .models import AccessAudience, Contract
 from .store import H, Problem, encode
 from .api_contract import api_v2
+from .deps import Injected
+
+if TYPE_CHECKING:
+    from .credentials import Vault
 
 log = logging.getLogger(__name__)
 
@@ -669,22 +675,12 @@ def access_rows(c, who, tool_id, admins, auth=None, usage=True):
     return sorted(out, key=lambda r: (r["kind"] != "person", r["name"].lower()))
 
 
-def _finance_sources(c, key_ids):
-    """The Finance connections (fin_connections: reading its status and key is allowed outside backend/finance) that
-    read one of these keys and are not disconnected, oldest first; none on an install without Finance's tables."""
-    ids = [str(k) for k in key_ids if k]
-    if not ids:
-        return []
-    try:
-        return c.execute(
-            f"SELECT credential_ref, name, provider, last_sync_at FROM fin_connections WHERE credential_ref "
-            f"IN ({','.join('?' * len(ids))}) AND status<>'disconnected' ORDER BY created_at, id",
-            ids,
-        ).fetchall()
-    except sqlite3.OperationalError as exc:  # no Finance here
-        if "no such table" not in str(exc):
-            raise
-        return []
+def _module_sources(c, key_ids):
+    """The module connections that still read one of these keys (Finance's, `fin_connections`), from each module's
+    custody (backend/custody_hooks.py), registered whether or not the module runs: (label, source) each."""
+    from . import custody_hooks
+
+    return custody_hooks.key_sources(c, key_ids)
 
 
 def finance_rows(c, tool_id):
@@ -693,11 +689,11 @@ def finance_rows(c, tool_id):
     Read-only here: it goes when the source is disconnected."""
     keys = {k["id"]: k for k in _keys(c, tool_id)}
     level, used = None, None
-    for row in _finance_sources(c, keys):
-        lv = "read_write" if keys[row["credential_ref"]]["access_level"] == "read_write" else "read"
+    for _label, row in _module_sources(c, list(keys)):
+        lv = "read_write" if keys[row.credential_ref]["access_level"] == "read_write" else "read"
         level = lv if RANK[lv] > RANK.get(level, 0) else level
-        if (row["last_sync_at"] or "") > (used or ""):
-            used = row["last_sync_at"]
+        if (row.last_sync_at or "") > (used or ""):
+            used = row.last_sync_at
     if level is None:
         return []
     return [
@@ -843,6 +839,71 @@ def _call_view(row):
     }
 
 
+def _mark_rows(c, tool_id, floor=None, before=None, limit=RECENT):
+    """An MCP tool's Only reads changes (backend/mcp_connect.py `set_only_reads`), newest first, as activity rows: who
+    marked or unmarked which names. Anyone who may see the tool sees them, as its page shows each mark with who made
+    it. `before` is an activity cursor's (at, id)."""
+    sql, args = "SELECT * FROM events WHERE action='tool.only_reads_changed' AND target=?", [tool_id]
+    if floor:
+        sql, args = sql + " AND created_at>=?", args + [floor]
+    if before:
+        sql, args = sql + " AND created_at<=?", args + [before[0]]
+    rows = []
+    for ev in c.execute(sql + " ORDER BY created_at DESC, id DESC LIMIT ?", (*args, limit + 1)):
+        ident = "mark:" + ev["id"]
+        if before and (ev["created_at"], ident) >= before:
+            continue
+        try:
+            said = json.loads(ev["detail"] or "{}")
+        except ValueError:
+            said = {}
+        said = said if isinstance(said, dict) else {}
+        parts = [
+            f"Only reads {verb}: {', '.join(str(n) for n in said.get(key) or [])}"
+            for key, verb in (("added", "on"), ("removed", "off"), ("suspended", "suspended, no longer listed"))
+            if said.get(key)
+        ]
+        rows.append(
+            {
+                "id": ident,
+                "kind": "mark",
+                "actor": ev["actor"],
+                "bot": None,
+                "result": "marked",
+                "detail": "; ".join(parts) or "Only reads changed",
+                "at": ev["created_at"],
+            }
+        )
+    return rows[:limit]
+
+
+def only_reads_named(c, who, name, admins, auth=None):
+    """The Only reads marks, with who made them, of each MCP tool `name` names (its id, service or name) that `who`
+    may see: what `tico tool show <tool>` lists (backend/integrations.py)."""
+    key = str(name or "").strip().lower()
+    out = []
+    for tool in c.execute(
+        "SELECT * FROM tools WHERE mcp_url IS NOT NULL AND (id=? OR lower(service)=? OR lower(name)=?) ORDER BY name, id",
+        (key, key, key),
+    ):
+        if kind_of(tool) != "api" or not visible(c, who, tool, admins, auth):
+            continue
+        used = mcp_connect.marked(tool)
+        out += [
+            {
+                "tool": tool["name"],
+                "tool_id": tool["id"],
+                "name": m["name"],
+                "by": str(m.get("by") or ""),
+                "at": str(m.get("at") or ""),
+                # False once a check dropped it (or the vendor no longer lists it): shown, never used for Read.
+                "active": m["name"] in used,
+            }
+            for m in mcp_connect.only_reads(tool)
+        ]
+    return out
+
+
 def _call_visible(c, who, auth, admin, row):
     if admin or row["actor"] == who.actor or (row["bot"] and who.actor == "bot:" + row["bot"]):
         return True
@@ -877,6 +938,8 @@ def detail(c, who, tool_id, admins, auth=None):
             recent.append(_call_view(row))
             if len(recent) == RECENT:
                 break
+    if _field(tool, "mcp_url"):
+        recent = sorted(recent + _mark_rows(c, tool_id), key=lambda r: (r["at"], r["id"]), reverse=True)[:RECENT]
     state = state_of(c, tool, keys)
     out = {
         "tool": _tool_view(tool),
@@ -958,6 +1021,8 @@ def activity(c, who, tool_id, admins, auth, cursor="", limit=50, result="", sinc
                         "at": row["used_at"],
                     }
                 )
+    if not result:
+        rows += _mark_rows(c, tool_id, floor, (at, last) if cursor else None, ACTIVITY_MAX * 2)
     rows.sort(key=lambda r: (r["at"], r["id"]), reverse=True)
     shown = rows[:limit]
     more = len(rows) > limit
@@ -1302,6 +1367,17 @@ class ToolUpdate(Contract):
     # Whether it holds records Tico reads in the background (backend/item_sources/jira.py `integration`): `outside` (the
     # vendor owns them) or `tico`; '' for neither. An administrator's to set.
     record_owner: Literal["", "outside", "tico"] | None = None
+    # An MCP tool's Only reads, the whole list: tool names its server sends no readOnlyHint for that a bot at Read may
+    # call (backend/mcp_connect.py `set_only_reads`). An administrator's to set.
+    only_reads: list[Annotated[str, Field(min_length=1, max_length=200)]] | None = Field(default=None, max_length=500)
+    # Or just these names marked (on) and unmarked (off), leaving every other mark as it is: what the Tools switch sends,
+    # so a page loaded before another administrator's change never undoes it.
+    only_reads_on: list[Annotated[str, Field(min_length=1, max_length=200)]] | None = Field(
+        default=None, max_length=500
+    )
+    only_reads_off: list[Annotated[str, Field(min_length=1, max_length=200)]] | None = Field(
+        default=None, max_length=500
+    )
     # Who can see it: null is Everyone, an audience Only listed (`set_audience`). Left out, it stays as it is.
     audience: AccessAudience | None = None
 
@@ -1467,9 +1543,25 @@ def create_tool(c, who, body, admins, vault=None):
     return _tool_view(tool_row(c, tool["id"]))
 
 
+ONLY_READS_ADMIN = "Only an administrator marks MCP tools Only reads"
+ONLY_READS_FIELDS = ("only_reads", "only_reads_on", "only_reads_off")
+
+
+def _marks_asked(body):
+    return any(getattr(body, f) is not None for f in ONLY_READS_FIELDS)
+
+
 def update_tool(c, who, tool_id, body, admins, auth=None):
     """A tool's settings, and its Who can see it (`audience`, which the owner may change too)."""
-    asked = body.model_dump(exclude_none=True, exclude={"audience", "everyone_reads", "record_owner"})
+    if _marks_asked(body) and not _admin(c, who, admins):
+        raise Problem("forbidden", ONLY_READS_ADMIN, 403)
+    if body.only_reads is not None and (body.only_reads_on is not None or body.only_reads_off is not None):
+        raise Problem(
+            "only_reads", "Send only_reads (the whole list) or only_reads_on and only_reads_off, not both", 422
+        )
+    asked = body.model_dump(
+        exclude_none=True, exclude={"audience", "everyone_reads", "record_owner", *ONLY_READS_FIELDS}
+    )
     audience_set = "audience" in body.model_fields_set
     if asked or not audience_set or getattr(who, "role", "") != "owner":
         # Its service, address, check or delivery: on an ads, payments or CRM tool a person's own (tool_access Rule P).
@@ -1503,6 +1595,11 @@ def update_tool(c, who, tool_id, body, admins, auth=None):
         c.execute("UPDATE tools SET record_owner=?,updated_at=? WHERE id=?", (body.record_owner, H.now(), tool_id))
         H.event(c, who.actor, "tool.record_owner_changed", tool_id, {"after": body.record_owner})
         tool = dict(tool_row(c, tool_id))
+    if _marks_asked(body):
+        mcp_connect.set_only_reads(
+            c, who.actor, tool, body.only_reads, on=body.only_reads_on or (), off=body.only_reads_off or ()
+        )
+        tool = dict(tool_row(c, tool_id))
     fields = {k: v for k, v in _clean(asked).items()}
     merged = tool | fields
     if any(merged[k] != tool[k] for k in ("service", "base_url", "auth_scheme", "check_path", "delivery")):
@@ -1515,6 +1612,7 @@ def update_tool(c, who, tool_id, body, admins, auth=None):
     if merged["delivery"] == "computer" and _field(tool, "mcp_oauth"):
         raise Problem("delivery", f"{tool['name']} signs in: its tokens stay with Tico, so it stays on the proxy", 422)
     if merged == tool:
+        issue_sync.connection_changed(c, tool_id, who.actor)  # its record owner or audience may have changed
         return _tool_view(tool_row(c, tool_id))
     keep_sites(c, tool, merged["base_url"], _field(tool, "sites"))
     c.execute(
@@ -1537,14 +1635,15 @@ def update_tool(c, who, tool_id, body, admins, auth=None):
         tool_id,
         {k: merged[k] for k in fields if k != "name"} | ({"name": merged["name"]} if "name" in fields else {}),
     )
+    issue_sync.connection_changed(c, tool_id, who.actor)  # a sync needs a record integration it can still write to
     return _tool_view(tool_row(c, tool_id))
 
 
 def finance_user(c, key_ids):
-    """The name of a Finance connection (fin_connections, on installs with Finance) that still reads one of these keys:
+    """The name of a Finance connection (fin_connections, read by Finance's custody) that still reads one of these keys:
     any status but disconnected. None when none does."""
-    rows = _finance_sources(c, key_ids)
-    return (rows[0]["name"] or rows[0]["provider"] or "it") if rows else None
+    rows = _module_sources(c, key_ids)
+    return rows[0][1].name if rows else None
 
 
 def refuse_finance_key(c, key_ids):
@@ -1578,6 +1677,7 @@ def key_gone(c, who, key, grants):
     H.event(c, who.actor, "credential.deleted", key["id"], detail)
     if tool is not None:
         H.event(c, who.actor, "tool.key_deleted", tool["id"], {"credential": key["id"], "name": key["name"]})
+        issue_sync.connection_changed(c, tool["id"], who.actor)
 
 
 def set_audience(c, who, tool, value, admins, auth=None):
@@ -1632,6 +1732,7 @@ def delete_tool(c, who, tool_id, admins, kind="api"):
     tool = _readable(c, who, tool_id, admins, kind=kind)
     keys = [k["id"] for k in _keys(c, tool_id)]
     refuse_finance_key(c, keys)  # before anything goes
+    issue_sync.detach_connection(c, tool_id, "connection_removed", who.actor)  # before its keys, which would say less
     for key_id in keys:
         _drop_key(c, who, key_id)
     tool_settings.drop_tool(c, tool_id)
@@ -1866,6 +1967,7 @@ def update_key(c, who, vault, tool_id, key_id, body):
         tool_id,
         {"credential": key_id, "access_level": level, "value_changed": body.value is not None},
     )
+    issue_sync.connection_changed(c, tool_id, who.actor)  # a key lowered to Read leaves a sync nothing to write with
     if body.value is not None:
         reconnect_tasks.replaced(c, tool_id)  # its Reconnect task, if one is open, is done
     elif body.expires_on is not None:
@@ -2069,14 +2171,14 @@ MAILBOX_STATE = {
 
 
 def _mailbox_rows(c, who, view):
-    """Google mailboxes (backend/mailboxes.py) the reader may use or manage, then the mail bots' mailboxes not among
+    """Google mailboxes (backend/modules/channels/mail/mailboxes.py) the reader may use or manage, then the mail bots' mailboxes not among
     them (connections.py)."""
     from . import connections as CN
-    from . import mailboxes as MB
+    from . import channel_hooks
 
     out, seen = [], set()
     if CN.table(c, "mailboxes") and who.role in ("owner", "human"):
-        page = MB.listing(c, who)
+        page = channel_hooks.mail().mailbox_listing(c, who)
         boxes = page["mailboxes"] if page["admin"] else [b for b in [page["mine"], *page["shared"]] if b]
         for box in boxes:
             seen.add(box["address"])
@@ -2330,173 +2432,224 @@ def index_page(c, who, auth, settings, admins, limit=INDEX_LIMIT_MAX, cursor="")
 # ---- routes
 
 
-def install(app, store, auth, settings):
-    """The routes. The vault is read from app.state at each call (a test swaps its cipher after start)."""
-    vault = lambda: app.state.vault
+# The routes. The vault is read from app.state at each call (a test swaps its cipher after start).
+router = api_routing.router()
 
-    def change(request, body, authorize, fn):
-        v = vault()
-        return v.change(
-            request.state.identity, request.url.path, request.headers.get("idempotency-key"), body, authorize, fn
-        )
 
-    def manager(c, w):
-        TA.require(c, w, TA.tool(), action=TA.EDIT, admins=vault().admins, auth=auth)
+def _vault(request: Request) -> "Vault":
+    vault: Vault = request.app.state.vault
+    return vault
 
-    @app.get(
-        "/api/v2/tool-index",
-        **api_v2(
-            "Tools",
-            "listToolIndex",
-            "API tools, mailboxes, Tico addresses and numbers, mailing mail, Slack, GitHub, meeting importers, Listening, outgoing webhooks and declared tools the caller may see, with status and who can use each. Follow next with cursor",
-            "ToolIndex",
-        ),
+
+def _change(request, body, authorize, fn):
+    v = _vault(request)
+    return v.change(
+        request.state.identity, request.url.path, request.headers.get("idempotency-key"), body, authorize, fn
     )
-    def tool_index(
-        request: Request,
-        limit: int = Query(default=INDEX_LIMIT_MAX, ge=1, le=INDEX_LIMIT_MAX),
-        cursor: str = Query(default="", max_length=20),
-    ):
-        """Tools: every API tool, mailbox, Tico address and number, mailing mail, Slack, GitHub, meeting importer,
-        Listening, outgoing webhook and declared tool the caller may see, with its status and who can use it."""
-        with store.read_transaction() as c:
-            return index_page(c, request.state.identity, auth, settings, vault().admins, limit, cursor)
 
-    @app.get(
-        "/api/v2/tool-vendors/{vendor}",
-        **api_v2(
-            "Tools",
-            "getToolVendor",
-            "One vendor's page: its rows on Tools (website logins, MCP servers, API tools, its connections), an API tool's with who can use it at which level (access, at most 8; access_total) and mcp, whether it is an MCP server. A tool's keys and settings are on GET /api/v2/api-tools/{id}",
-            "ToolVendor",
-        ),
+
+def _manager(request, auth, c, w):
+    TA.require(c, w, TA.tool(), action=TA.EDIT, admins=_vault(request).admins, auth=auth)
+
+
+@router.get(
+    "/api/v2/tool-index",
+    **api_v2(
+        "Tools",
+        "listToolIndex",
+        "API tools, mailboxes, Tico addresses and numbers, mailing mail, Slack, GitHub, meeting importers, Listening, outgoing webhooks and declared tools the caller may see, with status and who can use each. Follow next with cursor",
+        "ToolIndex",
+    ),
+)
+def tool_index(
+    request: Request,
+    deps: Injected,
+    limit: int = Query(default=INDEX_LIMIT_MAX, ge=1, le=INDEX_LIMIT_MAX),
+    cursor: str = Query(default="", max_length=20),
+):
+    """Tools: every API tool, mailbox, Tico address and number, mailing mail, Slack, GitHub, meeting importer,
+    Listening, outgoing webhook and declared tool the caller may see, with its status and who can use it."""
+    store = deps.store
+    auth = deps.auth
+    settings = deps.settings
+    with store.read_transaction() as c:
+        return index_page(c, request.state.identity, auth, settings, _vault(request).admins, limit, cursor)
+
+
+@router.get(
+    "/api/v2/tool-vendors/{vendor}",
+    **api_v2(
+        "Tools",
+        "getToolVendor",
+        "One vendor's page: its rows on Tools (website logins, MCP servers, API tools, its connections), an API tool's with who can use it at which level (access, at most 8; access_total) and mcp, whether it is an MCP server. A tool's keys and settings are on GET /api/v2/api-tools/{id}",
+        "ToolVendor",
+    ),
+)
+def tool_vendor(request: Request, vendor: str, deps: Injected):
+    """One vendor's page on Tools: its website logins, MCP servers, API tools (who holds which level) and the
+    connections that are its, as the reader may see them."""
+    store = deps.store
+    auth = deps.auth
+    settings = deps.settings
+    with store.read_transaction() as c:
+        return vendor_page(c, request.state.identity, auth, settings, _vault(request).admins, vendor)
+
+
+@router.get(
+    "/api/v2/api-tools/{tool_id}",
+    **api_v2(
+        "Tools",
+        "getApiTool",
+        "One API tool: its keys (never a value), who can use it at which level, its last checks and calls; to whoever may change it, who can see it and why. A tool the caller may not see is a 404",
+        "ApiTool",
+    ),
+)
+def get_api_tool(request: Request, tool_id: str, deps: Injected):
+    store = deps.store
+    auth = deps.auth
+    with store.read_transaction() as c:
+        return detail(c, request.state.identity, tool_id, _vault(request).admins, auth)
+
+
+@router.post("/api/v2/api-tools")
+def create_api_tool(request: Request, body: ToolCreate, deps: Injected):
+    auth = deps.auth
+    return _change(
+        request,
+        _Receipt(body, omit_none=("key",)),
+        lambda c, w: _manager(request, auth, c, w),
+        lambda c: create_tool(c, request.state.identity, body, _vault(request).admins, _vault(request)),
     )
-    def tool_vendor(request: Request, vendor: str):
-        """One vendor's page on Tools: its website logins, MCP servers, API tools (who holds which level) and the
-        connections that are its, as the reader may see them."""
-        with store.read_transaction() as c:
-            return vendor_page(c, request.state.identity, auth, settings, vault().admins, vendor)
 
-    @app.get(
-        "/api/v2/api-tools/{tool_id}",
-        **api_v2(
-            "Tools",
-            "getApiTool",
-            "One API tool: its keys (never a value), who can use it at which level, its last checks and calls; to whoever may change it, who can see it and why. A tool the caller may not see is a 404",
-            "ApiTool",
-        ),
+
+def _setter(request, auth, c, w):
+    if w.role != "owner":  # the owner may change Who can see it (update_tool says what else)
+        TA.require(c, w, TA.tool(), action=TA.EDIT, admins=_vault(request).admins, auth=auth)
+
+
+@router.patch(
+    "/api/v2/api-tools/{tool_id}",
+    **api_v2(
+        "Tools",
+        "updateApiTool",
+        "Change a tool's settings (credential administrators) or who can see it: audience null for Everyone, or an audience for Only listed (the owner, or a credential administrator who can see it, who then stays on the list)",
+        "ApiToolSettings",
+    ),
+)
+def update_api_tool(request: Request, tool_id: str, body: ToolUpdate, deps: Injected):
+    """A tool's settings and its Who can see it (`audience`: null for Everyone, or an audience for Only listed)."""
+    auth = deps.auth
+
+    def authorize(c, w):
+        if _marks_asked(body) and not _admin(c, w, _vault(request).admins):
+            raise Problem("forbidden", ONLY_READS_ADMIN, 403)  # said as itself, not as any other setting
+        _setter(request, auth, c, w)
+
+    return _change(
+        request,
+        _Receipt(
+            body, omit_none=("record_owner", *ONLY_READS_FIELDS)
+        ),  # a retry from before them fingerprints the same
+        authorize,
+        lambda c: update_tool(c, request.state.identity, tool_id, body, _vault(request).admins, auth),
     )
-    def get_api_tool(request: Request, tool_id: str):
-        with store.read_transaction() as c:
-            return detail(c, request.state.identity, tool_id, vault().admins, auth)
 
-    @app.post("/api/v2/api-tools")
-    def create_api_tool(request: Request, body: ToolCreate):
-        return change(
-            request,
-            _Receipt(body, omit_none=("key",)),
-            manager,
-            lambda c: create_tool(c, request.state.identity, body, vault().admins, vault()),
-        )
 
-    def setter(c, w):
-        if w.role != "owner":  # the owner may change Who can see it (update_tool says what else)
-            TA.require(c, w, TA.tool(), action=TA.EDIT, admins=vault().admins, auth=auth)
+def _plain(store, request, fn):
+    """A delete, like the vault's: no receipt (a repeat finds nothing and says so)."""
+    from .auth import validate_identity
 
-    @app.patch(
-        "/api/v2/api-tools/{tool_id}",
-        **api_v2(
-            "Tools",
-            "updateApiTool",
-            "Change a tool's settings (credential administrators) or who can see it: audience null for Everyone, or an audience for Only listed (the owner, or a credential administrator who can see it, who then stays on the list)",
-            "ApiToolSettings",
-        ),
+    with store.transaction() as c:
+        validate_identity(c, request.state.identity)
+        return fn(c, request.state.identity)
+
+
+@router.delete("/api/v2/api-tools/{tool_id}")
+def delete_api_tool(request: Request, tool_id: str, deps: Injected):
+    store = deps.store
+    return _plain(store, request, lambda c, who: delete_tool(c, who, tool_id, _vault(request).admins))
+
+
+@router.post("/api/v2/api-tools/{tool_id}/keys")
+def add_api_tool_key(request: Request, tool_id: str, body: KeyCreate, deps: Injected):
+    auth = deps.auth
+    return _change(
+        request,
+        _Receipt(body),
+        lambda c, w: _manager(request, auth, c, w),
+        lambda c: add_key(c, request.state.identity, _vault(request), tool_id, body),
     )
-    def update_api_tool(request: Request, tool_id: str, body: ToolUpdate):
-        """A tool's settings and its Who can see it (`audience`: null for Everyone, or an audience for Only listed)."""
-        return change(
-            request,
-            _Receipt(body, omit_none=("record_owner",)),  # a retry from before record_owner fingerprints the same
-            setter,
-            lambda c: update_tool(c, request.state.identity, tool_id, body, vault().admins, auth),
-        )
 
-    def plain(request, fn):
-        """A delete, like the vault's: no receipt (a repeat finds nothing and says so)."""
+
+@router.patch("/api/v2/api-tools/{tool_id}/keys/{key_id}")
+def update_api_tool_key(request: Request, tool_id: str, key_id: str, body: KeyUpdate, deps: Injected):
+    auth = deps.auth
+    return _change(
+        request,
+        _Receipt(body),
+        lambda c, w: _manager(request, auth, c, w),
+        lambda c: update_key(c, request.state.identity, _vault(request), tool_id, key_id, body),
+    )
+
+
+@router.delete("/api/v2/api-tools/{tool_id}/keys/{key_id}")
+def delete_api_tool_key(request: Request, tool_id: str, key_id: str, deps: Injected):
+    store = deps.store
+    return _plain(store, request, lambda c, who: delete_key(c, who, _vault(request), tool_id, key_id))
+
+
+@router.put("/api/v2/api-tools/{tool_id}/access/{subject}")
+def set_api_tool_access(request: Request, tool_id: str, subject: str, body: AccessSet, deps: Injected):
+    auth = deps.auth
+    return _change(
+        request,
+        _Receipt(body, subject=subject),
+        lambda c, w: _manager(request, auth, c, w),
+        lambda c: set_level(c, request.state.identity, _vault(request), tool_id, subject, body.level),
+    )
+
+
+@router.post("/api/v2/api-tools/{tool_id}/check")
+def check_api_tool(request: Request, tool_id: str, deps: Injected):
+    """Check now: one authenticated GET per stored key, by anyone who may read the tool's page (a check only
+    reads). The worst result, and each key's."""
+    store = deps.store
+    who = request.state.identity
+    with store.read() as c:
         from .auth import validate_identity
 
-        with store.transaction() as c:
-            validate_identity(c, request.state.identity)
-            return fn(c, request.state.identity)
+        validate_identity(c, who)
+        _readable(c, who, tool_id, _vault(request).admins)
+    rows = check_tool(store, _vault(request), tool_id)
+    worst = rows[0]
+    return {
+        "ok": worst["ok"],
+        "status_code": worst["status_code"],
+        "detail": worst["detail"],
+        "checked_at": worst["checked_at"],
+        "rows": [{k: r[k] for k in ("credential_id", "ok", "status_code", "detail", "checked_at")} for r in rows],
+    }
 
-    @app.delete("/api/v2/api-tools/{tool_id}")
-    def delete_api_tool(request: Request, tool_id: str):
-        return plain(request, lambda c, who: delete_tool(c, who, tool_id, vault().admins))
 
-    @app.post("/api/v2/api-tools/{tool_id}/keys")
-    def add_api_tool_key(request: Request, tool_id: str, body: KeyCreate):
-        return change(
-            request, _Receipt(body), manager, lambda c: add_key(c, request.state.identity, vault(), tool_id, body)
-        )
-
-    @app.patch("/api/v2/api-tools/{tool_id}/keys/{key_id}")
-    def update_api_tool_key(request: Request, tool_id: str, key_id: str, body: KeyUpdate):
-        return change(
-            request,
-            _Receipt(body),
-            manager,
-            lambda c: update_key(c, request.state.identity, vault(), tool_id, key_id, body),
-        )
-
-    @app.delete("/api/v2/api-tools/{tool_id}/keys/{key_id}")
-    def delete_api_tool_key(request: Request, tool_id: str, key_id: str):
-        return plain(request, lambda c, who: delete_key(c, who, vault(), tool_id, key_id))
-
-    @app.put("/api/v2/api-tools/{tool_id}/access/{subject}")
-    def set_api_tool_access(request: Request, tool_id: str, subject: str, body: AccessSet):
-        return change(
-            request,
-            _Receipt(body, subject=subject),
-            manager,
-            lambda c: set_level(c, request.state.identity, vault(), tool_id, subject, body.level),
-        )
-
-    @app.post("/api/v2/api-tools/{tool_id}/check")
-    def check_api_tool(request: Request, tool_id: str):
-        """Check now: one authenticated GET per stored key, by anyone who may read the tool's page (a check only
-        reads). The worst result, and each key's."""
-        who = request.state.identity
-        with store.read() as c:
-            from .auth import validate_identity
-
-            validate_identity(c, who)
-            _readable(c, who, tool_id, vault().admins)
-        rows = check_tool(store, vault(), tool_id)
-        worst = rows[0]
-        return {
-            "ok": worst["ok"],
-            "status_code": worst["status_code"],
-            "detail": worst["detail"],
-            "checked_at": worst["checked_at"],
-            "rows": [{k: r[k] for k in ("credential_id", "ok", "status_code", "detail", "checked_at")} for r in rows],
-        }
-
-    @app.get(
-        "/api/v2/api-tools/{tool_id}/activity",
-        **api_v2(
-            "Tools",
-            "listApiToolActivity",
-            "Calls through the proxy and uses of its keys, newest first. Follow next with cursor",
-            "ApiToolActivity",
-        ),
-    )
-    def api_tool_activity(
-        request: Request,
-        tool_id: str,
-        cursor: str = Query(default="", max_length=200),
-        limit: int = Query(default=50, ge=1, le=ACTIVITY_MAX),
-        result: str = Query(default="", max_length=20),
-        since: str = Query(default="", max_length=40),
-    ):
-        with store.read_transaction() as c:
-            return activity(c, request.state.identity, tool_id, vault().admins, auth, cursor, limit, result, since)
+@router.get(
+    "/api/v2/api-tools/{tool_id}/activity",
+    **api_v2(
+        "Tools",
+        "listApiToolActivity",
+        "Calls through the proxy and uses of its keys, newest first. Follow next with cursor",
+        "ApiToolActivity",
+    ),
+)
+def api_tool_activity(
+    request: Request,
+    tool_id: str,
+    deps: Injected,
+    cursor: str = Query(default="", max_length=200),
+    limit: int = Query(default=50, ge=1, le=ACTIVITY_MAX),
+    result: str = Query(default="", max_length=20),
+    since: str = Query(default="", max_length=40),
+):
+    store = deps.store
+    auth = deps.auth
+    with store.read_transaction() as c:
+        return activity(c, request.state.identity, tool_id, _vault(request).admins, auth, cursor, limit, result, since)

@@ -2,7 +2,7 @@
 the Gmail reader share."""
 
 from backend import docs_import, html_convert
-from backend.mail_lib import gmail
+from backend.modules.channels.mail.mail_lib import gmail
 
 
 def test_markdown_closes_tags_html_leaves_open_and_keeps_only_safe_parts():

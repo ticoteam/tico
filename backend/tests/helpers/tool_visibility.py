@@ -41,3 +41,20 @@ def bank(api, audience=ONLY):
     if audience is not None:
         patch(api, tid, {"audience": audience})
     return tid, rw, ro
+
+
+def finance_source(api, credential, name=""):
+    """A Finance source (fin_connections, as backend/modules/finance/finance/store/schema.py makes it) reading `credential`."""
+    with api.app.state.store.transaction() as c:
+        c.execute("""CREATE TABLE IF NOT EXISTS fin_connections (
+          id TEXT PRIMARY KEY, provider TEXT NOT NULL,
+          purpose TEXT NOT NULL CHECK (purpose IN ('bank','cards','books','payments')), credential_ref TEXT,
+          status TEXT NOT NULL DEFAULT 'new', cursor TEXT, last_ok_at TEXT, last_error TEXT,
+          created_at TEXT NOT NULL, created_by TEXT NOT NULL, updated_at TEXT, name TEXT NOT NULL DEFAULT '',
+          settings TEXT NOT NULL DEFAULT '{}', events_cursor TEXT, last_sync_at TEXT, next_sync_at TEXT)""")
+        c.execute(
+            "INSERT INTO fin_connections(id,provider,purpose,credential_ref,status,created_at,created_by,last_sync_at,"
+            "name) VALUES('fc1','acme-bank','bank',?,'active','2026-11-01T00:00:00Z','human:ana',"
+            "'2026-11-05T10:00:00Z',?)",
+            (credential, name),
+        )

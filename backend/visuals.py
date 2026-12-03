@@ -8,6 +8,7 @@ reader can still open the file. Nothing on that route reads or sets the app's co
 
 from fastapi import Request
 
+from contextlib import contextmanager
 import base64
 import errno
 import hashlib
@@ -22,9 +23,16 @@ import stat
 import time
 from html.parser import HTMLParser
 from pathlib import Path
+from typing import TYPE_CHECKING
 from urllib.parse import urlencode, urlsplit
 
 from .live_blocks import LIVE_ATTRS, fill as fill_live, has_live
+from . import api_routing
+from .deps import Injected
+
+if TYPE_CHECKING:
+    from .blobs import Blobs
+    from .files import Files
 
 # What may show inline, by stored type; anything else, or bigger, is a normal file chip.
 KINDS = {
@@ -627,26 +635,32 @@ def attach(c, who, files, blobs, items, *, task_id=None, conversation_id=None):
                 version = _clean_version(c, who, files, blobs, fid, version, cleaned, mime)
                 kind = kind_of(mime, version["size"]) if len(cleaned) <= LIMITS[kind] else "file"
         number = int(version["version"])
-        out.append(
-            {
-                "id": fid,
-                "file_id": fid,
-                "version": number,
-                "ref": f"{fid}@{number}",
-                "title": title or version["name"],
-                "kind": kind,
-                "name": version["name"],
-                "size": version["size"],
-                "content_type": version.get("mime") or mime,
-                "url": f"/api/v2/files/{fid}?v={number}",
-                **({"unembedded": unembedded} if unembedded else {}),
-            }
-        )
+        out.append(linked(fid, version, title, kind, unembedded))
         report.append({"ref": f"{fid}@{number}", "kind": kind, "unembedded": unembedded})
         H.event(
             c, who.actor, "message.visual", task_id or conversation_id, {"file": fid, "version": number, "kind": kind}
         )
     return out, report
+
+
+def linked(fid, version, title="", kind=None, unembedded=()):
+    """A message's attachment that names a version of a file rather than copying its bytes: every read checks its reader
+    against the file now (a page's audience: files.page_ref_denials), and its address is the file's own."""
+    number = int(version["version"])
+    mime = (version.get("mime") or "").split(";", 1)[0].strip().lower()
+    return {
+        "id": fid,
+        "file_id": fid,
+        "version": number,
+        "ref": f"{fid}@{number}",
+        "title": title or version["name"],
+        "kind": kind or kind_of(mime, version.get("size")),
+        "name": version["name"],
+        "size": version["size"],
+        "content_type": version.get("mime") or mime,
+        "url": f"/api/v2/files/{fid}?v={number}",
+        **({"unembedded": list(unembedded)} if unembedded else {}),
+    }
 
 
 def _clean_version(c, who, files, blobs, fid, version, cleaned, mime):
@@ -951,6 +965,52 @@ def token_reader(c, auth, actor):
         return None
 
 
+def readable(c, auth, files, actor, task_actor, fid, number):
+    """(reader, file row, stored version, page row or None) when the token's reader may read version `number` of the
+    file now, else None. The checks the file's own download makes (files.version_refusal: a page's audience, its blob
+    on every page that holds it, a postal scan's grant, the file's visibility), on the owner and access list as stored
+    now (_snapshot adopts them first), and never an archived file or page. When the snapshot already reads a newer
+    owner or list than the one in force (a change landed between the two), nothing is served: the next request adopts
+    it."""
+    from .files import stored_version, version_refusal
+
+    if not auth.adopted(c):
+        return None
+    who = token_reader(c, auth, actor)
+    if task_actor:
+        from dataclasses import replace
+
+        if not token_reader(c, auth, task_actor):
+            return None
+        who = replace(who, task_actor=task_actor) if who else None
+    row = c.execute("SELECT * FROM bot_files WHERE id=?", (fid,)).fetchone()
+    if not who or not row or row["archived"] or row["locator"] != "tico_blob" or not files.visible(c, who, row, {}):
+        return None
+    page = c.execute("SELECT audience,archived FROM pages WHERE file_id=?", (fid,)).fetchone()
+    if page and page["archived"]:
+        return None
+    v = stored_version(c, fid, number)
+    if not v or version_refusal(c, auth, who, row, number, v):
+        return None
+    return who, row, v, page
+
+
+@contextmanager
+def _snapshot(store, auth):
+    """A read in one snapshot (as events.read): the reader's access checks and the rows served or filled under them
+    agree, with no write committing between them. The owner and access list as stored now are adopted first, outside
+    the snapshot (auth.sync_access: this route has no sign-in to adopt them), so an old snapshot never puts back the
+    shared policy a newer request already read."""
+    with store.read() as c:
+        auth.sync_access(c)
+        c.execute("BEGIN")
+        try:
+            yield c
+        finally:
+            if c.in_transaction:
+                c.rollback()
+
+
 def serve(request, store, auth, files, blobs, key, ancestors, token, full=True, visual_origin=""):
     """GET /visuals/<token>: one visual for the reader the token names, checked again on every request. The route
     answers on every host the server does, the app's own included, so a page or SVG is served only to a request that
@@ -967,22 +1027,12 @@ def serve(request, store, auth, files, blobs, key, ancestors, token, full=True, 
     if not found:
         return gone
     actor, fid, number, part, task_actor = found
-    with store.read() as c:
-        who = token_reader(c, auth, actor)
-        if task_actor:
-            from dataclasses import replace
-
-            if not token_reader(c, auth, task_actor):
-                return gone
-            who = replace(who, task_actor=task_actor) if who else None
-        row = c.execute("SELECT * FROM bot_files WHERE id=?", (fid,)).fetchone()
-        if not who or not row or row["archived"] or row["locator"] != "tico_blob" or not files.visible(c, who, row, {}):
+    with _snapshot(store, auth) as c:
+        checked = readable(c, auth, files, actor, task_actor, fid, number)
+        if not checked:
             return gone
-        v = c.execute("SELECT * FROM bot_file_versions WHERE file_id=? AND version=?", (fid, number)).fetchone()
-        if not v:
-            return gone
+        who, row, v, page = checked
         kit = v["page_kit"]
-        page = c.execute("SELECT audience FROM pages WHERE file_id=?", (fid,)).fetchone()
         restricted = bool(page and page["audience"] is not None)
         mime = (v["mime"] or "").split(";", 1)[0].strip().lower()
         kind = kind_of(mime, v["size"])
@@ -1022,9 +1072,13 @@ def serve(request, store, auth, files, blobs, key, ancestors, token, full=True, 
         data = blobs.get(blob["digest"])
         # An app's live tags stay unfilled: it reads only through its bridge, cut to its writer's reach (page_apps).
         if kind == "page" and not part and not app and has_live(text := data.decode("utf-8", errors="replace")):
-            # Filled in for this reader alone, with what they may see now.
-            with store.read() as c:
-                data = fill_live(text, c, who, auth, files).encode("utf-8")
+            # Filled in for this reader alone, with what they may see now: checked again in this read, so access
+            # taken away since the read above is honoured before any live tag is filled.
+            with _snapshot(store, auth) as c:
+                checked = readable(c, auth, files, actor, task_actor, fid, number)
+                if not checked:
+                    return gone
+                data = fill_live(text, c, checked[0], auth, files).encode("utf-8")
         if bridge:
             from .page_apps import nonce, with_bridge
 
@@ -1057,11 +1111,29 @@ def _headers(rule, how="inline"):
     }
 
 
-def register(app, auth, settings, store):
+def wire(app, settings):
+    """create_app's `visual_view`, made where the old register call stood. The route below reads the app's settings,
+    files and blobs on each request."""
+
     def visual_view(c, who, rows):
         """Messages with each visual as this reader sees it now: fresh addresses on /visuals (backend/visuals.py), on the
         visual address or, in the fallback, the app's own (pictures, video and audio only)."""
         return for_reader(app, settings, c, who, rows)
+
+    return visual_view
+
+
+router = api_routing.router()
+
+
+@router.api_route("/visuals/{token}", methods=["GET", "HEAD"], include_in_schema=False)
+def visual(request: Request, token: str, deps: Injected):
+    """A visual for inline display, apart from the app's sign-in: the signed token is the only credential, and
+    the reader it names is checked again on every request (each range request too)."""
+    store = deps.store
+    auth = deps.auth
+    settings = deps.settings
+    app = request.app
 
     def visual_key():
         return key_for(app, settings)
@@ -1069,21 +1141,17 @@ def register(app, auth, settings, store):
     def visual_ancestors():
         return ancestors(settings)
 
-    @app.api_route("/visuals/{token}", methods=["GET", "HEAD"], include_in_schema=False)
-    def visual(request: Request, token: str):
-        """A visual for inline display, apart from the app's sign-in: the signed token is the only credential, and
-        the reader it names is checked again on every request (each range request too)."""
-        return serve(
-            request,
-            store,
-            auth,
-            app.state.files,
-            app.state.blobs,
-            visual_key(),
-            visual_ancestors(),
-            token,
-            full=mode(settings) == "full",
-            visual_origin=settings.visual_origin,
-        )
-
-    return visual_view
+    files: Files = app.state.files
+    blobs: Blobs = app.state.blobs
+    return serve(
+        request,
+        store,
+        auth,
+        files,
+        blobs,
+        visual_key(),
+        visual_ancestors(),
+        token,
+        full=mode(settings) == "full",
+        visual_origin=settings.visual_origin,
+    )

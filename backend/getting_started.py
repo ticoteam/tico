@@ -10,10 +10,14 @@ Those live in the person's `preferences` row, so each person has their own.
 import json
 import sqlite3
 
-from . import cloud_machines, model_login, providers, runner_online
+from fastapi import Request
+
+from . import api_routing, cloud_machines, model_login, providers, runner_online
+from . import models as M
 from .statuses import PARKED_SQL
 from .store import H, Problem, encode, readiness_document
 from . import bot_settings as BS
+from .deps import Injected
 
 PREFERENCE = "onboarding.progress"
 AGENT_OPS = "botops"
@@ -410,27 +414,33 @@ def market_context(c, auth, who, body):
     return {"task_id": task["id"], "bot": LIBRARIAN}
 
 
-def install(app, store, auth, mutate, settings):
-    from fastapi import Request
+router = api_routing.router()
 
-    from . import models as M
 
-    @app.get("/api/v2/setup/getting-started")
-    @app.get("/api/v2/getting-started", deprecated=True)  # rc.1 CLI (`tico` setup status)
-    def read(request: Request):
-        who = request.state.identity
-        _person(who)
-        github = getattr(request.app.state, "github_app", None)
-        with store.read() as c:
-            return view(c, who, settings, auth, github.row(c) if github else None)
+@router.get("/api/v2/setup/getting-started")
+@router.get("/api/v2/getting-started", deprecated=True)  # rc.1 CLI (`tico` setup status)
+def read(request: Request, deps: Injected):
+    store = deps.store
+    auth = deps.auth
+    settings = deps.settings
+    who = request.state.identity
+    _person(who)
+    github = getattr(request.app.state, "github_app", None)
+    with store.read() as c:
+        return view(c, who, settings, auth, github.row(c) if github else None)
 
-    @app.post("/api/v2/setup/getting-started/state")
-    def state(request: Request, body: M.GettingStartedState):
-        who = request.state.identity
-        return mutate(request, body, lambda c: change_state(c, who, body))
 
-    @app.post("/api/v2/setup/getting-started/market")
-    def market(request: Request, body: M.GettingStartedMarket):
-        who = request.state.identity
-        _person(who)
-        return mutate(request, body, lambda c: market_context(c, auth, who, body))
+@router.post("/api/v2/setup/getting-started/state")
+def state(request: Request, body: M.GettingStartedState, deps: Injected):
+    mutate = deps.mutate
+    who = request.state.identity
+    return mutate(request, body, lambda c: change_state(c, who, body))
+
+
+@router.post("/api/v2/setup/getting-started/market")
+def market(request: Request, body: M.GettingStartedMarket, deps: Injected):
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+    _person(who)
+    return mutate(request, body, lambda c: market_context(c, auth, who, body))

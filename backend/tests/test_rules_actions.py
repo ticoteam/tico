@@ -45,7 +45,8 @@ def test_an_ask_puts_one_ask_on_the_task_for_its_person_until_it_is_answered(c):
     assert "rule_x" in said and "Is the date still right?" in said
     carry(c, row, R.ASK)  # still waiting: no second ask
     assert len(asks(c, row["id"])) == 1
-    H.task_comment(c, ANA, row["id"], "Yes, the 12th")  # her reply on the task's chat clears the ❓
+    with Q.answering(mark["id"]):  # her answer to the ❓ by name, from its card, clears it
+        H.task_comment(c, ANA, row["id"], "Yes, the 12th")
     assert not asks(c, row["id"])
     carry(c, row, R.ASK)  # answered: the rule may ask again
     assert len(asks(c, row["id"])) == 1

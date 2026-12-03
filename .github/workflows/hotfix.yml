@@ -41,7 +41,7 @@ jobs:
     environment: release
     concurrency:
       group: release-train
-      cancel-in-progress: false
+      queue: max
     permissions:
       actions: write    # dispatches Release validation and release.yml
       contents: write   # creates the version tag, marks the release latest

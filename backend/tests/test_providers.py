@@ -1,6 +1,9 @@
 """The provider choice (backend/providers.py): stored, revisioned, seeded from the environment,
 and the only thing that decides a bot's runtime and model when the bot names none."""
 
+import re
+from pathlib import Path
+
 import pytest
 
 from backend import providers as P
@@ -164,6 +167,25 @@ def test_gpt_6_1_terra_is_offered_on_codex_at_the_approved_rate(api):
     task_models.refuse_retired(row)
     listed = api.get("/api/v2/models", headers={"Authorization": "Bearer ana-test"}).json()["models"]
     assert "gpt-6.1-terra" in [m["id"] for m in listed]
+
+
+def test_each_codex_model_names_the_oldest_codex_that_runs_it(api):
+    """Each Codex model carries Codex's own floor for it (`minimal_client_version` in codex-rs/models-manager/models.json
+    at rust-v0.172.0, the same values T3 Code's model manifest gives), and the model list sends it, so a picker can mark
+    a model the computer's Codex is too old for."""
+    floors = {row["id"]: row.get("codex_min_version") for row in P.MODEL_CATALOG if row.get("runtime") == "codex"}
+    assert floors == {
+        "gpt-6.2-sol": "0.166.0",
+        "gpt-6.2-astra": "0.166.0",
+        "gpt-6.1-sol": "0.153.0",
+        "gpt-6.1-terra": "0.153.0",
+        "gpt-6-astra": "0.153.0",
+        "gpt-6-sol": "0.155.0",
+        "gpt-6-luna": "0.155.0",
+        "gpt-5.6-sol": "0.144.0",
+    }
+    listed = api.get("/api/v2/models", headers={"Authorization": "Bearer ana-test"}).json()["models"]
+    assert {m["id"]: m.get("codex_min_version") for m in listed if m["id"] in floors} == floors
 
 
 def test_the_newest_fable_and_sol_are_offered_and_their_predecessors_retired():
@@ -532,3 +554,44 @@ def test_a_paid_by_bot_on_an_older_runner_keeps_its_fallbacks_off_once_its_antig
     older = {"runtimes": {"claude": {"installed": True}, "codex": {"installed": True}}}
     out = restrict_fallbacks(without_unknown_fallback(config, older), {"codex"}, [])
     assert out["fallback"] == {"off": True} and out["blocked_fallback_runtimes"] == ["codex"]
+
+
+def test_settings_offers_the_claude_models_the_runner_knows_and_only_t3s_current_ones_for_new_picks():
+    # The runner's Claude table (runner-rs/src/hosts/claude.rs MODELS, from T3 Code's manifest) and the catalog
+    # Settings > Models reads are one list; T3's legacy models stay for bots already on them, never a new pick.
+    source = (Path(__file__).resolve().parents[2] / "runner-rs/src/hosts/claude.rs").read_text()
+    table = source[source.index("pub const MODELS") :]
+    runner = re.findall(r'\("(claude-[a-z0-9-]+)",', table[: table.index("];")])
+    claude = [row for row in P.MODEL_CATALOG if row["runtime"] == "claude"]
+    assert sorted(row["id"] for row in claude) == sorted(runner)
+    assert sorted(row["id"] for row in claude if not row.get("deprecated")) == [
+        "claude-fable-5-2",
+        "claude-haiku-5-5",
+        "claude-opus-5-5",
+        "claude-sonnet-5-5",
+    ]
+
+
+def test_github_copilot_from_the_acp_registry_is_a_harness_a_bot_can_pick_and_claim(api):
+    from backend.tests.helpers.api import assign, claim, post, put, ready, runner
+
+    put(
+        api, "providers", {"enabled": ["github"], "runtime": "copilot", "model": "copilot-auto", "expected_revision": 0}
+    )
+    listed = {
+        m["id"]: m for m in api.get("/api/v2/models", headers={"Authorization": "Bearer ana-test"}).json()["models"]
+    }
+    auto = listed["copilot-auto"]
+    assert (auto["runtime"], auto["harnesses"], auto.get("recommended")) == ("copilot", ["copilot"], True)
+    assert P.runtime_provider("copilot") == "github"
+    assert P.complete_choice(["github"], "copilot") == ("copilot", "copilot-auto")
+    r = runner(api)
+    assign(api, r, "ops")
+    ready(api, r, ["ops"])
+    with api.app.state.store.read() as c:
+        revision = c.execute("SELECT revision FROM bot_config WHERE bot='ops'").fetchone()[0]
+    saved = post(api, "bots/ops/model", {"model": "copilot-auto", "expected_revision": revision})
+    assert (saved["runtime"], saved["harness"], saved["model"]) == ("copilot", "copilot", "copilot-auto")
+    post(api, "chat/ops", {"text": "Say hello."})
+    config = claim(api, r)["config"]
+    assert (config["runtime"], config["harness"], config["model"]) == ("copilot", "copilot", "copilot-auto")

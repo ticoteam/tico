@@ -1,8 +1,8 @@
 import { useQuery } from '@tanstack/react-query';
-import { Conversation, MessageBones, SideHead, type FromPage, type Session } from '@/conversation';
+import { Conversation, MessageBones, SideHead, StatusDots, useDoneLines, type FromPage, type Session } from '@/conversation';
 import { callCard } from '@/features/calls/exports';
 import { approvalCard, ChatQuestions, useApprovalCards } from '@/features/task/exports';
-import { agentOf, dmAgentOf, isDm, othersOf } from './model';
+import { dmAgentOf, isDm, othersOf, readOnlyOf, tasksAgentOf } from './model';
 import { useMe, useNameOf, useTitle } from './people';
 import { chatQuery } from './queries';
 import { chatActor } from '@/lib';
@@ -29,6 +29,8 @@ export function ChatSheet({ chat, from, starters, dm = false }: ChatSheetProps) 
   const actor = chatActor(chat) ?? (t && isDm(t) ? othersOf(t, me)[0] : undefined);
   // With an agent: what it asked you to approve, as cards among its messages; a card's page opens beside this chat.
   const approvals = useApprovalCards({ agent: actor }, chat);
+  const tasksOf = tasksAgentOf(t, me);
+  const done = useDoneLines(tasksOf);
   if (isError)
     return (
       <>
@@ -41,14 +43,9 @@ export function ChatSheet({ chat, from, starters, dm = false }: ChatSheetProps) 
   const name = (actor && nameOf(actor)) || title;
   // its ❓s are cards only in the viewer's 1:1 chat with an agent
   const agent = dmAgentOf(t, me);
-  // Under the name, which chat this is: a task's own (unless the head already names it by the task), or an agent's main chat.
-  const session: Session | undefined = t.task_id
-    ? name !== title
-      ? { task: String(t.task_id), title }
-      : undefined
-    : chatActor(chat)?.startsWith('bot:') || agentOf(t, me)
-      ? 'main'
-      : undefined;
+  // Under the name, a task's own chat says which task (unless the head already names it by the task); an agent's main
+  // chat has no line.
+  const session: Session | undefined = t.task_id && name !== title ? { task: String(t.task_id), title } : undefined;
   return (
     <Conversation
       key={t.id}
@@ -58,10 +55,14 @@ export function ChatSheet({ chat, from, starters, dm = false }: ChatSheetProps) 
       title={name}
       actor={actor}
       session={session}
+      status={tasksOf && <StatusDots who={tasksOf} />}
       card={(m) => approvalCard(m) ?? callCard(m)}
-      extra={approvals}
+      extra={done.length ? [...approvals, ...done] : approvals}
       foot={agent && <ChatQuestions thread={t.id} agent={agent} canPost={t.me?.can_post !== false} />}
       canPost={t.me?.can_post !== false}
+      readOnly={readOnlyOf(t, name)}
+      // a 1:1 chat with an agent: every message reaches it, so the box has no @ list
+      mentions={!agent}
       from={from}
       starters={starters}
       {...(dm && actor && { toDm: actor, onMoved: () => void refetch() })}

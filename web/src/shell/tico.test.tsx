@@ -64,7 +64,8 @@ describe('Tico, the first sheet @s212 @s238 @s624 @s1193', () => {
     expect(document.querySelector('[data-sheet]')?.getAttribute('data-sheet')).toBe('tico');
     expect(document.querySelector('[data-sheet="tico"]')?.contains(tico)).toBe(true);
     expect(within(tico).getByText('Tico')).toBeTruthy();
-    expect(within(tico).getByText('tico chat in room-1')).toBeTruthy();
+    // the chat's code loads as the sheet first opens
+    expect(await within(tico).findByText('tico chat in room-1')).toBeTruthy();
   });
 
   it('says so in its place when Tico’s chat did not load; the page beside it still draws', async () => {
@@ -82,7 +83,9 @@ describe('Tico, the first sheet @s212 @s238 @s624 @s1193', () => {
     vi.stubGlobal('fetch', () => new Promise(() => {}));
     const tico = await show('page');
     expect(await within(tico).findByRole('status', { name: 'Loading Tico' })).toBeTruthy();
-    act(() => queryClient.setQueryData(ticoRoomQuery.queryKey, 'room-2'));
+    act(() => {
+      queryClient.setQueryData(ticoRoomQuery.queryKey, 'room-2');
+    });
     expect(await within(tico).findByText('tico chat in room-2')).toBeTruthy();
     expect(within(tico).queryByRole('status', { name: 'Loading Tico' })).toBeNull();
   });

@@ -90,7 +90,10 @@ def test_a_week_has_one_row_a_replacement_keeps_created_and_rewrites_the_page(se
     )
     assert len(get(seeded, "market/briefings")["briefings"]) == 1
     with seeded.app.state.store.read() as c:
-        rows = c.execute("SELECT body FROM market_pages WHERE id=?", ("market/briefings/" + WEEK,)).fetchall()
+        rows = c.execute(
+            "SELECT d.body FROM market_docs m JOIN docs d ON d.id=m.doc_id WHERE m.page_id=?",
+            ("market/briefings/" + WEEK,),
+        ).fetchall()
     assert len(rows) == 1 and rows[0]["body"] == "Final text."
     assert get(seeded, "market/briefings/2026-W01", expected=404)["error"]["code"] == "not_found"
 
@@ -138,7 +141,7 @@ def test_an_automation_post_without_items_keeps_the_weeks_items_and_bets(seeded,
     hand and the bets they touch stay, and no second event goes out for the same bets. A week with no row gets []."""
     from types import SimpleNamespace
 
-    from backend import market_briefing as MB
+    from backend.modules.market import market_briefing as MB
 
     cited, _ = publish_bets(seeded)
     hand = brief(seeded, items=[item("company/northwind")])["briefing"]
@@ -195,7 +198,7 @@ def test_market_labels_a_briefing_by_how_often_it_is_posted(seeded):
     one posted by a once-a-week schedule is the week's again."""
     from types import SimpleNamespace
 
-    from backend import market_briefing as MB
+    from backend.modules.market import market_briefing as MB
     from backend.tests.helpers.automation_api import NOTE_STEP
 
     assert brief(seeded)["briefing"]["cadence"] == "weekly"

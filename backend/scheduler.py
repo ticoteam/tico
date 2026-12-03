@@ -20,8 +20,17 @@ from . import sources as SRC
 if TYPE_CHECKING:
     from .heartbeat import Context, Outside
     from .drains import Drains
+    from .thread_retention import Retention
 
 LOG = logging.getLogger("tico.scheduler")
+# A module's own hourly sweep, fn(store, at), run with the hour's deadlines (Support's triage: a held ticket goes to a
+# person after an hour, backend/modules/support/registration.py).
+HOURLY_SWEEPS = []
+
+
+def register_hourly_sweep(sweep):
+    if sweep not in HOURLY_SWEEPS:
+        HOURLY_SWEEPS.append(sweep)
 
 
 def stamp(at):
@@ -85,34 +94,34 @@ def run_invariants(store, auth, at, failures=None):
 
 
 def run_bookkeeper_check(store, auth, at, failures=None):
-    # The Finance Owner's Finance work queue, read in plain code (backend/bookkeeper.py). Nothing new is a quiet run: no task
+    # The Finance Owner's Finance work queue, read in plain code (backend/modules/finance/bookkeeper.py). Nothing new is a quiet run: no task
     # and no model call. Something new opens or updates one "Books check" task for the Finance Owner.
     with SR.recording(store, "bookkeeper_check", failures, "bookkeeper") as run:
-        from . import bookkeeper
+        from . import area_hooks
 
         with store.transaction() as c:
-            made = bookkeeper.check(c, auth, stamp(at))
+            made = area_hooks.finance().books_check(c, auth, stamp(at))
         run.did(made["words"], quiet=not made["items"])
 
 
 def run_bookkeeper_watch(store, auth, at, failures=None):
-    # The Finance Owner's Watch (backend/bookkeeper.py watch): runway, unusual spend, duplicate charges and price increases,
+    # The Finance Owner's Watch (backend/modules/finance/bookkeeper.py watch): runway, unusual spend, duplicate charges and price increases,
     # read in plain code. Nothing new is a quiet run; something new opens or updates one "Watch" task for the Finance Owner.
     with SR.recording(store, "bookkeeper_watch", failures, "bookkeeper") as run:
-        from . import bookkeeper
+        from . import area_hooks
 
         with store.transaction() as c:
-            made = bookkeeper.watch(c, auth, stamp(at))
+            made = area_hooks.finance().books_watch(c, auth, stamp(at))
         run.did(made["words"], quiet=not made["items"])
 
 
 def run_bookkeeper_rules_digest(store, auth, at, failures=None):
-    # The weekly digest of posting rules made that week (backend/bookkeeper.py rules_digest). No new rule is a quiet run.
+    # The weekly digest of posting rules made that week (backend/modules/finance/bookkeeper.py rules_digest). No new rule is a quiet run.
     with SR.recording(store, "bookkeeper_rules_digest", failures, "bookkeeper") as run:
-        from . import bookkeeper
+        from . import area_hooks
 
         with store.transaction() as c:
-            made = bookkeeper.rules_digest(c, auth, stamp(at))
+            made = area_hooks.finance().rules_digest(c, auth, stamp(at))
         run.did(made["words"], quiet=not made["items"])
 
 
@@ -144,16 +153,6 @@ def run_skill_usage_rollup(store, auth, at, failures=None):
         run.did(said or "Nothing new", quiet=not said)
 
 
-def run_thread_retention(store, auth, at, failures=None):
-    # Threads that keep their messages for a set time lose what is past it (backend/thread_retention.py), in short
-    # batches. Plain code; nothing past its time is a quiet run.
-    from . import thread_retention
-
-    with SR.recording(store, "thread_retention", failures, "helper") as run:
-        purged = thread_retention.sweep(store)
-        run.did(SR.words_of(purged, "message", "Nothing past its time"), quiet=not purged)
-
-
 # The two thread digests are Heartbeat steps (backend/heartbeat.py STEPS), timed from their last start.
 QUICK = {
     "kpi_asks": run_kpi_asks,
@@ -166,7 +165,6 @@ QUICK = {
 FIXED = {
     "bookkeeper_watch": (run_bookkeeper_watch, timedelta(days=1)),
     "bookkeeper_rules_digest": (run_bookkeeper_rules_digest, timedelta(days=7)),
-    "thread_retention": (run_thread_retention, timedelta(minutes=15)),
     "skill_usage_rollup": (run_skill_usage_rollup, timedelta(hours=1)),
 }
 
@@ -363,14 +361,6 @@ def step_updates(ctx):
     return ("1 asked" if sent else "Nobody due"), not sent
 
 
-def step_company_page(ctx):
-    # The Company page's editions that came due (backend/company_page/schedule.py); the model call is off this loop.
-    from .company_page import schedule as company_page_schedule
-
-    begun = company_page_schedule.start(ctx.store, ctx.at)
-    return ("Editions started" if begun else "Nothing due"), not begun
-
-
 def step_thread_digest(ctx):
     return run_thread_digest(ctx.store, ctx.auth, ctx.at)
 
@@ -429,14 +419,12 @@ def step_drop_unreadable(ctx: "Context") -> tuple[str, bool]:
 
 
 class Scheduler:
-    def __init__(self, store, execution, onboarding=None, auth=None, github_app=None):
+    def __init__(self, store, execution, github_app=None):
         self.store, self.execution = store, execution
         self.github_app = github_app
         self.listening_since = H.now()  # when this server began listening; a computer is not silent before it
-        self.onboarding, self.auth = onboarding, auth  # the Finance Owner is built the tick Finance is set up
         self.swept = None
         self.planner_checked = None
-        self.asks_checked = None
         self.never_stuck_read = None
         self.goals_checked = None
         self.gateway_checked = None
@@ -448,7 +436,6 @@ class Scheduler:
         self.threads_ranked = None
         self.hosted_checked = None
         self.invariants_checked = None
-        self.finance_checked = {}  # Finance job -> its last start in this process
         self.marks = {}  # a controlled job's last start in this process, if its record could not be written
         self.step_marks = {}  # a Heartbeat step's last start in this process (backend/heartbeat.py `_due`)
         # The server's drain workers (backend/drains.py) while it runs them: the automation queue, its email sends and
@@ -457,68 +444,9 @@ class Scheduler:
         # The outside polls' worker (backend/heartbeat.py `Outside`) while the server runs it: the steps that call
         # GitHub run on it, beside the beat; without it the beat runs them in its own order.
         self.outside: "Outside | None" = None
-
-    def finance_due(self, key, at, every):
-        last = self.finance_checked.get(key)
-        if last is not None and at - last < every:
-            return False
-        self.finance_checked[key] = at  # marked first: a failing job retries on its interval
-        return True
-
-    def finance_tick(self, at, failures):
-        """Finance's short jobs (backend/finance/jobs.py), each in its own short transaction and none on the network:
-        waiting `finance.*` events every tick, run holds past expiry every ten minutes, Gateway usage postings hourly
-        (the Gateway worker fetches the meter), bills due, reminders, the cash alert and ready closes hourly, setup
-        when missing and next month's period daily."""
-        from . import bookkeeper
-        from .finance import actions as finance, reads as finance_reads
-
-        steps = []
-        try:
-            finance.gateway_ensure()  # a Gateway worker that died comes back on the next tick
-            finance.banking_ensure()  # so does the bank worker
-            with self.store.read() as c:
-                ready = finance_reads.is_set_up(c)
-                waiting = ready and finance_reads.events_waiting(c)
-        except Exception as exc:
-            failures.append({"finance": type(exc).__name__})
-            SR.write(self.store, SR.Run("finance_upkeep", error=SR.failure_words(exc)))
-            return
-        if not ready:
-            if self.finance_due("setup", at, timedelta(hours=1)):
-                steps.append(("finance_setup", lambda c: finance.ensure_setup(c, self.store.settings.owner_email)))
-                if self.onboarding is not None:  # its own step: a Finance set up now builds the Finance Owner now
-                    steps.append(("bookkeeper", lambda c: bookkeeper.ensure(c, self.onboarding, self.auth)))
-        else:
-            if waiting:
-                steps.append(("finance_events", lambda c: finance.drain_events(c, stamp(at))))
-            if self.finance_due("holds", at, timedelta(minutes=10)):
-                steps.append(("finance_holds", lambda c: finance.expire_holds(c, stamp(at))))
-            if self.finance_due("usage", at, timedelta(hours=1)):
-                steps.append(("finance_usage", lambda c: finance.post_usage(c, stamp(at))))
-            if self.finance_due("prepaids", at, timedelta(hours=1)):
-                steps.append(("finance_prepaids", lambda c: finance.amortize_prepaids(c, stamp(at))))
-            if self.finance_due("documents", at, timedelta(hours=1)):
-                steps.append(("finance_documents", lambda c: finance.watch_documents(c, stamp(at))))
-            if self.finance_due("period", at, timedelta(days=1)):
-                steps.append(("finance_period", lambda c: finance.open_next_period(c, stamp(at))))
-            if self.finance_due("subscriptions", at, timedelta(days=1)):  # suggests and cancels (subscriptions.py)
-                steps.append(("finance_subscriptions", lambda c: finance.detect_subscriptions(c, stamp(at))))
-        failed = 0
-        for name, step in steps:
-            try:
-                with self.store.transaction() as c:
-                    step(c)
-            except Exception as exc:
-                failures.append({name: type(exc).__name__})
-                failed += 1
-        # One run of Finance upkeep per tick (Settings > Routines, Automations); a tick with nothing due folds.
-        run = SR.Run("finance_upkeep")
-        if failed:
-            run.error = "Failed: " + SR.count_words(failed, "step") + " of " + str(len(steps)) + " did not finish"
-        else:
-            run.did(SR.count_words(len(steps), "step ran", "steps ran") if steps else "Nothing due", quiet=not steps)
-        SR.write(self.store, run)
+        # The app's thread retention worker (backend/thread_retention.py `Retention`, a loop of its own) while the
+        # server runs it: its failures go on this pass's health row.
+        self.retention: "Retention | None" = None
 
     def due(self, key, at, cfgs, last):
         """Whether a controlled job (backend/system_routines.py CONTROLS) runs now: on, and due on its saved preset since
@@ -602,23 +530,15 @@ class Scheduler:
         except Exception as exc:
             cfgs = None
             failures.append({"system_routines": type(exc).__name__})
-        # Reader notices a restart or the issuer's limit left waiting; the mail goes on a thread of its own. Its own
-        # guard, so a failed edition start (the Heartbeat's Company page editions step) never holds the notices back.
-        try:
-            from .company_page import readers as company_page_readers
-
-            company_page_readers.tick(self.store)
-        except Exception as exc:
-            failures.append({"company_page_readers": type(exc).__name__})
         # Maintenance (backend/maintenance.py): the run starts when its schedule says it is due; its steps run on a thread.
         from . import maintenance
 
         maintenance.tick(self.store, self.execution.auth, at, failures)
-        # Page monitors (backend/market_watch.py): once a day the watched competitor pages are read on their own thread.
+        # Page monitors (backend/modules/market/market_watch.py): once a day the watched competitor pages are read on their own thread.
         try:
-            from . import market_watch
+            from . import area_hooks
 
-            market_watch.tick(self.store, at)
+            area_hooks.market().watch_tick(self.store, at)
         except Exception as exc:
             failures.append({"market_watch": type(exc).__name__})
         # The release sweep of decisions filed as to-dos (backend/decision_todos.py): once per team, on its own thread.
@@ -642,6 +562,9 @@ class Scheduler:
         if self.outside is not None:
             # Likewise the outside polls' failures (backend/heartbeat.py `Outside`).
             failures.extend(self.outside.take_failures())
+        if self.retention is not None:
+            # Likewise thread retention's, which ran in this pass as a fixed-cadence job before.
+            failures.extend(self.retention.take_failures())
         with SR.recording(self.store, "screening", failures) as run:
             from . import screening
 
@@ -665,7 +588,12 @@ class Scheduler:
             outbound_actions.ensure()  # the outbound gate's worker, if it died
         except Exception as exc:  # noqa: BLE001 - one step's fault goes on this pass's health row
             failures.append({"outbound_actions": type(exc).__name__})
-        self.finance_tick(at, failures)
+        try:
+            from . import issue_sync
+
+            issue_sync.ensure()  # two-way issue sync's engine, if it died
+        except Exception as exc:  # noqa: BLE001 - one step's fault goes on this pass's health row
+            failures.append({"issue_sync": type(exc).__name__})
         if self.swept is None or at - self.swept >= timedelta(hours=1):
             # Deadline work that cannot wait for Clean up (backend/maintenance_steps/clean_up.py holds the pruning). Marked
             # first, so a failing sweep retries hourly, not every tick.
@@ -684,9 +612,8 @@ class Scheduler:
                 except Exception as exc:
                     LOG.exception("Computer retirement failed")
                     failures.append({"computer_retirement": type(exc).__name__})
-                from . import support_triage
-
-                support_triage.sweep(self.store, stamp(at))  # a support ticket waits here at most an hour
+                for sweep in HOURLY_SWEEPS:
+                    sweep(self.store, stamp(at))  # a module's own: a support ticket waits in triage at most an hour
                 from . import org_rule_check
 
                 with self.store.transaction() as c:
@@ -696,13 +623,13 @@ class Scheduler:
                 screening.sweep(self.store, stamp(at))  # a screened item waits at most an hour
                 run.did(SR.words_of(off, "webhook turned off", "Done", "webhooks turned off"), quiet=not off)
         if self.planner_checked is None or at - self.planner_checked >= timedelta(hours=1):
-            # The planner's statistics (backend/planner_stats.py): every table on the first pass after a start, so each
-            # release a company takes refreshes them, then hourly the tables never analysed or changed tenfold.
-            every, self.planner_checked = self.planner_checked is None, at
+            # The planner's statistics (backend/planner_stats.py): hourly the stale tables, and every table once a week,
+            # never on the first pass after a start, when the page cache is cold and a release's writes are catching up.
+            start, self.planner_checked = self.planner_checked is None, at
             try:
                 from . import planner_stats
 
-                planner_stats.refresh(self.store, every=every)
+                planner_stats.refresh(self.store, start=start)
             except sqlite3.Error as exc:
                 failures.append({"planner_stats": type(exc).__name__})
         if self.never_stuck_read is None or at - self.never_stuck_read >= timedelta(hours=1):
@@ -891,17 +818,4 @@ class Scheduler:
                     answer = release_hour.tick(c, at)
             said = release_hour.words(answer)
             run.did(said or "Nothing due", quiet=not said)
-        if self.asks_checked is None or at - self.asks_checked >= timedelta(hours=1):
-            self.asks_checked = at
-            # A Finance action whose OK was given or taken back ends now (its hold released).
-            with SR.recording(self.store, "finance_upkeep", failures, "finance_approvals") as run:
-                from .finance import actions as finance
-
-                # Money actions end here, as on the OK route: the commit reaches the disk before the pass goes on.
-                with self.store.transaction(durable=True) as c:
-                    ended = finance.ok_sweep(c, stamp(at))
-                run.did(
-                    SR.words_of(ended, "approved action finished", "Nothing due", "approved actions finished"),
-                    quiet=not ended,
-                )
         return {"fired": fired, "failures": failures}

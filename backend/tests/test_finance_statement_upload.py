@@ -1,4 +1,4 @@
-"""Statement uploads (backend/finance/statement_upload.py, Finance step 8): the parsers on the fixture files, the
+"""Statement uploads (backend/modules/finance/finance/statement_upload.py, Finance step 8): the parsers on the fixture files, the
 review (New or Already in Tico, vendor, attribution, tie-out), the duplicate rule, posting through the rules, the
 warning a gap leaves and what clears it, undo, the preview token, and the refusals (a mirror book, no book right)."""
 
@@ -8,15 +8,15 @@ from typing import Any
 
 import pytest
 
-from backend.finance import banking as BK
-from backend.finance import context as FC
-from backend.finance import statement_upload as SU
-from backend.finance import tab
-from backend.finance.core import statement_files as SF
-from backend.finance.core.errors import CONFLICT, DENIED, INVALID, NOT_AVAILABLE, FinanceError
-from backend.finance.store import banking as SK
-from backend.finance.store import ledger as SL
-from backend.finance.store import statement_uploads as SS
+from backend.modules.finance.finance import banking as BK
+from backend.modules.finance.finance import context as FC
+from backend.modules.finance.finance import statement_upload as SU
+from backend.modules.finance.finance import tab
+from backend.modules.finance.finance.core import statement_files as SF
+from backend.modules.finance.finance.core.errors import CONFLICT, DENIED, INVALID, NOT_AVAILABLE, FinanceError
+from backend.modules.finance.finance.store import banking as SK
+from backend.modules.finance.finance.store import ledger as SL
+from backend.modules.finance.finance.store import statement_uploads as SS
 from backend.tests.helpers import finance_fixtures as FX
 from backend.tests.helpers.finance_fixtures import AT, OWNER, act, books, finance_template, store  # noqa: F401
 

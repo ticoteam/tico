@@ -7,7 +7,11 @@ import { openExternal } from './contents';
 import { log } from './log';
 import { doneFromPortal, isDone, parsePicks, portalPage, type Picks } from './portal';
 
-let open: BrowserWindow | null = null;
+/**
+ * The one sign-in under way: its window, and the add its done page started (copying the picked companies' cookies out
+ * of its session). It stays the one until both are over, and its session is cleared only after the add.
+ */
+let open: { win: BrowserWindow; finishing: Promise<void> | null } | null = null;
 
 /** The origin of the frame that started a navigation; null when none did (the app's own load) or it is gone. */
 function originOf(frame: Electron.WebFrameMain | null | undefined): string | null {
@@ -33,8 +37,8 @@ export function openPortalSignIn(
   userAgent: string,
   done: (picks: Picks, from: Session) => Promise<void>,
 ): void {
-  if (open && !open.isDestroyed()) {
-    open.focus();
+  if (open) {
+    if (!open.win.isDestroyed()) open.win.focus();
     return;
   }
   const win = new BrowserWindow({
@@ -53,7 +57,8 @@ export function openPortalSignIn(
       navigateOnDragDrop: false,
     },
   });
-  open = win;
+  const current: { win: BrowserWindow; finishing: Promise<void> | null } = { win, finishing: null };
+  open = current;
   const wc = win.webContents;
   const ses = wc.session;
   ses.setUserAgent(userAgent);
@@ -83,10 +88,12 @@ export function openPortalSignIn(
     }
     handled = true;
     const picks = parsePicks(portal, e.url);
-    void (async () => {
+    current.finishing = (async () => {
       try {
         if (picks && picks.servers.length) await done(picks, ses);
         else log('warn', 'the portal sign-in returned no usable companies');
+      } catch (error) {
+        log('warn', `could not add the companies from the sign-in: ${(error as Error).message}`);
       } finally {
         if (!win.isDestroyed()) win.close();
       }
@@ -99,9 +106,14 @@ export function openPortalSignIn(
     return { action: 'deny' };
   });
   wc.on('will-attach-webview', (e) => e.preventDefault());
+  // Closed (by the person, or once the add is over): the session goes only after the add has read it.
   win.on('closed', () => {
-    open = null;
-    void ses.clearStorageData().catch(() => undefined);
+    void (current.finishing ?? Promise.resolve())
+      .then(() => ses.clearStorageData())
+      .catch(() => log('warn', 'could not clear the sign-in window data'))
+      .finally(() => {
+        if (open === current) open = null;
+      });
   });
   void win.loadURL(portalPage(portal)).catch(() => log('warn', 'could not load the Tico sign-in page'));
 }

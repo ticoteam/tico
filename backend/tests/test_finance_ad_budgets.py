@@ -15,18 +15,18 @@ from datetime import date
 import pytest
 
 from backend.credentials import Vault
-from backend.finance import actions as FA
-from backend.finance import ad_import as AI
-from backend.finance import ad_warnings
-from backend.finance import budgeting
-from backend.finance import reads
-from backend.finance.context import load
-from backend.finance.core import budgets as B
-from backend.finance.core.errors import NOT_FOUND, FinanceError
-from backend.finance.store import ads as SA
-from backend.finance.store import ap as SAP
-from backend.finance.store import budgets as SB
-from backend.finance.store import contacts as SC
+from backend.modules.finance.finance import actions as FA
+from backend.modules.finance.finance import ad_import as AI
+from backend.modules.finance.finance import ad_warnings
+from backend.modules.finance.finance import budgeting
+from backend.modules.finance.finance import reads
+from backend.modules.finance.finance.context import load
+from backend.modules.finance.finance.core import budgets as B
+from backend.modules.finance.finance.core.errors import NOT_FOUND, FinanceError
+from backend.modules.finance.finance.store import ads as SA
+from backend.modules.finance.finance.store import ap as SAP
+from backend.modules.finance.finance.store import budgets as SB
+from backend.modules.finance.finance.store import contacts as SC
 from backend.store import Store
 from backend.tests.helpers.finance_fixtures import (
     AT,
@@ -629,7 +629,7 @@ def test_an_ad_budget_only_warns(books: Store):
 
 
 def test_a_google_card_charge_over_an_ad_budget_is_not_declined_and_freezes_no_card(books: Store):
-    from backend.finance import cards
+    from backend.modules.finance.finance import cards
     from backend.tests.helpers.finance_fixtures import FakeMercury, connect
 
     connect(books, FakeMercury())

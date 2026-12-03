@@ -1,0 +1,19 @@
+{
+  "version": 0,
+  "files": {
+    "backend/recipients.py": [
+      {
+        "rule": "missing-union-attribute",
+        "startColumn": 35,
+        "endColumn": 44,
+        "lineCount": 1
+      },
+      {
+        "rule": "missing-union-attribute",
+        "startColumn": 24,
+        "endColumn": 40,
+        "lineCount": 1
+      }
+    ]
+  }
+}

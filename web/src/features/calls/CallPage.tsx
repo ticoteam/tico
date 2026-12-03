@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Link, useRouter } from '@tanstack/react-router';
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { ApiError } from '@/api/client';
+import { copyText } from '@/lib/clipboard';
 import type { Call } from '@/api/schema';
 import { ticoRoomQuery } from '@/conversation';
 import { desktop } from '@/desktop';
@@ -20,7 +21,8 @@ import { running } from './model';
 import { endsOnLeave, Face, hangUp, inCall, press, SMALL_WINDOW, useCards, useMe, useNameOf, useNow, useOut, useSmallWindow, useTicoBot, type InCall } from './parts';
 import { PeoplePick } from './PeoplePick';
 import { callItemsQuery, callQuery, itemKey, notesQuery } from './queries';
-import { callState, forget, isActive, levelOf, useCall, type CallState, type Phase } from './session';
+import { callState, forget, giveUp, isActive, levelOf, useCall, type CallState, type Phase } from './session';
+import './threadCall.css';
 import './calls.css';
 
 export interface CallPageProps {
@@ -152,9 +154,8 @@ function useJoinInSmallWindow(small: boolean, room: string, c: Call | undefined,
 
 /** The address without `?window=1` and the like: the call's own page, for anyone it is sent to. */
 function copyLink() {
-  void navigator.clipboard?.writeText(location.origin + location.pathname).then(
-    () => toast({ text: 'Link copied' }),
-    () => toast({ text: "Couldn't copy", kind: 'failed' }),
+  void copyText(location.origin + location.pathname).then((ok) =>
+    ok ? toast({ text: 'Link copied' }) : toast({ text: "Couldn't copy", kind: 'failed' }),
   );
 }
 
@@ -250,6 +251,8 @@ function Stage({
       <div className="win-stage">
         <Empty title={trouble.title} text={trouble.text} icon={trouble.icon}>
           <Button onClick={() => (phase === 'reconnecting' ? press('calls.leave', {}) : press('calls.join', { id: room }))}>{trouble.act}</Button>
+          {/* gone wrong before or after joining: a way out besides trying again */}
+          {phase !== 'reconnecting' && <Button onClick={giveUp}>Leave</Button>}
         </Empty>
       </div>
     );
@@ -395,6 +398,8 @@ function Controls({ room, c, s, phase, isTico, onBack }: { room: string; c: Call
     return (
       <footer className="win-ctl">
         <span className="grow" />
+        {/* joining can hang (the room, the microphone): it can always be called off */}
+        {phase === 'joining' && <Button onClick={giveUp}>Cancel</Button>}
         {(phase === 'idle' || phase === 'joining') && (
           <Button variant="primary" className="cc-leave" icon="call" busy={phase === 'joining'} onClick={() => press('calls.join', { id: room })}>
             Join

@@ -2,7 +2,7 @@ import { notifyManager, QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ActionsRoot, actionsCatalog } from '@/actions';
+import { ActionsRoot, actionsCatalog, loadAllActions } from '@/actions';
 import { run } from '@/actions/run';
 import { queryClient } from '@/data';
 import { Diagnostics } from './Diagnostics';
@@ -10,6 +10,10 @@ import { browserFailures, noteFailure } from './failures';
 import type * as Failures from './failures';
 import { sendToSupport, ticketsQuery, type SupportList } from './queries';
 import { SupportChat } from './SupportChat';
+
+// Read with node's fs (tests load no CSS), as QuestionCard.test.tsx does.
+const fs = (await import(/* @vite-ignore */ 'node:' + 'fs')) as { readFileSync(file: URL, encoding: 'utf8'): string };
+const here = import.meta.url;
 
 vi.mock('@/search', () => ({ SearchDialog: () => null }));
 // No browser failures unless a test notes one: they stay for the module's life, and with any the preview is a capture.
@@ -198,9 +202,35 @@ describe('Tico support', () => {
   });
 });
 
+describe('Tico support starters @s3597', () => {
+  it('step away when the person clicks into the box, stay away while words are in it, and come back when they leave it empty', async () => {
+    const style = document.createElement('style');
+    style.textContent = fs.readFileSync(new URL('./support.css', here), 'utf8');
+    document.head.append(style);
+    try {
+      list = { enabled: true, unread: 0, tickets: [] };
+      show();
+      const starter = await screen.findByRole('button', { name: 'An agent is stuck' });
+      const box = (await screen.findByRole('textbox', { name: 'Message Tico support' })) as HTMLTextAreaElement;
+      const shown = () => getComputedStyle(starter.closest('.starters')!).display !== 'none';
+      expect(shown()).toBe(true);
+      act(() => box.focus());
+      expect(shown()).toBe(true);
+      fireEvent.pointerDown(box);
+      expect(shown()).toBe(false);
+      act(() => box.blur());
+      expect(shown()).toBe(true);
+      fireEvent.change(box, { target: { value: 'Help' } });
+      expect(shown()).toBe(false);
+    } finally {
+      style.remove();
+    }
+  });
+});
+
 describe('Tico support actions', () => {
   it('Tico may write to support but never send diagnostics or delete the history', async () => {
-    const ids = actionsCatalog().map((a) => a.id);
+    const ids = actionsCatalog(await loadAllActions()).map((a) => a.id);
     expect(ids).toEqual(expect.arrayContaining(['support.open', 'support.send', 'support.newTicket', 'support.markRead']));
     expect(ids).not.toContain('support.sendDiagnostics');
     expect(ids).not.toContain('support.deleteHistory');

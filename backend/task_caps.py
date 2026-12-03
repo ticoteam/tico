@@ -18,11 +18,12 @@ from datetime import datetime, timezone
 from fastapi import Request
 from pydantic import Field
 
-from . import audit_log
+from . import api_routing, audit_log
 from .models import ID, Contract
 from .store import H, Problem
-from .api_contract import api_v2
+from .api_contract import api_v2, error
 from .api_answers.tasks import TaskCapWrite, TaskCaps
+from .deps import Injected
 
 MAX = 100_000
 
@@ -381,76 +382,99 @@ def _listing(c, auth, who):
 
 
 # ---------------------------------------------------------------------------------------------------- the routes
-def install(app, store, auth, mutate):
-    def set_cap(c, who, sender_ref, receiver_ref, per_day):
-        sender, receiver = _teammate(c, sender_ref), _teammate(c, receiver_ref)
-        if sender == receiver:
-            raise Problem("validation", "A teammate has no cap on its own work", 422)
-        if receiver not in above(c, sender):
-            raise Problem("validation", f"{receiver_ref} is not a manager above {sender_ref}", 422)
-        if may_set(c, auth, who, sender) == "proposal":
-            aid = propose(c, who, sender, receiver, per_day)
-            return {
-                "approval": aid,
-                "status": "pending",
-                "cap": {"sender": ref(sender), "receiver": ref(receiver), "per_day": per_day},
-            }
-        apply(c, who.actor, sender, receiver, per_day)
-        return {"cap": {"sender": ref(sender), "receiver": ref(receiver), "per_day": per_day}}
+def _set_cap(c, auth, who, sender_ref, receiver_ref, per_day):
+    sender, receiver = _teammate(c, sender_ref), _teammate(c, receiver_ref)
+    if sender == receiver:
+        raise Problem("validation", "A teammate has no cap on its own work", 422)
+    if receiver not in above(c, sender):
+        raise Problem("validation", f"{receiver_ref} is not a manager above {sender_ref}", 422)
+    if may_set(c, auth, who, sender) == "proposal":
+        aid = propose(c, who, sender, receiver, per_day)
+        return {
+            "approval": aid,
+            "status": "pending",
+            "cap": {"sender": ref(sender), "receiver": ref(receiver), "per_day": per_day},
+        }
+    apply(c, who.actor, sender, receiver, per_day)
+    return {"cap": {"sender": ref(sender), "receiver": ref(receiver), "per_day": per_day}}
 
-    @app.get(
-        "/api/v2/task-caps",
-        **api_v2(
-            "Tasks",
-            "getTaskCaps",
-            "Task caps with today's count and the tasks closed before the receiver acted, per pair; for the owner and admins, the changes bots asked for, waiting as approvals",
-            TaskCaps,
-        ),
-    )
-    def caps_list(request: Request):
-        """The task caps, and for the owner and admins the proposals a person has yet to decide."""
-        who = request.state.identity
-        auth.domain(who)
-        with store.read() as c:
-            return _listing(c, auth, who)
 
-    @app.put(
-        "/api/v2/task-caps",
-        **api_v2(
-            "Tasks",
-            "setTaskCap",
-            "Cap the tasks one teammate sends another a day (0 blocks, null removes). The receiver must be a manager above the sender. A bot's own change comes back as a pending approval a person decides",
-            TaskCapWrite,
-        ),
-    )
-    def caps_put(request: Request, body: TaskCap):
-        """Cap the tasks one teammate sends another a day (0 blocks the pair; null removes the cap). The receiver must be
-        a manager above the sender. A bot's own cap comes back as a pending proposal."""
-        who = request.state.identity
-        auth.domain(who)
+router = api_routing.router()
 
-        def work(c):
-            return set_cap(c, who, body.sender, body.receiver, body.per_day)
 
-        return mutate(request, body, work)
+@router.get(
+    "/api/v2/task-caps",
+    **api_v2(
+        "Tasks",
+        "getTaskCaps",
+        "Task caps with today's count and the tasks closed before the receiver acted, per pair; for the owner and admins, the changes bots asked for, waiting as approvals",
+        TaskCaps,
+    ),
+)
+def caps_list(request: Request, deps: Injected):
+    """The task caps, and for the owner and admins the proposals a person has yet to decide."""
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    auth.domain(who)
+    with store.read() as c:
+        return _listing(c, auth, who)
 
-    @app.delete(
-        "/api/v2/task-caps",
-        **api_v2(
-            "Tasks",
-            "removeTaskCap",
-            "Remove the cap between two teammates (?sender=&receiver=); a bot's removal is an approval too",
-            TaskCapWrite,
-        ),
-    )
-    def caps_delete(request: Request, sender: str, receiver: str):
-        """Remove the cap between two teammates (`?sender=&receiver=`). The same rules as setting it: a bot's removal is a
-        proposal too."""
-        who = request.state.identity
-        auth.domain(who)
-        body = TaskCapPair(sender=sender, receiver=receiver)
 
-        def work(c):
-            return set_cap(c, who, body.sender, body.receiver, None)
+@router.put(
+    "/api/v2/task-caps",
+    **api_v2(
+        "Tasks",
+        "setTaskCap",
+        "Cap the tasks one teammate sends another a day (0 blocks, null removes). The receiver must be a manager above the sender. A bot's own change comes back as a pending approval a person decides",
+        TaskCapWrite,
+        responses={
+            "403": error(
+                "forbidden: only the owner, an admin or the sender's group lead sets a task cap; a bot its own"
+            ),
+            "404": error("not_found: an unknown teammate"),
+        },
+    ),
+)
+def caps_put(request: Request, body: TaskCap, deps: Injected):
+    """Cap the tasks one teammate sends another a day (0 blocks the pair; null removes the cap). The receiver must be
+    a manager above the sender. A bot's own cap comes back as a pending proposal."""
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+    auth.domain(who)
 
-        return mutate(request, body, work)
+    def work(c):
+        return _set_cap(c, auth, who, body.sender, body.receiver, body.per_day)
+
+    return mutate(request, body, work)
+
+
+@router.delete(
+    "/api/v2/task-caps",
+    **api_v2(
+        "Tasks",
+        "removeTaskCap",
+        "Remove the cap between two teammates (?sender=&receiver=); a bot's removal is an approval too",
+        TaskCapWrite,
+        responses={
+            "403": error(
+                "forbidden: only the owner, an admin or the sender's group lead sets a task cap; a bot its own"
+            ),
+            "404": error("not_found: an unknown teammate"),
+        },
+    ),
+)
+def caps_delete(request: Request, sender: str, receiver: str, deps: Injected):
+    """Remove the cap between two teammates (`?sender=&receiver=`). The same rules as setting it: a bot's removal is a
+    proposal too."""
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+    auth.domain(who)
+    body = TaskCapPair(sender=sender, receiver=receiver)
+
+    def work(c):
+        return _set_cap(c, auth, who, body.sender, body.receiver, None)
+
+    return mutate(request, body, work)

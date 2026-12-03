@@ -5,7 +5,6 @@ HubServices.checkpoint, on_hold and Hub.go require it. The webhook half is test_
 
 import threading
 from datetime import datetime, timedelta, timezone
-from unittest.mock import patch
 
 import pytest
 
@@ -48,7 +47,8 @@ def stalled_first_worker(api, first, second, hold=None):
             return {**state, **first, "threads": [], "steps": []}
         return {**state, **second, "threads": [], "steps": []}
 
-    with patch.object(A.E, "advance", advance):  # double: a stalled outside call; the claim fence is under test
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(A.E, "advance", advance)  # double: a stalled outside call; the claim fence is under test
         worker = threading.Thread(target=lambda: result.update(won=hub.go(claimed)))
         worker.start()
         assert entered.wait(10)
@@ -130,10 +130,8 @@ def test_a_resumed_run_still_does_each_effect_once(api):
         real(self, state)
         raise Stop()
 
-    with (
-        patch.object(A.HubServices, "checkpoint", cut_off),  # double: the process dies after a save
-        pytest.raises(Stop),
-    ):
+    with pytest.MonkeyPatch.context() as patch, pytest.raises(Stop):
+        patch.setattr(A.HubServices, "checkpoint", cut_off)  # double: the process dies after a save
         hub.go(old)
     assert run_row(api, rid)["claim_token"] == old.token
     A.tick(store, later(A.STALE_MINUTES + 1))
@@ -159,7 +157,8 @@ def test_an_old_automation_worker_cannot_save_while_the_new_claim_holds_the_run(
         seen["on_hold"] = services.on_hold()
         return {**state, "status": "ok", "cost": 9.0, "threads": [], "steps": []}
 
-    with patch.object(A.E, "advance", advance):  # double: a stalled outside call; the claim fence is under test
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(A.E, "advance", advance)  # double: a stalled outside call; the claim fence is under test
         worker = threading.Thread(target=lambda: result.update(won=hub.go(old)))
         worker.start()
         assert entered.wait(10)
@@ -192,3 +191,42 @@ def test_a_worker_whose_run_was_taken_back_before_it_started_does_not_run_it(api
     after = run_row(api, rid)
     assert (after["status"], after["cost"], after["claim_token"]) == ("queued", 0, None)
     assert not sql(api, "SELECT id FROM tasks WHERE title='Acme claim check'")  # the step never ran
+
+
+def test_a_lapsed_claim_cannot_execute_side_effects_in_once(api):
+    """HubServices._once fences side effects on status='running' AND claim_token=? inside the write tx, raising
+    ClaimLapsed so Hub.go aborts cleanly without creating duplicate effects or marking the run failed."""
+    rid = queued(api, make_automation(api, TASK))
+    store = api.app.state.store
+    hub = store.automations
+    old = hub.claim()
+    entered, release, ran_fn, result = threading.Event(), threading.Event(), [], {}
+
+    def advance(flow, state, services):
+        entered.set()
+        assert release.wait(15)
+        # By now the run has been reclaimed and claimed by worker B: _once must raise ClaimLapsed and skip fn(c).
+        services._once({"key": "spawn:0"}, lambda c: (ran_fn.append(True), {"ok": True})[1])
+        return {**state, "status": "ok", "threads": [], "steps": []}
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(A.E, "advance", advance)  # double: a stalled outside call; the claim fence is under test
+        worker = threading.Thread(target=lambda: result.update(won=hub.go(old)))
+        worker.start()
+        assert entered.wait(10)
+        A.tick(store, later(A.STALE_MINUTES + 1), drain=False)
+        new = hub.claim()
+        assert new.id == rid and new.token != old.token
+        release.set()
+        worker.join(15)
+        assert not worker.is_alive()
+
+    assert ran_fn == [], "side effect fn(c) must never execute under a lapsed claim"
+    assert result["won"] is False
+    after = run_row(api, rid)
+    assert after["status"] == "running" and after["claim_token"] == new.token
+    assert sql(api, "SELECT key FROM automation_effects WHERE run_id=?", (rid,)) == []
+    # Worker B can still run the real step cleanly to completion.
+    assert hub.go(new) is True
+    assert run_row(api, rid)["status"] == "ok"
+    assert len(sql(api, "SELECT id FROM tasks WHERE title='Acme claim check'")) == 1

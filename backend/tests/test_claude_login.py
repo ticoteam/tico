@@ -589,6 +589,117 @@ def test_usage_is_read_on_a_schedule_waits_out_a_429_and_reports_all_windows(api
     assert sub_row(api, sid)["account"].startswith("bo@")
 
 
+def test_a_usage_read_shows_the_plans_reset_credits_until_they_expire(api):
+    """A full login's usage read carries the plan's reset credits, one option per kind and expiry (runner-rs
+    claude_login.rs `reset_credits`). Settings > Models shows each kind with its count and soonest expiry, drops only
+    the grants that have expired since the read, keeps them while the plan has no percentage to show, and the next read
+    that has none clears them. Showing only: nothing redeems one."""
+    setup(api)
+    company(api)
+    sid = add(api, "claude_login", full(), name=None)["id"]
+    m = computer(api, bot="ops")
+    pick(api, "ops", "claude", sid)
+
+    def read_again():
+        with api.app.state.store.transaction() as c:
+            meta = CL._usage_meta(c, sid)
+            meta["schedule"]["next_at"] = at(minutes=-1)
+            CL._save_usage_meta(c, sid, meta)
+        [job] = poll(api, m)["usage"]
+        return job["id"]
+
+    [job] = poll(api, m)["usage"]
+    soon, later = at(days=2), at(days=9)
+    credits = {
+        "available": 1201,
+        "next_expires_at": soon,
+        "options": [
+            {"kind": "session", "count": 1, "expires_at": None},
+            # More than 1,000 of one kind: two grants of 600, which used to fail the whole read.
+            {"kind": "weekly", "count": 600, "expires_at": soon},
+            {"kind": "weekly", "count": 600, "expires_at": later},
+        ],
+    }
+    read = {
+        "id": job["id"],
+        "state": "succeeded",
+        "seven_day": {"used_percent": 40, "resets_at": at(days=3)},
+        "reset_credits": credits,
+    }
+    post(api, f"runner-claude-logins/{sid}/usage", read, m["token"])
+    [sub] = listed(api)
+    assert sub["usage"]["used_pct"] == 40
+    assert sub["usage"]["reset_credits"] == {
+        "available": 1201,
+        "next_expires_at": soon,
+        "options": [
+            {"kind": "session", "count": 1, "expires_at": None},
+            {"kind": "weekly", "count": 1200, "expires_at": soon},
+        ],
+    }
+    # The sooner weekly grant has expired since the read: only it goes; the later one and the 5-hour reset stay.
+    with api.app.state.store.transaction() as c:
+        meta = CL._usage_meta(c, sid)
+        meta["reset_credits"]["options"][1]["expires_at"] = at(minutes=-1)
+        meta["reset_credits"]["next_expires_at"] = at(minutes=-1)
+        CL._save_usage_meta(c, sid, meta)
+    [sub] = listed(api)
+    assert sub["usage"]["reset_credits"] == {
+        "available": 601,
+        "next_expires_at": None,
+        "options": [
+            {"kind": "session", "count": 1, "expires_at": None},
+            {"kind": "weekly", "count": 600, "expires_at": later},
+        ],
+    }
+    # The week has reset since the read, so there is no percentage to show: the credits still show beside the reason.
+    with api.app.state.store.transaction() as c:
+        meta = CL._usage_meta(c, sid)
+        meta["reading"]["resets_at"] = at(minutes=-1)
+        CL._save_usage_meta(c, sid, meta)
+    [sub] = listed(api)
+    assert sub["usage"]["used_pct"] is None and sub["usage"]["reason"]
+    assert sub["usage"]["reset_credits"]["available"] == 601
+    # A read with none (or from a runner that predates them) clears them.
+    post(api, f"runner-claude-logins/{sid}/usage", {**read, "id": read_again(), "reset_credits": None}, m["token"])
+    [sub] = listed(api)
+    assert "reset_credits" not in sub["usage"]
+    # A kind the server does not know, or an expiry with no time zone, is refused rather than shown.
+    job_id = read_again()
+    naive = "2031-03-04T10:00:00"
+    for bad in (
+        {**credits, "options": [{"kind": "monthly", "count": 1, "expires_at": None}]},
+        {**credits, "options": [{"kind": "weekly", "count": 1, "expires_at": naive}]},
+        {**credits, "next_expires_at": naive},
+    ):
+        post(
+            api,
+            f"runner-claude-logins/{sid}/usage",
+            {**read, "id": job_id, "reset_credits": bad},
+            m["token"],
+            expected=422,
+        )
+    # One kept before that was refused never breaks the plan list: it counts as expired.
+    with api.app.state.store.transaction() as c:
+        meta = CL._usage_meta(c, sid)
+        meta["reset_credits"] = {
+            **credits,
+            "reported_at": H.now(),
+            "next_expires_at": naive,
+            "options": [
+                {"kind": "session", "count": 1, "expires_at": None},
+                {"kind": "weekly", "count": 2, "expires_at": naive},
+            ],
+        }
+        CL._save_usage_meta(c, sid, meta)
+    [sub] = listed(api)
+    assert sub["usage"]["reset_credits"] == {
+        "available": 1,
+        "next_expires_at": None,
+        "options": [{"kind": "session", "count": 1, "expires_at": None}],
+    }
+
+
 def test_a_new_login_tells_its_computers_to_read_its_usage_now(api):
     """A computer polls its full logins every five minutes while its live stream is up, so a new login's first reading
     waited that long and the plan looked broken. Signing in tells its computers to poll now (a `subscription_refresh`
@@ -740,3 +851,67 @@ def test_a_usage_read_that_works_tries_a_plan_past_due_at_once(api):
     with api.app.state.store.read() as c:
         hold = login_holds.get(c, "", login, "claude")
         assert hold and hold["until"] <= H.now() and hold["cut"] > H.now()
+
+
+WEEKLY = "You've hit your weekly limit · resets Dec 1, 5am (UTC)"
+
+
+@pytest.mark.parametrize(
+    ("notice", "week", "five", "lifted"),
+    [
+        (WEEKLY, 4, 0, True),  # TIDY, Nov 27: the week reset early, "Fresh week. 4% used"
+        (WEEKLY, 100, 0, False),
+        (WEEKLY, 4, 99.5, False),  # every window must have room
+        ("Model temporarily at capacity, overloaded", 4, 0, False),  # a busy model is not the plan's quota
+    ],
+    ids=["room-again", "week-full", "five-hour-full", "capacity"],
+)
+def test_a_usage_read_after_a_limit_with_room_again_ends_the_hold_for_one_probe(api, notice, week, five, lifted):
+    """While a plan is held no turn runs on it, so no turn could say its window reset early (a plan upgrade): 82 agents
+    waited days on a plan with room. A read asked after the limit with every window below it ends the hold as Try now
+    does, and keeps the window (`cut`) so a probe that meets the limit again puts it back."""
+    from backend import login_holds
+
+    setup(api)
+    company(api)
+    sid = add(api, "claude_login", full(), name=None)["id"]
+    m = computer(api, bot="ops")
+    pick(api, "ops", "claude", sid)
+    login = login_holds.subscription_login(sid)
+    with api.app.state.store.transaction() as c:
+        login_holds.record(c, "", login, "claude", H.shift(H.now(), seconds=-60), error=notice)
+        held = login_holds.get(c, "", login, "claude")["until"]
+    [job] = poll(api, m)["usage"]
+    read = {
+        "id": job["id"],
+        "state": "succeeded",
+        "seven_day": {"used_percent": week, "resets_at": at(days=6)},
+        "five_hour": {"used_percent": five, "resets_at": at(hours=4)},
+    }
+    post(api, f"runner-claude-logins/{sid}/usage", read, m["token"])
+    with api.app.state.store.read() as c:
+        hold = login_holds.get(c, "", login, "claude")
+    if lifted:
+        assert hold["until"] <= H.now() and hold["cut"] == held
+        assert listed(api)[0]["usage"]["used_pct"] == 4  # the row shows the read, not 100
+    else:
+        assert hold["until"] == held and not hold.get("cut")
+
+
+def test_a_usage_read_asked_before_the_limit_does_not_end_its_hold(api):
+    from backend import login_holds
+
+    setup(api)
+    company(api)
+    sid = add(api, "claude_login", full(), name=None)["id"]
+    m = computer(api, bot="ops")
+    pick(api, "ops", "claude", sid)
+    [job] = poll(api, m)["usage"]  # asked now; the limit is met while it is out
+    login = login_holds.subscription_login(sid)
+    with api.app.state.store.transaction() as c:
+        login_holds.record(c, "", login, "claude", H.shift(H.now(), seconds=5), error=WEEKLY)
+        held = login_holds.get(c, "", login, "claude")["until"]
+    read = {"id": job["id"], "state": "succeeded", "seven_day": {"used_percent": 4, "resets_at": at(days=6)}}
+    post(api, f"runner-claude-logins/{sid}/usage", read, m["token"])
+    with api.app.state.store.read() as c:
+        assert login_holds.get(c, "", login, "claude")["until"] == held

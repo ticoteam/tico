@@ -249,10 +249,10 @@ OLD_RUNNER = (
 def runner_binary(env, root=None):
     """The runner binary to run a worktree command with: the one built for this checkout, else the runner that
     started this turn (the turn's `gh` is a link to it), else any other this computer has."""
-    from runner_support import engine
+    from clients import runner_binary as RB
 
-    root = root or engine.ROOT
-    found = engine.ready(env, root)
+    root = root or RB.ROOT
+    found = RB.ready(env, root)
     if found:
         return found
     path = env.get("PATH")
@@ -260,7 +260,7 @@ def runner_binary(env, root=None):
     on_path = shutil.which("tico-runner", path=path)
     options = [
         *([Path(gh).resolve()] if gh and Path(gh).resolve().name == "tico-runner" else []),
-        *engine.candidates(env, root),
+        *RB.candidates(env, root),
         *([Path(on_path)] if on_path else []),
     ]
     return next((p for p in options if p.is_file() and os.access(p, os.X_OK)), None)
@@ -271,15 +271,15 @@ def worktree(operation, value, task=None, env=None):
     runner-rs/src/worktrees/cli.rs) with this turn's environment. Raises APIError for Tico's refusals and failures
     (a worktree wait keeps its `extra`; a 503 or lost connection stays retryable) and for a runner that predates the
     command (retryable: it is mid-update), ValueError for the rest."""
+    from clients import runner_binary as RB
     from clients.tico import APIError
-    from runner_support import engine
 
     env = dict(os.environ if env is None else env)
     binary = runner_binary(env)
     if not binary:
         raise ValueError("No Tico runner binary on this computer to manage worktrees; update this computer's runner")
     # The runner finds the Tico install it must keep worktrees out of from here, wherever its binary lives.
-    env.setdefault("TICO_ROOT", str(engine.ROOT))
+    env.setdefault("TICO_ROOT", str(RB.ROOT))
     done = subprocess.run(
         [str(binary), "worktree", operation, *(["--task", task] if task else []), "--", value],
         env=env,
@@ -869,40 +869,6 @@ def replay_show(api, args):
 )
 def roadmap_tasks(api, args):
     return api.get('roadmap-tasks', **{k: args[k] for k in ('sort', 'direction', 'limit', 'offset') if k in args})
-
-
-@tool(
-    "tico_roadmap_settings",
-    "Read or partially update company public roadmap settings. Only owners and admins change them. "
-    "Labels must already exist. Empty labels disables public roadmaps. Bot public edits need approval by default. "
-    "The read says which bot suggestions go to now (suggestions_receiver).",
-    {
-        "settings": {
-            "type": "object",
-            "properties": {
-                "labels": {"type": "array", "items": {"type": "string"}},
-                "cors_origins": {"type": "array", "items": {"type": "string"}},
-                "action_limit": {"type": "integer", "minimum": 1},
-                "suggestion_limit": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "description": "Visitor suggestions waiting at Suggested, overall",
-                },
-                "bot_public_approval": {"type": "boolean"},
-                "suggestions_bot": {
-                    "type": ["string", "null"],
-                    "description": "Slug of the active bot that receives visitor suggestions; null for Automatic",
-                },
-            },
-            "additionalProperties": False,
-        }
-    },
-    writes=True,
-)
-def roadmap_settings(api, args):
-    if args.get('settings') is not None:
-        return _as_person(api).post('roadmaps/settings', args['settings'], key=_key(args))
-    return api.get('roadmaps/settings')
 
 
 def _metadata(text):

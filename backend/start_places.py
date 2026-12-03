@@ -5,6 +5,7 @@ from typing import Any
 
 from .store import H, readiness_document
 from . import bot_settings as BS
+from .wait_reasons import TURNS_COLON
 
 START_SECONDS = 180
 
@@ -114,7 +115,7 @@ def computer_hold(c, runner_id, now=None, status=None, row=None, *, person=False
 
 def memory_holds(mem, was_held):
     """Whether a memory reading (percent) holds new starts: at MEM_HOLD_AT or more, or between the two bars while the
-    computer is already held (`runners.memory_hold`, set by performance.ingest in reading order)."""
+    computer is already held (`runner_states.memory_hold`, set by performance.ingest in reading order)."""
     from .performance import MEM_HOLD_AT, MEM_HOLD_CLEAR
 
     return mem >= MEM_HOLD_AT or (mem >= MEM_HOLD_CLEAR and bool(was_held))
@@ -290,14 +291,14 @@ def bot_limit(config):
 
 def at_turn_limit(c, bot):
     """Whether the bot already holds as many turns as its "Turns at once" allows, on every computer together."""
-    row = c.execute(BS.ONE_SQL, (bot,)).fetchone()
+    row = BS.one(c, bot)
     limit = bot_limit(H._json(row[0], {}) if row else {})
     return limit is not None and bot_held(c, bot) >= limit
 
 
 def held_counts(c, bots):
     """{bot: the turns it holds on every computer} for every bot in `bots`, in set queries: bot_held's predicate,
-    grouped by bot."""
+    grouped by bot, its redundant IN included."""
     from .hubdb import chunks
 
     now = H.now()
@@ -305,7 +306,8 @@ def held_counts(c, bots):
     for part in chunks(bots):
         for bot, count in c.execute(
             "SELECT a.bot_id,count(*) FROM attempts a WHERE a.bot_id IN (" + ",".join("?" * len(part)) + ") "
-            "AND (a.state='running' OR (a.state='leased' AND a.lease_until>?)) GROUP BY a.bot_id",
+            "AND a.state IN ('leased','running') AND (a.state='running' OR (a.state='leased' AND a.lease_until>?)) "
+            "GROUP BY a.bot_id",
             (*part, now),
         ):
             counts[bot] = count
@@ -325,7 +327,7 @@ def over_limits(c):
     its turns ran (they end and nothing new starts) or a start got past the check: Health's "Turn limit" warning."""
     out = []
     for bot, count in c.execute(BOT_HELD_TOTALS_SQL, (H.now(),)).fetchall():
-        row = c.execute(BS.ONE_SQL, (bot,)).fetchone()
+        row = BS.one(c, bot)
         limit = bot_limit(H._json(row[0], {}) if row else {})
         if limit is not None and count > limit:
             out.append((bot, count, limit))
@@ -335,10 +337,11 @@ def over_limits(c):
 def bot_held(c, bot, exclude=None):
     """Turns the bot holds on every computer together: what its "Turns at once" is checked against. A turn holds its
     place from its claim until it ends, whether it is starting, parked on a wait or running: a parked turn still
-    belongs to the bot, so the bot's next one cannot start beside it. `exclude` leaves out one attempt."""
+    belongs to the bot, so the bot's next one cannot start beside it. `exclude` leaves out one attempt. The redundant
+    IN lets the read seek the bot's live attempts (attempts_bot_state), not walk every attempt it ever ran."""
     return c.execute(
-        "SELECT count(*) FROM attempts a WHERE a.bot_id=? AND a.id IS NOT ? AND (a.state='running' "
-        "OR (a.state='leased' AND a.lease_until>?))",
+        "SELECT count(*) FROM attempts a WHERE a.bot_id=? AND a.id IS NOT ? AND a.state IN ('leased','running') "
+        "AND (a.state='running' OR (a.state='leased' AND a.lease_until>?))",
         (bot, exclude, H.now()),
     ).fetchone()[0]
 
@@ -426,6 +429,27 @@ def person_queued(c, runner_id):
     )
 
 
+def stopped(c, aid, settings):
+    """Whether the company stop holds this turn. Admission is claim's job: a turn already counted in the company's
+    in-use total (waiting with its place kept, or an unmanaged live lease) takes its place without raising the count,
+    so waiters cannot freeze a stopped company. Any other turn passes the stop before a wait is recorded for it: a
+    wait reason counts the turn, so recording one for a turn that never passed the stop let it past once the wait
+    cleared (#5418)."""
+    from . import org_turns
+
+    return (
+        bool(settings) and not org_turns.counted(c, aid) and org_turns.observe(c, settings, detailed=False)['at_stop']
+    )
+
+
+def reported_wait(c, aid, reason, settings):
+    """A wait the runner reports for an unstarted turn (its own memory hold, a login, its preparation). At the company
+    stop, a turn not yet counted keeps the stop's reason, as a hold found here does in `reserve`."""
+    from . import org_turns
+
+    waiting(c, aid, org_turns.REASON if stopped(c, aid, settings) else reason)
+
+
 def reserve(c, attempt, settings=None, *, harness_allocated=False):
     """Called inside the API writer transaction; two contenders cannot win the last place."""
     aid, rid = attempt['id'], attempt['runner_id']
@@ -437,25 +461,23 @@ def reserve(c, attempt, settings=None, *, harness_allocated=False):
     runner = c.execute("SELECT * FROM runners_with_state WHERE id=?", (rid,)).fetchone()
     person = from_person(c, attempt['job_id'])
     hold = computer_hold(c, rid, row=runner, person=person, harness_allocated=harness_allocated)
+    from . import org_turns
+
     if hold:
+        if stopped(c, aid, settings):
+            waiting(c, aid, org_turns.REASON)
+            return {'reserved': False, 'waiting': org_turns.REASON}
         waiting(c, aid, hold[0])
         return {"reserved": False, "waiting": hold[1]}
     if place and place['start_until']:
         return {"reserved": place['start_until'] > H.now(), "start_until": place['start_until']}
-    from . import org_turns
-
-    # Admission is claim's job: a turn already counted in the company's in-use total (waiting, or an unmanaged
-    # live lease) takes its place without raising the count, so waiters cannot freeze a stopped company.
-    counted = (place and place['wait_reason']) or (
-        attempt['lease_until'] > H.now() and not (place and place['managed'])
-    )
-    if settings and not counted and org_turns.observe(c, settings, detailed=False)['at_stop']:
+    if stopped(c, aid, settings):
         waiting(c, aid, org_turns.REASON)
         return {'reserved': False, 'waiting': org_turns.REASON}
     # The bot's own limit is checked before the computer's: a turn held by its bot waits for the bot's turns, not for
     # a place, so it is not "computer busy" and does not hold the computer's other starts. This turn is already one of
     # the bot's turns (bot_held counts it), so the grant checks the others.
-    bot_config = c.execute(BS.ONE_SQL, (attempt['bot_id'],)).fetchone()
+    bot_config = BS.one(c, attempt['bot_id'])
     bot_cap = bot_limit(H._json(bot_config[0], {}) if bot_config else {})
     if bot_cap is not None and bot_held(c, attempt['bot_id'], exclude=aid) >= bot_cap:
         waiting(c, aid, BOT_WAIT)
@@ -510,10 +532,21 @@ def summaries(c, runner_ids, settings, default=None, *, classify=True):
     return value(c, ("start_summaries", ids, bool(classify)), lambda: _summaries(c, ids, settings, default, classify))
 
 
+# The runner's own words for a leased turn's wait (models.py's closed list), as the Turns line says them. Installed
+# runners send "pre-start requirements" while a turn's preparation (a fetch, its worktree, a lock) runs past its grace:
+# said here as what it is, never as the whole cause (#3967 AC-8). The others already name their cause.
+RUNNER_WAITS = {'pre-start requirements': 'its checkout to be prepared'}
+
+# A queued job this old is asked why it waits even below the turns warning level (`classify=False`): Health puts a
+# wait this old under Needs a look (health.turns_late), so it must have its real cause, never plain "queued" (#3967).
+LATE_MINUTES = 15
+
+
 def _summaries(c, runner_ids, settings, default=None, classify=True):
     from . import performance
     from .batch_work import report, storage_error
-    from .cloud_machines import ASLEEP, STALE, resting
+    from .cloud_machines import ASLEEP, STALE, WAKE_SPENT, resting
+    from .cloud_machines import waiting as machine_waiting
 
     out: dict[str, dict[str, Any]] = {
         rid: dict(running=0, starting=0, waiting=0, queued=0, start_seconds=START_SECONDS) for rid in runner_ids
@@ -522,13 +555,18 @@ def _summaries(c, runner_ids, settings, default=None, classify=True):
     if not runner_ids:
         return out
 
-    def add(rid, reason, count, since):
+    def add(rid, reason, count, since, code='', home=''):
         out[rid]['waiting'] += count
         old = groups[rid].setdefault(reason, {'reason': reason, 'count': 0, 'oldest': since})
+        if code:
+            old.setdefault('code', code)  # the claim's own code, for an agent reading its status (wait_reasons)
+        if home:
+            old.setdefault('home', home)  # the one computer holding its checkout or saved session: its fix opens it
         old['count'] += count
         old['oldest'] = min(old['oldest'], since)
 
     now = H.now()
+    late = H.shift(now, minutes=-LATE_MINUTES)
     marks = ",".join("?" * len(runner_ids))
     for row in c.execute(
         "SELECT a.runner_id,a.state,a.created_at,a.lease_until,p.start_until,p.wait_reason,"
@@ -540,13 +578,15 @@ def _summaries(c, runner_ids, settings, default=None, classify=True):
         if row['state'] == 'running':
             out[rid]['running'] += 1
         elif row['wait_reason']:
-            add(rid, row['wait_reason'], 1, row['waiting_since'] or row['created_at'])
+            reason = RUNNER_WAITS.get(row['wait_reason'], row['wait_reason'])
+            add(rid, reason, 1, row['waiting_since'] or row['created_at'])
         elif row['lease_until'] > now and (not row['managed'] or (row['start_until'] or '') > now):
             out[rid]['starting'] += 1
         else:
             out[rid]['queued'] += 1
     from . import read_cache
-    from .execution import PRIME_QUEUED, claim_refusal, queued_reasons
+    from . import wait_reasons
+    from .execution import PRIME_QUEUED, claim_refusal, continuation_run, queued_reasons
 
     runners = {
         row['id']: row for row in c.execute(f"SELECT * FROM runners_with_state WHERE id IN ({marks})", runner_ids)
@@ -557,35 +597,60 @@ def _summaries(c, runner_ids, settings, default=None, classify=True):
     samples = {}
     oldest_reason = {}
     overflow = {}
-    reasons = {
-        'cooling_off': 'quota',
-        'limit': 'spending limit',
-        'not_ready': 'computer readiness',
-        'readiness_unknown': 'computer readiness',
-        'sign_in_rejected': 'sign-in',
-        'payer_wait': 'Paid by',
-        'payer_update': 'a runner update',
-        'draining': 'bot paused',
-        'run_hold': 'stopped runs',
-        'backoff': 'a failed run',
-        'budget': 'run budget',
-        'bot_limit': 'at its turn limit',
-        'task_wait': 'a snooze, prerequisite, person or check',
-        'task_next_run': 'the next run or a stored resume condition',
-        'on_ice': 'a card On ice',
-    }
-    for row in c.execute(
+    labels = {}  # a computer's label, read once
+
+    def asleep_words(bot):
+        """A sleeping machine's words for its bot's work: that a wake for it ran nothing, when one did (#3967 AC-5)."""
+        words = machine_waiting(c, bot)
+        return words if words.startswith(WAKE_SPENT) else ASLEEP
+
+    def home_of(refused, job_id=None, homes=None):
+        """The one computer holding a refused job's checkout or saved session, by id, or ''."""
+        if refused == 'continuation_home' and job_id and not homes:
+            saved = continuation_run(c, job_id)
+            homes = {saved['runner_id']} if saved else None
+        return next(iter(homes)) if homes and len(homes) == 1 else ''
+
+    def phrase(refused, job_id=None, homes=None):
+        """The Turns line's words for a refusal (backend/wait_reasons.py), naming the computer that holds a task's
+        checkout or a turn's saved session."""
+        if refused == 'continuation_home' and job_id and not homes:
+            saved = continuation_run(c, job_id)
+            homes = {saved['runner_id']} if saved else None
+        names = []
+        for home in sorted(homes or ()):
+            if home not in labels:
+                found = c.execute("SELECT label FROM runners WHERE id=?", (home,)).fetchone()
+                labels[home] = found['label'] if found else ''
+            if labels[home]:
+                names.append(labels[home])
+        return wait_reasons.turns(refused, home=', '.join(names[:3]))
+
+    recorded = None  # {bot: the refusal the scheduler last recorded}, read once on the first late bot
+
+    def recent_refusals(queued):
+        """The scheduler's recorded refusals (queue_refusals) still current, for the late bots among these rows."""
+        from .queue_refusals import MAX_GAP_SECONDS, states
+
+        fresh = H.shift(now, seconds=-MAX_GAP_SECONDS)
+        bots = [row['bot_id'] for row in queued if row['oldest'] < late]
+        return {bot: seen for bot, seen in states(c, bots).items() if seen.get('observed_at', '') >= fresh}
+
+    queued_rows = c.execute(
         f"SELECT a.runner_id,j.bot_id,j.held,count(*) n,min(j.created_at) oldest,{BS.CONFIG} AS config,"
         "b.state bot_state,EXISTS (SELECT 1 FROM agent_subscriptions p WHERE p.bot=j.bot_id) has_payer "
         "FROM jobs j JOIN assignments a ON a.bot=j.bot_id JOIN bots b ON b.id=j.bot_id "
         f"JOIN bot_config bc ON bc.bot=j.bot_id {BS.JOIN} WHERE a.runner_id IN (" + marks + ") AND j.state='queued' "
         "GROUP BY a.runner_id,j.bot_id,j.held",
         runner_ids,
-    ):
+    ).fetchall()
+    for row in queued_rows:
         rid = row['runner_id']
         runner = runners.get(rid)
         ready = read_cache.readiness(c, rid, runner['readiness']) if runner else {}
         why = 'bot paused' if row['bot_state'] != 'active' else ''
+        code = 'paused' if why else ''
+        home = ''
         if not why and row['held']:
             # A notice batch, digest or routine run its release policy holds (backend/wake_presets.py): no claim takes
             # it before its release, so it is not queued work the computer leaves waiting.
@@ -615,6 +680,7 @@ def _summaries(c, runner_ids, settings, default=None, classify=True):
             if classify:
                 try:
                     if sample is None or sample:
+                        worktree_waits = {}
                         for job, refused in queued_reasons(
                             c,
                             settings,
@@ -623,12 +689,16 @@ def _summaries(c, runner_ids, settings, default=None, classify=True):
                             default,
                             ignore_refusals=STALE if sleeping else (),
                             sample=sample,
+                            worktree_waits=worktree_waits,
                         ):
                             if refused or sleeping:
-                                reason = reasons.get(refused, 'pre-start requirements') if refused else ASLEEP
-                                add(rid, reason, 1, job['created_at'])
+                                job_id = job['id'] if 'id' in job.keys() else None
+                                homes = worktree_waits.get(job_id)
+                                reason = phrase(refused, job_id, homes) if refused else asleep_words(row['bot_id'])
+                                home = home_of(refused, job_id, homes) if refused else ''
+                                add(rid, reason, 1, job['created_at'], refused or '', home)
                                 counted += 1
-                                found = (job['created_at'], job['id'], reason)
+                                found = (job['created_at'], job['id'], reason, refused or '')
                                 if not sleeping and (rid not in oldest_reason or found < oldest_reason[rid]):
                                     oldest_reason[rid] = found
                 except Exception as exc:
@@ -638,7 +708,7 @@ def _summaries(c, runner_ids, settings, default=None, classify=True):
             if counted == row['n']:
                 continue
             if sleeping:
-                add(rid, ASLEEP, row['n'] - counted, row['oldest'])
+                add(rid, asleep_words(row['bot_id']), row['n'] - counted, row['oldest'])
                 continue
             assert sample is not None
             count = len(sample) - counted
@@ -648,7 +718,40 @@ def _summaries(c, runner_ids, settings, default=None, classify=True):
                 refused, _ = claim_refusal(
                     c, settings, runner, row['bot_id'], row['config'], False, ready, default=default
                 )
-                why = reasons.get(refused, 'pre-start requirements') if refused else ''
+                why = phrase(refused) if refused else ''
+                code = refused or ''
+            if not why and runner and row['oldest'] < late:
+                # The claim's bot-level check above names no job's hold, and below warning it is not asked at all
+                # (it costs a claim's reads a bot on each Health poll). Work this old still has its real cause: the
+                # refusal the scheduler last recorded for the bot (queue_refusals), read once for every bot here.
+                # Only a checkout or saved session held on another computer asks the claim about that one job, to
+                # name the computer.
+                if recorded is None:
+                    recorded = recent_refusals(queued_rows)
+                seen = recorded.get(row['bot_id'])
+                if seen and seen.get('runner_id') == rid and seen.get('reason'):
+                    code = seen['reason']
+                    homes = None
+                    if code in wait_reasons.HOME_CODES and seen.get('job'):
+                        try:
+                            worktree_waits = {}
+                            for job, refused in queued_reasons(
+                                c,
+                                settings,
+                                rid,
+                                row['bot_id'],
+                                default,
+                                sample=[seen['job']],
+                                worktree_waits=worktree_waits,
+                            ):
+                                if refused == code:
+                                    homes = worktree_waits.get(job['id'])
+                        except Exception as exc:
+                            if storage_error(exc):
+                                raise
+                            report('computer queue check', row['bot_id'], exc, logger='tico.health')
+                    why = phrase(code, seen.get('job'), homes)
+                    home = home_of(code, seen.get('job'), homes)
         if not count:
             continue
         if not why:
@@ -656,13 +759,13 @@ def _summaries(c, runner_ids, settings, default=None, classify=True):
                 holds[rid] = computer_hold(c, rid, status=statuses[rid], row=runners.get(rid))
             why = holds[rid][0] if holds[rid] else ''
         if why:
-            add(rid, why, count, row['oldest'])
+            add(rid, why, count, row['oldest'], code, home)
         else:
             out[rid]['queued'] += count
     for rid, count in overflow.items():
         if rid in oldest_reason:
-            since, _, why = oldest_reason[rid]
-            add(rid, why, count, since)
+            since, _, why, code = oldest_reason[rid]
+            add(rid, why, count, since, code)
         elif holds.get(rid):
             add(rid, holds[rid][0], count, groups[rid][holds[rid][0]]['oldest'])
         else:
@@ -673,6 +776,8 @@ def _summaries(c, runner_ids, settings, default=None, classify=True):
 
 
 def describe(counts):
+    from .cloud_machines import WAKE_SPENT
+
     parts = [f"{counts['running']} running", f"{counts['starting']} starting"]
     now = H.parse_ts(H.now())
     for wait in counts['waits']:
@@ -681,7 +786,11 @@ def describe(counts):
         age = f"{minutes // 60} h" if minutes >= 60 else f"{minutes} min"
         reason = (
             "waiting: " + wait['reason']
-            if wait['reason'].startswith(('computer busy', 'computer not reporting', 'at ', 'asleep;', BUILD_WAIT))
+            if wait['reason'].startswith(
+                ('computer busy', 'computer not reporting', 'at ', 'asleep;', WAKE_SPENT, BUILD_WAIT, *TURNS_COLON)
+            )
+            else "waiting " + wait['reason']
+            if wait['reason'].startswith('(code:')
             else "waiting for " + wait['reason']
         )
         parts.append(f"{wait['count']} {reason} (oldest {age})")

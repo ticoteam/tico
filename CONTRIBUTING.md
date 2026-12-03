@@ -50,7 +50,7 @@ do. `check.sh` prints one line per check with its time; a check whose inputs did
 
 `check.sh` runs the checks CI's static job runs, on what you changed: the Python lint baseline and ruff format, shellcheck,
 actionlint, the migration order, node types (the scripts/ TypeScript), the
-OpenAPI spec (generated, never committed), the runner wire contract, and basedpyright on the backend against its baseline. It also runs cargo fmt on the Rust crates. `scripts/check.sh --all` runs every check on every tracked
+OpenAPI spec (generated, never committed), the runner wire contract, and ty on the Python code against its baseline. It also runs cargo fmt on the Rust crates. `scripts/check.sh --all` runs every check on every tracked
 file, which is what CI's static job runs on each pull request.
 
 `scripts/check_conflicts.sh` asks git whether the pushed commit merges into origin/main. When it would not, the push stops,
@@ -71,16 +71,14 @@ Where the local gate differs from CI:
 - Diff-aware skips: a check is skipped only when no file it reads changed. A skip that should have run is a bug in its trigger.
 
 The lint and type baselines need no merge driver: each source file's
-findings are one file under `baselines/ruff/` and `baselines/pyright/`, so two branches that fix different files change
+findings are one file under `baselines/ruff/` and `baselines/ty/`, so two branches that fix different files change
 different files and merge as text. (GitHub's "Update branch" button and the merge queue merge as text too; the merge
-queue runs no drivers at all, which is why the baselines are split.) `ruff-baseline.toml` and `.basedpyright/baseline.json`
+queue runs no drivers at all, which is why the baselines are split.) `ruff-baseline.toml` and `.ty/baseline.json`
 are generated from those files and git-ignored: `scripts/lint.sh` and `scripts/check_types.sh` write them. The gate runs
 ruff against `ruff-baseline.toml`, which extends `ruff.toml`; `ruff.toml` never refers to it. A bare
 `uvx ruff@0.15.9 check` (an editor, or a plain run) reads `ruff.toml` alone and reports every finding, baselined or not,
-and `uvx ruff@0.15.9 format` needs no generated file. A branch from before the split tracks the old single files: rebase
-it, then run
-`python3 scripts/lint_baseline.py --migrate` and `python3 scripts/pyright_baseline.py --migrate` on its own counts and
-entries, and commit. The generated `web/src/api/schema.d.ts` and the API spec are not committed: `npm run gen:api` in
+and `uvx ruff@0.15.9 format` needs no generated file. A bare `uvx ty@1.0.0 check` similarly reads `ty.toml` alone without
+the generated baseline. The generated `web/src/api/schema.d.ts` and the API spec are not committed: `npm run gen:api` in
 web/ writes the first, and `python3 -m backend.openapi_v2` prints the second.
 shellcheck and actionlint are pinned versions downloaded on first use and checked against their SHA-256 (see
 `scripts/pinned_tool.sh`); they are cached under `~/.cache/tico/tools`.
@@ -180,9 +178,11 @@ company already owns, so their commits need no sign-off, and their pull requests
 
 - Trunk-based: everything lands on `main` through short-lived branches named `<who>/<topic>`, one ticket per PR.
 - Open the PR as a draft (`gh pr create --draft`). Draft PRs run no CI, so push as often as you like.
-- When it is done, run `python3 scripts/pr_checks.py local --ready`: it runs the tests the PR checks select for your
-  change on your computer, prints a receipt line naming the head commit, and marks the PR ready after a pass. Marking it
-  ready starts its checks (lint and the selected tests); each later push runs them again, so batch your fixes.
+- When it is done, mark it ready with `gh pr ready`. Marking it ready starts its checks (lint and the selected tests;
+  a fork's pull request runs lint and the other cheap checks only, so a green `checks` there does not mean the tests
+  ran); each later push runs them again, so batch your fixes. `python3 scripts/pr_checks.py local --ready` applies the
+  same selection rules on your computer first and prints a receipt line naming the head commit; when the time cap
+  applies, the files it keeps can differ from CI's. It is optional, for when a heavy slot is free, and never waited for.
 - Once the PR is reviewed and its `checks` pass, enqueue it with `gh pr merge <N> --merge`. The merge queue tests the PR merged onto current main before the change lands.
 - After a queue failure, fix it and get green PR checks before you enqueue again.
 - Enqueue once. Don't rebase or merge main just to be current; rebase only when GitHub reports a conflict.

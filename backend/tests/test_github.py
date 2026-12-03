@@ -141,6 +141,52 @@ def test_many_prs_roll_up_worst_state(api):
     assert get(api, 'tasks/' + task['id'])['task']['status'] == task['status']
 
 
+def test_an_idle_github_sync_takes_no_write_lock_and_a_due_burst_still_flushes(api, monkeypatch):
+    # GitHub sync polls every 10 s: with no burst due and the once-only recompute done it reads, and writes nothing.
+    from backend import heartbeat as HB
+    from backend import repositories as R
+
+    for name in (
+        'refresh_deployed_tasks',
+        'refresh_pending_checks',
+        'refresh_queue_removals',
+        'refresh_conflicts',
+        'refresh_finished_task_prs',
+        'reconcile_worktree_prs',
+    ):
+        monkeypatch.setattr(G, name, lambda app: None)
+    store = api.app.state.store
+    ctx = SimpleNamespace(app=api.app, store=store)
+    HB.github_sync(ctx)  # the first poll runs the once-only recompute
+    real, writes = store.transaction, []
+
+    def counting(*args, **kwargs):
+        writes.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(store, 'transaction', counting)
+    with real() as c:  # a burst not due yet, and a key past the prefix's range
+        R.save_metadata(c, 'github-task-wake:t-later', {'due': H.shift(H.now(), minutes=5), 'items': ['x']})
+        R.save_metadata(c, 'github-task-wakeful', {'due': ''})
+    HB.github_sync(ctx)
+    assert writes == []
+    task = post(api, 'tasks', {'owner': 'cpo', 'title': 'Repair checks', 'body': 'x', 'links': [PR]})
+    hook(
+        api,
+        'pull_request_review_comment',
+        {'action': 'created', 'pull_request': {'html_url': PR}, 'comment': {'id': 1, 'user': {'login': 'sam'}}},
+    )
+    with store.read() as c:
+        assert G.wakes_due(c)
+    writes.clear()
+    HB.github_sync(ctx)
+    assert len(writes) == 1, "the due burst's flush only"
+    with store.read() as c:
+        assert not G.wakes_due(c)
+        assert not R.metadata(c, 'github-task-wake:' + task['id'])
+        assert R.metadata(c, 'github-task-wake:t-later')
+
+
 def test_webhook_burst_is_durable_and_sends_one_specific_wake(api):
     from backend import repositories as R
 

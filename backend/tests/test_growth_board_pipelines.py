@@ -1,4 +1,4 @@
-"""The Growth page reads tests in the Growth pipelines (backend/cards.py marketing_tasks, backend/growth_numbers.py
+"""The Growth page reads tests in the Growth pipelines (backend/cards.py marketing_tasks, backend/modules/growth/growth_numbers.py
 _markers): a task in Growth Experiments (Ideas, Building, Running) or Growth Monitoring (Watching, Slipping) shows on
 the Growth board and its channel's row and marks the charts when it starts and finishes, with or without the older
 stage labels. Success Experiments does not count. Examples use Acme, a home-cleaning company; synthetic rows only."""

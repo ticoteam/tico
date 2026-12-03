@@ -598,29 +598,9 @@ pub fn pi_config(servers: &[Value]) -> Map<String, Value> {
     out
 }
 
-/// `mcpServers` for Gemini CLI's settings file: `httpUrl` is streamable HTTP, `url` is SSE.
-#[allow(dead_code)] // the Gemini host reads it
-pub fn gemini_config(servers: &[Value]) -> Map<String, Value> {
-    let mut out = Map::new();
-    for s in servers {
-        let key = if s["transport"] == "http" {
-            "httpUrl"
-        } else {
-            "url"
-        };
-        let mut row = Map::new();
-        row.insert(key.into(), s["url"].clone());
-        let headers = headers_of(s);
-        if !headers.is_empty() {
-            row.insert("headers".into(), Value::Object(headers));
-        }
-        out.insert(text_of(&s["name"]), Value::Object(row));
-    }
-    out
-}
-
-/// ACP `mcpServers` for Grok's `session/new`: headers resolved, since ACP has no placeholders.
-pub fn grok_config(servers: &[Value], env: &Env) -> Vec<Value> {
+/// ACP `mcpServers` for `session/new`, `session/load` and `session/resume` (hosts/acp_host.rs, Antigravity): headers
+/// resolved, since ACP has no placeholders.
+pub fn acp_config(servers: &[Value], env: &Env) -> Vec<Value> {
     servers
         .iter()
         .map(|s| {
@@ -1103,17 +1083,6 @@ mod tests {
         assert_eq!(
             claude["docs"],
             json!({"type": "sse", "url": "https://docs.example.com/sse"})
-        );
-        let gemini = gemini_config(&servers);
-        assert_eq!(
-            (
-                gemini["linear"]["httpUrl"].as_str(),
-                gemini["docs"]["url"].as_str()
-            ),
-            (
-                Some("https://mcp.linear.app/mcp"),
-                Some("https://docs.example.com/sse")
-            )
         );
     }
 

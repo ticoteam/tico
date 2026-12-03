@@ -17,16 +17,14 @@ from backend import outbound_actions as OA
 from backend import (
     bot_settings,
     gateway_connection,
-    mailbox_access,
     outside_intake,
     pipeline_settings,
     relationship_runs,
     routing,
-    support,
-    support_hq,
-    support_triage,
     watchers,
 )
+from backend.modules.channels.mail import mailbox_access
+from backend.modules.support import support, support_hq, support_triage
 from backend.entities import rules as directory_rules
 from backend.entities import store as entities
 from backend.store import H

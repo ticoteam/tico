@@ -87,6 +87,17 @@ async function desktop(browser: Browser) {
       check((await fromEnd()) <= 2, 'Jump to latest lands on the end', `Jump to latest stopped ${await fromEnd()}px short`);
       check(!(await jump.isVisible()), 'at the end, Jump to latest is gone', 'at the end, Jump to latest still shows');
     } else note("  Tico's chat is too short to scroll up");
+
+    // A click in Tico's empty box puts its asks away; leaving it empty brings them back
+    const asks = page.locator('[data-sheet="tico"] .qchips');
+    if (await asks.isVisible()) {
+      const box = page.getByRole('textbox', { name: 'Message Tico' });
+      await box.click();
+      check(!(await asks.isVisible()), 'a click in the box: the asks are away', 'a click in the box: the asks still show');
+      await box.blur();
+      await settle(page, 600);
+      check(await asks.isVisible(), 'out of the empty box: the asks are back', 'out of the empty box: the asks stay away');
+    } else note('  no asks over the box to put away');
   }
 
   if (want('menu')) {
@@ -144,7 +155,7 @@ async function desktop(browser: Browser) {
     const head = page.locator('[data-sheet="tico"] .tico-head');
     if (await head.count()) await head.getByRole('button', { name: 'Fold Tico' }).click();
     await settle(page, 900);
-    // folded to its edge: the edge opens Tico ready to type; search waits under the Dot
+    // folded to its bar: the Dot opens Tico ready to type; search waits in the title bar
     await quick(page, 'desktop, Tico folded', {
       sync: false,
       tico: () => page.getByRole('button', { name: 'Open Tico' }).click(),
@@ -152,7 +163,7 @@ async function desktop(browser: Browser) {
         await page.locator('[data-sheet="tico"] .tico-head').getByRole('button', { name: 'Fold Tico' }).click();
         await settle(page, 900);
       },
-      search: () => page.locator('.shell-edge-act').getByRole('button', { name: 'Search' }).click(),
+      search: () => page.locator('.shell-title').getByRole('button', { name: /^Search / }).click(),
     });
     await page.goto(`${APP}/tasks`);
     await settle(page, 1500);
@@ -232,11 +243,14 @@ async function quick(page: Page, where: string, o: { tico: () => Promise<void>; 
   const f = await pressAndLook(page, o.search);
   check((!o.sync || f.during === 'Search') && f.after === 'Search', 'search: its field has the cursor inside the press', `search: the cursor was on ${f.during || 'nothing'}, then ${f.after || 'nothing'}`);
   await page.keyboard.type('settings', { delay: 40 });
-  await page.getByRole('option', { name: /Settings/ }).first().waitFor({ timeout: 8000 }).catch(() => bad('search: no result for "settings"'));
+  // the pill shown first may be Tasks', whose rows need not say "Settings": any row will do
+  await page.locator('.pal [role="option"]').first().waitFor({ timeout: 8000 }).catch(() => bad('search: no result for "settings"'));
   check((await page.locator('.pal-text').inputValue()) === 'settings', 'search: every letter typed is in the field', `search: the field holds "${await page.locator('.pal-text').inputValue()}"`);
+  // Enter opens an exact match or a row the arrows picked (other words add a task): pick the top row
+  await page.keyboard.press('ArrowDown');
   await page.keyboard.press('Enter');
   await settle(page, 1500);
-  check(!(await page.getByRole('dialog', { name: 'Search' }).count()) && page.url() !== before, `search: Enter opened the top result (${new URL(page.url()).pathname})`, 'search: Enter did not open a result');
+  check(!(await page.getByRole('dialog', { name: 'Search' }).count()) && page.url() !== before, `search: Enter opened the picked result (${new URL(page.url()).pathname})`, 'search: Enter did not open a result');
 }
 
 async function phone(browser: Browser, name: string) {

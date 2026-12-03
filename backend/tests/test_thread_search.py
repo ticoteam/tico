@@ -135,3 +135,36 @@ def test_a_page_past_the_scan_budget_goes_on_from_its_last_hit_and_an_empty_one_
     first = find(c, "budget", readable=readable)
     assert ids(first) == ["m7"] and first["next_cursor"]
     assert find(c, "budget", readable=lambda m: m["id"] == "m0") == {"hits": [], "next_cursor": None}
+
+
+def test_every_batch_is_decided_in_one_snapshot_primed_together_and_none_is_left_open(monkeypatch):
+    """A search on a connection with no snapshot opens its own, reads the rows each batch's checks need together, and
+    rolls it back at the end; a caller's own snapshot is used as it is and left open."""
+    monkeypatch.setattr(search, "SCAN_BATCH", 2)
+    c = database()
+    for n in range(5):
+        post(c, f"m{n}", "t-open", "budget")
+    primed, inside = [], []
+    monkeypatch.setattr(search, "_prime", lambda conn, rows: primed.append([r["id"] for r in rows]))
+    found = find(c, "budget", readable=lambda m: inside.append(c.in_transaction) or True)
+    assert ids(found) == ["m4", "m3", "m2", "m1", "m0"]
+    assert primed == [["m4", "m3"], ["m2", "m1"], ["m0"]]
+    assert inside and all(inside) and not c.in_transaction
+    c.execute("BEGIN")
+    assert ids(find(c, "budget", limit=1)) == ["m4"]
+    assert c.in_transaction, "the caller's snapshot is the caller's to end"
+    c.rollback()
+
+
+def test_a_batchs_rooms_and_restricted_messages_are_primed_from_stored_rows(monkeypatch):
+    from backend import task_privacy
+
+    c = database()
+    post(c, "m-plain", "t-open", "budget")
+    post(c, "m-named", "t-open", "budget")
+    c.execute("UPDATE messages SET restricted=CASE id WHEN 'm-plain' THEN 0 ELSE 1 END")
+    rooms, messages = [], []
+    monkeypatch.setattr(task_privacy, "prime_rooms", lambda conn, cids: rooms.append(set(cids)))
+    monkeypatch.setattr(task_privacy, "prime_messages", lambda conn, rows: messages.append([r["id"] for r in rows]))
+    assert sorted(ids(find(c, "budget"))) == ["m-named", "m-plain"]
+    assert rooms == [{"t-open"}] and messages == [["m-named"]]

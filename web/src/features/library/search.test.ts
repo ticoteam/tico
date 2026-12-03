@@ -1,11 +1,16 @@
 import { createMemoryHistory, createRootRoute, createRoute, createRouter } from '@tanstack/react-router';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { registry, type Ctx } from '@/actions';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { loadAllActions, registry, type Ctx } from '@/actions';
 import { queryClient } from '@/data';
 import type { SearchHit } from '@/search/define';
 import { countsQuery, docsListQuery, skillsQuery, toolsQuery, typesQuery } from './queries';
 import { contactsFind, docsFind, filesFind, skillsFind, toolsFind } from './search';
 import { contactsOpen, filesOpen } from './actions';
+
+// every area's actions, as Search loads them on its first open
+beforeAll(async () => {
+  await loadAllActions();
+});
 
 // Made-up rows only.
 const sig = () => new AbortController().signal;
@@ -22,7 +27,7 @@ describe('library search', () => {
   it('finds docs, skills and tools from what Library read, each opening itself', async () => {
     const doc = { id: 'd1', title: 'Frost guide', path: '', locked: false, updated_at: '2026-01-02T10:00:00Z', updated_by_id: '', updated_by_name: '', version: 1 };
     queryClient.setQueryData(docsListQuery.queryKey, { pages: [{ docs: [doc, { ...doc, id: 'd2', title: 'Seed list' }], next_cursor: null }], pageParams: [''] });
-    queryClient.setQueryData(skillsQuery.queryKey, [{ id: 'k1', name: 'frost-date-lookup', description: '', latest: null, installs_count: 0, on: [] }]);
+    queryClient.setQueryData(skillsQuery.queryKey, [{ id: 'k1', name: 'frost-date-lookup', description: '', function: null, source: 'directory', from_tico: false, latest: null, installs_count: 0, on_count: 0, on: [] }]);
     queryClient.setQueryData(toolsQuery.queryKey, { rows: [{ id: 'tl1', name: 'Frost Weather', vendor_name: 'Weather Co' }, { id: 'tl2', name: 'Mailer' }] } as never);
 
     const docs = await docsFind.find('frost', sig());

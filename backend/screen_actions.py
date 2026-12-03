@@ -19,16 +19,22 @@ import json
 import threading
 import uuid
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from fastapi import FastAPI, Request
 from pydantic import Field
 
+from . import api_routing
 from . import models as M
 from . import views
 from .api_contract import api_v2, error
+from .deps import Injected
 from .store import Problem
+
+if TYPE_CHECKING:
+    from .deps import Deps
 
 ACTIONS = Path(__file__).resolve().parents[1] / "contracts" / "screen-actions.json"
 WAIT_SECONDS = 3.0  # how long the tool waits for the app's report; tests shorten it
@@ -196,56 +202,76 @@ NOT_OPEN: dict[str, Any] = {
 }
 
 
-def install(app: FastAPI, store: Any) -> None:
-    hub = screens(store)
+@dataclass(frozen=True)
+class Services:
+    """What the routes below take besides Deps, set by `wire` where the old install call stood."""
 
-    @app.post(
-        "/api/v2/screen-actions",
-        **api_v2(
-            "Assistant",
-            "showOnScreen",
-            "Do one action from contracts/screen-actions.json on the signed-in person's open app and wait up to "
-            "3 seconds for its report. `status` is shown, failed (with `error`), not_open (no app of theirs is "
-            "open, answered at once) or no_answer",
-            idempotency="Optional: each call is its own request and the header is not checked.",
-        ),
-    )
-    def show(request: Request, body: Show) -> dict[str, Any]:
-        who: Any = request.state.identity
-        _human_only(who)
-        check(body.action, body.input)
-        person = str(who.actor)
-        if not hub.open(person):
-            return dict(NOT_OPEN)
-        asked = hub.ask(person, body.action, body.input, body.done)
-        # The person's Assistant moves the screen, so its event says so; the person's own call says them.
-        actor = str(who.task_actor) if who.via == "assistant" and who.task_actor else person
+    hub: Screens  # the store's screens (screens), made at wiring
 
-        def log(c: Any) -> None:
-            c.execute(ROW, (body.action, person, asked.id, actor))
 
-        try:
-            store.write(who, log)
-        except BaseException:
-            hub.forget(asked)
-            raise
-        seconds = WAIT_SECONDS
-        return outcome(asked, hub.wait(asked, seconds), seconds)
+def wire(app: FastAPI) -> None:
+    deps: Deps = app.state.deps
+    app.state.screen_actions_services = Services(hub=screens(deps.store))
 
-    @app.post(
-        "/api/v2/screen-actions/{ident}/result",
-        **api_v2(
-            "Live events",
-            "reportScreenAction",
-            "The open app's report on a `screen` event it was sent: ok, and what it did (`did`) or why not (`error`). "
-            "Only the person it was sent to answers it, once, while Tico still waits",
-            responses={"404": error("not_found: no such request waiting on this person")},
-            idempotency="Optional: a request is answered once and the header is not checked.",
-        ),
-    )
-    def report(request: Request, ident: str, body: Report) -> dict[str, bool]:
-        who: Any = request.state.identity
-        _human_only(who)
-        if not hub.answer(ident, str(who.actor), body.model_dump(exclude_none=True)):
-            raise Problem("not_found", "No such screen request", 404)
-        return {"ok": True}
+
+def _services(request: Request) -> Services:
+    return request.app.state.screen_actions_services
+
+
+router = api_routing.router()
+
+
+@router.post(
+    "/api/v2/screen-actions",
+    **api_v2(
+        "Assistant",
+        "showOnScreen",
+        "Do one action from contracts/screen-actions.json on the signed-in person's open app and wait up to "
+        "3 seconds for its report. `status` is shown, failed (with `error`), not_open (no app of theirs is "
+        "open, answered at once) or no_answer",
+        idempotency="Optional: each call is its own request and the header is not checked.",
+    ),
+)
+def show(request: Request, body: Show, deps: Injected) -> dict[str, Any]:
+    store = deps.store
+    hub = _services(request).hub
+    who: Any = request.state.identity
+    _human_only(who)
+    check(body.action, body.input)
+    person = str(who.actor)
+    if not hub.open(person):
+        return dict(NOT_OPEN)
+    asked = hub.ask(person, body.action, body.input, body.done)
+    # The person's Assistant moves the screen, so its event says so; the person's own call says them.
+    actor = str(who.task_actor) if who.via == "assistant" and who.task_actor else person
+
+    def log(c: Any) -> None:
+        c.execute(ROW, (body.action, person, asked.id, actor))
+
+    try:
+        store.write(who, log)  # pyright: ignore[reportUnknownMemberType]
+    except BaseException:
+        hub.forget(asked)
+        raise
+    seconds = WAIT_SECONDS
+    return outcome(asked, hub.wait(asked, seconds), seconds)
+
+
+@router.post(
+    "/api/v2/screen-actions/{ident}/result",
+    **api_v2(
+        "Live events",
+        "reportScreenAction",
+        "The open app's report on a `screen` event it was sent: ok, and what it did (`did`) or why not (`error`). "
+        "Only the person it was sent to answers it, once, while Tico still waits",
+        responses={"404": error("not_found: no such request waiting on this person")},
+        idempotency="Optional: a request is answered once and the header is not checked.",
+    ),
+)
+def report(request: Request, ident: str, body: Report) -> dict[str, bool]:
+    hub = _services(request).hub
+    who: Any = request.state.identity
+    _human_only(who)
+    if not hub.answer(ident, str(who.actor), body.model_dump(exclude_none=True)):
+        raise Problem("not_found", "No such screen request", 404)
+    return {"ok": True}

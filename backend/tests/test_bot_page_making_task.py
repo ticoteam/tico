@@ -42,7 +42,7 @@ def test_a_bot_made_on_a_general_task_names_the_task_not_finish_setup(api, agent
 def test_the_start_ok_is_the_button_for_the_person_asked_and_named_for_anyone_else(api, agent_ops):  # noqa: F811
     task_id = made_on_a_task(api, agent_ops)
     with api.app.state.store.transaction() as c:
-        question_marks.ask(c, "bot:botops", task_id, "human:ana", ASK)
+        mark = question_marks.ask(c, "bot:botops", task_id, "human:ana", ASK)
     mine = top_line(api)
     assert mine["cause"] == "Builder 3 is waiting for your answer"
     assert mine["fix"] == "open_ask" and mine["task"]["id"] == task_id
@@ -55,7 +55,8 @@ def test_the_start_ok_is_the_button_for_the_person_asked_and_named_for_anyone_el
     assert "your" not in theirs["cause"] and theirs["fix"] is None and not theirs["ask"]["mine"]
 
     with api.app.state.store.transaction() as c:
-        H.task_comment(c, "human:ana", task_id, "Yes, start it.")  # her reply clears the ❓
+        with question_marks.answering(mark["id"]):  # her answer to the ❓ by name clears it
+            H.task_comment(c, "human:ana", task_id, "Yes, start it.")
     after = top_line(api)  # answered: it no longer waits on her
     assert after["cause"] == "Agent Ops is still setting up Builder 3" and after["fix"] is None
 

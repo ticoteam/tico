@@ -443,6 +443,39 @@ def test_a_turn_that_failed_before_doing_anything_goes_back_in_the_queue(api):
     assert get(api, 'bots/ops/execution-review')['jobs'] == []
 
 
+def test_a_request_too_large_is_neither_a_usage_limit_nor_retried_for_its_silence(api):
+    """An HTTP 413 fails the same way every time. Its body can say `rate_limit_error`, and it fails at once with nothing
+    streamed: the runner's typed failure (runner-rs/src/hosts/failure.rs) says it is not retryable, so neither the
+    limit words nor the quick silence send it back to the queue."""
+    from backend import login_holds
+    from backend.store import H
+
+    machine, message, attempt = setup_attempt(api)
+    post(api, f"attempts/{attempt['id']}/started", {'thread_id': 'too-large'}, machine['token'])
+    error = 'API Error: 413 Request Entity Too Large (rate_limit_error)'
+    events = [{'seq': 1, 'kind': 'error', 'payload': {'error': error, 'limit': False}}]
+    post(api, f"attempts/{attempt['id']}/events", {'events': events}, machine['token'])
+    post(
+        api,
+        f"attempts/{attempt['id']}/complete",
+        {
+            'outcome': 'failed',
+            'last_seq': 1,
+            'text': '',
+            'failure': {'kind': 'validation_error', 'code': 'request_too_large', 'retryable': False},
+        },
+        machine['token'],
+    )
+    with api.app.state.store.read() as c:
+        assert job_state(api, attempt['job_id']) == 'uncertain'
+        assert c.execute("SELECT count(*) FROM events WHERE action='attempt.no_effect_retry'").fetchone()[0] == 0
+        assert not json.loads(c.execute('SELECT result FROM attempts WHERE id=?', (attempt['id'],)).fetchone()[0]).get(
+            'limited'
+        )
+        assert not login_holds.get(c, machine['runner_id'], '', 'fake')
+        assert H.status(c, 'ops')['state'] != 'limited'
+
+
 def test_a_sparse_failure_with_recorded_writes_is_held_not_retried(api):
     """A host that streams almost nothing can still have written to the hub, reported usage and left text.
     Treating that as no-effect would retry work that may already have pushed, sent or paid."""
@@ -2396,6 +2429,70 @@ def test_review_choice_survives_a_busy_lane_and_applies_once_idle(api, decision,
     post(api, path, body, expected=409)
 
 
+@pytest.mark.parametrize(
+    'saved', [False, True], ids=['uncertain-waiting-for-review', 'decision-saved-waiting-for-lane']
+)
+def test_a_late_report_settles_a_run_waiting_for_review_but_only_files_against_a_saved_decision(api, saved):
+    """Invariant 4 (E-1 route-level settlement). Two held runs, each behind a live run in its lane: one with no
+    decision yet, one whose person's decision was saved while the lane was busy. The lane frees, and before the sweep
+    runs each gets the same late completion under the runner's `complete:{aid}` key. Undecided, the late result is the
+    answer the review would have asked for: it settles the job and posts the reply. Decided, the saved decision fences
+    it: the result is only filed on the run, and the sweep then applies the decision. A replay under the same key
+    changes neither. (A run still live in the lane fences both: test_review_choice_survives_a_busy_lane_and_applies_once_idle.)"""
+    machine, message, attempt = interrupted(api)
+    aged(api, attempt['id'])
+    other = rival(api, machine, attempt)
+    if saved:
+        choice = {
+            'run_id': attempt['id'],
+            'decision': 'resume',
+            'note': 'Reviewed outside effects; run it again.',
+            'acknowledge_uncertain_effects': True,
+        }
+        deferred = post(api, f"jobs/{attempt['job_id']}/reconcile", choice)
+        assert deferred == {'job_id': attempt['job_id'], 'state': 'uncertain', 'deferred': True}
+    post(
+        api,
+        f"attempts/{other['id']}/complete",
+        {'outcome': 'completed', 'last_seq': 0, 'text': 'Other work done.'},
+        machine['token'],
+    )
+    assert job_state(api, attempt['job_id']) == 'uncertain'  # the lane is free; the sweep has not run
+    key = 'complete:' + attempt['id']
+    late = {'outcome': 'completed', 'last_seq': 1, 'text': 'The first run finished after all.'}
+    answers = []
+    for _ in range(2):  # the answer, then the runner's replay of it under the same key
+        answer = post(api, f"attempts/{attempt['id']}/complete", late, machine['token'], key=key)
+        answers.append(answer)
+        if saved:
+            assert answer == {'attempt_id': attempt['id'], 'outcome': 'completed', 'message': None, 'filed': True}
+            assert bot_replies(api, message) == [] and settled(api, attempt) == ('expired', 'uncertain')
+            with api.app.state.store.read() as c:
+                run = c.execute("SELECT final_text, result FROM attempts WHERE id=?", (attempt['id'],)).fetchone()
+                receipts = c.execute(
+                    "SELECT count(*) FROM idempotency WHERE operation=?",
+                    (f"/api/v2/attempts/{attempt['id']}/complete",),
+                ).fetchone()[0]
+                filings = c.execute(
+                    "SELECT count(*) FROM events WHERE action='attempt.late-result' AND target=?", (attempt['id'],)
+                ).fetchone()[0]
+            assert run['final_text'] == 'The first run finished after all.'
+            assert json.loads(run['result'])['outcome'] == 'completed'
+            assert receipts == 1 and filings == 1
+        else:
+            assert not answer.get('filed') and answer['outcome'] == 'completed'
+            assert answer['message']['body'] == 'The first run finished after all.'
+            assert bot_replies(api, message) == ['The first run finished after all.']
+            assert settled(api, attempt) == ('completed', 'completed')
+    assert answers[1] == answers[0]
+    with api.app.state.store.read() as c:
+        recovery = c.execute("SELECT decision FROM job_recovery WHERE job_id=?", (attempt['job_id'],)).fetchone()
+    assert (recovery and recovery['decision']) == ('resume' if saved else None)
+    assert [d['state'] for d in sweep(api)] == (['queued'] if saved else [])
+    assert job_state(api, attempt['job_id']) == ('queued' if saved else 'completed')
+    assert len(bot_replies(api, message)) == (0 if saved else 1)
+
+
 def test_a_busy_bots_stopped_run_records_dependency_until_task_and_lane_free(api):
     """A busy task or shared lane defers recovery; once free the sweep releases fenced queued work."""
     machine = runner(api)
@@ -2924,3 +3021,28 @@ def test_a_reply_that_reads_as_a_clean_stop_without_its_diagnostic_stays_held(ap
     add_recovery_reviewer(api)
     machine, message, attempt = restarted_mid_turn(api, [('Bash', None)], reply='Runner stopped during execution')
     assert sweep(api) == [] and job_state(api, attempt['job_id']) == 'uncertain'
+
+
+def test_a_runs_tool_evidence_is_read_once_for_every_delivery_of_its_attempt(api):
+    # Recovery judged each held delivery by reading and decoding its attempt's tool events three times (the recorded
+    # calls, the read-only shells, the named outside actions), again for each delivery folded into the same attempt,
+    # all under the write lock. One read serves them all in a pass now, and the facts are the same.
+    from backend import execution
+
+    machine, message, attempt = restarted_mid_turn(api, [('Read', None), ('Write', None), ('Bash', None)])
+    with api.app.state.store.read() as c:
+        job = c.execute('SELECT * FROM jobs WHERE id=?', (attempt['job_id'],)).fetchone()
+        times = c.execute('SELECT started_at,finished_at FROM attempts WHERE id=?', (attempt['id'],)).fetchone()
+        seen, memo = [], {}
+        c.set_trace_callback(seen.append)
+        try:
+            facts = execution.retry_facts(c, job, *times, memo)
+            again = execution.retry_facts(c, job, *times, memo)  # another delivery of the same attempt
+        finally:
+            c.set_trace_callback(None)
+        assert len([sql for sql in seen if "kind='tool'" in sql]) == 1
+        assert facts == again and facts['restart'] and facts['acted'] == ['Bash', 'Write']
+        # What each reader says on its own, reading the events itself.
+        assert facts['calls'] == execution.recorded_tools(c, attempt['id'])
+        assert facts['outside'] == execution.outside_actions(c, job, *times)
+        assert execution.retry_facts(c, job, *times) == facts

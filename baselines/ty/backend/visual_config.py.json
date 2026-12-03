@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "backend/visual_config.py": [
+      {
+        "rule": "missing-attribute",
+        "startColumn": 24,
+        "endColumn": 37,
+        "lineCount": 1
+      }
+    ]
+  }
+}

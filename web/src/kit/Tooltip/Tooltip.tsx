@@ -22,3 +22,9 @@ export function Tooltip({ label, children, side = 'top' }: TooltipProps) {
     </BaseTooltip.Root>
   );
 }
+
+/** Tips over a row of things (a bar's faces, the title bar's companies): the first waits `delay` ms, and once one shows
+    the ones next to it show at once, with no fade. */
+export function TooltipGroup({ children, delay = 400 }: { children: ReactNode; delay?: number }) {
+  return <BaseTooltip.Provider delay={delay}>{children}</BaseTooltip.Provider>;
+}

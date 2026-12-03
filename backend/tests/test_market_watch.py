@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from backend import market_watch as W
+from backend.modules.market import market_watch as W
 from backend.store import H
 from clients import gateway as GW
 from backend.tests.helpers.api import get, post, setup_attempt  # noqa: F401

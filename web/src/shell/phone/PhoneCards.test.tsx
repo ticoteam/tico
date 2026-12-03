@@ -10,7 +10,7 @@ import { forgetPlaces } from '@/lib';
 import { arrangementFor } from '@/shell/arrangement';
 import { Frame, foldSheet } from '@/shell/Frame';
 import { Sheet } from '@/shell/Sheet';
-import { PhoneCards, type PhoneCardsProps } from './PhoneCards';
+import { PhoneCards, usePhoneCards, type PhoneCardsProps } from './PhoneCards';
 
 vi.mock('@/tico/dot', () => ({ Dot: () => null, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
 vi.mock('@/tico/power', () => ({ useTicoPower: () => undefined }));
@@ -124,6 +124,18 @@ describe('the phone’s bar', () => {
     fireEvent.click(icon('Search'));
     expect(search).toHaveBeenCalledOnce();
     expect(up()).toBe('none');
+  });
+
+  it('tucks an active card when opening Search from the bar so Search does not stack over it', () => {
+    const search = vi.fn();
+    render(cards({ onSearch: search }));
+    fireEvent.click(icon('Tico'));
+    expect(up()).toBe('tico');
+    expect(screen.getByRole('dialog', { name: 'Tico' })).toBeTruthy();
+    fireEvent.click(icon('Search'));
+    expect(search).toHaveBeenCalledOnce();
+    expect(up()).toBe('none');
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 
   it('Tico comes up at its latest message with the cursor already in its box (iOS raises the keyboard only then)', () => {
@@ -312,7 +324,9 @@ describe('phone: the bar while typing', () => {
       act(() => box.focus());
       expect(typing()).toBe('page');
       act(() => box.blur());
-      act(() => vi.advanceTimersByTime(100));
+      act(() => {
+        vi.advanceTimersByTime(100);
+      });
       expect(typing()).toBeNull();
     } finally {
       vi.useRealTimers();
@@ -389,6 +403,7 @@ function PhoneShell() {
   return (
     <Frame
       arrangement={arr}
+      pageKey={arr === 'call' ? path : undefined}
       tico={<p>Tico</p>}
       menu={<nav aria-label="Main" />}
       page={
@@ -431,6 +446,22 @@ describe('phone: the frame', () => {
     expect(up()).toBe('tico');
   });
 
+  // Dec 3: Call in Tico's card head opened the call's page under the card, its Leave out of sight and no call bar
+  it("a call's page opened from Tico's card comes forward, so its Leave shows", async () => {
+    const router = onPhone(PhoneShell, '/tasks');
+    await screen.findByRole('heading', { name: 'Tasks' });
+    act(() => foldSheet('tico', false));
+    expect(up()).toBe('tico');
+    await act(() => router.navigate({ to: '/call/abc' as never }));
+    expect(await screen.findByRole('heading', { name: 'Pricing review' })).toBeTruthy();
+    expect(up()).toBe('none');
+    // raised again on the call, it stays up; another call comes forward again
+    act(() => foldSheet('tico', false));
+    expect(up()).toBe('tico');
+    await act(() => router.navigate({ to: '/call/def' as never }));
+    expect(up()).toBe('none');
+  });
+
   it('a page with a second chat in its address still opens on the chat (A1)', async () => {
     onPhone(PhoneShell, '/roadmap?chat=agent:builder');
     expect(await screen.findByRole('dialog', { name: 'Agent' })).toBeTruthy();
@@ -468,11 +499,97 @@ describe('phone: the frame', () => {
     expect(icons()).toEqual(['Search', 'Tico', 'Company', 'Agent']);
   });
 
+  it('an agent’s page opens on its chat', async () => {
+    onPhone(
+      () => (
+        <Frame
+          arrangement="agent"
+          chatFirst
+          tico={<p>Tico</p>}
+          menu={<nav aria-label="Main" />}
+          page={<Sheet kind="chat" label="Chat with Birch Builder" />}
+          widgets={
+            <Sheet kind="page" label="Birch Builder">
+              <h1>Birch Builder</h1>
+            </Sheet>
+          }
+        />
+      ),
+      '/team/builder',
+    );
+    expect(await screen.findByRole('dialog', { name: 'Agent' })).toBeTruthy();
+    expect(current()).toEqual(['Agent']);
+  });
+
+  it('another agent’s page opens on its own chat, though the last one’s was put down', async () => {
+    function Down() {
+      const phone = usePhoneCards();
+      return (
+        <button type="button" onClick={() => phone?.tuck()}>
+          Put down
+        </button>
+      );
+    }
+    function AgentShell() {
+      const r = useRouter();
+      const path = useLocation({ select: (l) => l.pathname });
+      return (
+        <Frame
+          arrangement="agent"
+          chatFirst
+          pageKey={path}
+          tico={<p>Tico</p>}
+          menu={<nav aria-label="Main" />}
+          page={
+            <Sheet kind="chat" label={`Chat on ${path}`}>
+              <Down />
+            </Sheet>
+          }
+          widgets={
+            <Sheet kind="page" label="Agent page">
+              <button type="button" onClick={() => void r.navigate({ to: '/team/qa' as never })}>
+                To QA
+              </button>
+            </Sheet>
+          }
+        />
+      );
+    }
+    onPhone(AgentShell, '/team/builder');
+    expect(await screen.findByRole('dialog', { name: 'Agent' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Put down' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'To QA' }));
+    expect(await screen.findByRole('dialog', { name: 'Agent' })).toBeTruthy();
+  });
+
   it('the company’s mark is the Company icon, as it is the menu’s tucked edge on a computer', async () => {
     onPhone(
       () => <Frame arrangement="page" tico={<p>Tico</p>} menu={<nav aria-label="Main" />} page={<h1>Finance</h1>} marks={{ menu: <span className="co-mark">F</span> }} />,
       '/company/finance',
     );
     expect(within(await screen.findByRole('button', { name: 'Company' })).getByText('F')).toBeTruthy();
+  });
+
+  it('syncs useCards() with html[data-layout="cards"] during cramped narrow-desktop fallback', () => {
+    width(820);
+    delete document.documentElement.dataset.layout;
+    const seen: boolean[] = [];
+    const Page = () => {
+      seen.push(useCards());
+      return <h1>Tasks</h1>;
+    };
+    render(
+      <Frame
+        arrangement="chat"
+        tico={<p>Tico</p>}
+        menu={<p>Menu</p>}
+        page={<Page />}
+        chat={<p>Owner chat</p>}
+        bar={{ page: 'tasks', address: '/tasks/eng', name: 'QA Owner', face: <i />, fold: false, ask: false, onFold: () => {} }}
+      />,
+    );
+    expect(document.documentElement.dataset.layout).toBe('cards');
+    expect(seen.at(-1)).toBe(true);
   });
 });

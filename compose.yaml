@@ -58,10 +58,6 @@ services:
       TICO_VISUAL_SECRET:
       # Local Caddy serving is a separate opt-in; a visual origin may belong to an external CDN.
       TICO_CADDY_VISUALS:
-      # The Company page's own origin (docs/company-page.md), served by the Caddy front door; unset = no page origin.
-      TICO_READER_ORIGIN:
-      # Where the page's public files are written; unset = the data directory's company-page-public folder.
-      TICO_COMPANY_PAGE_DIR:
       TICO_RUNNER_URL:
       TICO_COMPOSE_PROJECT: ${COMPOSE_PROJECT_NAME:-tico}
       TICO_SERVER_NETWORK: ${TICO_SERVER_NETWORK:-${COMPOSE_PROJECT_NAME:-tico}_default}
@@ -166,7 +162,7 @@ services:
       AWS_DEFAULT_REGION:
       TICO_EXPECTED_AWS_ACCOUNT:
       TICO_EXPECTED_AWS_ROLE:
-      # Tico Meet (backend/call_media.py): the LiveKit that the meet profile runs. Calls are off unless all four are set.
+      # Tico Meet (backend/modules/channels/calls/call_media.py): the LiveKit that the meet profile runs. Calls are off unless all four are set.
       TICO_MEET_URL:
       TICO_MEET_INTERNAL_URL: ${TICO_MEET_INTERNAL_URL:-http://livekit:7880}
       TICO_MEET_API_KEY:

@@ -8,6 +8,7 @@ import sqlite3
 
 import pytest
 
+from backend import agent_subscriptions as paid_by
 from backend import model_subscriptions
 from backend.config import Settings
 from backend.credentials import Vault
@@ -85,11 +86,25 @@ def test_a_bots_payer_is_sought_by_agent_and_provider_indexes(tmp_path, stats):
     config = {"runtime": "claude"}
     assert model_subscriptions.for_claim(c, runner, config, bot=bots[1])[0]["subscription"]["kind"] == "anthropic_key"
     found = plans(c, lambda: model_subscriptions.for_claim(c, runner, config, bot=bots[1]))
-    [payers] = [p for sql, p in found.items() if "WITH chosen AS MATERIALIZED" in sql]
-    assert any(p.startswith("SEARCH p USING INDEX sqlite_autoindex_agent_subscriptions_1") for p in payers), payers
-    assert any(p.startswith("SEARCH s USING INDEX sqlite_autoindex_model_subscriptions_1") for p in payers), payers
-    assert any(p.startswith("SEARCH s USING COVERING INDEX model_subscriptions_plan_pool") for p in payers), payers
-    assert not [p for p in payers if p.startswith(("SCAN p", "SCAN s"))], payers
+    # agent_subscriptions.read: the agent's picks, then each provider once; a person's pool and a delegated grant
+    # (none of this agent's) are read the same way, by their own statements.
+    found.update(plans(c, lambda: paid_by._pool_members(c, {"human:ana"})))
+    found.update(plans(c, lambda: paid_by._grants(c, [{"bot": bots[1]}])))
+    [picks] = [p for sql, p in found.items() if sql.startswith("SELECT * FROM agent_subscriptions WHERE bot IN")]
+    [providers] = [p for sql, p in found.items() if sql.startswith("SELECT s.*,m.value AS payer_usage")]
+    [pool] = [p for sql, p in found.items() if "model_subscriptions_plan_pool" in sql]
+    [grants] = [p for sql, p in found.items() if "JOIN credential_grants parent" in sql]
+    assert picks == ["SEARCH agent_subscriptions USING INDEX sqlite_autoindex_agent_subscriptions_1 (bot=?)"], picks
+    assert any(p.startswith("SEARCH s USING INDEX sqlite_autoindex_model_subscriptions_1") for p in providers), (
+        providers
+    )
+    assert any(
+        p.startswith("SEARCH model_subscriptions USING COVERING INDEX model_subscriptions_plan_pool") for p in pool
+    )
+    assert any(p.startswith("SEARCH p USING INDEX sqlite_autoindex_agent_subscriptions_1") for p in grants), grants
+    # By its id, or (stale stats) by its subject, the agent's owner: either way one person's grants, never all.
+    assert any(p.startswith("SEARCH parent USING INDEX") for p in grants), grants
+    assert not [p for p in [*picks, *providers, *pool, *grants] if p.startswith("SCAN")], found
     by_key = c.execute("EXPLAIN QUERY PLAN SELECT id FROM model_subscriptions WHERE credential_id=?", ("x",))
     assert [r[3] for r in by_key] == [
         "SEARCH model_subscriptions USING INDEX model_subscriptions_credential (credential_id=?)"

@@ -1,10 +1,10 @@
-"""A bot's Growth proposal (backend/growth_proposals.py): a channel, a source or both that the bot will own, asked as an
+"""A bot's Growth proposal (backend/modules/growth/growth_proposals.py): a channel, a source or both that the bot will own, asked as an
 OK of the owner (or an admin it names). Nothing is added before the OK; on it Tico adds it as that person, owned by the
 bot, and tells the bot. Acme: Ana owns the company, Ben is an admin, Cara a member; ops is the growth bot."""
 
 import json
 
-from backend import growth_proposals as GP
+from backend.modules.growth import growth_proposals as GP
 from backend.tests.helpers.api import get, give_ok, post, put, send_back
 from backend.tests.helpers.company import bot
 
@@ -155,3 +155,52 @@ def test_a_source_for_the_bots_own_channel_is_named_on_it(api):
 def test_a_bot_never_proposes_finance_ad_spend(api):
     refused = propose(api, bot(api, "ops"), {"source": {**SOURCE, "sync_kind": "finance_ad_spend"}}, expected=403)
     assert "A person connects Finance ad spend" in str(refused)
+
+
+def test_an_ok_with_growth_not_registered_is_refused_and_gives_nothing(api, monkeypatch):
+    """A Growth proposal's OK is its step: with Growth's step not registered, the OK is refused, never recorded without
+    the channel it was for. Once Growth registers, the same ask is still open and its OK adds the channel."""
+    from backend import task_asks
+
+    ops = bot(api, "ops")
+    asked = propose(api, ops, {"channel": CHANNEL})
+    step = task_asks.ON_OK["growth"]
+    monkeypatch.delitem(task_asks.ON_OK, "growth")
+    refused = give_ok(api, asked["requirement_id"], expected=409)
+    assert "not running" in json.dumps(refused)
+    assert channels(api) == {}
+    monkeypatch.setitem(task_asks.ON_OK, "growth", step)
+    give_ok(api, asked["requirement_id"])
+    assert channels(api)["linkedin"]["owner_ref"] == "bot:ops"
+
+
+def test_with_growths_rule_not_registered_nobody_may_ok_a_proposal(api, monkeypatch):
+    """Who may OK a Growth proposal is Growth's rule (the owner or an admin). With that rule not registered, nobody may:
+    never the fallback for a kind with no rule, which lets the person it was asked of OK it whatever their role now."""
+    from backend import task_asks
+
+    asked = propose(api, bot(api, "ops"), {"channel": CHANNEL})  # asked of Ana, the owner
+    with api.app.state.store.read() as c:
+        row = task_asks.grant(c, asked["requirement_id"])
+        assert task_asks._authority(c, "human:ana", row) is None
+        monkeypatch.delitem(task_asks.MAY_OK, "growth")
+        assert "not running" in task_asks._authority(c, "human:ana", row)
+
+
+def test_through_the_route_an_ok_with_growths_rule_not_registered_is_refused_and_records_nothing(api, monkeypatch):
+    """The OK route, with only Growth's rule removed (its step still registered): the owner's OK is refused, no answer
+    is recorded and no channel added. Registered again, the same ask is still open and her OK adds the channel."""
+    from backend import task_asks
+
+    asked = propose(api, bot(api, "ops"), {"channel": CHANNEL})
+    rule = task_asks.MAY_OK["growth"]
+    monkeypatch.delitem(task_asks.MAY_OK, "growth")
+    refused = give_ok(api, asked["requirement_id"], expected=409)
+    assert "not running" in json.dumps(refused)
+    assert channels(api) == {}
+    with api.app.state.store.read() as c:
+        answers = c.execute("SELECT COUNT(*) FROM answers WHERE requirement_id=?", (asked["requirement_id"],))
+        assert answers.fetchone()[0] == 0
+    monkeypatch.setitem(task_asks.MAY_OK, "growth", rule)
+    give_ok(api, asked["requirement_id"])
+    assert channels(api)["linkedin"]["owner_ref"] == "bot:ops"

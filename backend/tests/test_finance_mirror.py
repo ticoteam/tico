@@ -8,21 +8,21 @@ from typing import Any
 import pytest
 
 from backend import hook_relay
-from backend.finance import actions as FA
-from backend.finance import books_link, books_sync, documents, mirror
-from backend.finance import reads as FR
-from backend.finance.context import load
-from backend.finance.core import mirror as M
-from backend.finance.core import qbo as Q
-from backend.finance.core.ledger import Account
-from backend.finance.core.errors import CONFLICT, NOT_AVAILABLE
-from backend.finance.setup import CHART as DEFAULT_CHART
-from backend.finance.store import access as SA
-from backend.finance.store import ap as SAP
-from backend.finance.store import banking as SK
-from backend.finance.store import ledger as SL
-from backend.finance.store import mirror as SX
-from backend.finance.store import tico as T
+from backend.modules.finance.finance import actions as FA
+from backend.modules.finance.finance import books_link, books_sync, documents, mirror
+from backend.modules.finance.finance import reads as FR
+from backend.modules.finance.finance.context import load
+from backend.modules.finance.finance.core import mirror as M
+from backend.modules.finance.finance.core import qbo as Q
+from backend.modules.finance.finance.core.ledger import Account
+from backend.modules.finance.finance.core.errors import CONFLICT, NOT_AVAILABLE
+from backend.modules.finance.finance.setup import CHART as DEFAULT_CHART
+from backend.modules.finance.finance.store import access as SA
+from backend.modules.finance.finance.store import ap as SAP
+from backend.modules.finance.finance.store import banking as SK
+from backend.modules.finance.finance.store import ledger as SL
+from backend.modules.finance.finance.store import mirror as SX
+from backend.modules.finance.finance.store import tico as T
 from backend.tests.helpers.finance_ap import _bill as _native_bill
 from backend.tests.helpers.finance_ap import _ingest, _txn
 from backend.tests.helpers.finance_ap import _vendor as _native_vendor
@@ -2985,7 +2985,7 @@ def _granted_then_stopped(books: Any, monkeypatch: Any, disconnect: list[Any]) -
     monkeypatch.setattr(books_link, "_call", hq)
     cid = books_link.connect_claim(
         books,
-        T._VAULT[0],
+        books.credential_vault,
         LINK,
         provider="quickbooks",
         company_id=COMPANY,
@@ -3010,7 +3010,7 @@ def test_a_stopped_book_loses_its_trigger_and_the_next_pass_takes_its_grant_off(
         assert c.execute("SELECT deleted_at IS NOT NULL FROM triggers WHERE id=?", (cid,)).fetchone()[0] == 1
         assert SX.books_settings(c, cid)["refresh"]  # the grant is still held until the pass
         assert [row[0] for row in SX.books_connections(c)] == []
-    assert books_sync.pass_once(books, T._VAULT[0], None, now=AT) == []
+    assert books_sync.pass_once(books, books.credential_vault, None, now=AT) == []
     assert hq.calls[-1] == ("oauth/quickbooks/disconnect", {"company_id": COMPANY, "refresh_token": "ref-1"})
     with books.read() as c:
         assert not SX.books_settings(c, cid).get("refresh") and not SX.books_settings(c, cid).get("access")
@@ -3021,11 +3021,11 @@ def test_a_grant_HQ_does_not_take_off_is_tried_again_on_the_next_pass(books, mon
     cid, hq = _granted_then_stopped(
         books, monkeypatch, disconnect=[books_link.BrokerFailed("revoke_failed"), {"ok": True}]
     )
-    problems = books_sync.pass_once(books, T._VAULT[0], None, now=AT)
+    problems = books_sync.pass_once(books, books.credential_vault, None, now=AT)
     assert len(problems) == 1 and "revoke_failed" in problems[0]
     with books.read() as c:
         assert SX.books_settings(c, cid).get("refresh")  # kept while HQ has not taken it off
-    assert books_sync.pass_once(books, T._VAULT[0], None, now=AT) == []
+    assert books_sync.pass_once(books, books.credential_vault, None, now=AT) == []
     with books.read() as c:
         assert not SX.books_settings(c, cid).get("refresh")
     assert [path for path, _ in hq.calls].count("oauth/quickbooks/disconnect") == 2

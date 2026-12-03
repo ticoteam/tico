@@ -18,11 +18,12 @@ from fastapi import Query, Request
 
 from . import bot_access as A
 from . import models as M
-from . import providers, queue_purge, usage_limits, views
+from . import api_routing, providers, queue_purge, usage_limits, views
 from .store import H, P, Problem
 from .usage_records import RUNS
 from .subscription_identity import usage_label
-from .api_contract import api_v2
+from .api_contract import api_v2, error
+from .deps import Injected
 
 # A subscription run is its computer's subscription; a run with no lease (from before leases) names only its profile.
 DIMENSIONS = {
@@ -138,7 +139,7 @@ def spend(item):
 def own_bots(c, auth, who):
     """The bot ids `who` may see usage for: every bot for the owner and administrators, else the
     bots they run or own."""
-    slugs = {row["id"] for row in H.bots(c)}
+    slugs = {row["id"] for row in H.bot_roster(c)}
     if auth.bot_admin(who):
         return slugs
     pid = H.actor_id(who.actor)
@@ -263,6 +264,12 @@ def save_limit(c, auth, who, bot, body, via=None):
     before, saved = _caps_of(stored), {**stored, **wanted}
     usage_limits.save_own(c, bot, saved, who.actor)
     H.event(c, who.actor, "usage.limit-set", H.bot_actor(bot), wanted)
+    # A cap raised or lowered starts or lifts its hold: the operator's For you and Tico chat read again.
+    operator = c.execute("SELECT owner_id FROM bot_config WHERE bot=?", (bot,)).fetchone()
+    if operator and operator["owner_id"]:
+        from . import events
+
+        events.needs_moved(c, [H.human_actor(operator["owner_id"])], "notice")
     _audit(c, who, "spend:" + bot, before, _caps_of(usage_limits.own(c, bot)), via)
     return default, allowed
 
@@ -315,7 +322,7 @@ def hours(first, last, now):
 def query(c, key, join, slugs, first, last, filters=None):
     """Grouped sums for the runs that started in the window on these bots and have finished. `first` and `last` are
     dates (whole days, `last` included) or UTC datetimes (`last` excluded). Module level so the demo's billing sample
-    (backend/demo_billing.py) sums the same runs the usage page does."""
+    (backend/modules/demo/demo_billing.py) sums the same runs the usage page does."""
     if not slugs:
         return []
     where, args = runs_in(slugs, first, last, filters)
@@ -345,446 +352,510 @@ def dimension_values(c, slugs, first, last):
     return {key: sorted(json.loads(values)) for key, values in zip(DIMENSIONS, row, strict=True)}
 
 
-def install(app, store, auth, mutate, settings):
-    def window(start, end, group):
-        """(first, last) from the query: dates for whole UTC days, or UTC datetimes for an exact window from `from`
-        up to (not including) `to`; one of each works too. The default is the last seven days."""
-        try:
-            last = bound(end) if end else datetime.now(timezone.utc).date()
-            if start:
-                first = bound(start)
-            else:
-                first = (last.date() if isinstance(last, datetime) else last) - timedelta(days=6)
-        except ValueError:
-            raise Problem(
-                "range", "from and to are dates (YYYY-MM-DD) or UTC times (YYYY-MM-DDTHH:MM:SSZ)", 422
-            ) from None
-        if isinstance(first, datetime) or isinstance(last, datetime):
-            if instant(first) >= instant(last, end=True):
-                raise Problem("range", "from must be before to", 422)
-        elif first > last:
-            raise Problem("range", "from is after to", 422)
-        span = instant(last, end=True) - instant(first)
-        if span > timedelta(days=MAX_DAYS):
-            raise Problem("range", f"A range is at most {MAX_DAYS} days", 422)
-        if group == "hour" and span > timedelta(days=MAX_HOUR_DAYS):
-            raise Problem(
-                "range",
-                f"group=hour covers at most {MAX_HOUR_DAYS} days ({MAX_HOUR_DAYS * 24} hours): narrow from..to",
-                422,
-            )
-        return first, last
+router = api_routing.router()
 
-    def days(first, last):
-        """Each UTC day the window touches, first to last, for a bot's daily series."""
-        start = instant(first).date()
-        end = (instant(last, end=True) - timedelta(microseconds=1)).date()
-        return [(start + timedelta(days=offset)).isoformat() for offset in range((end - start).days + 1)]
 
-    def totals(rows):
-        keys = (
-            "runs",
-            "input_tokens",
-            "cached_tokens",
-            "cache_write_tokens",
-            "output_tokens",
-            "api_usd",
-            "subscription_usd",
-            "api_priced",
-            "api_unpriced",
-            "low_priced",
+def _window(start, end, group):
+    """(first, last) from the query: dates for whole UTC days, or UTC datetimes for an exact window from `from`
+    up to (not including) `to`; one of each works too. The default is the last seven days."""
+    try:
+        last = bound(end) if end else datetime.now(timezone.utc).date()
+        if start:
+            first = bound(start)
+        else:
+            first = (last.date() if isinstance(last, datetime) else last) - timedelta(days=6)
+    except ValueError:
+        raise Problem("range", "from and to are dates (YYYY-MM-DD) or UTC times (YYYY-MM-DDTHH:MM:SSZ)", 422) from None
+    if isinstance(first, datetime) or isinstance(last, datetime):
+        if instant(first) >= instant(last, end=True):
+            raise Problem("range", "from must be before to", 422)
+    elif first > last:
+        raise Problem("range", "from is after to", 422)
+    span = instant(last, end=True) - instant(first)
+    if span > timedelta(days=MAX_DAYS):
+        raise Problem("range", f"A range is at most {MAX_DAYS} days", 422)
+    if group == "hour" and span > timedelta(days=MAX_HOUR_DAYS):
+        raise Problem(
+            "range",
+            f"group=hour covers at most {MAX_HOUR_DAYS} days ({MAX_HOUR_DAYS * 24} hours): narrow from..to",
+            422,
         )
-        return figures({k: sum(r[k] or 0 for r in rows) for k in keys})
+    return first, last
 
-    def routine_row(c, row, names):
-        """A routine's title and bot; runs that came from no routine are one `Other runs` row."""
-        found = c.execute("SELECT bot, title FROM schedules WHERE id=?", (row["k"],)).fetchone() if row["k"] else None
+
+def _days(first, last):
+    """Each UTC day the window touches, first to last, for a bot's daily series."""
+    start = instant(first).date()
+    end = (instant(last, end=True) - timedelta(microseconds=1)).date()
+    return [(start + timedelta(days=offset)).isoformat() for offset in range((end - start).days + 1)]
+
+
+def _totals(rows):
+    keys = (
+        "runs",
+        "input_tokens",
+        "cached_tokens",
+        "cache_write_tokens",
+        "output_tokens",
+        "api_usd",
+        "subscription_usd",
+        "api_priced",
+        "api_unpriced",
+        "low_priced",
+    )
+    return figures({k: sum(r[k] or 0 for r in rows) for k in keys})
+
+
+def _routine_row(c, row, names):
+    """A routine's title and bot; runs that came from no routine are one `Other runs` row."""
+    found = c.execute("SELECT bot, title FROM schedules WHERE id=?", (row["k"],)).fetchone() if row["k"] else None
+    return {
+        "routine": row["k"] or None,
+        "title": (found["title"] if found else "") or ("Routine" if row["k"] else "Other runs"),
+        "bot": found["bot"] if found else None,
+        "name": names.get(found["bot"], found["bot"]) if found else None,
+        **figures(row),
+    }
+
+
+def _limit_view(c, auth, who, bot, default, allowed):
+    """A bot's limits as its row shows them: the effective caps and where they came from, the period's spend
+    against them, and whether the caller may change them. A hold by a pool names the pool, and its amounts only
+    to someone who sees every bot."""
+    spent = usage_limits.spent_now(c, bot=bot, default=default)  # first: one read of every window's spend
+    found = usage_limits.state(c, bot, default=default)
+    if found["blocked_by"] and found["blocked_by"]["scope"] != "bot" and not auth.bot_admin(who):
+        found["blocked_by"] = {k: v for k, v in found["blocked_by"].items() if k not in ("spent", "limit")}
+    mine = usage_limits.own(c, bot)
+    # The capped pools it counts against, nearest group first: they follow its home group.
+    pools = {"pools": usage_limits.scopes_of(c, bot, default)}
+    return {
+        **found,
+        **{"own_" + key: mine[key] for key in usage_limits.KEYS},
+        "may_edit": bot in allowed,
+        **pools,
+        "spent": spent,
+    }
+
+
+def _pool_views(c, default, led=None):
+    """Every group with what it and the whole team are capped at and have spent (the owner and administrators).
+    With `led` (a lead who is not an administrator), only those groups, each `may_edit`, and no
+    company pool."""
+    named, _ = usage_limits.groups(c, default)
+    groups = {
+        gid: {
+            "name": g.get("name") or gid,
+            "parent": g.get("parent") or None,
+            **usage_limits.pool_state(c, "group:" + gid, default=default),
+            "spent": usage_limits.spent_now(c, scope="group:" + gid, default=default),
+            **({"may_edit": True} if led is not None else {}),
+        }
+        for gid, g in named.items()
+        if led is None or gid in led
+    }
+    if led is not None:
+        return {"company": None, "groups": groups}
+    return {
+        "company": {
+            **usage_limits.pool_state(c, usage_limits.COMPANY, default=default),
+            "spent": usage_limits.spent_now(c, scope=usage_limits.COMPANY, default=default),
+        },
+        "groups": groups,
+    }
+
+
+def _usage_bots(c, auth, who):
+    """The bots whose spend the caller sees: their own, plus a group lead's led bots, as /usage/limits lists them."""
+    allowed = own_bots(c, auth, who)
+    if auth.bot_admin(who):
+        return allowed
+    return allowed | (led_bots(c, who) & {row["id"] for row in H.bot_roster(c)})
+
+
+@router.get(
+    "/api/v2/usage/limits",
+    **api_v2(
+        "Usage",
+        "getUsageLimits",
+        "The team default limit and each bot's hourly, daily, weekly and monthly limits with this period's spend, for the bots the caller may see usage for; for the owner and bot administrators also the team's and each group's combined limits (a lead who is not an administrator gets the groups it leads and those below)",
+        "UsageLimits",
+        responses={
+            "403": error("forbidden: usage is for people"),
+        },
+    ),
+)
+def limits(request: Request, deps: Injected):
+    """The company default, the limits of every bot the caller may see usage for (a lead's: also the bots in the
+    groups it leads) and, for the owner and administrators, the team's and each group's combined limits; a lead gets
+    the pools of what it leads, listed in `leads`. Each bot and pool row carries `spent`, what it has spent so far in
+    each window whether capped or not, which Strategy › Budget adds up the org chart: one read for the whole tree."""
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    auth.domain(who)
+    if who.role not in ("owner", "human"):
+        raise Problem("forbidden", "Usage is for people", 403)
+    with store.read_transaction() as c:  # one snapshot, so each bot's rows are read once (read_cache)
+        default = usage_limits.company(c)
+        admin = bool(auth.bot_admin(who))
+        from . import groups as G
+
+        led = None if admin else G.led_groups(c, who.actor)
+        allowed = own_bots(c, auth, who) | (
+            (led_bots(c, who) & {row["id"] for row in H.bot_roster(c)}) if led else set()
+        )
+        pools = _pool_views(c, default) if admin else _pool_views(c, default, led) if led else None
         return {
-            "routine": row["k"] or None,
-            "title": (found["title"] if found else "") or ("Routine" if row["k"] else "Other runs"),
-            "bot": found["bot"] if found else None,
-            "name": names.get(found["bot"], found["bot"]) if found else None,
-            **figures(row),
+            "default": default,
+            "may_edit_default": admin,
+            "pools": pools,
+            "leads": sorted(led or ()),
+            "bots": {bot: _limit_view(c, auth, who, bot, default, allowed) for bot in sorted(allowed)},
         }
 
-    def limit_view(c, who, bot, default, allowed):
-        """A bot's limits as its row shows them: the effective caps and where they came from, the period's spend
-        against them, and whether the caller may change them. A hold by a pool names the pool, and its amounts only
-        to someone who sees every bot."""
-        spent = usage_limits.spent_now(c, bot=bot, default=default)  # first: one read of every window's spend
-        found = usage_limits.state(c, bot, default=default)
-        if found["blocked_by"] and found["blocked_by"]["scope"] != "bot" and not auth.bot_admin(who):
-            found["blocked_by"] = {k: v for k, v in found["blocked_by"].items() if k not in ("spent", "limit")}
-        mine = usage_limits.own(c, bot)
-        # The capped pools it counts against, nearest group first: they follow its home group.
-        pools = {"pools": usage_limits.scopes_of(c, bot, default)}
-        return {
-            **found,
-            **{"own_" + key: mine[key] for key in usage_limits.KEYS},
-            "may_edit": bot in allowed,
-            **pools,
-            "spent": spent,
-        }
 
-    def pool_views(c, default, led=None):
-        """Every group with what it and the whole team are capped at and have spent (the owner and administrators).
-        With `led` (a lead who is not an administrator), only those groups, each `may_edit`, and no
-        company pool."""
-        named, _ = usage_limits.groups(c, default)
-        groups = {
-            gid: {
-                "name": g.get("name") or gid,
-                "parent": g.get("parent") or None,
-                **usage_limits.pool_state(c, "group:" + gid, default=default),
-                "spent": usage_limits.spent_now(c, scope="group:" + gid, default=default),
-                **({"may_edit": True} if led is not None else {}),
-            }
-            for gid, g in named.items()
-            if led is None or gid in led
+@router.put(
+    "/api/v2/usage/limits",
+    **api_v2(
+        "Usage",
+        "setUsageDefault",
+        "The default limit for bots with none of their own, in estimated USD (empty is no limit), and whether subscription runs count toward every limit (owner and bot administrators)",
+        "UsageDefaultView",
+        responses={
+            "403": error("forbidden: only the owner and bot administrators set the default"),
+        },
+    ),
+)
+def set_default(request: Request, body: M.UsageDefault, deps: Injected):
+    """The default for bots with no limit of their own (owner and bot administrators)."""
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+    auth.domain(who)
+
+    def work(c):
+        if not auth.bot_admin(who):
+            raise Problem("forbidden", "Only the owner and administrators set the company default", 403)
+        stored = usage_limits.company(c)
+        # Laid over the stored default (backend/usage.py `amounts`); the subscription switch left out keeps its
+        # value too.
+        counted = (
+            body.count_subscription if "count_subscription" in body.model_fields_set else stored["count_subscription"]
+        )
+        value = {
+            **{key: stored[key] for key in usage_limits.KEYS},
+            **amounts(c, body),
+            "count_subscription": bool(counted),
         }
-        if led is not None:
-            return {"company": None, "groups": groups}
-        return {
-            "company": {
-                **usage_limits.pool_state(c, usage_limits.COMPANY, default=default),
-                "spent": usage_limits.spent_now(c, scope=usage_limits.COMPANY, default=default),
+        usage_limits.save_default(c, value, value["count_subscription"], who.actor)
+        H.event(c, who.actor, "usage.default", "company", value)
+        return {"default": usage_limits.company(c)}
+
+    return mutate(request, body, work)
+
+
+def _set_pool(request, auth, mutate, scope, body):
+    """A limit on the combined spend of the whole team or a group; a field set to null removes it, a field left out keeps it."""
+    who = request.state.identity
+    auth.domain(who)
+    return mutate(request, body, lambda c: save_pool(c, auth, who, scope, body))
+
+
+@router.put(
+    "/api/v2/usage/pools/company",
+    **api_v2(
+        "Usage",
+        "setTeamUsageLimit",
+        "A limit on every bot's estimated spend together, per hour, day, week and month; null removes a field, one left out stays. Over it, no bot takes a new job (owner and bot administrators)",
+        "UsagePoolLimit",
+        responses={
+            "403": error("forbidden: only the owner and administrators set team limits"),
+        },
+    ),
+)
+def set_company_pool(request: Request, body: M.UsageLimit, deps: Injected):
+    """A limit on every bot's spend together: over it, no bot takes a new job."""
+    auth = deps.auth
+    mutate = deps.mutate
+    return _set_pool(request, auth, mutate, usage_limits.COMPANY, body)
+
+
+@router.put(
+    "/api/v2/usage/pools/groups/{group}",
+    **api_v2(
+        "Usage",
+        "setGroupUsageLimit",
+        "A limit on the estimated spend of a group's bots together, nested groups included; null removes a field, one left out stays. Over it, none of them takes a new job (owner and bot administrators; also the lead of the group or one above it, within the parent group's limit)",
+        "UsagePoolLimit",
+        responses={
+            "403": error("forbidden: only the owner, administrators and the group's leads set group limits"),
+            "404": error("not_found: no such group"),
+        },
+    ),
+)
+def set_group_pool(request: Request, group: str, body: M.UsageLimit, deps: Injected):
+    """A limit on the spend of a group's bots together, nested groups included: over it, none of them takes a new job."""
+    auth = deps.auth
+    mutate = deps.mutate
+    return _set_pool(request, auth, mutate, "group:" + group, body)
+
+
+@router.post(
+    "/api/v2/usage/queues/purge",
+    **api_v2(
+        "Usage",
+        "purgeAutomaticQueue",
+        "Cancel queued automatic wakes and waits for the whole team (scope company) or one group and the groups under it (scope group:<id>). Tasks stay on their current step. Messages from people, and Tico's notices of a person's own act, stay queued. A run that has already started finishes (owner and bot administrators)",
+        "QueuePurgeResult",
+        responses={
+            "403": error("forbidden: only the owner and bot administrators purge the queue"),
+            "404": error("not_found: no such group"),
+        },
+    ),
+)
+def purge_queue(request: Request, body: M.QueuePurge, deps: Injected):
+    """Cancel queued automatic wakes and waits for the team or one group. Tasks stay. Messages from people stay
+    queued. A run that has already started finishes."""
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+    auth.domain(who)
+
+    def work(c):
+        if not auth.bot_admin(who):
+            raise Problem("forbidden", "Only the owner and administrators clear the automatic queue", 403)
+        scope = (body.scope or usage_limits.COMPANY).strip()
+        bots = queue_purge.bots_for(c, scope)
+        result = queue_purge.apply(c, bots)
+        H.event(c, who.actor, "usage.queue-purged", scope, result)
+        return {"scope": scope, **result}
+
+    return mutate(request, body, work)
+
+
+@router.put(
+    "/api/v2/usage/limits/{bot}",
+    **api_v2(
+        "Usage",
+        "setBotUsageLimit",
+        "A bot's own 30-minute, daily, weekly and monthly limit in estimated USD; empty follows the team default. Owner and administrators, the person who runs the bot within the team default, and a group lead for the bots in the group and those below. A bot over a limit takes no new job until the period turns over or the limit is raised",
+        "BotUsageLimit",
+        responses={
+            "403": error("forbidden: not the bot's owner, administrator or group lead; limit: above the team default"),
+            "404": error("not_found: no such bot"),
+        },
+    ),
+)
+def set_limit(request: Request, bot: str, body: M.UsageLimit, deps: Injected):
+    """A bot's own 30-minute, daily, weekly and monthly limit in estimated USD; a field set to null follows the company default, a field left out keeps it. A
+    person who runs the bot but is not an administrator may not go above the company default. A group's lead may set
+    it for every bot in the group."""
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+    auth.domain(who)
+
+    def work(c):
+        ref = (H.resolve_bot(c, bot) or {}).get("id", bot)
+        default, allowed = save_limit(c, auth, who, ref, body)
+        return {"bot": ref, "limit": _limit_view(c, auth, who, ref, default, allowed)}
+
+    return mutate(request, body, work)
+
+
+@router.get(
+    "/api/v2/usage",
+    **api_v2(
+        "Usage",
+        "getUsage",
+        "Estimated spend over from..to (UTC dates, or UTC times for an exact window; default the last 7 days), grouped by bot (default), day, hour (at most 7 days), routine, task (the top 25), harness, model, effort or subscription, filterable by those run dimensions, department (__unknown__ selects missing values) and bots (slugs, comma separated). The owner and bot administrators see every bot; anyone else sees the bots they run or own. ?bot=<bot id or slug> is that bot's daily series, top routines, top 10 tasks (the rest summed) and models instead",
+        "Usage",
+        parameters={
+            "from": "Start of the window: a UTC day (YYYY-MM-DD, from its start) or an ISO-8601 time "
+            "(2026-11-18T17:00:00Z, included). Default: 6 days before to",
+            "to": "End of the window: a UTC day (YYYY-MM-DD, that whole day included) or an ISO-8601 time "
+            "(2026-11-18T20:00:00Z, excluded). Default: today. A time with no offset is UTC. At most 366 days, "
+            "7 for group=hour",
+            "group": "How rows are grouped: bot (default), day, hour (each UTC hour of the window up to now, empty "
+            "ones as zeros), routine, task, harness, model, effort or subscription",
+            "department": "Only the bots of this team (department)",
+            "bot": "One bot (its id or slug): its daily series, top routines, top 10 tasks and models instead of rows",
+            "bots": "Only these bots: slugs or ids, comma separated",
+            **{
+                key: f"Only the runs with this {key} (a value from `dimensions`; __unknown__: not recorded)"
+                for key in DIMENSIONS
             },
-            "groups": groups,
-        }
-
-    def usage_bots(c, auth, who):
-        """The bots whose spend the caller sees: their own, plus a group lead's led bots, as /usage/limits lists them."""
-        allowed = own_bots(c, auth, who)
-        if auth.bot_admin(who):
-            return allowed
-        return allowed | (led_bots(c, who) & {row["id"] for row in H.bots(c)})
-
-    @app.get(
-        "/api/v2/usage/limits",
-        **api_v2(
-            "Usage",
-            "getUsageLimits",
-            "The team default limit and each bot's hourly, daily, weekly and monthly limits with this period's spend, for the bots the caller may see usage for; for the owner and bot administrators also the team's and each group's combined limits (a lead who is not an administrator gets the groups it leads and those below)",
-            "UsageLimits",
-        ),
-    )
-    def limits(request: Request):
-        """The company default, the limits of every bot the caller may see usage for (a lead's: also the bots in the
-        groups it leads) and, for the owner and administrators, the team's and each group's combined limits; a lead gets
-        the pools of what it leads, listed in `leads`. Each bot and pool row carries `spent`, what it has spent so far in
-        each window whether capped or not, which Strategy › Budget adds up the org chart: one read for the whole tree."""
-        who = request.state.identity
-        auth.domain(who)
-        if who.role not in ("owner", "human"):
-            raise Problem("forbidden", "Usage is for people", 403)
-        with store.read_transaction() as c:  # one snapshot, so each bot's rows are read once (read_cache)
-            default = usage_limits.company(c)
-            admin = bool(auth.bot_admin(who))
-            from . import groups as G
-
-            led = None if admin else G.led_groups(c, who.actor)
-            allowed = own_bots(c, auth, who) | ((led_bots(c, who) & {row["id"] for row in H.bots(c)}) if led else set())
-            pools = pool_views(c, default) if admin else pool_views(c, default, led) if led else None
-            return {
-                "default": default,
-                "may_edit_default": admin,
-                "pools": pools,
-                "leads": sorted(led or ()),
-                "bots": {bot: limit_view(c, who, bot, default, allowed) for bot in sorted(allowed)},
-            }
-
-    @app.put(
-        "/api/v2/usage/limits",
-        **api_v2(
-            "Usage",
-            "setUsageDefault",
-            "The default limit for bots with none of their own, in estimated USD (empty is no limit), and whether subscription runs count toward every limit (owner and bot administrators)",
-            "UsageDefaultView",
-        ),
-    )
-    def set_default(request: Request, body: M.UsageDefault):
-        """The default for bots with no limit of their own (owner and bot administrators)."""
-        who = request.state.identity
-        auth.domain(who)
-
-        def work(c):
-            if not auth.bot_admin(who):
-                raise Problem("forbidden", "Only the owner and administrators set the company default", 403)
-            stored = usage_limits.company(c)
-            # Laid over the stored default (backend/usage.py `amounts`); the subscription switch left out keeps its
-            # value too.
-            counted = (
-                body.count_subscription
-                if "count_subscription" in body.model_fields_set
-                else stored["count_subscription"]
+        },
+        responses={
+            "403": error("forbidden: usage is for people, and one bot's usage for its owners and administrators"),
+            "404": error("not_found: no such bot (the bot filter)"),
+        },
+    ),
+)
+def usage(
+    request: Request,
+    deps: Injected,
+    group: str = "bot",
+    department: str | None = None,
+    bot: str | None = None,
+    start: str | None = Query(None, alias="from"),
+    end: str | None = Query(None, alias="to"),
+    bots: str | None = None,
+    harness: str | None = None,
+    model: str | None = None,
+    effort: str | None = None,
+    subscription: str | None = None,
+):
+    """Estimated model spend per bot, per day, per hour, per routine, per task (its top TOP_TASKS by spend) or per
+    dimension over `from`..`to` (UTC dates, or UTC times for an exact window; default the last seven days); `bots`
+    (slugs, comma separated) narrows it to those bots; `bot` is one bot's daily series and top routines."""
+    store = deps.store
+    auth = deps.auth
+    settings = deps.settings
+    who = request.state.identity
+    auth.domain(who)
+    if who.role not in ("owner", "human"):
+        raise Problem("forbidden", "Usage is for people", 403)
+    if group not in GROUPS:
+        raise Problem("group", "group must be one of: " + ", ".join(GROUPS), 422)
+    first, last = _window(start, end, None if bot else group)
+    asked = {"harness": harness, "model": model, "effort": effort, "subscription": subscription}
+    filters = {key: value for key, value in asked.items() if value}
+    # One snapshot: the budget nodes, roster and spend each bot's limit reads are read once for every row.
+    with store.read_transaction() as c:
+        allowed = _usage_bots(c, auth, who)
+        people, configs = views.roster(c), views.entries(c, settings.github_owner)
+        depts = {slug: P.team_of(slug, configs, people) or "" for slug in allowed}
+        names = {row["id"]: row["display_name"] or row["slug"] for row in H.bot_roster(c)}
+        base = {"from": shown(first), "to": shown(last), "prices_as_of": providers.PRICES_AS_OF}
+        if bot:
+            bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
+            if bot not in names or not auth.visible_bot(c, who, bot):
+                raise Problem("not_found", "Bot not found", 404)
+            if bot not in allowed:
+                raise Problem("forbidden", "Usage is for a bot's owners and administrators", 403)
+            daily = {r["k"]: r for r in query(c, "substr(t.started_at, 1, 10)", "", {bot}, first, last, filters)}
+            series = [
+                {"day": day, **(figures(daily[day]) if day in daily else EMPTY_DAY)} for day in _days(first, last)
+            ]
+            routines = sorted(
+                (
+                    _routine_row(c, r, names)
+                    for r in query(c, "coalesce(s.id, '')", ROUTINE_JOIN, {bot}, first, last, filters)
+                ),
+                key=lambda r: (-spend(r), -r["runs"]),
             )
-            value = {
-                **{key: stored[key] for key in usage_limits.KEYS},
-                **amounts(c, body),
-                "count_subscription": bool(counted),
-            }
-            usage_limits.save_default(c, value, value["count_subscription"], who.actor)
-            H.event(c, who.actor, "usage.default", "company", value)
-            return {"default": usage_limits.company(c)}
-
-        return mutate(request, body, work)
-
-    def set_pool(request, scope, body):
-        """A limit on the combined spend of the whole team or a group; a field set to null removes it, a field left out keeps it."""
-        who = request.state.identity
-        auth.domain(who)
-        return mutate(request, body, lambda c: save_pool(c, auth, who, scope, body))
-
-    @app.put(
-        "/api/v2/usage/pools/company",
-        **api_v2(
-            "Usage",
-            "setTeamUsageLimit",
-            "A limit on every bot's estimated spend together, per hour, day, week and month; null removes a field, one left out stays. Over it, no bot takes a new job (owner and bot administrators)",
-            "UsagePoolLimit",
-        ),
-    )
-    def set_company_pool(request: Request, body: M.UsageLimit):
-        """A limit on every bot's spend together: over it, no bot takes a new job."""
-        return set_pool(request, usage_limits.COMPANY, body)
-
-    @app.put(
-        "/api/v2/usage/pools/groups/{group}",
-        **api_v2(
-            "Usage",
-            "setGroupUsageLimit",
-            "A limit on the estimated spend of a group's bots together, nested groups included; null removes a field, one left out stays. Over it, none of them takes a new job (owner and bot administrators; also the lead of the group or one above it, within the parent group's limit)",
-            "UsagePoolLimit",
-        ),
-    )
-    def set_group_pool(request: Request, group: str, body: M.UsageLimit):
-        """A limit on the spend of a group's bots together, nested groups included: over it, none of them takes a new job."""
-        return set_pool(request, "group:" + group, body)
-
-    @app.post(
-        "/api/v2/usage/queues/purge",
-        **api_v2(
-            "Usage",
-            "purgeAutomaticQueue",
-            "Cancel queued automatic wakes and waits for the whole team (scope company) or one group and the groups under it (scope group:<id>). Tasks stay on their current step. Messages from people, and Tico's notices of a person's own act, stay queued. A run that has already started finishes (owner and bot administrators)",
-            "QueuePurgeResult",
-        ),
-    )
-    def purge_queue(request: Request, body: M.QueuePurge):
-        """Cancel queued automatic wakes and waits for the team or one group. Tasks stay. Messages from people stay
-        queued. A run that has already started finishes."""
-        who = request.state.identity
-        auth.domain(who)
-
-        def work(c):
-            if not auth.bot_admin(who):
-                raise Problem("forbidden", "Only the owner and administrators clear the automatic queue", 403)
-            scope = (body.scope or usage_limits.COMPANY).strip()
-            bots = queue_purge.bots_for(c, scope)
-            result = queue_purge.apply(c, bots)
-            H.event(c, who.actor, "usage.queue-purged", scope, result)
-            return {"scope": scope, **result}
-
-        return mutate(request, body, work)
-
-    @app.put(
-        "/api/v2/usage/limits/{bot}",
-        **api_v2(
-            "Usage",
-            "setBotUsageLimit",
-            "A bot's own 30-minute, daily, weekly and monthly limit in estimated USD; empty follows the team default. Owner and administrators, the person who runs the bot within the team default, and a group lead for the bots in the group and those below. A bot over a limit takes no new job until the period turns over or the limit is raised",
-            "BotUsageLimit",
-        ),
-    )
-    def set_limit(request: Request, bot: str, body: M.UsageLimit):
-        """A bot's own 30-minute, daily, weekly and monthly limit in estimated USD; a field set to null follows the company default, a field left out keeps it. A
-        person who runs the bot but is not an administrator may not go above the company default. A group's lead may set
-        it for every bot in the group."""
-        who = request.state.identity
-        auth.domain(who)
-
-        def work(c):
-            ref = (H.resolve_bot(c, bot) or {}).get("id", bot)
-            default, allowed = save_limit(c, auth, who, ref, body)
-            return {"bot": ref, "limit": limit_view(c, who, ref, default, allowed)}
-
-        return mutate(request, body, work)
-
-    @app.get(
-        "/api/v2/usage",
-        **api_v2(
-            "Usage",
-            "getUsage",
-            "Estimated spend over from..to (UTC dates, or UTC times for an exact window; default the last 7 days), grouped by bot (default), day, hour (at most 7 days), routine, task (the top 25), harness, model, effort or subscription, filterable by those run dimensions, department (__unknown__ selects missing values) and bots (slugs, comma separated). The owner and bot administrators see every bot; anyone else sees the bots they run or own. ?bot=<bot id or slug> is that bot's daily series, top routines, top 10 tasks (the rest summed) and models instead",
-            "Usage",
-            parameters={
-                "from": "Start of the window: a UTC day (YYYY-MM-DD, from its start) or an ISO-8601 time "
-                "(2026-11-18T17:00:00Z, included). Default: 6 days before to",
-                "to": "End of the window: a UTC day (YYYY-MM-DD, that whole day included) or an ISO-8601 time "
-                "(2026-11-18T20:00:00Z, excluded). Default: today. A time with no offset is UTC. At most 366 days, "
-                "7 for group=hour",
-                "group": "How rows are grouped: bot (default), day, hour (each UTC hour of the window up to now, empty "
-                "ones as zeros), routine, task, harness, model, effort or subscription",
-            },
-        ),
-    )
-    def usage(
-        request: Request,
-        group: str = "bot",
-        department: str | None = None,
-        bot: str | None = None,
-        start: str | None = Query(None, alias="from"),
-        end: str | None = Query(None, alias="to"),
-    ):
-        """Estimated model spend per bot, per day, per hour, per routine, per task (its top TOP_TASKS by spend) or per
-        dimension over `from`..`to` (UTC dates, or UTC times for an exact window; default the last seven days); `bots`
-        (slugs, comma separated) narrows it to those bots; `bot` is one bot's daily series and top routines."""
-        who = request.state.identity
-        auth.domain(who)
-        if who.role not in ("owner", "human"):
-            raise Problem("forbidden", "Usage is for people", 403)
-        if group not in GROUPS:
-            raise Problem("group", "group must be one of: " + ", ".join(GROUPS), 422)
-        first, last = window(start, end, None if bot else group)
-        filters = {key: request.query_params[key] for key in DIMENSIONS if request.query_params.get(key)}
-        # One snapshot: the budget nodes, roster and spend each bot's limit reads are read once for every row.
-        with store.read_transaction() as c:
-            allowed = usage_bots(c, auth, who)
-            people, configs = views.roster(c), views.entries(c, settings.github_owner)
-            depts = {slug: P.team_of(slug, configs, people) or "" for slug in allowed}
-            names = {row["id"]: row["display_name"] or row["slug"] for row in H.bots(c)}
-            base = {"from": shown(first), "to": shown(last), "prices_as_of": providers.PRICES_AS_OF}
-            if bot:
-                bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
-                if bot not in names or not auth.visible_bot(c, who, bot):
-                    raise Problem("not_found", "Bot not found", 404)
-                if bot not in allowed:
-                    raise Problem("forbidden", "Usage is for a bot's owners and administrators", 403)
-                daily = {r["k"]: r for r in query(c, "substr(t.started_at, 1, 10)", "", {bot}, first, last, filters)}
-                series = [
-                    {"day": day, **(figures(daily[day]) if day in daily else EMPTY_DAY)} for day in days(first, last)
-                ]
-                routines = sorted(
-                    (
-                        routine_row(c, r, names)
-                        for r in query(c, "coalesce(s.id, '')", ROUTINE_JOIN, {bot}, first, last, filters)
-                    ),
-                    key=lambda r: (-spend(r), -r["runs"]),
-                )
-                total = totals(query(c, "'all'", "", {bot}, first, last, filters))
-                whole = spend(total)
-
-                def ranked(rows):
-                    for row in rows:
-                        row["share"] = round(spend(row) / whole, 4) if whole else 0.0
-                    return sorted(rows, key=lambda r: (-spend(r), -tokens(r), -r["runs"], r["name"]))
-
-                tasks = ranked(
-                    [
-                        {"value": r["k"] or None, "name": r["k"] or "Chats and other runs", **figures(r)}
-                        for r in query(c, task_key(auth.task_sql(c, who)), "", {bot}, first, last, filters)
-                    ]
-                )
-                # Runs with no task keep their own row: the rest line counts tasks only.
-                named = [t for t in tasks if t["value"]]
-                rest = named[DETAIL_TASKS:]
-                tasks = [t for t in tasks if t not in rest]
-                rest_figures = totals([raw(r) for r in rest]) if rest else dict(EMPTY_DAY)
-                models = ranked(
-                    [
-                        {"value": r["k"] or None, "name": r["k"] or "Not recorded / not applicable", **figures(r)}
-                        for r in query(c, DIMENSIONS["model"], "", {bot}, first, last, filters)
-                    ]
-                )
-                return {
-                    **base,
-                    "bot": bot,
-                    "name": names[bot],
-                    "department": depts.get(bot) or None,
-                    "limit": limit_view(c, who, bot, usage_limits.company(c), allowed),
-                    "totals": total,
-                    "daily": series,
-                    "routines": routines[:TOP_ROUTINES],
-                    "tasks": tasks,
-                    "tasks_more": {"count": len(rest), **rest_figures},
-                    "models": models,
-                }
-            only = {
-                (H.resolve_bot(c, s) or {}).get("id", s)
-                for s in (s.strip() for s in (request.query_params.get("bots") or "").split(","))
-                if s
-            }
-            slugs = {s for s in allowed if (not department or depts.get(s) == department) and (not only or s in only)}
-            total = totals(query(c, "'all'", "", slugs, first, last, filters))
-            if group == "bot":
-                default = usage_limits.company(c)
-                rows = [
-                    {
-                        "bot": r["k"],
-                        "name": names.get(r["k"], r["k"]),
-                        "department": depts.get(r["k"]) or None,
-                        **figures(r),
-                        "limit": limit_view(c, who, r["k"], default, allowed),
-                    }
-                    for r in query(c, "t.bot", "", slugs, first, last, filters)
-                ]
-            elif group == "day":
-                rows = [
-                    {"day": r["k"], **figures(r)}
-                    for r in query(c, "substr(t.started_at, 1, 10)", "", slugs, first, last, filters)
-                ]
-            elif group == "hour":
-                hourly = {r["k"]: r for r in query(c, "substr(t.started_at, 1, 13)", "", slugs, first, last, filters)}
-                rows = [
-                    {"hour": hour + ":00:00Z", **(figures(hourly[hour]) if hour in hourly else EMPTY_DAY)}
-                    for hour in sorted(set(hours(first, last, datetime.now(timezone.utc))) | set(hourly))
-                ]
-            elif group == "task":
-                rows = [
-                    {"value": r["k"] or None, "name": r["k"] or "Chats and other runs", **figures(r)}
-                    for r in query(c, task_key(auth.task_sql(c, who)), "", slugs, first, last, filters)
-                ]
-            elif group in DIMENSIONS:
-                rows = [
-                    {
-                        "value": r["k"] or None,
-                        "name": usage_label(c, r["k"] or "")
-                        if group == "subscription"
-                        else r["k"] or "Not recorded / not applicable",
-                        **figures(r),
-                    }
-                    for r in query(c, DIMENSIONS[group], "", slugs, first, last, filters)
-                ]
-            else:
-                rows = [
-                    routine_row(c, r, names)
-                    for r in query(c, "coalesce(s.id, '')", ROUTINE_JOIN, slugs, first, last, filters)
-                ]
+            total = _totals(query(c, "'all'", "", {bot}, first, last, filters))
             whole = spend(total)
-            for row in rows:
-                row["share"] = round(spend(row) / whole, 4) if whole else 0.0
-            if group in ("day", "hour"):
-                rows.sort(key=lambda r: r[group])
-            else:
-                rows.sort(
-                    key=lambda r: (
-                        -spend(r),
-                        -(r["input_tokens"] + r["cached_tokens"] + r["cache_write_tokens"] + r["output_tokens"]),
-                        -r["runs"],
-                    )
-                )
-            if group == "task":
-                rows = rows[:TOP_TASKS]
-            dimensions = dimension_values(c, slugs, first, last)
+
+            def ranked(rows):
+                for row in rows:
+                    row["share"] = round(spend(row) / whole, 4) if whole else 0.0
+                return sorted(rows, key=lambda r: (-spend(r), -tokens(r), -r["runs"], r["name"]))
+
+            tasks = ranked(
+                [
+                    {"value": r["k"] or None, "name": r["k"] or "Chats and other runs", **figures(r)}
+                    for r in query(c, task_key(auth.task_sql(c, who)), "", {bot}, first, last, filters)
+                ]
+            )
+            # Runs with no task keep their own row: the rest line counts tasks only.
+            named = [t for t in tasks if t["value"]]
+            rest = named[DETAIL_TASKS:]
+            tasks = [t for t in tasks if t not in rest]
+            rest_figures = _totals([raw(r) for r in rest]) if rest else dict(EMPTY_DAY)
+            models = ranked(
+                [
+                    {"value": r["k"] or None, "name": r["k"] or "Not recorded / not applicable", **figures(r)}
+                    for r in query(c, DIMENSIONS["model"], "", {bot}, first, last, filters)
+                ]
+            )
             return {
                 **base,
-                "group": group,
-                "department": department or None,
+                "bot": bot,
+                "name": names[bot],
+                "department": depts.get(bot) or None,
+                "limit": _limit_view(c, auth, who, bot, usage_limits.company(c), allowed),
                 "totals": total,
-                "rows": rows,
-                "departments": sorted({d for d in depts.values() if d}),
-                "dimension_labels": {
-                    "subscription": {k or "__unknown__": usage_label(c, k) for k in dimensions["subscription"]}
-                },
-                "dimensions": {key: [k or "__unknown__" for k in values] for key, values in dimensions.items()},
+                "daily": series,
+                "routines": routines[:TOP_ROUTINES],
+                "tasks": tasks,
+                "tasks_more": {"count": len(rest), **rest_figures},
+                "models": models,
             }
+        only = {(H.resolve_bot(c, s) or {}).get("id", s) for s in (s.strip() for s in (bots or "").split(",")) if s}
+        slugs = {s for s in allowed if (not department or depts.get(s) == department) and (not only or s in only)}
+        total = _totals(query(c, "'all'", "", slugs, first, last, filters))
+        if group == "bot":
+            default = usage_limits.company(c)
+            rows = [
+                {
+                    "bot": r["k"],
+                    "name": names.get(r["k"], r["k"]),
+                    "department": depts.get(r["k"]) or None,
+                    **figures(r),
+                    "limit": _limit_view(c, auth, who, r["k"], default, allowed),
+                }
+                for r in query(c, "t.bot", "", slugs, first, last, filters)
+            ]
+        elif group == "day":
+            rows = [
+                {"day": r["k"], **figures(r)}
+                for r in query(c, "substr(t.started_at, 1, 10)", "", slugs, first, last, filters)
+            ]
+        elif group == "hour":
+            hourly = {r["k"]: r for r in query(c, "substr(t.started_at, 1, 13)", "", slugs, first, last, filters)}
+            rows = [
+                {"hour": hour + ":00:00Z", **(figures(hourly[hour]) if hour in hourly else EMPTY_DAY)}
+                for hour in sorted(set(hours(first, last, datetime.now(timezone.utc))) | set(hourly))
+            ]
+        elif group == "task":
+            rows = [
+                {"value": r["k"] or None, "name": r["k"] or "Chats and other runs", **figures(r)}
+                for r in query(c, task_key(auth.task_sql(c, who)), "", slugs, first, last, filters)
+            ]
+        elif group in DIMENSIONS:
+            rows = [
+                {
+                    "value": r["k"] or None,
+                    "name": usage_label(c, r["k"] or "")
+                    if group == "subscription"
+                    else r["k"] or "Not recorded / not applicable",
+                    **figures(r),
+                }
+                for r in query(c, DIMENSIONS[group], "", slugs, first, last, filters)
+            ]
+        else:
+            rows = [
+                _routine_row(c, r, names)
+                for r in query(c, "coalesce(s.id, '')", ROUTINE_JOIN, slugs, first, last, filters)
+            ]
+        whole = spend(total)
+        for row in rows:
+            row["share"] = round(spend(row) / whole, 4) if whole else 0.0
+        if group in ("day", "hour"):
+            rows.sort(key=lambda r: r[group])
+        else:
+            rows.sort(
+                key=lambda r: (
+                    -spend(r),
+                    -(r["input_tokens"] + r["cached_tokens"] + r["cache_write_tokens"] + r["output_tokens"]),
+                    -r["runs"],
+                )
+            )
+        if group == "task":
+            rows = rows[:TOP_TASKS]
+        dimensions = dimension_values(c, slugs, first, last)
+        return {
+            **base,
+            "group": group,
+            "department": department or None,
+            "totals": total,
+            "rows": rows,
+            "departments": sorted({d for d in depts.values() if d}),
+            "dimension_labels": {
+                "subscription": {k or "__unknown__": usage_label(c, k) for k in dimensions["subscription"]}
+            },
+            "dimensions": {key: [k or "__unknown__" for k in values] for key, values in dimensions.items()},
+        }

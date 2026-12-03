@@ -28,15 +28,22 @@ A bot with no profile (a database from before profiles) runs as a doer until `mi
 """
 
 import re
+from dataclasses import dataclass
 from fnmatch import fnmatchcase
-from typing import Literal
+from typing import TYPE_CHECKING, Any, Literal
 
+from fastapi import Request
 from pydantic import Field
 
+from . import api_routing
 from . import hubdb as H
 from .models import Contract
 from . import bot_settings as BS
 from .api_contract import api_v2
+from .deps import Injected
+
+if TYPE_CHECKING:
+    from .settings_admin import SettingsAdmin
 
 DOER, REVIEWER, LEAD, MANAGER, RESPONDER, MONITOR, CUSTOM = (
     "doer",
@@ -267,12 +274,12 @@ def choices():
 
 def of_bot(c, bot):
     """The bot's profile name as the engine reads it (doer when it has none)."""
-    row = c.execute(BS.ONE_SQL, (bot,)).fetchone()
+    row = BS.one(c, bot)
     return name_of(H._json(row[0], {}) if row else {}) or DOER
 
 
 def config_of(c, bot):
-    row = c.execute(BS.ONE_SQL, (bot,)).fetchone()
+    row = BS.one(c, bot)
     return H._json(row[0], {}) or {} if row else {}
 
 
@@ -664,59 +671,82 @@ def mismatches(c):
 
 
 # ---------------------------------------------------------------------------------------------------- the routes
-def install(app, store, auth, mutate, settings_admin):
-    from fastapi import Request
+@dataclass(frozen=True)
+class Services:
+    settings_admin: "SettingsAdmin"
+
+
+def wire(app: Any, *, settings_admin: "SettingsAdmin") -> None:
+    app.state.profiles_services = Services(settings_admin=settings_admin)
+
+
+def _seeing(auth, c, who, bot):
     from .store import Problem
 
-    def seeing(c, who, bot):
-        auth.domain(who)
-        if not H.bot(c, bot):
-            raise Problem("not_found", "Bot not found", 404)
-        auth.require_see(c, who, bot)
+    auth.domain(who)
+    if not H.bot(c, bot):
+        raise Problem("not_found", "Bot not found", 404)
+    auth.require_see(c, who, bot)
 
-    @app.get(
-        "/api/v2/profiles",
-        **api_v2(
-            "Bots",
-            "listProfiles",
-            "Every bot profile with its one-line description, its values and the wake rows it adds, for a picker",
-            "ProfileChoices",
-        ),
-    )
-    def profile_choices(request: Request):
-        """Every profile with its one-line description, its values and the wake rows it adds, for a picker."""
-        auth.domain(request.state.identity)
-        return {"profiles": choices()}
 
-    @app.get(
-        "/api/v2/bots/{bot}/profile",
-        **api_v2("Bots", "getBotProfile", "A bot's profile and the values it runs on", "BotProfileState"),
-    )
-    def bot_profile(request: Request, bot: str):
-        """The bot's profile and the values it runs on."""
-        who = request.state.identity
-        with store.read() as c:
-            bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
-            seeing(c, who, bot)
-            return view(c, bot, settings_admin._config(c, bot))
+router = api_routing.router()
 
-    @app.post(
-        "/api/v2/bots/{bot}/profile",
-        **api_v2(
-            "Bots",
-            "setBotProfile",
-            "Set the bot's profile (doer, reviewer, lead, manager, responder, monitor, custom); leaving custom deletes the wake rules it copied and needs confirm_drop_rules",
-            "BotProfileState",
-        ),
-    )
-    def bot_profile_set(request: Request, bot: str, body: BotProfile):
-        """Set the bot's profile; the revision you read must still be current (409 version_conflict otherwise)."""
-        who = request.state.identity
-        with store.read() as c:
-            bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
 
-        def work(c):
-            seeing(c, who, bot)
-            return set_profile(settings_admin, c, who, bot, body)
+@router.get(
+    "/api/v2/profiles",
+    **api_v2(
+        "Bots",
+        "listProfiles",
+        "Every bot profile with its one-line description, its values and the wake rows it adds, for a picker",
+        "ProfileChoices",
+    ),
+)
+def profile_choices(request: Request, deps: Injected):
+    """Every profile with its one-line description, its values and the wake rows it adds, for a picker."""
+    auth = deps.auth
+    auth.domain(request.state.identity)
+    return {"profiles": choices()}
 
-        return mutate(request, body, work)
+
+@router.get(
+    "/api/v2/bots/{bot}/profile",
+    **api_v2("Bots", "getBotProfile", "A bot's profile and the values it runs on", "BotProfileState"),
+)
+def bot_profile(request: Request, bot: str, deps: Injected):
+    """The bot's profile and the values it runs on."""
+    store = deps.store
+    auth = deps.auth
+    services: Services = request.app.state.profiles_services
+    settings_admin = services.settings_admin
+    who = request.state.identity
+    with store.read() as c:
+        bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
+        _seeing(auth, c, who, bot)
+        return view(c, bot, settings_admin._config(c, bot))
+
+
+@router.post(
+    "/api/v2/bots/{bot}/profile",
+    **api_v2(
+        "Bots",
+        "setBotProfile",
+        "Set the bot's profile (doer, reviewer, lead, manager, responder, monitor, custom); leaving custom deletes the wake rules it copied and needs confirm_drop_rules",
+        "BotProfileState",
+    ),
+)
+def bot_profile_set(request: Request, bot: str, body: BotProfile, deps: Injected):
+    """Set the bot's profile; the revision you read must still be current (409 version_conflict otherwise)."""
+    store = deps.store
+    auth = deps.auth
+    mutate = deps.mutate
+    services: Services = request.app.state.profiles_services
+    settings_admin = services.settings_admin
+    who = request.state.identity
+    with store.read() as c:
+        bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
+
+    def work(c):
+        _seeing(auth, c, who, bot)
+        return set_profile(settings_admin, c, who, bot, body)
+
+    return mutate(request, body, work)

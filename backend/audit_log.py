@@ -8,6 +8,10 @@ its append-only triggers are migration 0010 (backend/migrations).
 
 import json
 
+from fastapi import Request
+
+from . import api_routing
+from .deps import Injected
 from .store import H, encode
 from .api_contract import api_v2
 
@@ -57,10 +61,10 @@ def rows(c, obj=None, actor=None, limit=LIMIT, before=None, versions=False, who=
             sql += f" AND {column}=?"
             args.append(value)
     if who is not None:
-        from . import mailbox_access, threads
+        from . import channel_hooks, threads
         from .automations import INTAKE_AUTOMATION, readable_intake_ids
 
-        inboxes = mailbox_access.readable_intake_inboxes(c, who)
+        inboxes = channel_hooks.mail().readable_intake_inboxes(c, who)
         sql += " AND (object NOT GLOB ? OR object IN (SELECT value FROM json_each(?)))"
         args += [
             "automation:" + INTAKE_AUTOMATION + "*",
@@ -89,30 +93,32 @@ def rows(c, obj=None, actor=None, limit=LIMIT, before=None, versions=False, who=
     return {"rows": shown, "next": last and last["created_at"] + "|" + last["id"]}
 
 
-def install(app, store, auth):
-    from fastapi import Request
+router = api_routing.router()
 
-    @app.get(
-        "/api/v2/audit",
-        **api_v2(
-            "Team",
-            "listAudit",
-            "Who changed caps, spend, groups and automations, newest first (owner: company; others: their own). "
-            "Conversation intake and outside thread changes also require inbox access.",
-            "AuditPage",
-        ),
-    )
-    def audit_view(request: Request, object: str | None = None, limit: int = LIMIT, before: str | None = None):
-        """Who changed what. The owner reads company changes; anyone else reads only their own changes.
-        Intake and outside thread changes also require access to the inbox."""
-        who = request.state.identity
-        auth.domain(who)
-        from .org_rules import redact_audit
-        from . import risk
 
-        with store.read() as c:
-            mine = None if who.role == "owner" else who.actor
-            page = rows(c, obj=object, actor=mine, limit=limit, before=before, who=who)
-            redact_audit(c, auth, who, page["rows"])
-            risk.redact_audit(c, auth, who, page["rows"])  # a matter's facts follow its task's privacy
-            return page
+@router.get(
+    "/api/v2/audit",
+    **api_v2(
+        "Team",
+        "listAudit",
+        "Who changed caps, spend, groups and automations, newest first (owner: company; others: their own). "
+        "Conversation intake and outside thread changes also require inbox access.",
+        "AuditPage",
+    ),
+)
+def audit_view(
+    request: Request, deps: Injected, object: str | None = None, limit: int = LIMIT, before: str | None = None
+):
+    """Who changed what. The owner reads company changes; anyone else reads only their own changes.
+    Intake and outside thread changes also require access to the inbox."""
+    who = request.state.identity
+    deps.auth.domain(who)
+    from .org_rules import redact_audit
+    from . import risk
+
+    with deps.store.read() as c:
+        mine = None if who.role == "owner" else who.actor
+        page = rows(c, obj=object, actor=mine, limit=limit, before=before, who=who)
+        redact_audit(c, deps.auth, who, page["rows"])
+        risk.redact_audit(c, deps.auth, who, page["rows"])  # a matter's facts follow its task's privacy
+        return page

@@ -1,26 +1,31 @@
 import { Dialog } from '@base-ui/react/dialog';
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type RefObject } from 'react';
-import { ctxFor, registry, run } from '@/actions';
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type RefObject } from 'react';
+import { allLoaded, ctxFor, loadAllActions, registry, run, type AnyAction } from '@/actions';
 import { Avatar } from '@/kit/Avatar';
 import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
+import { Skeleton } from '@/kit/Skeleton';
 import { useTopLayer } from '@/kit/Toast';
 import { Dot } from '@/tico/dot';
 import * as copy from './copy';
-import { loadProviders, providers, type Lead, type SearchHit } from './providers';
-import { gather, highlight, isViewHit, remember, RECENT, VIEWS, type Group } from './results';
+import { loaded, loadProviders, providers, type Lead, type SearchHit, type SearchProvider } from './providers';
+import { gather, highlight, isExact, isViewHit, pillsOf, remember, sharedTitles, shownTitle, showsAside, TASKS, type Group } from './results';
 import './search.css';
-import { caught, closeSearch, released, useSearchState } from './state';
+import { caught, clearSearchOpener, closeSearch, released, searchOpener, useSearchState } from './state';
 
 /* The palette from pages/8-settings/more.html?screen=search: it drops from the menu's head and covers the menu and the
-   page, which dim; Tico stays lit, since the last row hands the words to it. Base UI's dialog directly, not kit's:
-   that one is a titled modal with a foot of buttons over a scrim that would dim Tico too. */
+   page, which dim; Tico stays lit, since the Ask Tico button in the foot hands the words to it. Base UI's dialog
+   directly, not kit's: that one is a titled modal with a foot of buttons over a scrim that would dim Tico too. */
 export function SearchDialog() {
   const { open, q, n } = useSearchState();
   // over a task open over the page, in its layer: the task's dialog hides all outside it from a screen reader
   const over = useTopLayer();
   return (
-    <Dialog.Root open={open} onOpenChange={(next) => !next && closeSearch()}>
+    <Dialog.Root
+      open={open}
+      onOpenChange={(next) => !next && closeSearch()}
+      onOpenChangeComplete={(now) => !now && clearSearchOpener()}
+    >
       <Dialog.Portal container={over ?? undefined}>
         {/* clear, over the whole app: a click anywhere off the palette closes it. Base UI closes a modal only on a press
             that lands on its backdrop, and its own unstyled one sits under the shell, which takes every click. */}
@@ -70,11 +75,32 @@ function Palette({ n, opened }: { n: number; opened: string }) {
     draft.n = n;
     draft.q = q;
   }, [n, q]);
-  const [results, setResults] = useState<{ query: string; groups: Group[] }>({ query: opened, groups: [] });
-  const [selected, setSelected] = useState<string | null>();
-  const [at] = useState(dropAt);
+  // what came back, for which words and from which providers: an answer from before the features' providers were in is
+  // shown while theirs comes, never taken as the whole answer
+  const [results, setResults] = useState<{
+    query: string;
+    from: readonly SearchProvider[] | null;
+    actions: ReadonlyMap<string, AnyAction> | null;
+    groups: Group[];
+    done: boolean;
+  }>({
+    query: opened,
+    from: null,
+    actions: null,
+    groups: [],
+    done: false,
+  });
+  // the row the pointer or the arrows are on; only one the arrows moved to is Enter's
+  const [selected, setSelected] = useState<{ key: string; keys: boolean }>();
+  // the pill picked; none follows the results (Tasks first)
+  const [picked, setPicked] = useState<string>();
+  // Enter pressed while the results for these words were still on their way: it acts once they are in
+  const waiting = useRef<string>(undefined);
+  const [drop] = useState(dropAt);
+  const [restore] = useState(searchOpener);
   const field = useRef<HTMLInputElement>(null);
   const popup = useRef<HTMLDivElement>(null);
+  const acted = useRef(false);
   useVisible(popup);
 
   // the cursor moves from the catcher to the field as it draws, so the keyboard a tap raised stays up
@@ -92,11 +118,20 @@ function Palette({ n, opened }: { n: number; opened: string }) {
     return () => app?.classList.remove('is-search');
   }, []);
 
-  // People and pages answer at once; the features' providers load on the first open and are kept after.
+  // People and pages answer at once; the features' providers and every area's actions load on the first open and are
+  // kept after. Until they are in, the results are still on their way: Tasks shows its bars and an Enter waits, never
+  // adding a task early.
   const [from, setFrom] = useState(() => providers);
+  const [ready, setReady] = useState(() => loaded);
+  const [actions, setActions] = useState(allLoaded);
   useEffect(() => {
     let live = true;
-    void loadProviders().then((all) => live && setFrom(all));
+    void loadProviders().then((all) => {
+      if (!live) return;
+      setFrom(all);
+      setReady(true);
+    });
+    void loadAllActions().then((all) => live && setActions(all));
     return () => {
       live = false;
     };
@@ -104,65 +139,137 @@ function Palette({ n, opened }: { n: number; opened: string }) {
 
   useEffect(() => {
     const stop = new AbortController();
-    const show = (g: Group[]) => {
+    const show = (g: Group[], done: boolean) => {
       if (stop.signal.aborted) return;
-      setResults({ query: q, groups: g });
+      setResults({ query: q, from, actions, groups: g, done });
     };
-    void gather(q, from, registry.values(), ctxFor('search'), stop.signal, show).then(show);
+    void gather(q, from, (actions ?? registry).values(), ctxFor('search'), stop.signal, (g) => show(g, false)).then((g) => show(g, true));
     return () => stop.abort();
-  }, [q, from]);
+  }, [q, from, actions]);
 
+  const words = q.trim();
   const groups = results.query === q ? results.groups : [];
-  const ask = q.trim() && registry.has('tico.ask') ? q.trim() : '';
-  const hits = groups.flatMap((g) => g.hits);
-  const count = hits.length + (ask ? 1 : 0);
-  const on = selected === null && ask ? hits.length : Math.max(0, hits.findIndex((hit) => hit.key === selected));
-  const starts = groups.map((_, g) => groups.slice(0, g).reduce((sum, x) => sum + x.hits.length, 0));
+  const loading = !ready || !actions || results.query !== q || results.from !== from || results.actions !== actions || !results.done;
+  const ask = words && actions?.has('tico.ask') ? words : '';
+
+  // Words typed: one pill a kind, Tasks first, shown while its hits are on their way or when it has any; else the
+  // first pill that found something, unless one was picked. Nothing typed: Recent views and Recent, by their names.
+  const pills = words ? pillsOf(groups) : [];
+  const tasksHits = pills.find((p) => p.group === TASKS)?.hits.length ?? 0;
+  const auto = loading || tasksHits ? TASKS : (pills.find((p) => p.hits.length)?.group ?? TASKS);
+  const pill = pills.find((p) => p.group === picked) ?? pills.find((p) => p.group === auto);
+  const lists: { name: string; hits: SearchHit[] }[] = words ? (pill ? [{ name: pill.label, hits: pill.hits }] : []) : groups;
+  // Enter and the arrows move over these alone: the foot's buttons are buttons of their own, so words typed into the
+  // field never reach Tico, and never add a task from there, unless one is pressed
+  const hits = lists.flatMap((g) => g.hits);
+  const count = hits.length;
+  const starts = lists.map((_, g) => lists.slice(0, g).reduce((sum, x) => sum + x.hits.length, 0));
+  const shared = sharedTitles(hits, q);
+  const top = hits[0];
+  // what Enter does with nothing picked by the arrows: open an exact match, else add a task with these words
+  const opens = !!top && isExact(top, q);
+  // the row lit: the one the pointer or the arrows are on, else the exact match Enter opens, else none
+  const at = hits.findIndex((hit) => hit.key === selected?.key);
+  const on = at >= 0 ? at : opens ? 0 : -1;
 
   const changeQuery = (value: string) => {
     setQ(value);
     setSelected(undefined);
+    waiting.current = undefined;
   };
-  const select = (i: number) => setSelected(hits[i]?.key ?? null);
-  const choose = (i: number) => {
+  const select = (i: number, keys: boolean) => {
+    const key = hits[i]?.key;
+    setSelected(key ? { key, keys } : undefined);
+  };
+  const choose = (hit: SearchHit | undefined) => {
+    if (!hit) return;
+    acted.current = true;
     closeSearch();
-    const hit = hits[i];
-    if (hit) {
-      // a Recent views row is that list's own, not Search's
-      if (!isViewHit(hit)) remember(hit);
-      void run(hit.run.id, hit.run.input, { via: 'search' });
-    } else if (ask) void run('tico.ask', { text: ask }, { via: 'search' });
+    // a Recent views row is that list's own, not Search's
+    if (!isViewHit(hit)) remember(hit);
+    void run(hit.run.id, hit.run.input, { via: 'search' });
   };
+  const addTask = () => {
+    acted.current = true;
+    closeSearch();
+    void run('tasks.compose', words ? { title: words } : {}, { via: 'search' });
+  };
+  const askTico = () => {
+    acted.current = true;
+    closeSearch();
+    void run('tico.ask', { text: ask }, { via: 'search' });
+  };
+  const enter = () => {
+    const mine = selected?.keys ? hits.find((h) => h.key === selected.key) : undefined;
+    if (mine) return choose(mine);
+    if (!words) return;
+    if (opens) return choose(top);
+    addTask();
+  };
+  // the results for the words Enter was pressed on are in: it does now what it would have done then
+  const settle = useEffectEvent(() => {
+    if (waiting.current === undefined || waiting.current !== q) return;
+    waiting.current = undefined;
+    enter();
+  });
+  useEffect(() => {
+    if (!loading) settle();
+  }, [loading]);
+
   const keys = (e: KeyboardEvent) => {
-    if (!count) return;
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    // an input method's Enter commits the word being composed; Safari sends it after compositionend, as key code 229
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && count) {
       e.preventDefault();
-      const next = (on + (e.key === 'ArrowDown' ? 1 : count - 1)) % count;
-      select(next);
+      const next = on >= 0 ? (on + (e.key === 'ArrowDown' ? 1 : count - 1)) % count : e.key === 'ArrowDown' ? 0 : count - 1;
+      select(next, true);
       document.getElementById(`pal-${next}`)?.scrollIntoView?.({ block: 'nearest' });
     } else if (e.key === 'Enter') {
       e.preventDefault();
-      choose(on);
+      if (selected?.keys || !words || !loading) enter();
+      else waiting.current = q;
     }
   };
   const option = (i: number) => ({
     id: `pal-${i}`,
     role: 'option',
     'aria-selected': i === on,
-    onPointerMove: () => select(i),
-    onClick: () => choose(i),
+    onPointerMove: () => hits[i]?.key !== selected?.key && select(i, false),
+    onClick: () => choose(hits[i]),
   });
 
-  const row = (hit: SearchHit, i: number) => (
-    <div key={hit.key} className={i === on ? 'sr is-on' : 'sr'} {...option(i)}>
-      <LeadOf lead={hit.lead} />
-      <span>{highlight(hit.title, q).map((p, k) => (p.hit ? <mark key={k}>{p.text}</mark> : p.text))}</span>
-      <em>{hit.meta ?? ''}</em>
-    </div>
-  );
+  const row = (hit: SearchHit, i: number) => {
+    const shown = shownTitle(hit, q);
+    const cls = ['sr', i === on && 'is-on', hit.ended && `is-${hit.ended}`].filter(Boolean).join(' ');
+    return (
+      <div key={hit.key} className={cls} {...option(i)}>
+        <LeadOf lead={hit.lead} />
+        <span>
+          {hit.ended === 'done' && <span className="pal-mark">✓ </span>}
+          {shown.number && <span className="pal-num">{shown.number} </span>}
+          {highlight(shown.title, q).map((p, k) => (p.hit ? <mark key={k}>{p.text}</mark> : p.text))}
+          {showsAside(hit, q, shared) && <span className="pal-aside"> {hit.aside}</span>}
+        </span>
+        <em>{hit.meta ?? ''}</em>
+      </div>
+    );
+  };
+  // the open rows, a thin divider, then the done and closed ones
+  const rows = (list: SearchHit[], from: number) =>
+    list.map((h, k) => [
+      h.ended && !list[k - 1]?.ended && k > 0 && <div key={`rule:${h.key}`} className="pal-rule" aria-hidden="true" />,
+      row(h, from + k),
+    ]);
 
   return (
-    <Dialog.Popup ref={popup} className="pal is-drop" aria-label={copy.label} style={at} initialFocus={field}>
+    <Dialog.Popup
+      ref={popup}
+      className="pal is-drop"
+      aria-label={copy.label}
+      style={drop}
+      initialFocus={field}
+      finalFocus={() => (!acted.current && restore?.isConnected && !restore.closest('[inert]') ? restore : false)}
+    >
       <label className="pal-field" data-target="search:field">
         <Icon name="search" />
         <input
@@ -175,35 +282,78 @@ function Palette({ n, opened }: { n: number; opened: string }) {
           role="combobox"
           aria-expanded={count > 0}
           aria-controls="pal-list"
-          aria-activedescendant={count ? `pal-${on}` : undefined}
+          aria-activedescendant={on >= 0 ? `pal-${on}` : undefined}
           autoComplete="off"
+          enterKeyHint={words && !opens && !selected?.keys ? 'enter' : 'go'}
           onChange={(e) => changeQuery(e.target.value)}
           onKeyDown={keys}
         />
         {q && <IconButton icon="close" label={copy.clear} size="sm" onClick={() => changeQuery('')} />}
       </label>
-      <div className="pal-list" id="pal-list" role="listbox" aria-label={copy.label}>
-        {groups.map((g, gi) => (
-          <div key={g.name} role="group" aria-label={g.name} className="pal-set">
-            <div className="pal-group t-label">
-              <span>{g.name}</span>
-              {g.name !== RECENT && g.name !== VIEWS && <span className="count">{g.hits.length}</span>}
+      {words && (
+        <div className="pal-pills" role="group" aria-label={copy.kinds}>
+          {pills.map((p) => (
+            <button
+              key={p.group}
+              type="button"
+              className="pal-pill"
+              aria-pressed={p === pill}
+              aria-label={p.hits.length ? `${p.label} ${p.hits.length}` : p.label}
+              // the cursor stays in the field, so a phone's keyboard stays up
+              onPointerDown={(e) => e.preventDefault()}
+              onClick={() => {
+                setPicked(p.group);
+                setSelected(undefined);
+              }}
+            >
+              {p.label}
+              {p.hits.length > 0 && <i>{p.hits.length}</i>}
+            </button>
+          ))}
+        </div>
+      )}
+      <div className="pal-body">
+        <div className="pal-list" id="pal-list" role="listbox" aria-label={pill?.label ?? copy.label}>
+          {words
+            ? rows(hits, 0)
+            : lists.map((g, gi) => (
+                <div key={g.name} role="group" aria-label={g.name} className="pal-set">
+                  <div className="pal-group t-label">{g.name}</div>
+                  {rows(g.hits, starts[gi] ?? 0)}
+                </div>
+              ))}
+          {words && !count && loading && (
+            <div className="sr pal-wait" role="status" aria-label={copy.finding}>
+              <Skeleton className="sk-av" />
+              <Skeleton width={62} />
+              <em />
             </div>
-            {g.hits.map((h, k) => row(h, (starts[gi] ?? 0) + k))}
-          </div>
-        ))}
-        {q.trim() && !hits.length && (
-          <p className="sr-none">
-            {copy.nothing} <b>{q.trim()}</b>
-          </p>
-        )}
-        {ask && (
-          <div className={on === hits.length ? 'sr pal-ask is-on' : 'sr pal-ask'} {...option(hits.length)}>
-            <Avatar kind="agent" name="Tico" size={22} decorative dot={<Dot size={19} still />} />
-            <span>
-              {copy.ask} <b>{ask}</b>
+          )}
+          {words && !count && !loading && (
+            <p className="sr-none">
+              {copy.nothing} <b>{words}</b>
+            </p>
+          )}
+        </div>
+        {words && (
+          <div className="pal-foot">
+            <button type="button" className="pal-act" onClick={addTask}>
+              {copy.add}
+            </button>
+            {ask && (
+              <>
+                <span className="pal-dot" aria-hidden="true">
+                  ·
+                </span>
+                <button type="button" className="pal-act" aria-label={`${copy.ask} ${ask}`} onClick={askTico}>
+                  <Avatar kind="agent" name="Tico" size={16} decorative dot={<Dot size={14} still />} />
+                  {copy.askShort}
+                </button>
+              </>
+            )}
+            <span className="pal-enter" aria-hidden="true">
+              ↵ {selected?.keys || opens ? copy.open : copy.addKey}
             </span>
-            <em />
           </div>
         )}
       </div>
@@ -220,9 +370,6 @@ function LeadOf({ lead }: { lead: Lead | undefined }) {
       </span>
     );
   const f = lead.face;
-  return (
-    <span className={f.bot ? 'av av-22 is-bot' : 'av av-22'} style={{ '--h': f.hue } as CSSProperties} title={f.name}>
-      {f.initials}
-    </span>
-  );
+  // the row's title says the name already
+  return <Avatar decorative kind={f.bot ? 'agent' : 'person'} name={f.name ?? f.initials} initials={f.initials} hue={f.hue} size={22} />;
 }

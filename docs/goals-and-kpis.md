@@ -314,7 +314,7 @@ colour dot and its title (cut short; the whole title is in the tooltip) and its 
 value each (a count when there is no room). More goals follow on lines of their own under the first. The built-in bots (the
 Assistant, Agent Ops and the Librarian) stay out of this tree and its goal owner choices; the Strategy Owner is in the tree, under the owner.
 New teams get no default goals for built-in bots. Existing built-in goals are hidden here and kept in storage.
-Message bots such as Inbox Manager stay off the tree, as on the Org tab; one with goals shows at the end.
+Message bots stay off the tree, as on the Org tab; one with goals shows at the end.
 
 Tapping a goal opens it on its own (a sheet at the bottom on a phone, a side panel on a computer): its title, owner,
 what it supports, its bet, its metric with a target and the date it is due, its colour, and **Remove**. Handing it to

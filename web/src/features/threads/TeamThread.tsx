@@ -7,7 +7,7 @@ import { groupsQuery, teamSlug } from '@/features/team/routing';
 import { Empty } from '@/kit/Empty';
 import { Icon } from '@/kit/Icon';
 import { ReadFault } from '@/pagekinds';
-import { updateTitle, type Update } from './model';
+import { readOnlyOf, updateTitle, type Update } from './model';
 import { teamThreadQuery, updateListQuery } from './queries';
 
 /** `bot` is an agent's slug or id, or human:<id>. */
@@ -80,5 +80,5 @@ export function TeamThread({ who }: TeamThreadProps) {
   if (groups.data && !group) return <Empty icon="people" title="No such team" />;
   if (!thread.data) return <MessageBones />;
   const t = thread.data;
-  return <Conversation key={t.id} id={t.id} variant="page" title={group?.name} card={teamCard} canPost={t.me?.can_post !== false} extra={extra} />;
+  return <Conversation key={t.id} id={t.id} variant="page" title={group?.name} card={teamCard} canPost={t.me?.can_post !== false} readOnly={readOnlyOf(t)} extra={extra} />;
 }

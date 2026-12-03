@@ -1,0 +1,19 @@
+{
+  "version": 0,
+  "files": {
+    "backend/updates.py": [
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 27,
+        "endColumn": 31,
+        "lineCount": 1
+      },
+      {
+        "rule": "missing-union-attribute",
+        "startColumn": 40,
+        "endColumn": 59,
+        "lineCount": 1
+      }
+    ]
+  }
+}

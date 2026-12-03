@@ -49,7 +49,7 @@ from backend import automation_flow as F
 from backend import listening_text as LT
 from clients import judge as J
 
-READY, WAITING, DONE, FAILED = "ready", "waiting", "done", "failed"
+READY, WAITING, DONE, FAILED, GATHERED = "ready", "waiting", "done", "failed", "gathered"
 
 
 def start(payload, *, manual=False):
@@ -101,7 +101,10 @@ def values_of(state, thread):
         payload = {**payload, "listening": view["listening"]}
     out = {**payload, "trigger": payload, **thread["outputs"]}
     if thread["item"] is not None:
-        out["item"] = view["item"] if view and "item" in view else thread["value"]
+        item = view["item"] if view and "item" in view else thread["value"]
+        out["item"] = item
+        if isinstance(item, dict) and "message" not in out and (item.get("source") == "mail" or "mailbox" in item):
+            out["message"] = item
     return out
 
 
@@ -153,15 +156,18 @@ def advance(flow, state, services):
         wait = thread.get("wait") or {}
         if thread["state"] == WAITING and wait.get("kind") == "batch" and wait["until"] <= now:
             thread.update(state=READY, wait=None)
-    threads, n = state["threads"], 0
-    while n < len(threads):  # a find puts its items' threads in the place of its own
-        if threads[n]["state"] == READY:
-            if services.on_hold():
-                break
-            _step(flow, state, threads[n], services)
-            services.checkpoint(state)
-        else:
-            n += 1
+    while True:
+        threads, n = state["threads"], 0
+        while n < len(threads):  # a find puts its items' threads in the place of its own
+            if threads[n]["state"] == READY:
+                if services.on_hold():
+                    break
+                _step(flow, state, threads[n], services)
+                services.checkpoint(state)
+            else:
+                n += 1
+        if not _try_gather(flow, state, services):
+            break
     state["status"] = _status(state)
     return conclude(state)
 
@@ -488,9 +494,18 @@ def _act(services, do, args, values, step, key, producer=None):
 
 
 # Find items asked about in one Decide call (backend/decide_groups.py, through `services.judge_many`). One until the
-# replay through real Jev shows grouped verdicts match the ones given alone (no more than 2 in 100 changed); then
-# DG.MOST (10).
+# replay check proves larger groups keep the same accuracy; sweep runs batch up to SWEEP_GROUP.
 GROUP = 1
+SWEEP_GROUP = 8
+
+
+def _group_size(flow, state):
+    """How many find items one Decide call batches: global GROUP when raised, SWEEP_GROUP on sweep runs, else GROUP."""
+    if GROUP > 1:
+        return GROUP
+    if (flow or {}).get("_sweep_run") or isinstance(((state or {}).get("payload") or {}).get("sweep"), dict):
+        return SWEEP_GROUP
+    return GROUP
 
 
 def _asks(flow, state, thread, step, services, after):
@@ -515,11 +530,12 @@ def _mark(judged, questions):
     return hashlib.sha256(json.dumps([judged, questions], sort_keys=True, default=str).encode()).hexdigest()
 
 
-def _siblings(flow, state, thread, step):
-    """The other find items' threads ready at this same step, in order, up to GROUP - 1: asked in this thread's call."""
+def _siblings(flow, state, thread, step, limit=None):
+    """The other find items' threads ready at this same step, in order, up to limit - 1: asked in this thread's call."""
+    cap = (_group_size(flow, state) if limit is None else limit) - 1
     out = []
     for other in state["threads"]:
-        if len(out) >= GROUP - 1:
+        if len(out) >= cap:
             break
         if other is thread or other["state"] != READY or other["item"] is None or other.get("choice") is not None:
             continue
@@ -535,14 +551,16 @@ def _siblings(flow, state, thread, step):
 
 def _judge(flow, state, thread, step, services, judged, questions):
     """The call's result for this thread (None while Decide is off). A find item's thread asks in one call with the
-    other items ready at the same step (`_siblings`, GROUP at most), each keeping only its own answers: theirs are
-    kept on their threads (`grouped`) for when they reach the step. A failed call fails each item, as its own would."""
+    other items ready at the same step (`_siblings`, up to `_group_size` at most), each keeping only its own answers:
+    theirs are kept on their threads (`grouped`) for when they reach the step. A failed call fails each item, as its
+    own would."""
     label = f"automation.{step['id']}"
     many = getattr(services, "judge_many", None)
-    if GROUP <= 1 or thread["item"] is None or many is None:
+    group = _group_size(flow, state)
+    if group <= 1 or thread["item"] is None or many is None:
         return services.judge(judged, questions, label)
     pairs, others = [(judged, questions)], []
-    for other in _siblings(flow, state, thread, step):
+    for other in _siblings(flow, state, thread, step, group):
         asked = (other.get("decided") or {}).get(step["id"])
         own = step.get("questions") or services.question_set(step["set"])
         if asked is not None and asked["questions"] == own:
@@ -612,7 +630,7 @@ def _same_object(flow, thread, values, judged, services, after=None):
     are other lists), or a step whose output is named like an object."""
     out = {}
     for later in steps_at(flow, thread["trail"])[thread["next"] if after is None else after :]:
-        if later["type"] in ("find", "paths") or later.get("out", later["id"]) in F.OBJECTS:
+        if later["type"] in ("find", "gather", "paths") or later.get("out", later["id"]) in F.OBJECTS:
             break
         if later["type"] != "decide" or later.get("enabled", True) is False:
             continue
@@ -885,7 +903,7 @@ def _bot_turn(flow, state, thread, step, services):
         thread,
         step,
         services,
-        bot if bot.startswith("bot:") else "bot:" + bot,
+        bot if bot.startswith(("bot:", "assistant:")) else "bot:" + bot,
         step["prompt"],
         _reads(later, step["id"], destinations),
     )
@@ -913,8 +931,10 @@ def _reads(steps, name, destinations=None):
         picked = [rule.get("to") for rule in rules] + list((step.get("choose") or {}).get("to") or [])
         reached = [action for to in picked if to in destinations for action in destinations[to].get("then") or []]
         for action in [step] + [a for rule in rules for a in rule.get("then") or []] + reached:
-            args = action.get("args") or {}
-            if action.get("do") == "post_update" and not (args.get("text") or args.get("body")):
+            args = action.get("args")
+            if action.get("do") in ("post_update", "notify_person") and not (
+                isinstance(args, dict) and (args.get("text") or args.get("body"))
+            ):
                 return True
         if used.search(json.dumps([step, *reached], default=str)):
             return True
@@ -924,7 +944,7 @@ def _reads(steps, name, destinations=None):
 def _find(flow, state, thread, step, services):
     values = values_of(state, thread)
     idle = {"idle_hours": step["idle_hours"]} if step.get("idle_hours") else {}
-    items = list(services.find(step["source"], F.render(step.get("query") or "", values), _limit(step), **idle))
+    items = list(services.find(step["source"], F.render(step.get("query") or "", values), _limit(step, flow), **idle))
     if step.get("together"):
         _together(flow, state, thread, step, items, values)
         return
@@ -938,14 +958,21 @@ def _find(flow, state, thread, step, services):
 
 
 ITEM_TEXT = 500  # what the run log keeps of each found item's text; the item's own steps read all of it
-FIT_MARGIN = 1000  # what a together find leaves free under MAX_PROMPT for what the turn's service adds to the prompt
+FIT_MARGIN = 1000  # what a together/gather find leaves free under MAX_PROMPT for what the turn's service adds
 TOO_LONG = "The oldest item does not fit the prompt"
-MAIL_KEEPS = ("from", "subject", "date", "snippet", "mailbox", "id")  # a mail as a together find's list holds it
+MAIL_KEEPS = ("from", "subject", "date", "snippet", "mailbox", "id", "thread", "labels", "category")
 
 
-def _limit(step):
-    """How many items a find takes: its `limit`, else 20, or MAX_FIND for a together find."""
-    return step.get("limit", F.MAX_FIND if step.get("together") else 20)
+def _has_gather(flow):
+    return any(
+        isinstance(s, dict) and s.get("type") == "gather" and s.get("enabled", True) is not False
+        for s in (flow or {}).get("steps") or []
+    )
+
+
+def _limit(step, flow=None):
+    """How many items a find takes: its `limit`, else 20, or MAX_FIND for a together or gather find."""
+    return step.get("limit", F.MAX_FIND if step.get("together") or _has_gather(flow) else 20)
 
 
 def _together(flow, state, thread, step, items, values):
@@ -979,10 +1006,148 @@ def _together(flow, state, thread, step, items, values):
 
 
 def _compact(item, source):
-    """A found item as a together find's list holds it: a mail's headers and snippet, each text cut to ITEM_TEXT."""
+    """A found item as a together or gather list holds it: a mail's headers, metadata and 400-char snippet."""
     if source == "mail" and isinstance(item, dict):
         item = {k: item[k] for k in MAIL_KEEPS if k in item}
+        if isinstance(item.get("snippet"), str):
+            item["snippet"] = item["snippet"][: F.SNIPPET_CHARS]
     return _brief(item)
+
+
+def _gather(flow, state, thread, step, services):
+    """Park a surviving find-item thread at the gather barrier until every sibling has finished or reached it."""
+    thread["state"] = GATHERED
+    thread["wait"] = {
+        "kind": "gather",
+        "step": step["id"],
+        "out": step.get("out") or step["id"],
+        "next": thread["next"],
+    }
+
+
+def _collapse_mail(threads):
+    """Collapse surviving mail items by `thread` id (keeping the newest message per thread), ordered oldest-first.
+    Returns a list of (rep_item, [[at, id], ...]) pairs so every message in a collapsed thread shares its watermark."""
+    by_thread = {}
+    groups = []
+    for t in threads:
+        val = t["value"] if isinstance(t["value"], dict) else {}
+        place = [str(val.get("at") or ""), str(val.get("id") or "")]
+        tid = str(val.get("thread") or "").strip()
+        if tid:
+            if tid in by_thread:
+                entry = by_thread[tid]
+                entry["places"].append(place)
+                old_key = (str(entry["rep"].get("at") or ""), str(entry["rep"].get("id") or ""))
+                if tuple(place) >= old_key:
+                    entry["rep"] = val
+            else:
+                entry = {"rep": val, "places": [place]}
+                by_thread[tid] = entry
+                groups.append(entry)
+        else:
+            groups.append({"rep": val, "places": [place]})
+    groups.sort(key=lambda g: (str(g["rep"].get("at") or ""), str(g["rep"].get("id") or "")))
+    return [(g["rep"], g["places"]) for g in groups]
+
+
+def _try_gather(flow, state, services):
+    """Release the gather barrier once every sibling thread has either ended (DONE/FAILED) or reached GATHERED.
+    Merges surviving items into one READY thread with `{items, count}` under the step's `out` (or `id`), packing
+    oldest-first under the prompt budget. Overflow items stay unsettled (`settled=False`) so `_found_done` never
+    advances the watermark past them. Returns True when a merged thread was released."""
+    threads = state["threads"]
+    gathered = [t for t in threads if t["state"] == GATHERED]
+    if not gathered:
+        return False
+    if any(t["state"] in (READY, WAITING) for t in threads):
+        return False
+    first = gathered[0]
+    wait = first["wait"]
+    step_id, out_key, next_idx = wait["step"], wait["out"], wait["next"]
+    steps = flow.get("steps") or []
+    step = next((s for s in steps if s.get("id") == step_id), {"id": step_id, "type": "gather"})
+    find_step = next((s for s in steps if s.get("type") == "find"), None)
+    source = (find_step or {}).get("source") or (
+        "mail"
+        if isinstance(first.get("value"), dict)
+        and (first["value"].get("source") == "mail" or "mailbox" in first["value"])
+        else ""
+    )
+    if source == "mail":
+        groups = _collapse_mail(gathered)
+    else:
+        groups = [
+            (
+                t["value"],
+                [[str((t["value"] or {}).get("at") or ""), str((t["value"] or {}).get("id") or "")]]
+                if isinstance(t["value"], dict)
+                else [],
+            )
+            for t in gathered
+        ]
+    next_turn = next(
+        (s for s in steps[next_idx:] if s.get("type") in ("bot_turn", "llm") and s.get("enabled", True) is not False),
+        None,
+    )
+    base_values = {**state["payload"], "trigger": state["payload"]}
+    taken, kept_places, overflow_places = [], [], []
+    for idx, (item, places) in enumerate(groups):
+        more = taken + [_compact(item, source)]
+        if next_turn is not None:
+            candidate = {"items": more, "count": len(more)}
+            prompt = F.render_prompt(
+                next_turn["prompt"], {**base_values, out_key: candidate, "item": candidate}, cap=10**9
+            )
+            fits = len(prompt) < F.MAX_PROMPT - FIT_MARGIN
+        else:
+            fits = len(json.dumps(more, default=str)) < F.MAX_PROMPT - FIT_MARGIN
+        if not fits:
+            for _, rest_places in groups[idx:]:
+                overflow_places.extend(rest_places)
+            break
+        taken = more
+        kept_places.extend(places)
+    # Remove the parked per-item threads; keep any already-DONE/FAILED threads for watermark accounting.
+    kept_others = [t for t in threads if t["state"] != GATHERED]
+    if groups and not taken:
+        # Even the oldest item does not fit: give it the normal FAILED try/drop path so `_found_done` retries and
+        # drops it after ITEM_TRIES instead of blocking the watermark forever, while later items stay untouched.
+        _record(state, _thread(None, None, {}, [], next_idx), step, "failed", {"count": 0, "error": TOO_LONG})
+        oldest_places = groups[0][1]
+        rest_places = [p for _, ps in groups[1:] for p in ps]
+        failed_oldest = {**_thread(0, None, {}, [], next_idx), "state": FAILED, "found": oldest_places}
+        new_threads = kept_others + [failed_oldest]
+        if rest_places:
+            new_threads.append(
+                {**_thread(1, None, {}, [], next_idx), "state": DONE, "found": rest_places, "settled": False}
+            )
+        state["threads"] = new_threads
+        services.checkpoint(state)
+        return False
+    payload_out = {"items": taken, "count": len(taken)}
+    rec_thread = _thread(None, None, {}, [], next_idx)
+    _record(
+        state,
+        rec_thread,
+        step,
+        "ok",
+        {"count": len(taken), "items": taken, **({"overflow": len(overflow_places)} if overflow_places else {})},
+    )
+    merged = {
+        **_thread(0, payload_out, {out_key: payload_out}, [], next_idx),
+        "found": kept_places,
+        "gathered": True,
+    }
+    new_threads = kept_others + [merged]
+    if overflow_places:
+        # Overflow items stay unsettled (DONE + settled=False) so _found_done stops the watermark before them.
+        new_threads.append(
+            {**_thread(1, None, {}, [], next_idx), "state": DONE, "found": overflow_places, "settled": False}
+        )
+    state["threads"] = new_threads
+    services.checkpoint(state)
+    return True
 
 
 def items_words(n):
@@ -1058,6 +1223,7 @@ RUN = {
     "llm": _llm,
     "bot_turn": _bot_turn,
     "find": _find,
+    "gather": _gather,
     "paths": _paths,
     "action": _action,
 }

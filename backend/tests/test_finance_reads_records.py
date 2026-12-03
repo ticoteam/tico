@@ -5,9 +5,9 @@ cannot hold the rollup key's separator, and search finds items, locations and pr
 
 import pytest
 
-from backend.finance import reads as FR
-from backend.finance.core.errors import DENIED, NOT_FOUND, FinanceError
-from backend.finance.store import catalog as SC
+from backend.modules.finance.finance import reads as FR
+from backend.modules.finance.finance.core.errors import DENIED, NOT_FOUND, FinanceError
+from backend.modules.finance.finance.store import catalog as SC
 from backend.records import store as RS
 from backend.tests.helpers.finance_fixtures import AT, OWNER, account, act, books, finance_template, store  # noqa: F401
 

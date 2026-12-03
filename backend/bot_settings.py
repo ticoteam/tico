@@ -79,6 +79,31 @@ ONE_SQL = f"SELECT {CONFIG} AS config FROM bot_config bc {JOIN} WHERE bc.bot=?"
 ROW_SQL = f"SELECT bc.*, {CONFIG} AS config FROM bot_config bc {JOIN}"
 
 
+class OneRow(tuple[Any, ...]):
+    """ONE_SQL's row as `one` gives it from the shared roster: `row[0]` and `row["config"]` are the declaration's JSON
+    text, and dict(row) is {"config": text}, as for the row SQLite answers."""
+
+    __slots__ = ()
+
+    def __getitem__(self, key: Any) -> Any:
+        return tuple.__getitem__(self, 0 if key == "config" else key)
+
+    def keys(self) -> list[str]:
+        return ["config"]
+
+
+def one(c: Any, bot: str) -> Any:
+    """ONE_SQL's row for `bot` (None when it has no bot_config row), read from every bot's declaration as the roster
+    shares it between requests (roster_clock.configs) instead of building one bot's JSON per call: a claim, a delivery
+    and most pages ask for it many times. A connection that cannot share it reads ONE_SQL."""
+    from . import roster_clock
+
+    found = roster_clock.configs(c)
+    if found is None:
+        return c.execute(ONE_SQL, (bot,)).fetchone()
+    return OneRow((found[bot],)) if bot in found else None
+
+
 def _fits(kind, value):
     if value is None:
         return False

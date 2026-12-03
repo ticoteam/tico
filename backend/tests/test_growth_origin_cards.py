@@ -3,7 +3,7 @@ AC-12): the synced source with its newest sync and health, who typed the rest, t
 from, and a number a source disagrees with, with who may choose. Acme, a home-cleaning company, syncs spend from a sheet
 it exports each week and types new customers by hand."""
 
-from backend import growth_sync as GS
+from backend.modules.growth import growth_sync as GS
 from backend.tests.helpers.api import headers, post, put
 from backend.tests.helpers.company import bot
 import pytest

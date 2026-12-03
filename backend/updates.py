@@ -49,6 +49,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
+from . import area_hooks
 from . import ci_runs, maintenance_limits, run_triggers
 from .store import H, Problem
 
@@ -213,7 +214,7 @@ def visible_authors(c, auth, who, mine=False, scope=None):
             or (not is_person(slug) and not operators.get(slug) and who.role == "owner")
         }
     if scope == "direct":
-        archived = {row["id"] for row in H.bots(c) if row.get("state") == "archived"}
+        archived = H.archived_bots(c)
         reports = G.reports_of(who.actor, views.roster(c), views.entries(c), archived, True)
         readable &= {a if H.actor_kind(a) == "human" else H.actor_id(a) for a in reports}
     return readable
@@ -1997,9 +1998,9 @@ def count_unread(c, actor, readable, kind=None, meetings=False):
 def off_tree():
     """The built-in bots the Updates tree leaves out: the Assistant's helpers (Agent Ops, the Strategy Owner, the
     Librarian), the General Manager and the Finance Owner. Nobody talks to them and they are not on the org chart."""
-    from . import assistant, bookkeeper, general_manager
+    from . import assistant, general_manager
 
-    return frozenset((*assistant.HELPERS, general_manager.SLUG, bookkeeper.SLUG))
+    return frozenset((*assistant.HELPERS, general_manager.SLUG, area_hooks.finance().owner_slug()))
 
 
 def tree(c, actor, readable, kind, day=None, scope=None, meetings=False):

@@ -29,10 +29,11 @@ import jwt
 from fastapi import Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
-from . import brand_icons
+from . import api_routing, brand_icons
 from .config import PRODUCT_NAME
 from .store import H, Problem, digest
 from .api_contract import api_v2, error
+from .deps import Injected
 
 log = logging.getLogger("tico.oidc")
 
@@ -500,8 +501,7 @@ class Oidc:
         return email
 
     def _verified_email(self, claims):
-        """The address the ID token vouches for, lowercased. Who may join the team is `_email`'s to add: a Company page
-        reader (backend/company_page/reader_app.py) comes from anywhere and takes only this."""
+        """The address the ID token vouches for, lowercased. Who may join the team is `_email`'s to add."""
         microsoft = _microsoft(self.issuer)
         email = claims.get("email")
         if microsoft and not (isinstance(email, str) and "@" in email):
@@ -835,254 +835,274 @@ TOKEN_REQUEST = {
 }
 
 
-def register(app, auth):
-    """`/auth/login`, `/auth/callback` and `/auth/signed-out`. They answer 404 unless the
-    server was started with TICO_AUTH_PROXY=oidc."""
-    settings, store = auth.settings, auth.store
+# `/auth/login`, `/auth/callback` and `/auth/signed-out`. They answer 404 unless the
+# server was started with TICO_AUTH_PROXY=oidc.
+router = api_routing.router()
 
-    def active():
-        if not isinstance(auth.proxy, Oidc):
-            raise Problem("not_found", "Not found", 404)
-        return auth.proxy
 
-    def canonical_entry(request, path, query):
-        # Existing single-host proxies may replace Host; canonical entry is opt-in with aliases.
-        if not os.environ.get("TICO_DOMAIN_ALIASES", "").strip():
-            return None
-        # Pending login cookies are host-only, while the provider's callback is canonical.
-        # Compare Host, not the proxy's internal HTTP scheme, and never trust forwarded hosts.
-        canonical = urlparse(settings.public_url)
-        hosts = request.headers.getlist("host")
-        host = hosts[0] if len(hosts) == 1 else ""
-        try:
-            incoming = urlparse("//" + host)
-            port = 443 if canonical.scheme == "https" else 80
-            same = (
-                bool(canonical.hostname)
-                and bool(host)
-                and host.isascii()
-                and all(32 < ord(ch) < 127 for ch in host)
-                and incoming.netloc == host
-                and not host.endswith(":")
-                and incoming.username is None
-                and incoming.password is None
-                and not (incoming.path or incoming.query or incoming.fragment)
-                and incoming.hostname == canonical.hostname
-                and (incoming.port if incoming.port is not None else port)
-                == (canonical.port if canonical.port is not None else port)
-            )
-        except ValueError:
-            same = False
-        if same:
-            return None
-        query = urlencode({key: value for key, value in query.items() if value})
-        return RedirectResponse(
-            settings.public_url + path + ("?" + query if query else ""),
-            status_code=302,
-            headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
+def _active(auth):
+    if not isinstance(auth.proxy, Oidc):
+        raise Problem("not_found", "Not found", 404)
+    return auth.proxy
+
+
+def _canonical_entry(settings, request, path, query):
+    # Existing single-host proxies may replace Host; canonical entry is opt-in with aliases.
+    if not os.environ.get("TICO_DOMAIN_ALIASES", "").strip():
+        return None
+    # Pending login cookies are host-only, while the provider's callback is canonical.
+    # Compare Host, not the proxy's internal HTTP scheme, and never trust forwarded hosts.
+    canonical = urlparse(settings.public_url)
+    hosts = request.headers.getlist("host")
+    host = hosts[0] if len(hosts) == 1 else ""
+    try:
+        incoming = urlparse("//" + host)
+        port = 443 if canonical.scheme == "https" else 80
+        same = (
+            bool(canonical.hostname)
+            and bool(host)
+            and host.isascii()
+            and all(32 < ord(ch) < 127 for ch in host)
+            and incoming.netloc == host
+            and not host.endswith(":")
+            and incoming.username is None
+            and incoming.password is None
+            and not (incoming.path or incoming.query or incoming.fragment)
+            and incoming.hostname == canonical.hostname
+            and (incoming.port if incoming.port is not None else port)
+            == (canonical.port if canonical.port is not None else port)
         )
-
-    @app.get(
-        LOGIN_PATH,
-        **api_v2(
-            "Session",
-            "startSignIn",
-            "Start browser sign-in (redirects); a frontend passes next and code_challenge",
-            security=[],
-            responses={
-                "200": None,
-                "302": {"description": "Redirect to the identity provider"},
-                "400": {"description": "next is not an allowed origin, or code_challenge is missing"},
-            },
-        ),
+    except ValueError:
+        same = False
+    if same:
+        return None
+    query = urlencode({key: value for key, value in query.items() if value})
+    return RedirectResponse(
+        settings.public_url + path + ("?" + query if query else ""),
+        status_code=302,
+        headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
     )
-    def login(request: Request, next: str = "/", fresh: str = "", code_challenge: str = "", prompt: str = ""):
-        oidc = active()
-        challenge = ""
-        target = None if next.startswith("/") else oidc.frontend_target(next)
-        if target or (code_challenge and not next.startswith("/")):
-            # A separate frontend: only an allowed origin, and only with a PKCE challenge.
-            if not target or not CHALLENGE.fullmatch(code_challenge):
-                return _page(
-                    settings,
-                    400,
-                    "This app cannot sign you in",
-                    "Its address is not one this server allows (TICO_CORS_ORIGINS), or it did not send "
-                    "a PKCE code_challenge.",
-                )
-            next, challenge = target, code_challenge
-        next = next if challenge else safe_next(next)
-        prompt = prompt if prompt in PROMPTS else ""
-        entry = canonical_entry(
-            request,
-            LOGIN_PATH,
-            {
-                "next": next if next != "/" else "",
-                "fresh": "1" if fresh else "",
-                "code_challenge": challenge,
-                "prompt": prompt,
-            },
-        )
-        if entry is not None:
-            return entry
-        try:
-            url, cookie = oidc.begin(next, bool(fresh), challenge, prompt)
-        except SignInError as exc:
-            log.warning("sign-in could not start: %s", exc.reason)
+
+
+@router.get(
+    LOGIN_PATH,
+    **api_v2(
+        "Session",
+        "startSignIn",
+        "Start browser sign-in (redirects); a frontend passes next and code_challenge",
+        security=[],
+        responses={
+            "200": None,
+            "302": {"description": "Redirect to the identity provider"},
+            "400": {"description": "next is not an allowed origin, or code_challenge is missing"},
+        },
+    ),
+)
+def login(
+    request: Request, deps: Injected, next: str = "/", fresh: str = "", code_challenge: str = "", prompt: str = ""
+):
+    auth = deps.auth
+    settings = auth.settings
+    oidc = _active(auth)
+    challenge = ""
+    target = None if next.startswith("/") else oidc.frontend_target(next)
+    if target or (code_challenge and not next.startswith("/")):
+        # A separate frontend: only an allowed origin, and only with a PKCE challenge.
+        if not target or not CHALLENGE.fullmatch(code_challenge):
             return _page(
                 settings,
-                502,
-                "Sign-in is unavailable",
-                "The sign-in provider could not be reached. Try again in a minute.",
-                (LOGIN_PATH, "Try again"),
+                400,
+                "This app cannot sign you in",
+                "Its address is not one this server allows (TICO_CORS_ORIGINS), or it did not send "
+                "a PKCE code_challenge.",
             )
-        response = RedirectResponse(url, status_code=302)
-        oidc.set_cookie(response, oidc.login_cookie, cookie, LOGIN_WINDOW)
-        return response
-
-    @app.get(SIGN_IN_PATH)
-    def sign_in_page(request: Request, next: str = "/"):
-        """One button, "Sign in with <TICO_OIDC_LABEL>", to the provider; without a label, straight to it."""
-        active()
-        next = safe_next(next)
-        entry = canonical_entry(request, SIGN_IN_PATH, {"next": next if next != "/" else ""})
-        if entry is not None:
-            return entry
-        target = LOGIN_PATH + ("?" + urlencode({"next": next}) if next != "/" else "")
-        if not settings.oidc_label:
-            return RedirectResponse(target, status_code=302)
-        page = _page(
-            settings,
-            200,
-            "Sign in to " + settings.app_name,
-            "You come straight back here once you're signed in.",
-            (target, "Sign in with " + settings.oidc_label),
-        )
-        page.headers["Cache-Control"] = "no-store"
-        return page
-
-    @app.get(CALLBACK_PATH)
-    def callback(request: Request):
-        from .auth import cookies
-
-        oidc = active()
-        jar = cookies(request.headers)
-        try:
-            from . import access
-
-            with store.read() as c:
-                joined = access.load_access(c, settings)["allowed_domains"]
-            email, target, challenge, account = oidc.finish(
-                dict(request.query_params), jar.get(oidc.login_cookie, ""), joined
-            )
-            with store.transaction() as c:
-                human = oidc.person(c, email, account)
-                if challenge:
-                    # No cookie for a frontend: it gets a code, in the fragment so no server or log sees it.
-                    origin = "%s://%s" % urlparse(target)[:2]
-                    sid = None
-                    code = oidc.issue_code(c, human, email, challenge, origin)
-                else:
-                    sid = oidc.start_session(c, human, email, jar.get(oidc.cookie, ""))
-        except NotOnRoster as exc:
-            # The browser's old session (of whoever was signed in before) ends with this refusal.
-            if jar.get(oidc.cookie):
-                oidc.revoke_session(jar.get(oidc.cookie))
-            response = _page(
-                settings,
-                403,
-                "You're not on the list",
-                "You're signed in as <b>"
-                + html.escape(exc.email)
-                + "</b>, and that address is not on "
-                + html.escape(settings.company_name)
-                + "'s list for "
-                + html.escape(settings.app_name)
-                + ".",
-                (LOGIN_PATH + "?prompt=select_account", "Use another account"),
-            )
-            response.delete_cookie(oidc.login_cookie, path="/", secure=oidc.secure, httponly=True)
-            response.delete_cookie(oidc.cookie, path="/", secure=oidc.secure, httponly=True)
-            return response
-        except SignInError as exc:
-            log.warning("sign-in refused: %s", exc.reason)
-            response = _page(
-                settings,
-                exc.status,
-                "Sign-in did not complete",
-                "Your sign-in could not be confirmed. Start again; if it keeps failing, "
-                "check that you are using your work account.",
-                (LOGIN_PATH, "Try again"),
-            )
-            response.delete_cookie(oidc.login_cookie, path="/", secure=oidc.secure, httponly=True)
-            return response
-        if challenge:
-            response = RedirectResponse(target + "#" + urlencode({"tico_code": code}), status_code=302)
-        else:
-            response = RedirectResponse(target, status_code=302)
-            oidc.set_cookie(response, oidc.cookie, sid, settings.session_absolute_seconds)
-        response.delete_cookie(oidc.login_cookie, path="/", secure=oidc.secure, httponly=True)
-        return response
-
-    @app.post(
-        TOKEN_PATH,
-        **api_v2(
-            "Session",
-            "exchangeCode",
-            "Exchange the one-time sign-in code for a bearer session",
-            "Token",
-            request_body=TOKEN_REQUEST,
-            security=[],
-            responses={"400": error("invalid_grant, or the request is malformed")},
-        ),
+        next, challenge = target, code_challenge
+    next = next if challenge else safe_next(next)
+    prompt = prompt if prompt in PROMPTS else ""
+    entry = _canonical_entry(
+        settings,
+        request,
+        LOGIN_PATH,
+        {
+            "next": next if next != "/" else "",
+            "fresh": "1" if fresh else "",
+            "code_challenge": challenge,
+            "prompt": prompt,
+        },
     )
-    async def token(request: Request):
-        """Exchange the one-time code a frontend got in its URL for a bearer session."""
-        oidc = active()
-        try:
-            body = await request.json()
-        except ValueError:
-            body = None
-        if not isinstance(body, dict) or not all(isinstance(body.get(k), str) for k in ("code", "code_verifier")):
-            raise Problem("invalid_request", "Send JSON with code and code_verifier", 400)
-
-        def redeem():
-            with store.transaction() as c:
-                return oidc.redeem_code(
-                    c, body["code"][:200], body["code_verifier"][:200], request.headers.get("origin", "")
-                )
-
-        made = await asyncio.to_thread(redeem)
-        if not made:
-            raise Problem("invalid_grant", "The code is wrong, expired, already used, or from another app", 400)
-        sid, human = made
-        return JSONResponse(
-            {
-                "access_token": BEARER_PREFIX + sid,
-                "token_type": "Bearer",
-                "expires_in": settings.session_absolute_seconds,
-                "idle_timeout": settings.session_idle_seconds,
-                "person": human,
-            },
-            headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
-        )
-
-    @app.post(REVOKE_PATH, **api_v2("Session", "revokeSession", "Sign the bearer session out", "Revoked"))
-    def revoke(request: Request):
-        """Sign a bearer session out (the request is already authenticated by it)."""
-        oidc = active()
-        bearer = request.headers.get("authorization", "")
-        if bearer.startswith("Bearer " + BEARER_PREFIX):
-            oidc.revoke_session(bearer[7 + len(BEARER_PREFIX) :])
-        return {"revoked": True}
-
-    @app.get(SIGNED_OUT_PATH)
-    def signed_out():
-        active()
+    if entry is not None:
+        return entry
+    try:
+        url, cookie = oidc.begin(next, bool(fresh), challenge, prompt)
+    except SignInError as exc:
+        log.warning("sign-in could not start: %s", exc.reason)
         return _page(
             settings,
-            200,
-            "You're signed out",
-            "Your session on this browser has ended.",
-            (LOGIN_PATH + "?fresh=1", "Sign in again"),
+            502,
+            "Sign-in is unavailable",
+            "The sign-in provider could not be reached. Try again in a minute.",
+            (LOGIN_PATH, "Try again"),
         )
+    response = RedirectResponse(url, status_code=302)
+    oidc.set_cookie(response, oidc.login_cookie, cookie, LOGIN_WINDOW)
+    return response
+
+
+@router.get(SIGN_IN_PATH)
+def sign_in_page(request: Request, deps: Injected, next: str = "/"):
+    """One button, "Sign in with <TICO_OIDC_LABEL>", to the provider; without a label, straight to it."""
+    auth = deps.auth
+    settings = auth.settings
+    _active(auth)
+    next = safe_next(next)
+    entry = _canonical_entry(settings, request, SIGN_IN_PATH, {"next": next if next != "/" else ""})
+    if entry is not None:
+        return entry
+    target = LOGIN_PATH + ("?" + urlencode({"next": next}) if next != "/" else "")
+    if not settings.oidc_label:
+        return RedirectResponse(target, status_code=302)
+    page = _page(
+        settings,
+        200,
+        "Sign in to " + settings.app_name,
+        "You come straight back here once you're signed in.",
+        (target, "Sign in with " + settings.oidc_label),
+    )
+    page.headers["Cache-Control"] = "no-store"
+    return page
+
+
+@router.get(CALLBACK_PATH)
+def callback(request: Request, deps: Injected):
+    from .auth import cookies
+
+    auth = deps.auth
+    settings, store = auth.settings, auth.store
+    oidc = _active(auth)
+    jar = cookies(request.headers)
+    try:
+        from . import access
+
+        with store.read() as c:
+            joined = access.load_access(c, settings)["allowed_domains"]
+        email, target, challenge, account = oidc.finish(
+            dict(request.query_params), jar.get(oidc.login_cookie, ""), joined
+        )
+        with store.transaction() as c:
+            human = oidc.person(c, email, account)
+            if challenge:
+                # No cookie for a frontend: it gets a code, in the fragment so no server or log sees it.
+                origin = "%s://%s" % urlparse(target)[:2]
+                sid = None
+                code = oidc.issue_code(c, human, email, challenge, origin)
+            else:
+                sid = oidc.start_session(c, human, email, jar.get(oidc.cookie, ""))
+    except NotOnRoster as exc:
+        # The browser's old session (of whoever was signed in before) ends with this refusal.
+        if jar.get(oidc.cookie):
+            oidc.revoke_session(jar.get(oidc.cookie))
+        response = _page(
+            settings,
+            403,
+            "You're not on the list",
+            "You're signed in as <b>"
+            + html.escape(exc.email)
+            + "</b>, and that address is not on "
+            + html.escape(settings.company_name)
+            + "'s list for "
+            + html.escape(settings.app_name)
+            + ".",
+            (LOGIN_PATH + "?prompt=select_account", "Use another account"),
+        )
+        response.delete_cookie(oidc.login_cookie, path="/", secure=oidc.secure, httponly=True)
+        response.delete_cookie(oidc.cookie, path="/", secure=oidc.secure, httponly=True)
+        return response
+    except SignInError as exc:
+        log.warning("sign-in refused: %s", exc.reason)
+        response = _page(
+            settings,
+            exc.status,
+            "Sign-in did not complete",
+            "Your sign-in could not be confirmed. Start again; if it keeps failing, "
+            "check that you are using your work account.",
+            (LOGIN_PATH, "Try again"),
+        )
+        response.delete_cookie(oidc.login_cookie, path="/", secure=oidc.secure, httponly=True)
+        return response
+    if challenge:
+        response = RedirectResponse(target + "#" + urlencode({"tico_code": code}), status_code=302)
+    else:
+        response = RedirectResponse(target, status_code=302)
+        oidc.set_cookie(response, oidc.cookie, sid, settings.session_absolute_seconds)
+    response.delete_cookie(oidc.login_cookie, path="/", secure=oidc.secure, httponly=True)
+    return response
+
+
+@router.post(
+    TOKEN_PATH,
+    **api_v2(
+        "Session",
+        "exchangeCode",
+        "Exchange the one-time sign-in code for a bearer session",
+        "Token",
+        request_body=TOKEN_REQUEST,
+        security=[],
+        responses={"400": error("invalid_grant, or the request is malformed")},
+    ),
+)
+async def token(request: Request, deps: Injected):
+    """Exchange the one-time code a frontend got in its URL for a bearer session."""
+    auth = deps.auth
+    settings, store = auth.settings, auth.store
+    oidc = _active(auth)
+    try:
+        body = await request.json()
+    except ValueError:
+        body = None
+    if not isinstance(body, dict) or not all(isinstance(body.get(k), str) for k in ("code", "code_verifier")):
+        raise Problem("invalid_request", "Send JSON with code and code_verifier", 400)
+
+    def redeem():
+        with store.transaction() as c:
+            return oidc.redeem_code(
+                c, body["code"][:200], body["code_verifier"][:200], request.headers.get("origin", "")
+            )
+
+    made = await asyncio.to_thread(redeem)
+    if not made:
+        raise Problem("invalid_grant", "The code is wrong, expired, already used, or from another app", 400)
+    sid, human = made
+    return JSONResponse(
+        {
+            "access_token": BEARER_PREFIX + sid,
+            "token_type": "Bearer",
+            "expires_in": settings.session_absolute_seconds,
+            "idle_timeout": settings.session_idle_seconds,
+            "person": human,
+        },
+        headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
+    )
+
+
+@router.post(REVOKE_PATH, **api_v2("Session", "revokeSession", "Sign the bearer session out", "Revoked"))
+def revoke(request: Request, deps: Injected):
+    """Sign a bearer session out (the request is already authenticated by it)."""
+    oidc = _active(deps.auth)
+    bearer = request.headers.get("authorization", "")
+    if bearer.startswith("Bearer " + BEARER_PREFIX):
+        oidc.revoke_session(bearer[7 + len(BEARER_PREFIX) :])
+    return {"revoked": True}
+
+
+@router.get(SIGNED_OUT_PATH)
+def signed_out(deps: Injected):
+    auth = deps.auth
+    settings = auth.settings
+    _active(auth)
+    return _page(
+        settings,
+        200,
+        "You're signed out",
+        "Your session on this browser has ended.",
+        (LOGIN_PATH + "?fresh=1", "Sign in again"),
+    )

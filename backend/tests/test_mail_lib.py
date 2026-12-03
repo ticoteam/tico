@@ -1,4 +1,4 @@
-"""The pure email helpers the server keeps from the retired mail CLI (backend/mail_lib): the lint rules, the Gmail
+"""The pure email helpers the server keeps from the retired mail CLI (backend/modules/channels/mail/mail_lib): the lint rules, the Gmail
 normalizer, attachment references and decoding, the invitation and warning MIME, and the hub label names.
 
 Pure: no network, no Gmail, no store.
@@ -10,10 +10,10 @@ from email.message import EmailMessage
 
 import pytest
 
-from backend.email_content import attachment, parsed, snapshot
-from backend.mail_lib import MAX_BODY, Failure, Refused, zone
-from backend.mail_lib import compose, gmail as gm, labels as lb, lint as ln
-from backend.mail_lib.calendar import meeting_url
+from backend.modules.channels.mail.email_content import attachment, parsed, snapshot
+from backend.modules.channels.mail.mail_lib import MAX_BODY, Failure, Refused, zone
+from backend.modules.channels.mail.mail_lib import compose, gmail as gm, labels as lb, lint as ln
+from backend.modules.channels.mail.mail_lib.calendar import meeting_url
 from backend.store import Problem
 
 TZ = zone("America/Los_Angeles")
@@ -302,10 +302,12 @@ def test_the_meeting_link_comes_from_the_event_first_then_its_text():
 def test_label_names_are_hub_labels_or_gmail_system_labels():
     assert lb.label_name("waiting") == "hub/waiting"
     assert lb.label_name(" hub/needs-owner ") == lb.NEEDS_OWNER
+    assert lb.label_name("Tico/Routed") == "Tico/Routed"
     assert lb.label_name("STARRED") == "STARRED"
     with pytest.raises(Refused):
         lb.label_name("  ")
     assert lb.check_name("INBOX") == "INBOX"
+    assert lb.check_name("Tico/Briefed") == "Tico/Briefed"
     with pytest.raises(Failure) as bad:
         lb.check_name("Personal/Receipts")
     assert not isinstance(bad.value, Refused)

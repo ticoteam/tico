@@ -485,7 +485,7 @@ def roster(world):
 def finance(world):
     """Finance set up on the install, as every install has it. The app sets it up at start (backend/app.py), but only
     once an owner exists, and the scenario's people are written after start, so it is set up here once they are."""
-    from backend.finance import jobs as finance_jobs
+    from backend.modules.finance.finance import jobs as finance_jobs
 
     with world.store.transaction() as c:
         if not finance_jobs.ensure_setup(c, "dana@acme.example"):
@@ -494,9 +494,9 @@ def finance(world):
 
 @seed("directory")
 def directory(world):
-    """The Directory's people, organizations and places, as the demo has them (backend/demo_sections/directory.py): Dana
+    """The Directory's people, organizations and places, as the demo has them (backend/modules/demo/demo_sections/directory.py): Dana
     makes them through the Directory's API, and the shared places tree writes the places they refer to."""
-    from backend.demo_sections.directory import fill
+    from backend.modules.demo.demo_sections.directory import fill
 
     from .harness import DANA, DANA_ID
 

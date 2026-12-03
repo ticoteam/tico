@@ -5,10 +5,12 @@ transaction and retried; inbox events belong to their connection; older snapshot
 
 import time
 
+import pytest
+
 from backend.credentials import Vault
-from backend.finance import banking, sync
-from backend.finance.mercury import Answer
-from backend.finance.store import banking as SK
+from backend.modules.finance.finance import banking, sync
+from backend.modules.finance.finance.mercury import Answer
+from backend.modules.finance.finance.store import banking as SK
 from backend.tests.helpers.wait import wait_for
 from backend.tests.helpers.finance_fixtures import (
     AT,
@@ -366,10 +368,10 @@ def test_an_older_or_versionless_snapshot_never_overwrites_a_newer_row(books):
         }
     )
     sync_once(books, fake, HOURS[0])
-    from backend.finance.core import feeds as F
+    from backend.modules.finance.finance.core import feeds as F
 
     with books.transaction() as c:
-        from backend.finance.context import load
+        from backend.modules.finance.finance.context import load
 
         ctx = load(c, HOURS[1])
         cid = str(c.execute("SELECT id FROM fin_connections").fetchone()[0])
@@ -390,7 +392,7 @@ def test_an_older_or_versionless_snapshot_never_overwrites_a_newer_row(books):
 def test_a_cards_writes_go_one_at_a_time_and_an_out_of_step_answer_requeues(books):
     """N1: while one write for a card is at Mercury, a later write for the same card can't be claimed; an answer that
     leaves the card out of step with its desired state keeps a card_sync queued and the card pending."""
-    from backend.finance import sync
+    from backend.modules.finance.finance import sync
 
     fake = FakeMercury()
     connect(books, fake)
@@ -586,10 +588,10 @@ def test_a_stray_base_naming_another_host_is_ignored_with_one_warning(monkeypatc
     """TICO_MERCURY_BASE only counts for a local or sandbox host. Any other host is ignored: the real token must never
     be sent elsewhere. The warning is logged once per process."""
     import logging
-    from backend.finance import mercury
+    from backend.modules.finance.finance import mercury
 
     monkeypatch.setattr(mercury, "_warned", [False])
-    caplog.set_level(logging.WARNING, logger="backend.finance.mercury")
+    caplog.set_level(logging.WARNING, logger="backend.modules.finance.finance.mercury")
     monkeypatch.setenv("TICO_MERCURY_BASE", "https://evil.example.com/api/v1")
     assert mercury.base_url() == mercury.BASE
     assert mercury.base_url() == mercury.BASE
@@ -634,7 +636,7 @@ def test_an_undone_card_change_does_not_ring_the_bank_worker(books, monkeypatch)
     connect(books, fake)
     _, card_id = _card(books)
     sync_once(books, fake, HOURS[0])
-    import backend.finance.actions as A
+    import backend.modules.finance.finance.actions as A
 
     real = A._audit
 
@@ -649,3 +651,47 @@ def test_an_undone_card_change_does_not_ring_the_bank_worker(books, monkeypatch)
         assert act(c, OWNER, "card_freeze", {"card_id": card_id}).status == "failed"
         assert c.execute("SELECT status FROM fin_cards WHERE id=?", (card_id,)).fetchone()[0] == "active"
     assert sync.BELL.rung == rung
+
+
+@pytest.mark.parametrize("fail_read", [False, True])
+def test_disconnected_mercury_connection_is_not_resurrected_by_inflight_sync_or_failed(books, fail_read):
+    """A Mercury connection disconnected while a sync pass is in flight stays disconnected with no next_sync_at
+    and no spurious sync_failed event, whether the pass finishes cleanly, hits an API error, or calls _failed."""
+    fake = FakeMercury()
+    cid = str(connect(books, fake)["connection_id"])
+    real_accounts = fake.accounts
+    disconnected = False
+
+    def disconnect_mid_sync():
+        nonlocal disconnected
+        if not disconnected:
+            disconnected = True
+            with books.transaction() as c:
+                assert act(c, OWNER, "connection_disconnect", {"connection_id": cid}).status == "committed"
+        if fail_read:
+            return Answer(500, {"message": "mercury down"})
+        return real_accounts()
+
+    fake.accounts = disconnect_mid_sync  # type: ignore[method-assign]
+    rung = sync.BELL.rung
+    assert sync.connection(books, None, cid, make=lambda _t: fake, at=HOURS[0]) == "gone"
+    assert sync.BELL.rung == rung
+    with books.read() as c:
+        row = c.execute("SELECT status, next_sync_at FROM fin_connections WHERE id=?", (cid,)).fetchone()
+        assert tuple(row) == ("disconnected", None)
+        assert (
+            c.execute(
+                "SELECT count(*) FROM fin_events WHERE name='finance.sync.failed' AND subject=?", (cid,)
+            ).fetchone()[0]
+            == 0
+        )
+    sync._failed(books, cid, "late failure", HOURS[1], "active")
+    with books.read() as c:
+        row = c.execute("SELECT status, next_sync_at FROM fin_connections WHERE id=?", (cid,)).fetchone()
+        assert tuple(row) == ("disconnected", None)
+        assert (
+            c.execute(
+                "SELECT count(*) FROM fin_events WHERE name='finance.sync.failed' AND subject=?", (cid,)
+            ).fetchone()[0]
+            == 0
+        )

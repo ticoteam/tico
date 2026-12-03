@@ -302,9 +302,6 @@ def outcome(c, auth, who, e, card_direct=False):
 CARDED = {"computer.label", "computer.turns_at_once"}
 
 
-ASSISTANT_REFUSED = {"mail.intake"}
-
-
 @pytest.mark.parametrize("role", ["owner", "admin", "member"])
 def test_every_setting_does_for_the_assistant_what_it_does_for_agent_ops(api, role):
     """Stage 1's sweep (test_settings_parity) asked of the person's Assistant on their cited words: every entry ran, was
@@ -321,16 +318,6 @@ def test_every_setting_does_for_the_assistant_what_it_does_for_agent_ops(api, ro
         with api.app.state.store.read() as c:
             want = parity.KNOWN_GAPS.get((e.key, role)) or parity.expected(c, e, role, person)
         got = parity.ask(api, attempt, e, objects, person, token)
-        if e.key in ASSISTANT_REFUSED:
-            # Assistant-only divergence: postal intake is a NEVER route (it takes mail from outside, backend/assistant.py),
-            # so no card can carry it on a cited turn and the planner refuses it as forbidden (403). Agent Ops runs it
-            # directly as an admin.
-            assert got == "refused" and parity.LAST[e.key].startswith("403") and '"forbidden"' in parity.LAST[e.key], (
-                e.key,
-                got,
-                parity.LAST.get(e.key),
-            )
-            continue
         if got in ("ran", "card", "refused", "card, then refused"):
             # On the person's own cited turn the Assistant applies a confirm-class setting at once (the person's rights are
             # the ceiling; Agent Ops still cards it): the one divergence the Assistant is meant to have.

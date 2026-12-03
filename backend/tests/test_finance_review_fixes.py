@@ -3,8 +3,8 @@ they see and on lines they may write; a bill emailed to the bookkeeper is in an 
 a card retried with its idempotency key replays once the Mercury user for it was found from the holder's email.
 Synthetic fixtures (Acme), a fake Mercury."""
 
-from backend.finance import reads as FR
-from backend.finance.core.errors import CONFLICT, DENIED, NOT_FOUND
+from backend.modules.finance.finance import reads as FR
+from backend.modules.finance.finance.core.errors import CONFLICT, DENIED, NOT_FOUND
 from backend.tests.helpers.finance_ap import _bill, _vendor
 from backend.tests.helpers.finance_fixtures import (
     AT,

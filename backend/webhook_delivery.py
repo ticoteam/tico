@@ -146,11 +146,28 @@ def step(store, vault, *, rehearsal=False, transport=None, now=None):
 
 
 # ------------------------------------------------------------------------------------------------------ state moves
+# Four workers poll every few seconds: an idle queue is read, never written, so the writer is taken only when a row may
+# move (each write still checks its own rows under the lock). Both seek webhook_sends_due (state, next_attempt_at).
+DUE_SQL = (
+    "SELECT 1 FROM webhook_sends s JOIN webhooks w ON w.id=s.webhook_id WHERE s.state='ready' "
+    "AND s.next_attempt_at<=? AND w.deleted_at IS NULL AND w.enabled=1 LIMIT 1"
+)
+STALE_SQL = "SELECT 1 FROM webhook_sends WHERE state='sending' AND claimed_at<? LIMIT 1"
+
+
+def _any(store, sql, params):
+    with store.read() as c:
+        return c.execute(sql, params).fetchone() is not None
+
+
 def recover(store, now=None):
     """`sending` rows whose worker never recorded an answer (a crash, a restart) go back to `ready`."""
     now = now or H.now()
+    before = H.shift(now, seconds=-STALE)
+    if not _any(store, STALE_SQL, (before,)):
+        return 0
     with store.transaction() as c:
-        back = O.reclaim_stale(c, TABLE, before=H.shift(now, seconds=-STALE), now=now)
+        back = O.reclaim_stale(c, TABLE, before=before, now=now)
     if back:
         log.warning("%d webhook sends were in flight when their worker stopped; trying them again", back)
         ring()
@@ -160,6 +177,8 @@ def recover(store, now=None):
 def withhold(store, now=None):
     """A rehearsal copy sends nothing: due sends end as `withheld`."""
     now = now or H.now()
+    if not _any(store, "SELECT 1 FROM webhook_sends WHERE state='ready' AND next_attempt_at<=? LIMIT 1", (now,)):
+        return 0
     with store.transaction() as c:
         return c.execute(
             "UPDATE webhook_sends SET state='withheld', next_attempt_at=?, "
@@ -180,6 +199,8 @@ def claim(store, now):
     """The next due send, now `sending` and committed (`Claimed`), or None. Skips a host that already has PER_HOST in flight (before
     the candidate limit, so a busy host's backlog never hides another host's due send) and holds an endpoint past its
     hourly rate until its hour is over (its sends wait; none is dropped)."""
+    if not _any(store, DUE_SQL, (now,)):
+        return None
     with store.transaction() as c:
         rows = c.execute(
             "SELECT s.id, s.webhook_id, w.host, w.rate_per_hour, w.window_start, w.window_count FROM webhook_sends s "
@@ -218,7 +239,7 @@ def deliver(store, vault, claimed, *, transport=None):
     with store.read() as c:
         send = c.execute(
             "SELECT s.*, w.url, w.allow_http, w.secret, w.secret_prev, w.secret_prev_until, w.deleted_at, "
-            "w.headers "
+            "w.headers, w.created_by "
             "FROM webhook_sends s JOIN webhooks w ON w.id=s.webhook_id WHERE s.id=? AND s.state=? AND s.claim_token=?",
             (send_id, TABLE.flight, token),
         ).fetchone()
@@ -234,6 +255,22 @@ def deliver(store, vault, claimed, *, transport=None):
 
         stored = webhooks.headers_of(send)
         custom = webhooks.open_headers(c, vault, send["webhook_id"], stored)
+        # The body was built under the owner's read view when it was queued. Checked again now: a person who left or
+        # lost sign-in, or can no longer read the subject, is sent nothing more.
+        readable = webhooks.readable_send(c, send["created_by"], send)
+    if not readable:
+        with store.transaction() as c:
+            O.finish(
+                c,
+                TABLE,
+                send_id,
+                "canceled",
+                attempts=send["attempts"],
+                error=webhooks.GONE,
+                due_at=H.now(),
+                token=token,
+            )
+        return
     if webhooks.needs_value(stored):
         # A secret header whose value was cleared when the address changed: never sent without it. The send waits for
         # the value (the endpoint is paused until then, so it is not claimed again).

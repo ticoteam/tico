@@ -1,11 +1,11 @@
-"""The Bookkeeper's Watch and weekly rules digest (backend/bookkeeper.py): silent unless a check finds something new;
+"""The Bookkeeper's Watch and weekly rules digest (backend/modules/finance/bookkeeper.py): silent unless a check finds something new;
 news opens one private Watch task, once; the digest's precheck skips a week with no new posting rule. Synthetic fixtures."""
 
 from datetime import timedelta
 
-from backend import bookkeeper as BK
+from backend.modules.finance import bookkeeper as BK
 from backend import system_routines as SR
-from backend.finance import reads as FR
+from backend.modules.finance.finance import reads as FR
 from backend.scheduler import Scheduler
 from backend.store import H
 from backend.tests.helpers.bookkeeper import built, checks, ensure

@@ -1,10 +1,15 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { registry } from '@/actions';
+import { beforeAll, afterEach, describe, expect, it, vi } from 'vitest';
+import { loadAllActions, registry } from '@/actions';
 import { directoryQuery, meQuery, queryClient, type Actor } from '@/data';
 import type { SearchHit } from '@/search/define';
 import type { Thread } from './model';
 import { threadListQuery } from './queries';
 import { threadMessagesSearch, threadsSearch } from './search';
+
+// every area's actions, as Search loads them on its first open
+beforeAll(async () => {
+  await loadAllActions();
+});
 
 // Made-up rows only.
 const sig = () => new AbortController().signal;

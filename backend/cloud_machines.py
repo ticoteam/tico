@@ -104,10 +104,11 @@ import json
 import logging
 import re
 import secrets
-import threading
+import threading as threading  # read by the manager as `CM.threading` (cloud_machines_manager.py)
 import time
+from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import httpx
 
@@ -120,6 +121,56 @@ from .computers import mark_revoked
 from .store import H, Problem, digest, encode
 from . import bot_settings as BS
 from .api_contract import api_v2, error
+from . import api_routing
+from .deps import Injected
+
+if TYPE_CHECKING:
+    from .config import Settings
+    from .deps import Deps
+    from .execution import Execution
+    from .store import Store
+
+# Split out by task 5041 (M-5a). cloud_machines re-exports every name, so `cloud_machines.Manager` and
+# `from .cloud_machines import waiting` callers are unchanged; the modules import nothing from cloud_machines at
+# load and read its names at call time (`CM.<name>`), so a patch of `cloud_machines.<name>` reaches them too.
+from .cloud_machines_manager import (
+    Manager as Manager,
+)
+from .cloud_machines_views import (
+    ASLEEP as ASLEEP,
+    WAKE_SPENT as WAKE_SPENT,
+    problem_words as problem_words,
+    OUT_OF_CREDIT_WAIT as OUT_OF_CREDIT_WAIT,
+    credit_refused as credit_refused,
+    any_credit_stop as any_credit_stop,
+    out_of_credit as out_of_credit,
+    waiting as waiting,
+    _wake_spent as _wake_spent,
+    COMING_ON_ITS_WAY as COMING_ON_ITS_WAY,
+    COMING_HELD as COMING_HELD,
+    coming_status as coming_status,
+    coming_key as coming_key,
+    coming as coming,
+    coming_rows as coming_rows,
+    homes as homes,
+    view as view,
+    shown_note as shown_note,
+    machine_view as machine_view,
+    shown as shown,
+    change as change,
+    size_fields as size_fields,
+    shared_view as shared_view,
+    change_shared as change_shared,
+    manage as manage,
+    removable as removable,
+    present as present,
+    deleted as deleted,
+    remove as remove,
+    _remove as _remove,
+    machine_name as machine_name,
+    disk_words as disk_words,
+    health as health,
+)
 
 log = logging.getLogger(__name__)
 
@@ -724,7 +775,7 @@ def _status_moved(c, key):
 
 
 def _config_of(c, bot):
-    found = c.execute(BS.ONE_SQL, (bot,)).fetchone()
+    found = BS.one(c, bot)
     try:
         config = json.loads(found["config"] or "{}") if found else {}
     except ValueError:
@@ -874,6 +925,8 @@ def asked_again(c, bot):
     machine = home(c, bot)
     if machine and machine["wake_key"] and machine["state"] not in ON and machine["problem"] in ("", "stuck"):
         save(c, machine["bot"], wake_key=None, problem="", problem_at=None)
+        return True
+    return False
 
 
 def cloud_runners(c, but=None):
@@ -1222,8 +1275,8 @@ def enrolled(c, execution, runner_id, key):
     burst = burst_key(key)
     if old and old != runner_id:
         mark_revoked(c, old, execution=execution if burst else None)
+    gone = [] if burst else replaced(c, key, old, runner_id)
     if not burst:
-        replaced(c, key, old, runner_id)
         from . import performance
 
         # Its overloads, points and turns follow the machine, newest computer first: a minute both reported keeps
@@ -1234,6 +1287,19 @@ def enrolled(c, execution, runner_id, key):
     save(c, key, runner_id=runner_id, enroll_by=0, enroll_fails=0)
     checked_in(c, runner_id)
     H.event(c, H.TICO_ACTOR, "cloud_machine.enrolled", key, {"runner": runner_id})
+    if gone:
+        from .worktrees import follow_replacement
+
+        # The old disk is gone: its task checkouts are rebuilt here, not left for each bot to add again (#3448).
+        moved, closed = follow_replacement(c, gone, runner_id, hosted(c, key))
+        if moved or closed:
+            H.event(
+                c,
+                H.TICO_ACTOR,
+                "cloud_machine.checkouts_moved",
+                key,
+                {"runner": runner_id, "from": gone, "moved": moved, "closed": closed},
+            )
     if not burst:
         c.execute("DELETE FROM registry_metadata WHERE key=?", (REPLACES_KEY + key,))
     for bot in hosted(c, key):
@@ -1986,16 +2052,22 @@ def burst_failures(c):
     return int(found[0]) if found else 0
 
 
+# A manual deletion waiting on this runner's machine: one named by the runner, or by the machine its row names. Two
+# index lookups (cloud_machine_deletions_runner, then cloud_machines_runner and the deletions' key): the LEFT JOIN with
+# an OR scanned every deletion and built a temporary index on cloud_machines(machine_id) on every claim.
+CLAIM_DELETION_SQL = (
+    "SELECT 1 FROM cloud_machine_deletions WHERE runner_id=? UNION ALL "
+    "SELECT 1 FROM cloud_machines m JOIN cloud_machine_deletions d ON d.machine_id=m.machine_id "
+    "WHERE m.runner_id=? LIMIT 1"
+)
+
+
 def claim_status(c, runner_id):
     """Why the claim gives computer `runner_id` no new turn, or "": it is a cloud machine reserved for a stop
     (`reserve`, until its reservation lapses), awaiting reconciliation of an unanswered manual deletion, one HQ
     says is stopping or stopped, or one draining to restart at another size (`resizing`): its turns out finish, and the
     work queued meanwhile runs after the restart. Any other computer: ""."""
-    intent = c.execute(
-        "SELECT 1 FROM cloud_machine_deletions d LEFT JOIN cloud_machines m ON m.machine_id=d.machine_id "
-        "WHERE d.runner_id=? OR m.runner_id=? LIMIT 1",
-        (runner_id, runner_id),
-    ).fetchone()
+    intent = c.execute(CLAIM_DELETION_SQL, (runner_id, runner_id)).fetchone()
     found = c.execute(
         "SELECT m.state,m.stop_until,m.machine_id,m.size,m.machine_size,m.bot,m.heartbeat_at,m.ttl_s,m.next_try_at,"
         f"coalesce(l.managed,0) AS burst_managed,m.drain_started_at {MACHINE_FROM} WHERE m.runner_id=? LIMIT 1",
@@ -2032,1423 +2104,8 @@ def stopped_unknown(refused):
     )
 
 
-# ----------------------------------------------------------------------------- the manager
-class Manager:
-    """Runs `decide` for every machine (each bot's own, and the shared one) and carries it out against HQ. `client` is
-    a test's fake HQ; the live one is built from the gateway key at each look."""
-
-    def __init__(self, store, settings, execution, vault=None, client=None):
-        self.store, self.settings, self.execution, self.vault = store, settings, execution, vault
-        self.client = client
-        self.lock = threading.Lock()
-        self.support_lock = threading.Lock()
-        self.synced = None
-        self.relist_until = 0  # an ambiguous create briefly holds other creates while HQ's list is unreadable
-        self.list_refused = None  # the code of HQ's last refused list, None once one is read: a waiting create says it
-        self.burst_waiting = None
-        self.burst_hint = None
-        self.inventory = {}
-
-    @property
-    def off(self):
-        return bool(self.settings.demo or self.settings.rehearsal)
-
-    vault_of = None  # install's: the app's vault, made after this
-    on_offered = None  # install's: onboarding's hook, run with the sizes HQ first lists (on_cloud_offered)
-
-    def hq(self, c):
-        if self.client is not None:
-            return self.client
-        vault = self.vault or (self.vault_of() if self.vault_of else None)
-        return client_of(c, vault, self.settings) if vault is not None else None
-
-    def tick(self):
-        if self.off or not self.lock.acquire(blocking=False):
-            return
-        try:
-            self._tick()
-        finally:
-            self.lock.release()
-
-    def _tick(self):
-        at = now()
-        with self.store.read() as c:
-            if not cloud_company(c, self.settings):
-                return
-            hq = self.hq(c)
-            if hq is None:
-                return
-        if self.synced is None or at - self.synced >= SYNC:
-            try:
-                self.sync(hq, at)  # also how this server learns HQ makes machines at all
-            except Exception as exc:  # the looks still run; a create waiting on the list says why
-                log.exception("Reading HQ's cloud machine list failed")
-                self.list_refused = type(exc).__name__[:60]
-                self.cleanup_deletions(hq, at)
-        else:
-            self.cleanup_deletions(hq, at)
-        with self.store.read() as c:
-            if not offered(c, self.settings):
-                return
-            keys = [r["bot"] for r in c.execute("SELECT bot FROM cloud_machines ORDER BY bot")]
-            unshared = SHARED not in keys and bool(members(c))
-        if unshared:  # a member whose row came another way than adopt
-            with self.store.transaction() as c:
-                ensure_shared(c)
-            keys.append(SHARED)
-        for key in keys:
-            try:
-                self.step(hq, key, at)
-            except Exception as exc:  # one machine's failure never holds the others
-                log.exception("Cloud machine step failed for %s", key)
-                self.failed(key, exc)
-        self.scale_burst(hq, now())
-
-    def burst_base(self, c):
-        return c.execute(
-            "SELECT r.* FROM cloud_machines m JOIN runners_with_state r ON r.id=m.runner_id "
-            "WHERE m.bot=? AND r.revoked_at IS NULL",
-            (SHARED,),
-        ).fetchone()
-
-    def burst_base_slot(self, c, base, job, at):
-        from .models import Claim
-
-        current = row(c, SHARED)
-        if current is None:
-            return False
-        if current["deleting"] or cloud_access.frozen(c) or current["problem"] == "out_of_credit":
-            return False
-        if (
-            start_pending(current, at)
-            or current["create_asked_at"] is not None
-            and at < current["create_asked_at"] + CREATE_HOLD
-        ):
-            return True
-        if current["state"] in ON and (
-            current["state"] == "starting" or not runner_online.is_online(base["last_seen_at"])
-        ):
-            return at < max(epoch(current["started_at"]) or 0, current["woke_at"] or 0) + CREATE_HOLD
-        if current["state"] in GOING:
-            # The Base wake runs independently once the machine finishes parking.
-            return current["problem"] not in ("stuck", "no_enroll")
-        people_only = compute_pool.slot_admission(c, self.execution, base)
-        return (
-            current["state"] == "running"
-            and people_only is not None
-            and self.execution._candidate(c, Claim(), base, job["id"], people_only, None, (), base["id"]) is not None
-        )
-
-    def burst_demand(self, c, workers):
-        from . import org_turns
-
-        if (
-            cloud_access.locked(c)
-            or not c.execute("SELECT 1 FROM jobs WHERE state='queued' AND held=0 LIMIT 1").fetchone()
-            or org_turns.admission(c)["at_stop"]
-        ):
-            return None, None
-        base = self.burst_base(c)
-        if not base:
-            return None, None
-        slot, offer = compute_pool.preparation_slot(c, self.execution, base["owner_id"])
-        if slot:
-            return offer, slot
-        # Base and Burst boot from the same image. Use Burst readiness once a worker has confirmed its lease.
-        images = []
-        for worker in workers:
-            if worker["runner_id"] and worker["machine_size"] == BURST_SIZE:
-                runner = c.execute(
-                    "SELECT * FROM runners_with_state WHERE id=? AND revoked_at IS NULL", (worker["runner_id"],)
-                ).fetchone()
-                if runner and {compute_pool.PREPARATION, compute_pool.LEASE} <= set(json.loads(runner["capabilities"])):
-                    images.append(runner)
-        for runner in images or [base]:
-            if job := compute_pool.candidate(c, self.execution, runner, demand=True, company_paid=True):
-                return job, None if self.burst_base_slot(c, base, job, now()) else ""
-        return None, None
-
-    def burst_workers(self, c):
-        return [
-            dict(worker)
-            for worker in c.execute(
-                f"SELECT {MACHINE_COLUMNS},"
-                "EXISTS (SELECT 1 FROM cloud_machine_deletions d WHERE d.machine_id=m.machine_id) AS deleting "
-                f"{MACHINE_FROM} WHERE m.bot GLOB '_burst:[0-9]*' "
-                "ORDER BY CAST(substr(m.bot,8) AS INTEGER),m.bot"
-            )
-            if burst_key(worker["bot"])
-        ]
-
-    def scale_burst(self, hq, at):
-        from . import events
-
-        with self.store.read_transaction() as c:
-            if not compute_pool.autoscale(c):
-                self.burst_waiting = self.burst_hint = None
-                return
-            workers = self.burst_workers(c)
-            job, slot = self.burst_demand(c, workers)
-            running = [
-                worker
-                for worker in workers
-                if worker["state"] == "running" and worker["drain_started_at"] is None and worker["burst_managed"]
-            ]
-            idle = {
-                worker["bot"]: None if burst_work(c, worker["runner_id"]) else burst_idle_since(c, worker, at)
-                for worker in running
-            }
-        hint = (slot, job["id"]) if slot and job else None
-        updates = [
-            w["bot"]
-            for w in running
-            if idle[w["bot"]] != w["active_at"] or (idle[w["bot"]] or at) + pause_after(w) <= at
-        ]
-        if updates or hint and hint != self.burst_hint:
-            with self.store.transaction(notify=True) as c:
-                if hint:
-                    base = self.burst_base(c)
-                    current_slot, _ = (
-                        compute_pool.preparation_slot(c, self.execution, base["owner_id"], job)
-                        if base and compute_pool.autoscale(c)
-                        else (None, None)
-                    )
-                    if current_slot != slot:
-                        hint = None
-                if hint and hint != self.burst_hint:
-                    events.tell_runners(c, "assignments", "SELECT ? AS rid", (hint[0],))
-                for key in updates:
-                    worker = row(c, key)
-                    if not worker or worker["state"] != "running" or worker["drain_started_at"] is not None:
-                        continue
-                    since = None if burst_work(c, worker["runner_id"]) else burst_idle_since(c, worker, at)
-                    if since is not None and since + pause_after(worker) <= at:
-                        drain_burst(c, worker, at)
-                    elif since != worker["active_at"]:
-                        save(c, key, active_at=since)
-        self.burst_hint = hint
-        waiting = (job["id"], job["attempt_id"], job["burst"]["generation"]) if job and slot == "" else None
-        if waiting is None:
-            self.burst_waiting = None
-            return
-        if self.burst_waiting is None or self.burst_waiting[0] != waiting:
-            self.burst_waiting = (waiting, at)
-        ready_at = self.burst_waiting[1] + BURST_WAIT
-        if at < ready_at:
-            return
-        if self.list_refused is not None or self.synced is None or at - self.synced >= SYNC:
-            return
-        with self.store.transaction(durable=True) as c:
-            from . import org_turns
-
-            at = now()
-            if not compute_pool.autoscale(c) or cloud_access.locked(c) or org_turns.admission(c)["at_stop"]:
-                return
-            workers = self.burst_workers(c)
-            if not self.burst_launchable(c, workers, job, at):
-                return
-            base = self.burst_base(c)
-            burst_entry: Any = job["burst"] if job else None
-            if not burst_entry:
-                return
-            image = c.execute(
-                "SELECT * FROM runners_with_state WHERE id=? AND revoked_at IS NULL", (burst_entry["runner_id"],)
-            ).fetchone()
-            live = (
-                compute_pool.candidate(c, self.execution, image, job=job, demand=True, company_paid=True)
-                if image and base
-                else None
-            )
-            if (
-                not live
-                or (live["id"], live["attempt_id"], live["burst"]["generation"]) != waiting
-                or self.burst_base_slot(c, base, live, at)
-                or compute_pool.preparation_slot(c, self.execution, base["owner_id"], live)[0]
-            ):
-                return
-            reserved = self.reserve_burst(c, workers, live, at, self.inventory)
-        if reserved:
-            current, action, code = reserved
-            self.act(hq, current, action, {}, at, reserved=True, code=code)
-
-    def burst_launchable(self, c, workers, job, at):
-        next_at = c.execute("SELECT value FROM registry_metadata WHERE key=?", (BURST_NEXT,)).fetchone()
-        if burst_failures(c) >= ENROLL_TRIES or next_at and at < float(next_at[0]):
-            return False
-        if not burst_budget(c) or not any(
-            s["name"] == BURST_SIZE and s["cpu"] == 8 and s.get("available") is not False for s in sizes(c)
-        ):
-            return False
-        for worker in workers:
-            if not worker["burst_managed"]:
-                continue
-            if (
-                worker["burst_launch_at"] is not None
-                or worker["create_asked_at"] is not None
-                or worker["start_asked_at"] is not None
-                or worker["state"] == "starting"
-                or worker["state"] == "running"
-                and worker["drain_started_at"] is None
-                and (
-                    not worker["ttl_s"]
-                    or not burst_lease_supported(c, worker["runner_id"])
-                    or (
-                        worker["wake_key"] == "burst-job:" + job["id"]
-                        and at < (worker["woke_at"] or 0) + CREATE_HOLD
-                        and not burst_work(c, worker["runner_id"], include_settled=True)
-                    )
-                )
-            ):
-                return False
-        return True
-
-    def reserve_burst(self, c, workers, job, at, inventory):
-        # A parked disk can come back with its runner and checkout. A failed reservation can reuse its key.
-        current = next(
-            (
-                w
-                for w in workers
-                if w["burst_managed"]
-                and w["state"] == "stopped"
-                and w["machine_size"] == BURST_SIZE
-                and w["runner_id"]
-                and burst_lease_supported(c, w["runner_id"])
-                and not burst_work(c, w["runner_id"], include_settled=True)
-                and not w["deleting"]
-                and (w["next_try_at"] or 0) <= at
-                and (listed := inventory.get(w["bot"])) is not None
-                and listed["id"] == w["machine_id"]
-                and listed["state"] == "stopped"
-                and not listed.get("pending")
-            ),
-            None,
-        )
-        if current is None:
-            current = next(
-                (
-                    w
-                    for w in workers
-                    if w["burst_managed"]
-                    and not w["deleting"]
-                    and (not w["machine_id"] or w["state"] in DEAD)
-                    and w["bot"] not in inventory
-                    and (w["next_try_at"] or 0) <= at
-                    and w["enroll_fails"] < ENROLL_TRIES
-                ),
-                None,
-            )
-        code = None
-        if current and current["state"] == "stopped":
-            key, action = current["bot"], "start"
-            save(c, key, start_asked_at=at, start_asked_size=BURST_SIZE, drain_started_at=None)
-        else:
-            key = (
-                current["bot"]
-                if current
-                else compute_pool.KEY
-                + str(
-                    max(
-                        (
-                            int(k.removeprefix(compute_pool.KEY))
-                            for k in set(inventory) | {w["bot"] for w in workers}
-                            if burst_key(k)
-                        ),
-                        default=0,
-                    )
-                    + 1
-                )
-            )
-            action = "create"
-            if c.execute("INSERT OR IGNORE INTO cloud_machines(bot,size) VALUES(?,?)", (key, BURST_SIZE)).rowcount:
-                _save_burst_launch(c, key, managed=1)
-            code = self.reserve_create(c, row(c, key), at)
-            if code is None:
-                return None
-        save(c, key, burst_launch_at=at, wake_key="burst-job:" + job["id"], ttl_s=None)
-        burst_backoff(c, at + BURST_WAIT)
-        return row(c, key), action, code
-
-    def failed(self, key, exc):
-        """Name a look's failure on machine `key`'s row, so its bots' work says why (the log has the trace)."""
-        code = (str(exc.code) if isinstance(exc, Problem) else type(exc).__name__)[:60]
-        try:
-            with self.store.transaction() as c:
-                current = row(c, key)
-                # A problem already named (out of credit, a refusal, stuck) says more, and its retries key on it.
-                if (
-                    current
-                    and (current["problem"] == "" or current["problem"].startswith("error:"))
-                    and current["problem"] != "error:" + code
-                ):
-                    save(c, key, problem="error:" + code, problem_at=H.now())
-        except Exception:  # recording the failure never breaks the loop
-            log.exception("Naming a cloud machine's failure failed for %s", key)
-
-    def sync(self, hq, at):
-        """HQ's list: every machine's state, size, cost and starts onto its row (by key), and the sizes. The first sizes
-        this process sees, or the first since HQ had none, also run `on_offered`: a setup that finished before HQ
-        answered puts its bots on cloud machines then."""
-        first = self.synced is None
-        self.synced = at
-        try:
-            listed = hq.list()
-        except Refused as refused:
-            if refused.code not in (self.list_refused, "not_configured"):
-                # Once per change: with no list the cloud option is hidden and nothing else says why. Cloud machines
-                # being off is not a failure.
-                with self.store.transaction() as c:
-                    H.event(
-                        c,
-                        H.TICO_ACTOR,
-                        "cloud_machine.list_refused",
-                        "",
-                        {"code": str(refused.code)[:60], "status": refused.status},
-                    )
-            self.list_refused = refused.code
-            if refused.status == 503 and refused.code == "not_configured":  # off, or turned off for this company
-                with self.store.transaction() as c:
-                    c.execute("DELETE FROM registry_metadata WHERE key=?", (SIZES_KEY,))
-            self.cleanup_deletions(hq, at)
-            return None
-        self.relist_until = 0
-        self.list_refused = None
-        with self.store.transaction() as c:
-            # What a create waiting on the list said: an hq: problem with no refusal of its own (a refused create or
-            # start counts a failure), whatever the code and across restarts.
-            c.execute("UPDATE cloud_machines SET problem='',problem_at=NULL WHERE problem LIKE 'hq:%' AND failures=0")
-            learned = bool(listed["sizes"]) and (first or not sizes(c))
-            if listed["sizes"]:
-                c.execute(
-                    "INSERT INTO registry_metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                    (SIZES_KEY, json.dumps({"sizes": listed["sizes"], "caps": listed["caps"], "at": H.now()})),
-                )
-            mine = rows(c)
-            by_id = {machine["id"]: machine for machine in listed["machines"]}
-            for intent in c.execute("SELECT * FROM cloud_machine_deletions").fetchall():
-                current = mine.get(intent["bot"])
-                if (
-                    current
-                    and current["machine_id"] == intent["machine_id"]
-                    and current["problem"] == "replacing"
-                    and (current["stop_until"] or 0) > now()
-                ):
-                    continue  # a list read during the first DELETE cannot settle it
-                machine = by_id.get(intent["machine_id"])
-                if not self.settle_delete(c, intent, machine):
-                    if (
-                        machine
-                        and current
-                        and current["machine_id"] == intent["machine_id"]
-                        and current["state"] != "deleted"
-                    ):
-                        save(c, intent["bot"], **self.described(machine), start_asked_at=None)
-            mine = rows(c)
-            # Per key, a machine that is not dead wins, then the one this row already has. HQ renames a machine a new
-            # one replaces (key ":superseded:"), so it lists one per key; a dead one already counted is never re-read.
-            latest = {}
-            for machine in listed["machines"]:
-                had = latest.get(machine["key"])
-                mine_id = (mine.get(machine["key"]) or {}).get("machine_id")
-                if had is None or had["state"] in DEAD and (machine["state"] not in DEAD or machine["id"] == mine_id):
-                    latest[machine["key"]] = machine
-            for key, machine in latest.items():
-                current = mine.get(key)
-                if deleting(c, machine["id"]):
-                    continue  # a superseded id cannot become another row's machine
-                if current and current["problem"] == "replacing" and (current["stop_until"] or 0) > now():
-                    continue  # an HQ list cannot release a replacement's claim fence
-                if current and current["state"] == "deleted" and current["machine_id"] == machine["id"]:
-                    continue  # deleted here: live at HQ only until boat confirms
-                if current and (
-                    current["machine_id"] in (None, machine["id"])
-                    or ((current["state"] in DEAD or current["deleting"]) and machine["id"] != current["machine_id"])
-                ):
-                    if current["machine_id"] != machine["id"]:
-                        if current["burst_managed"] and (
-                            current["create_asked_at"] is None or machine.get("managed") is not True
-                        ):
-                            continue
-                        self.adopt(c, current, machine, at)
-                        continue
-                    managed = current["burst_managed"]
-                    if managed and machine["state"] in DEAD:
-                        self.finish_burst_launch(c, current, at, failed=True)
-                    if burst_key(key) and machine["state"] in DEAD and current["runner_id"]:
-                        deleted(c, current, H.TICO_ACTOR, execution=self.execution)
-                        save(c, key, last_error=machine["last_error"])
-                        continue
-                    gone = {"enroll_by": None, "start_asked_at": None} if machine["state"] == "deleted" else {}
-                    if machine["state"] == "failed" or machine["state"] == "deleted" and not current["runner_id"]:
-                        counted = count_enrollment_failure(c, key, machine["id"], machine["last_error"])
-                        if not managed and machine["state"] == "failed" and current["state"] != "failed":
-                            self.plan_failed(c, current, machine, at)
-                        gone.update(temporary_create_retry(counted, machine, at))
-                        gone.update(enroll_by=None, wake_key=None, start_asked_at=None)
-                    elif current["start_asked_at"] is not None and (
-                        machine["state"] == "starting" if not managed else machine.get("pending") == "start"
-                    ):
-                        # HQ can list its reservation before dispatch. Retain the unanswered start.
-                        continue
-                    elif current["start_asked_at"] is not None and (
-                        machine["state"] == "running" or managed and machine["state"] == "starting"
-                    ):
-                        # Only an unanswered start can be a recovered resume: a stop may still list as running.
-                        # Give the start its idle window and spend a new wake, keeping the old guard if none remains.
-                        woke_for = (
-                            current["wake_key"]
-                            if managed
-                            else wake_for(current, facts(c, self.settings, current, at))[0]
-                        )
-                        gone.update(
-                            active_at=at,
-                            heartbeat_at=current["heartbeat_at"] if managed else at,
-                            start_asked_at=None,
-                            failures=0,
-                            next_try_at=None,
-                            stop_until=None,
-                            **({"problem": "", "problem_at": None} if current["problem"].startswith("hq:") else {}),
-                        )
-                        if woke_for is not None:
-                            gone.update(wake_key=woke_for, woke_at=at)
-                    elif managed and machine["state"] == "stopped":
-                        if machine.get("pending") == "start" or start_pending(current, at):
-                            continue
-                        self.finish_burst_launch(c, current, at, failed=True)
-                        gone["start_asked_at"] = None
-                    fields = self.described(machine)
-                    if managed:
-                        fields.update(self.burst_state(c, current, machine, at, gone))
-                    save(c, key, **(fields | gone))
-            # A readable list resolves unanswered creates before another POST is allowed.
-            for worker in c.execute(
-                MACHINE_SQL + " WHERE l.managed=1 AND m.create_asked_at<=?",
-                (at - CREATE_HOLD,),
-            ).fetchall():
-                self.finish_burst_launch(c, worker, at, failed=True)
-                save(c, worker["bot"], create_asked_at=None)
-            c.execute(
-                "UPDATE cloud_machines SET create_asked_at=NULL WHERE create_asked_at IS NOT NULL "
-                "AND NOT EXISTS (SELECT 1 FROM burst_launches l WHERE l.bot=cloud_machines.bot AND l.managed=1)"
-            )
-            if learned and self.on_offered is not None and offered(c, self.settings):
-                c.execute("SAVEPOINT cloud_offered")
-                try:
-                    self.on_offered(c)
-                except Exception:  # the sizes stay; the scheduler's placement sweep still places bots
-                    c.execute("ROLLBACK TO cloud_offered")
-                    log.exception("Placing bots on cloud machines failed")
-                c.execute("RELEASE cloud_offered")
-        self.cleanup_deletions(hq, at)
-        self.inventory = latest
-        return listed
-
-    def settle_delete(self, c, intent, machine):
-        """Only a report about this exact id can end its intent; a newer machine and its codes stay intact."""
-        if not machine:
-            return False
-        if machine["state"] == "deleted":
-            self.deletion_done(c, intent)
-        elif "pending" in machine and machine["pending"] != "delete" and intent["next_try_at"] is not None:
-            # HQ is not deleting a machine it was asked to delete. A DELETE never sent yet (no retry clock: every
-            # answer sets one, `deletion_retry`) is kept for the sweep to send (#3587).
-            c.execute("DELETE FROM cloud_machine_deletions WHERE machine_id=?", (intent["machine_id"],))
-            current = row(c, intent["bot"])
-            if current and current["machine_id"] == intent["machine_id"] and current["state"] != "deleted":
-                save(
-                    c,
-                    intent["bot"],
-                    **self.described(machine),
-                    problem="",
-                    problem_at=None,
-                    stop_until=None,
-                    start_asked_at=None,
-                    next_try_at=None,
-                    failures=0,
-                )
-        else:
-            return False
-        return True
-
-    def cleanup_deletions(self, hq, at):
-        """A bounded sweep includes superseded ids and runs without a readable list or offered sizes."""
-        with self.store.read() as c:
-            pending = c.execute(
-                "SELECT d.machine_id FROM cloud_machine_deletions d WHERE coalesce(d.next_try_at,0)<=? "
-                "AND NOT EXISTS (SELECT 1 FROM cloud_machines m WHERE m.machine_id=d.machine_id "
-                "AND m.problem='replacing' AND m.stop_until>?) "
-                "ORDER BY coalesce(d.next_try_at,0),d.machine_id LIMIT ?",
-                (at, now(), DELETION_BATCH),
-            ).fetchall()
-        for intent in pending:
-            try:
-                self.reconcile_delete(hq, intent["machine_id"])
-            except Exception:  # one old id cannot prevent recovery or cleanup of the others
-                log.exception("Reconciling cloud machine deletion failed for %s", intent["machine_id"])
-                with self.store.transaction() as c:
-                    deletion_retry(c, intent["machine_id"], Refused("unreachable"))
-
-    def deletion_done(self, c, intent):
-        """HQ confirms this exact id is gone; never revoke a newer machine's runner or codes."""
-        if intent["reason"] == "never_enrolled":
-            count_enrollment_failure(c, intent["bot"], intent["machine_id"])
-        if intent["runner_id"]:
-            mark_revoked(c, intent["runner_id"], execution=self.execution if burst_key(intent["bot"]) else None)
-        current = row(c, intent["bot"])
-        if current and current["machine_id"] == intent["machine_id"] and current["state"] != "deleted":
-            if intent["reason"] == "never_enrolled":
-                self.never_enrolled(current, c)
-            else:
-                deleted(c, current, H.TICO_ACTOR, execution=self.execution)
-        c.execute("DELETE FROM cloud_machine_deletions WHERE machine_id=?", (intent["machine_id"],))
-
-    def reconcile_delete(self, hq, machine_id):
-        """Retry a deletion outside the write lock, with a durable backoff independent of placement."""
-        with self.store.transaction() as c:
-            intent = c.execute("SELECT * FROM cloud_machine_deletions WHERE machine_id=?", (machine_id,)).fetchone()
-            if not intent:
-                return
-        refusal = None
-        answer = None
-        try:
-            answer = hq.delete(machine_id)
-        except Refused as refused:
-            refusal = refused
-        with self.store.transaction() as c:
-            intent = c.execute("SELECT * FROM cloud_machine_deletions WHERE machine_id=?", (machine_id,)).fetchone()
-            if intent and deletion_settled(answer, machine_id, refusal):
-                self.deletion_done(c, intent)
-            else:
-                deletion_retry(c, machine_id, refusal)
-
-    @staticmethod
-    def described(machine):
-        return {
-            "machine_id": machine["id"],
-            "state": machine["state"],
-            "machine_size": machine["size"],
-            "started_at": machine["started_at"],
-            "stopped_at": machine["stopped_at"],
-            "cost_month_usd": machine["cost_month_usd"],
-            "starts_month": machine["starts_month"],
-            "last_error": machine["last_error"],
-        }
-
-    @staticmethod
-    def burst_state(c, current, machine, at, settled):
-        pending = machine.get("pending")
-        if pending in ("stop", "delete") and machine["state"] in ON:
-            return {"state": "stopping"}
-        if (
-            machine["state"] in ("stopped", *DEAD)
-            and not pending
-            and settled.get("start_asked_at", current["start_asked_at"]) is None
-            and settled.get("create_asked_at", current["create_asked_at"]) is None
-        ):
-            return {
-                "ttl_s": None,
-                "drain_started_at": None,
-            }
-        if not compute_pool.autoscale(c):
-            return {"drain_started_at": current["drain_started_at"] or at}
-        return {}
-
-    def adopt(self, c, current, machine, at):
-        """A new id gets only its own attempt's codes, runner, deadline and wake state, from create or from a list."""
-        key, old_id = current["bot"], current["machine_id"]
-        burst = burst_key(key)
-        managed = current["burst_managed"]
-        if old_id and (
-            current["state"] == "failed"
-            or not current["runner_id"]
-            and current["enroll_by"]
-            and at >= current["enroll_by"]
-        ):
-            current = count_enrollment_failure(c, key, old_id) or current
-        fresh_runner = replacement_runner(c, key, old_id)
-        if current["runner_id"] and current["runner_id"] != fresh_runner:
-            mark_revoked(c, current["runner_id"], execution=self.execution if burst else None)
-            c.execute(
-                "UPDATE cloud_machine_deletions SET runner_id=? WHERE machine_id=?", (current["runner_id"], old_id)
-            )
-            left(c, key)
-        c.execute(
-            "DELETE FROM enrollments WHERE code_hash IN (SELECT code_hash FROM cloud_machine_codes "
-            "WHERE bot=? AND replacement_for IS NOT ?)",
-            (key, old_id),
-        )
-        c.execute("DELETE FROM cloud_machine_codes WHERE bot=? AND replacement_for IS NOT ?", (key, old_id))
-        dead = machine["state"] in DEAD
-        fresh = {**current, **self.described(machine), "runner_id": fresh_runner, "deleting": False}
-        woke_for = (
-            current["wake_key"]
-            if managed
-            else wake_for({**fresh, "state": "deleted"}, facts(c, self.settings, fresh, at))[0]
-        )
-        retry = temporary_create_retry(current, machine, at) or {
-            "failures": 0,
-            "next_try_at": None,
-            "problem": "",
-            "problem_at": None,
-        }
-        fields = self.described(machine)
-        if managed:
-            fields.update(self.burst_state(c, current, machine, at, {"create_asked_at": None, "start_asked_at": None}))
-        fields["ttl_s"] = None
-        save(
-            c,
-            key,
-            **fields,
-            runner_id=fresh_runner,
-            enroll_by=None if dead else (0 if fresh_runner else enrollment_deadline(c, key, at)),
-            enroll_fails=0 if fresh_runner else current["enroll_fails"],
-            active_at=None if dead else at,
-            heartbeat_at=None if dead else at,
-            wake_key=None if dead else woke_for,
-            woke_at=None if dead else at,
-            **retry,
-            stop_until=None,
-            start_asked_at=None,
-            create_asked_at=None,
-        )
-        adopted = row(c, key)
-        if machine["state"] == "failed" or not fresh_runner and (dead or at >= adopted["enroll_by"]):
-            if managed:
-                self.finish_burst_launch(c, current, at, failed=True)
-            count_enrollment_failure(c, key, machine["id"], machine["last_error"])
-            if not managed and machine["state"] == "failed":
-                self.plan_failed(c, adopted, machine, at)
-        elif adopted["enroll_fails"] >= ENROLL_TRIES:
-            save(c, key, problem="no_enroll", problem_at=H.now())
-
-    @staticmethod
-    def burst_ready(c, worker, at):
-        if (
-            worker["state"] != "running"
-            or worker["start_asked_at"] is not None
-            or lease_low(worker, at)
-            or not burst_lease_supported(c, worker["runner_id"])
-        ):
-            return False
-        runner = c.execute(
-            "SELECT last_seen_at FROM runners_with_state WHERE id=? AND revoked_at IS NULL", (worker["runner_id"],)
-        ).fetchone()
-        return bool(runner and runner_online.is_online(runner[0]))
-
-    def drain_expiring_burst(self, c, worker, at):
-        self.finish_burst_launch(c, worker, at, failed=True)
-        drain_burst(c, worker, at)
-
-    def finish_burst_launch(self, c, machine, at, *, failed=False):
-        if machine["burst_launch_at"] is None:
-            return
-        save(c, machine["bot"], burst_launch_at=None)
-        if machine["drain_started_at"] is not None or not compute_pool.autoscale(c):
-            return
-        failures = burst_failures(c)
-        if failures >= ENROLL_TRIES:
-            return
-        if not failed:
-            c.execute("DELETE FROM registry_metadata WHERE key=?", (BURST_FAILURES,))
-            return
-        failures += 1
-        c.execute("INSERT OR REPLACE INTO registry_metadata VALUES(?,?)", (BURST_FAILURES, str(failures)))
-        burst_backoff(c, at + BURST_FAILURE_WAIT)
-        H.event(c, H.TICO_ACTOR, "cloud_machine.burst_launch_failed", machine["bot"], {"consecutive": failures})
-        if failures == ENROLL_TRIES and (owner := self.execution.auth.owner_id(c)):
-            H.attempt(
-                c,
-                H.notice,
-                H.TICO_ACTOR,
-                H.human_actor(owner),
-                "Three consecutive Burst launches failed to enroll or confirm a lease. "
-                "Turn Burst autoscaling off and back on to allow new launches.",
-                refs={"cloud_machine": machine["bot"]},
-            )
-
-    def step(self, hq, key, at):
-        """One machine's look. A bot's own row also binds that bot to its machine, own or shared, once it has one."""
-        if burst_key(key):
-            with self.store.read() as c:
-                current = row(c, key)
-                if not current or current["burst_managed"] and current["deleting"]:
-                    return None
-                managed = current["burst_managed"]
-                overdue = (
-                    managed
-                    and current["state"] in ON
-                    and not current["runner_id"]
-                    and current["enroll_by"]
-                    and at >= current["enroll_by"]
-                )
-                launching = managed and current["burst_launch_at"] is not None and current["state"] in ON
-                timed_out = launching and at >= (current["burst_launch_at"] or 0) + CREATE_HOLD
-                ready = launching and self.burst_ready(c, current, at)
-            if not current["machine_id"]:
-                return None
-            if overdue or ready or timed_out:
-                with self.store.transaction(durable=True, notify=True) as c:
-                    live = row(c, key)
-                    if (
-                        not live
-                        or live["machine_id"] != current["machine_id"]
-                        or live["state"] not in ON
-                        or live["deleting"]
-                    ):
-                        return None
-                    if overdue and not live["runner_id"]:
-                        self.finish_burst_launch(c, live, at, failed=True)
-                        intend_delete(c, live, "never_enrolled")
-                    elif live["burst_launch_at"] is not None and self.burst_ready(c, live, at):
-                        self.finish_burst_launch(c, live, at)
-                        overdue = False
-                    elif timed_out and live["drain_started_at"] is not None:
-                        self.finish_burst_launch(c, live, at, failed=True)
-                        overdue = False
-                    else:
-                        if timed_out:
-                            self.drain_expiring_burst(c, live, at)
-                        return None
-                if overdue:
-                    self.act(hq, live, "delete", {}, at, reserved=True)
-                    return "delete"
-            if managed and current["state"] in ON and current["drain_started_at"] is not None:
-                if at < max(current["stop_until"] or 0, current["next_try_at"] or 0):
-                    return None
-                with self.store.read() as c:
-                    if burst_work(c, current["runner_id"]):
-                        return None
-                with self.store.transaction(durable=True) as c:
-                    live = row(c, key)
-                    if (
-                        not live
-                        or live["machine_id"] != current["machine_id"]
-                        or live["state"] not in ON
-                        or live["drain_started_at"] is None
-                        or burst_work(c, live["runner_id"])
-                    ):
-                        return None
-                    save(c, key, stop_until=at + STOP_HOLD)
-                self.act(hq, live, "stop", {}, at, reserved=True)
-                return "stop"
-            if (
-                current["state"] == "running"
-                and (not managed or current["drain_started_at"] is None)
-                and at >= (current["next_try_at"] or 0)
-                and (not current["ttl_s"] or at - (current["heartbeat_at"] or 0) >= HEARTBEAT)
-            ):
-                with self.store.transaction() as c:
-                    live = row(c, key)
-                    if (
-                        not live
-                        or live["machine_id"] != current["machine_id"]
-                        or (managed and live["drain_started_at"] is not None)
-                    ):
-                        return None
-                    save(c, key, next_try_at=at + WAIT)  # An unanswered renewal keeps its claim fence.
-                self.act(hq, current, "heartbeat", {}, at)
-                return "heartbeat"
-            if managed and current["state"] == "running" and current["ttl_s"] is not None and lease_low(current, at):
-                with self.store.transaction(notify=True) as c:
-                    live = row(c, key)
-                    if live and live["machine_id"] == current["machine_id"] and live["drain_started_at"] is None:
-                        self.drain_expiring_burst(c, live, at)
-            return None
-        if key != SHARED:
-            with self.store.read() as c:
-                # `bind` lifts a drain for a move on every path but a turn still out ("busy"), so a row with one is
-                # bound again here, including one with nothing left to move to (its machine's computer is gone).
-                unbound = unplaced(c, key) or bool((row(c, key) or {}).get("move_drain"))
-            if unbound:  # a write only when there is one to make
-                with self.store.transaction() as c:
-                    bind(c, self.execution, key)
-        with self.store.read() as c:
-            current = row(c, key)
-            if not current:
-                return None
-        if current["start_asked_at"] is not None and not start_pending(current, at):
-            with self.store.transaction() as c:
-                current = row(c, key)
-                if not current:
-                    return None
-                if not start_pending(current, now()):
-                    save(c, key, start_asked_at=None)
-                    current = row(c, key)
-                if not current:
-                    return None
-        if (
-            current["machine_id"]
-            and current["state"] not in DEAD
-            and not current["deleting"]
-            and not current["runner_id"]
-            and not current["enroll_by"]
-        ):
-            # Repair a recovered id saved without its deadline by an older server. Expired or missing codes take
-            # the normal never-enrolled deletion path, even when its old wake already says stuck.
-            with self.store.transaction() as c:
-                live = row(c, key)
-                if live["machine_id"] == current["machine_id"] and not live["runner_id"] and not live["enroll_by"]:
-                    save(c, key, enroll_by=enrollment_deadline(c, key, at))
-                current = row(c, key)
-        if current and current["problem"] == OFFLINE_RESTARTING:
-            if at - (epoch(current["problem_at"]) or 0) >= OFFLINE_RESTART_DELAY:
-                current = self.restart_failed(key, current, at)
-        current = self.grow(key, current, at)
-        if resizing(current) != bool(current["drain_started_at"]):
-            with self.store.transaction() as c:  # when the drain began, for Health (DRAIN_WARN)
-                save(c, key, drain_started_at=at if resizing(current) else None)
-                current = row(c, key)
-        with self.store.read() as c:
-            found = facts(c, self.settings, current, at)
-        action, problem = decide(current, found, at, pause_after(current))
-        woke_for = (current or {}).get("wake_key")
-        if problem is not None and problem != current["problem"] and not action:
-            with self.store.transaction() as c:
-                save(c, key, problem=problem, problem_at=H.now())
-        elif (
-            problem is None
-            and not action
-            and current["problem"] == "stuck"
-            and not any(covers(woke_for, want) for want in found["wants"])
-        ):
-            with self.store.transaction() as c:
-                save(c, key, problem="", problem_at=None)
-        elif problem is None and not action and current["problem"].startswith("error:"):
-            with self.store.transaction() as c:  # a look that ran clean again
-                save(c, key, problem="", problem_at=None)
-        if action:
-            self.act(hq, current, action, found, at)
-        return action
-
-    def restart_failed(self, key, current, at):
-        """An offline restart its runner has not checked in from OFFLINE_RESTART_DELAY after the stop has failed: the
-        machine stops saying Restarting, and when HQ was asked to start it Agent Ops gets one task (one open per bot). No
-        second restart until its runner checks in (`offline_restart_ready`). Returns the row as it is now."""
-        from .cloud_machine_health import file_card as file_health_card
-
-        with self.store.transaction() as c:
-            live = row(c, key)
-            if not live or live["problem"] != OFFLINE_RESTARTING or live["problem_at"] != current["problem_at"]:
-                return live  # it checked in, or something else happened, meanwhile
-            save(c, key, problem="", problem_at=None)
-            H.event(c, H.TICO_ACTOR, "cloud_machine.restart_failed", key, {"machine": live["machine_id"]})
-            if live["state"] in ON:
-                file_health_card(c, key, None, epoch(live["problem_at"]) or at)
-            return row(c, key)
-
-    def grow(self, key, current, at):
-        """A running machine whose storage grows (`grows`) and whose disk is nearly full (`low_disk`, from its runner's
-        newest sample) is set to the next size with more disk (`grow_plan`); the drain then restarts it at that size
-        without cutting a turn (`decide`, `held`). One that cannot grow says why (`disk_full`) until its disk has room.
-        Returns the row as it is now; writes only when something changes."""
-        if current["state"] not in ON or not current["runner_id"] or current["deleting"] or current["enroll_by"]:
-            return current  # (HQ may still list a machine whose runner reports as starting)
-        from .performance import latest_disks
-
-        with self.store.read() as c:
-            disk = fresh_disk(current, latest_disks(c, [current["runner_id"]], at).get(current["runner_id"]))
-            on = grows(current, None if key == SHARED else row(c, SHARED))
-            target, why, full = (
-                grow_plan(current, disk, sizes(c), listed_caps(c), others_cpu(c, key), at, shared=key == SHARED)
-                if on
-                else (None, None, None)
-            )
-        if target is None and why is None:
-            if current["problem"] != "disk_full" or resizing(current):
-                return current
-            with self.store.transaction() as c:  # room again, or growing turned off
-                save(c, key, problem="", problem_at=None, grow_note="")
-                return row(c, key)
-        with self.store.transaction() as c:
-            live = row(c, key)
-            if (
-                live["size"] != current["size"]
-                or live["machine_size"] != current["machine_size"]
-                or live["problem"] not in ("", "disk_full")
-            ):
-                return live  # a person's change, or a problem that says more
-            if target:
-                save(
-                    c,
-                    key,
-                    size=target,
-                    grow_note="",
-                    **({"problem": "", "problem_at": None} if live["problem"] == "disk_full" else {}),
-                )
-                H.event(
-                    c,
-                    H.TICO_ACTOR,
-                    "cloud_machine.grew",
-                    key,
-                    {"from": live["machine_size"], "to": target, "disk_pct": full},
-                )
-            elif live["problem"] != "disk_full" or live["grow_note"] != why:
-                save(c, key, problem="disk_full", problem_at=live["problem_at"] or H.now(), grow_note=why)
-                if live["problem"] != "disk_full":
-                    H.event(
-                        c,
-                        H.TICO_ACTOR,
-                        "cloud_machine.grow_blocked",
-                        key,
-                        {"size": live["machine_size"], "disk_pct": full},
-                    )
-            return row(c, key)
-
-    def act(self, hq, current, action, found, at, *, reserved=False, code=None):
-        key = current["bot"]
-        burst = burst_key(key)
-        managed = bool(burst and current["burst_managed"])
-        # The stop half of an offline restart (`offline_restart_ready`), or the start that follows it.
-        offline_restart = action == "stop" and not managed and offline_restart_ready(current, found, at)
-        if not reserved and action in ("stop", "delete"):
-            with self.store.transaction() as c:
-                current = reserve(c, self.settings, key, action, current["machine_id"])
-            if current is None:
-                return  # a claim came first, or the facts changed: not now
-        if not reserved and action in ("create", "start"):
-            with self.store.transaction() as c:
-                live = row(c, key)
-                if not live or live["machine_id"] != current["machine_id"]:
-                    return
-                current, at = live, max(at, now())
-                found = facts(c, self.settings, current, at)
-                if decide(current, found, at, pause_after(current))[0] != action:
-                    return
-                if action == "start":
-                    save(c, key, start_asked_at=at, start_asked_size=current["size"])
-                else:
-                    code = self.reserve_create(c, current, at)
-                    if code is None:
-                        return
-        restarting = action == "start" and current["problem"] == OFFLINE_RESTARTING
-        restarting_since = current["problem_at"] if restarting else None
-        resize = current["size"] if action == "start" and current["size"] != current["machine_size"] else None
-        options = {}
-        intent_field = {"start": "start_asked_at", "create": "create_asked_at"}.get(action)
-        if managed and intent_field:
-            with self.store.transaction() as c:
-                live = row(c, key)
-                if not live or live[intent_field] != current[intent_field] or not live["burst_managed"]:
-                    return
-                if not compute_pool.autoscale(c) or live["drain_started_at"] is not None:
-                    save(c, key, burst_launch_at=None, **{intent_field: None})
-                    return
-            options = {"managed": True, "request_id": digest(encode([key, action, current[intent_field]]))}
-        try:
-            if action == "create":
-                machine = hq.create(key, current["size"], code, self.settings.runner_url, **options)
-            elif action == "start":
-                machine = hq.start(current["machine_id"], resize, **options)
-            elif action == "stop":
-                machine = hq.stop(current["machine_id"])
-            elif action == "delete":
-                self.synced = None
-                try:
-                    answer = hq.delete(current["machine_id"])
-                except Refused as refused:
-                    if not deletion_settled(None, current["machine_id"], refused):
-                        with self.store.transaction() as c:
-                            deletion_retry(c, current["machine_id"], refused)
-                            if current["enroll_fails"] < ENROLL_TRIES:
-                                save(c, key, problem="delete_unknown", problem_at=H.now())
-                        return
-                    with self.store.transaction() as c:
-                        c.execute("DELETE FROM cloud_machine_deletions WHERE machine_id=?", (current["machine_id"],))
-                else:
-                    with self.store.transaction() as c:
-                        if deletion_settled(answer, current["machine_id"]):
-                            c.execute(
-                                "DELETE FROM cloud_machine_deletions WHERE machine_id=?", (current["machine_id"],)
-                            )
-                        else:
-                            deletion_retry(c, current["machine_id"])
-                self.never_enrolled(current)
-                return
-            else:
-                sent = max(at, now())
-                ttl = hq.heartbeat(current["machine_id"])
-                if burst and (ttl is None or ttl < 0 or not managed and not ttl):
-                    raise Refused("bad_answer")
-                with self.store.transaction(notify=managed) as c:
-                    live = row(c, key) if burst else current
-                    if live and live["machine_id"] == current["machine_id"]:
-                        lease = {}
-                        if not managed or ttl > 0 and sent + ttl > confirmed_until(live):
-                            lease = {"heartbeat_at": sent if managed else at, "ttl_s": ttl}
-                        save(c, key, **lease, failures=0, next_try_at=None)
-                        renewed = {**live, **lease}
-                        if managed and live["drain_started_at"] is None and renewed["ttl_s"] is not None:
-                            at = now()
-                            if lease_low(renewed, at):
-                                self.drain_expiring_burst(c, renewed, at)
-                            elif renewed["burst_launch_at"] is not None and self.burst_ready(c, renewed, at):
-                                self.finish_burst_launch(c, renewed, at)
-                return
-        except Refused as refused:
-            self.refused(current, action, refused, at, restarting=restarting)
-            return
-        if action == "start" and (
-            machine.get("pending") == "start"
-            and (managed or machine["state"] == "starting")
-            or managed
-            and "pending" not in machine
-            and machine["state"] == "starting"
-        ):
-            self.synced = None
-            return  # HQ acknowledged its reservation; the start is still unanswered
-        with self.store.read() as c:
-            fenced = action == "create" and deleting(c, machine["id"])
-        if action == "create" and (fenced or current["state"] in DEAD and machine["id"] == current["machine_id"]):
-            # HQ still has the machine deleted (until boat confirms) or failed here: the new one is made once it is
-            # gone, and HQ answering with that same machine is not a new one.
-            with self.store.transaction() as c:
-                if managed:
-                    self.finish_burst_launch(c, row(c, key), at, failed=True)
-                save(c, key, next_try_at=at + BACKOFF, enroll_by=None, create_asked_at=None)
-            return
-        fields = self.described(machine)
-        if action == "start":
-            woke_for = current["wake_key"] if managed else wake_for(current, found)[0]
-            fields.update(active_at=at, wake_key=woke_for, woke_at=at)
-            if not managed:
-                fields["heartbeat_at"] = at
-            if resize and machine["size"] != resize:
-                # HQ started it at another size: keep that, or every look would drain it to ask again.
-                fields.update(
-                    size=machine["size"],
-                    grow_refused_size=resize,
-                    grow_blocked_until=at + GROW_RETRY,
-                    grow_note=f"Couldn't change to {cloud_size_name(resize)}",
-                )
-        if action == "stop" and not managed and resizing(current):
-            # Stopped to resize: its next want is fresh, even one it was woken for before the drain held it.
-            fields.update(wake_key=None, drain_started_at=None, grow_note="")
-        if offline_restart:
-            fields.update(wake_key=None)  # the work it was woken for never ran: its wake starts it again
-        with self.store.transaction() as c:
-            if action == "create":
-                # Enrollment may have arrived while HQ answered. Both recovery paths read it under the write lock.
-                live = row(c, key)
-                if not managed or (
-                    live and live["create_asked_at"] == current["create_asked_at"] and machine["key"] == key
-                ):
-                    self.adopt(c, live, machine, at)
-            else:
-                if managed:
-                    live = row(c, key)
-                    if not live or live["machine_id"] != machine["id"]:
-                        return
-                    fields.update(self.burst_state(c, live, machine, at, {"start_asked_at": None}))
-                save(
-                    c,
-                    key,
-                    **fields,
-                    failures=0,
-                    next_try_at=None,
-                    problem=OFFLINE_RESTARTING if offline_restart or restarting else "",
-                    problem_at=stamp(at) if offline_restart else restarting_since,
-                    stop_until=None,
-                    start_asked_at=None,
-                )
-            H.event(
-                c,
-                H.TICO_ACTOR,
-                "cloud_machine." + {"create": "created", "start": "started", "stop": "stopped"}[action],
-                key,
-                {
-                    "size": machine["size"],
-                    "machine": machine["id"],
-                    **({"reason": OFFLINE_REASON} if offline_restart else {}),
-                },
-            )
-
-    def reserve_create(self, c, current, at):
-        """Reserve a create once its demand has been checked under the same write lock."""
-        key = current["bot"]
-        replacing = current.get("deleting") or bool(current["machine_id"] and current["state"] in DEAD)
-        asked = current["create_asked_at"]
-        pending = (
-            asked is not None and at < asked + CREATE_HOLD and not replacement_runner(c, key, current["machine_id"])
-        )
-        if asked is not None and not pending:
-            save(c, key, create_asked_at=None)
-        if pending or at < self.relist_until and not replacing:
-            # An unreadable list cannot settle an unanswered create, but its hold has a deadline across restarts.
-            if self.list_refused and current["problem"] != "hq:" + self.list_refused:
-                save(c, key, problem="hq:" + self.list_refused, problem_at=H.now())
-            return None
-        if current["machine_id"] and (
-            current["state"] == "failed"
-            or not current["runner_id"]
-            and current["enroll_by"]
-            and at >= current["enroll_by"]
-        ):
-            current = count_enrollment_failure(c, key, current["machine_id"])
-            if current is None:
-                return None
-        if current["enroll_fails"] >= ENROLL_TRIES:
-            save(c, key, problem="no_enroll", problem_at=H.now())
-            return None
-        if replacing:
-            # Keep codes from fresh attempts whose replies may be lost, while retiring unused old codes.
-            # Consumed old codes let the old runner retry enrollment if HQ cancels an ambiguous delete.
-            c.execute(
-                "DELETE FROM enrollments WHERE consumed_at IS NULL AND code_hash IN "
-                "(SELECT code_hash FROM cloud_machine_codes WHERE bot=? AND replacement_for IS NOT ?)",
-                (key, current["machine_id"]),
-            )
-            c.execute(
-                "DELETE FROM cloud_machine_codes WHERE bot=? AND code_hash NOT IN (SELECT code_hash FROM enrollments)",
-                (key,),
-            )
-        code = mint(c, key, self.execution.auth.owner_id(c) if key == SHARED or current["burst_managed"] else None)
-        save(c, key, start_asked_at=None, create_asked_at=at)
-        return code
-
-    def never_enrolled(self, current, c=None):
-        """Finish cleanup of an attempt already counted when its code expired, without spending another try."""
-        if c is None:
-            with self.store.transaction() as c:
-                return self.never_enrolled(current, c)
-        key = current["bot"]
-        live = count_enrollment_failure(c, key, current["machine_id"])
-        if live["machine_id"] != current["machine_id"]:
-            return
-        fails = live["enroll_fails"]
-        # Its id stays, as deleted: HQ keeps a machine live until boat confirms the delete, and a create meanwhile
-        # answers with that one (act), which is not the new machine.
-        # Part of the replacement it was made for: the next attempt still takes the old computer's place.
-        deleted(c, live, H.TICO_ACTOR, details={"reason": "never_enrolled", "tries": fails}, replacing=True)
-
-    def refused(self, current, action, refused, at, *, restarting=False):
-        key = current["bot"]
-        burst = burst_key(key)
-        managed = current["burst_managed"]
-        fields = {}
-        if refused.status == 402:
-            fields = {"problem": "out_of_credit", "problem_at": H.now(), "next_try_at": at + FROZEN_RETRY}
-        elif refused.status == 409 and refused.code == "sandbox_stopping":
-            fields = {"next_try_at": at + STOPPING_RETRY}
-        elif refused.status == 404 and action != "create":
-            # Keep the old id so its runner and codes cannot become the next attempt's initial enrollment.
-            with self.store.transaction() as c:
-                live = row(c, key)
-                if not burst_key(key) or (live and live["machine_id"] == current["machine_id"]):
-                    if burst and live and live["burst_managed"]:
-                        self.finish_burst_launch(c, live, at, failed=True)
-                    deleted(c, live, H.TICO_ACTOR, replacing=not burst_key(key), execution=self.execution)
-            return
-        else:
-            fields = retry_backoff(current, at)
-            if action in ("create", "start"):
-                fields.update(problem="hq:" + refused.code, problem_at=H.now())
-        if action == "heartbeat" and refused.status == 409 and refused.code == "not_running":
-            # HQ can be reporting a stop. Refresh its state before deciding whether to resume the same disk.
-            self.synced = None
-        if action == "create":
-            self.synced = None  # read HQ's state before the next retry when possible
-            if 400 <= refused.status < 500 and refused.status != 408:
-                fields["create_asked_at"] = None  # HQ refused the create; a request timeout remains unknown
-            else:
-                self.relist_until = at + CREATE_HOLD
-        if action == "stop":
-            if stopped_unknown(refused):
-                # It may be stopping all the same: the fence holds for STOP_HOLD more, and the next look asks HQ's
-                # list, whose stopping or stopped holds it from then (`held`). Running there, it lapses.
-                fields["stop_until"] = now() + STOP_HOLD
-                self.synced = None
-            else:
-                fields["stop_until"] = None  # HQ said it did not: its runner may take work again
-        if action == "start":
-            if 400 <= refused.status < 500 and refused.status != 408:
-                fields["start_asked_at"] = None  # a refusal says the start did not happen
-            else:
-                self.synced = None
-        if (
-            action == "start"
-            and current["machine_size"]
-            and current["size"] != current["machine_size"]
-            and refused.code in SIZE_REFUSALS
-        ):
-            # The size, not the start: start again now at the size it has, and grow no more to the one refused.
-            fields.update(
-                size=current["machine_size"],
-                grow_refused_size=current["size"],
-                next_try_at=None,
-                failures=0,
-                problem="",
-                problem_at=None,
-                grow_blocked_until=at + GROW_RETRY if refused.code in SIZE_RETRIES else None,
-                grow_note=f"Couldn't change to {cloud_size_name(current['size'])}",
-            )
-        plan = plan_refusal(refused.code) if not managed and action in ("create", "start") else None
-        if action == "stop" and resizing(current) and "failures" in fields:
-            if fields["failures"] >= STOP_TRIES:
-                # HQ keeps refusing the stop: run on at the size it has, its runner takes work again, and the size
-                # is tried again after GROW_RETRY.
-                fields.update(
-                    size=current["machine_size"],
-                    grow_refused_size=current["size"],
-                    next_try_at=None,
-                    failures=0,
-                    drain_started_at=None,
-                    grow_blocked_until=at + GROW_RETRY,
-                    grow_note=f"Couldn't change to {cloud_size_name(current['size'])}",
-                )
-            else:
-                fields["grow_note"] = STOP_REFUSED
-        with self.store.transaction() as c:
-            if managed and action == "heartbeat":
-                live = row(c, key)
-                if not live or live["machine_id"] != current["machine_id"]:
-                    return
-            if managed and action in ("create", "start"):
-                if fields.get(action + "_asked_at", at) is None:
-                    fields["burst_launch_at"] = None  # HQ refused before a worker needed to become ready.
-                wait = FROZEN_RETRY if refused.code in ("daily_budget", "burst_budget_required") else BURST_WAIT
-                if refused.code == "burst_rate_full":
-                    wait = 60
-                burst_backoff(c, max(at + wait, fields.get("next_try_at") or 0))
-            if plan and "grow_refused_size" in fields:
-                # A resize the plan cannot run: it starts at the size it has (above), and whoever chose is told.
-                fields["grow_note"] = fallback_note(sizes(c), current["size"], plan)
-                save(c, key, **fields)
-                self.tell(c, current, current["machine_size"], plan, at)
-            elif plan and self.fall_back(c, current, current["size"], plan, at, action, fields):
-                return  # a new or replaced machine: the next look asks again, one size down (`fall_back`)
-            else:
-                save(c, key, **fields)
-            if restarting and refused.code in ("starts_full", "cpu_cap"):
-                from .cloud_machine_health import file_card as file_health_card
-
-                file_health_card(c, key, refused.code, at)
-            if (
-                refused.status == 402
-                and current["problem"] != "out_of_credit"
-                or ("failures" in fields and fields["failures"] == 1)
-                or "grow_refused_size" in fields
-            ):
-                H.event(
-                    c,
-                    H.TICO_ACTOR,
-                    "cloud_machine.refused",
-                    key,
-                    {
-                        "action": action,
-                        "code": refused.code,
-                        "status": refused.status,
-                        **({"size": current["size"]} if "grow_refused_size" in fields else {}),
-                    },
-                )
-
-    def plan_failed(self, c, current, machine, at):
-        """HQ made machine `machine` and then failed it because the plan cannot run its size (its `last_error`): fall
-        back as for a refused create, or, at the smallest size, say so and back off as an ordinary refusal does."""
-        code = plan_refusal(machine["last_error"])
-        if not code:
-            return
-        tried = machine["size"] or current["size"]
-        if tried != current["size"]:
-            return  # a person chose another size meanwhile: the next machine is made at theirs
-        if not self.fall_back(c, current, tried, code, at, "made"):
-            save(
-                c,
-                current["bot"],
-                problem="hq:" + code,
-                problem_at=H.now(),
-                **retry_backoff(current, at),
-            )
-
-    def fall_back(self, c, current, refused_size, code, at, action="create", fields=None):
-        """HQ refused size `refused_size` for machine row `current` because the plan cannot run it (`code`, one of
-        PLAN_REFUSALS) and there is no smaller size it already has: set it to the largest size the plan can start
-        (`fallback_size`), ask again at once with no failure counted, keep the note until a person changes the size, and
-        tell whoever chose (`tell`). `fields` are the refusal's own (create_asked_at, start_asked_at). False at the
-        smallest size: the refusal is then an ordinary one."""
-        key = current["bot"]
-        target = fallback_size(sizes(c), refused_size)
-        if target is None:
-            return False
-        fields = dict(fields or {})
-        fields.update(
-            size=target,
-            grow_refused_size=refused_size,
-            grow_blocked_until=None,
-            grow_note=fallback_note(sizes(c), refused_size, code),
-            failures=0,
-            next_try_at=None,
-            problem="",
-            problem_at=None,
-        )
-        save(c, key, **fields)
-        H.event(
-            c,
-            H.TICO_ACTOR,
-            "cloud_machine.refused",
-            key,
-            {"action": action, "code": code, "size": refused_size, "fallback": target},
-        )
-        self.tell(c, {**current, "size": refused_size}, target, code, at)
-        return True
-
-    def tell(self, c, current, runs_at, code, at):
-        """One notice that machine row `current` could not start at its size and runs at `runs_at`, to the person who
-        last chose for it (else the company owner), and a `cloud_machine.size_fallback` event. A second one for the same
-        machine and refused size within FALLBACK_NOTICE_S sends no second notice."""
-        key, refused_size = current["bot"], current["size"]
-        H.event(
-            c,
-            H.TICO_ACTOR,
-            "cloud_machine.size_fallback",
-            key,
-            {"from": refused_size, "to": runs_at, "code": code, "at": at},
-        )
-        for earlier in c.execute(
-            "SELECT detail FROM events WHERE action='cloud_machine.size_fallback' AND target=? "
-            "ORDER BY created_at DESC LIMIT 20 OFFSET 1",
-            (key,),
-        ):
-            try:
-                seen = json.loads(earlier["detail"] or "{}")
-            except ValueError:
-                continue
-            if seen.get("from") == refused_size and at - (seen.get("at") or 0) < FALLBACK_NOTICE_S:
-                return
-        chooser = current.get("changed_by") or ""
-        if not str(chooser).startswith("human:"):
-            owner = self.execution.auth.owner_id(c)
-            chooser = H.human_actor(owner) if owner else ""
-        if not chooser:
-            return
-        name = "The shared cloud machine" if key == SHARED else f"{bot_name(c, key)}'s cloud machine"
-        H.notice(
-            c,
-            H.TICO_ACTOR,
-            chooser,
-            f"{name} couldn't start at {cloud_size_name(refused_size)} ({fallback_words(sizes(c), refused_size, code)}), "
-            f"so it runs at {cloud_size_name(runs_at)}. Its work isn't waiting. To change it, pick another size in "
-            "its Computer settings.",
-            refs={"cloud_machine": key},
-        )
-
-    async def loop(self, stop):
-        import asyncio
-
-        while not stop.is_set():
-            try:
-                await asyncio.wait_for(stop.wait(), TICK)
-            except TimeoutError:
-                pass
-            if stop.is_set():
-                return
-            from . import system_routines as SR  # each look is one run of Cloud machines (Settings > Routines)
-
-            try:
-                await asyncio.to_thread(SR.pass_of, self.store, "cloud_machines", self.tick)
-            except Exception:  # the next look tries again
-                log.exception("Cloud machines look failed")
-
-
-# ----------------------------------------------------------------------------- what people see
+# ------------------------------------------------------------------- what people see (cloud_machines_views.py)
+# Kept here: it names OFFLINE_RESTARTING at load, and the views read it as `CM.PROBLEMS`.
 PROBLEMS = {
     "out_of_credit": "Out of credit",
     "replacing": "Replacing machine",
@@ -3458,709 +2115,6 @@ PROBLEMS = {
     "disk_full": "Disk nearly full",
     OFFLINE_RESTARTING: "Restarting",
 }
-ASLEEP = "asleep; starts when work can run"
-
-
-def problem_words(problem):
-    if not problem:
-        return ""
-    if problem.startswith("hq:"):
-        return f"Didn't start ({problem[3:]}): trying again"
-    if problem.startswith("error:"):
-        return f"Couldn't be made or started ({problem[6:]}): trying again"
-    return PROBLEMS.get(problem, problem)
-
-
-OUT_OF_CREDIT_WAIT = "out of credit: its cloud machine can't start"
-
-
-def credit_refused(c):
-    """Whether HQ refused any of the company's cloud machines for credit (a 402 on a start or a create) in the last
-    CREDIT_FRESH, whatever its company-wide word says: HQ's billing can stop machines while its `cloud` answer still
-    says open, and then every page would show nothing while the machines cannot start. A machine a bot still wants asks
-    HQ again every FROZEN_RETRY, and each 402 renews the mark, so an older one is a machine nothing wants any more: one
-    stopped, moved or deleted while refused. Counted forever, it kept "Out of credit" on every TIDY page on Nov 18
-    with HQ open and $163 left, as credit that was never short does not come back (cloud_access.recovered)."""
-    since = H.shift(H.now(), seconds=-CREDIT_FRESH)
-    return bool(
-        c.execute(
-            "SELECT 1 FROM cloud_machines WHERE problem='out_of_credit' AND mode='cloud' AND problem_at >= ? LIMIT 1",
-            (since,),
-        ).fetchone()
-    )
-
-
-def any_credit_stop(c):
-    """Whether anything in the company is stopped for credit (a machine HQ refused, or the company frozen), read once
-    per snapshot: a page of status lines asks for every bot, and nearly always the answer is no."""
-    from .read_cache import value
-
-    return value(c, "cloud_credit_stopped", lambda: credit_refused(c) or cloud_access.frozen(c))
-
-
-def out_of_credit(c, bot):
-    """Whether a cloud-mode bot's machine is stopped for credit: HQ refused it (402), or the company is frozen."""
-    if not any_credit_stop(c):
-        return False
-    current = row(c, bot)
-    if not current or current["mode"] != "cloud":
-        return False
-    machine = home(c, bot, current) or current
-    return machine["problem"] == "out_of_credit" or cloud_access.frozen(c)
-
-
-def waiting(c, bot):
-    """What a cloud-mode bot's queued work waits for while its machine is not up (views.queued_label), or ''."""
-    current = row(c, bot)
-    if not current or current["mode"] != "cloud":
-        return ""
-    machine = home(c, bot, current) or current
-    if machine["problem"] == "out_of_credit" or cloud_access.frozen(c):
-        return OUT_OF_CREDIT_WAIT
-    if machine["problem"].startswith("hq:"):
-        return f"its cloud machine didn't start ({machine['problem'][3:]}); trying again"
-    if machine["problem"].startswith("error:"):
-        return f"its cloud machine couldn't be made or started ({machine['problem'][6:]}); trying again"
-    if machine["problem"] == "stuck":
-        return "its cloud machine started, but this did not run there"
-    if machine["problem"] == "no_enroll":
-        return "its cloud machine never connected to this server"
-    if machine["state"] in GOING:
-        return "its cloud machine is " + ASLEEP
-    return "starting its cloud machine"
-
-
-# A machine whose computer has not enrolled yet, as `coming` says it: on its way by itself, or held until a person acts.
-COMING_ON_ITS_WAY = ("making", "starting", "stopped")
-COMING_HELD = ("out_of_credit", "failed")
-
-
-def coming_status(c: Any, machine: Any) -> tuple[str, str]:
-    """(status, words) for a machine whose computer has not enrolled: `making` (HQ has not made it yet), `starting`,
-    `stopped`, `out_of_credit` (nothing starts while the company is frozen) or `failed` (it was not made, did not
-    start or never connected: its problem's words)."""
-    problem = machine["problem"] or ""
-    if problem == "out_of_credit" or cloud_access.frozen(c):
-        return "out_of_credit", PROBLEMS["out_of_credit"]
-    if problem.startswith(("hq:", "error:")) or problem in ("stuck", "no_enroll"):
-        return "failed", problem_words(problem) or problem
-    if machine["state"] == "failed":
-        return "failed", "Didn't start"  # HQ says its start failed, with no problem of ours recorded
-    if machine["state"] in GOING:
-        return "stopped", "Stopped"
-    if not machine["machine_id"] or machine["state"] in ("none", *DEAD):
-        return "making", "Being made"
-    return "starting", "Starting"
-
-
-def coming_key(c: Any, bot: str, current: Any = None) -> str | None:
-    """The key of the machine a cloud-mode bot with no computer goes on first (`first_home`'s order): its own when that
-    has a computer, else the shared one, else its own. None in computer mode."""
-    current = current or row(c, bot)
-    if not current or current["mode"] != "cloud":
-        return None
-    own = current if current["placement"] == "own" else None
-    if own and own["runner_id"]:
-        return bot
-    return SHARED if row(c, SHARED) else (bot if own else None)
-
-
-def coming(c: Any, bot: str) -> dict[str, str] | None:
-    """The cloud machine a cloud-mode bot with no computer waits for, or None for a bot in computer mode:
-    {key, label, status, words} (`coming_status`). The bot is assigned to its computer when it enrolls (`enrolled`)."""
-    key = coming_key(c, bot)
-    machine = row(c, key) if key else None
-    if not machine:
-        return None
-    status, words = coming_status(c, machine)
-    return {"key": str(key), "label": str(label_for(c, key)), "status": status, "words": words}
-
-
-def coming_rows(c: Any) -> list[dict[str, Any]]:
-    """Settings > Computers' rows for the cloud machines whose computer has not enrolled yet, so a machine being made
-    or started is listed before it is a computer: the shared one while any bot is set to run there, and a bot's own
-    once HQ has been asked for it. Each {key, label, shared, bot, status, words, replace}: `replace` when deleting it
-    and making a fresh one is the way forward (it failed, and HQ has a machine to delete)."""
-    found = rows(c)
-    out: list[dict[str, Any]] = []
-    for key, current in sorted(found.items(), key=lambda item: (item[0] != SHARED, item[0])):
-        if current["runner_id"] or current["deleting"] or current["mode"] != "cloud":
-            continue
-        if key == SHARED:
-            if not members(c):
-                continue
-        elif current["placement"] != "own" or not (current["machine_id"] or current["problem"]):
-            continue
-        status, words = coming_status(c, current)
-        out.append(
-            {
-                "key": key,
-                "label": label_for(c, key),
-                "shared": key == SHARED,
-                "bot": None if key == SHARED else key,
-                "status": status,
-                "words": words,
-                "replace": status == "failed" and present(current),
-            }
-        )
-    return out
-
-
-def homes(c):
-    """Each cloud-mode bot's machine state, computer and what keeps it from starting."""
-    found = rows(c)
-    shared = found.get(SHARED)
-    out = {}
-    for bot, current in found.items():
-        if bot == SHARED or current["mode"] != "cloud":
-            continue
-        machine = (shared if current["placement"] == "shared" else current) or current
-        out[bot] = {key: machine[key] for key in ("runner_id", "problem", "state")}
-    return out
-
-
-def view(c, bot, settings=None):
-    """The bot's cloud machine as Settings and the bot's page show it, or None off a cloud company."""
-    if not offered(c, settings):
-        return None
-    from .agents import external_harness
-
-    if external_harness(c, bot):
-        return None
-    assigned = bool(c.execute("SELECT 1 FROM assignments WHERE bot=?", (bot,)).fetchone())
-    found = visible_rows(c)
-    return shown(bot, found.get(bot), assigned, found.get(SHARED))
-
-
-def shown_note(current):
-    """The grow note people see, only while it asks something of them: the disk is nearly full and cannot grow, or a
-    size was refused and is not due again yet."""
-    until = current.get("grow_blocked_until")
-    if current["problem"] == "disk_full" or current.get("grow_refused_size") and not (until and now() >= until):
-        return current.get("grow_note") or ""
-    return ""
-
-
-def machine_view(current, shared=None):
-    """A machine row as people see it: the size the next start uses (`size`), the one HQ last said it has, Always on,
-    its Pause after (the effective minutes, PAUSE_MINUTES when none is set), Grow storage automatically (`grow_storage`,
-    its own choice or the company's, the `shared` row's) and the last word on it (`grow_note`), whether it waits for its
-    turns to restart at the chosen size (`resizing`), its state, this month's cost and starts, its computer and what keeps
-    it from starting."""
-    if current is None:
-        return {
-            "size": "default",
-            "always_on": False,
-            "pause_minutes": PAUSE_MINUTES,
-            "grow_storage": grows(None, shared),
-            "grow_note": "",
-            "resizing": False,
-            "state": "none",
-            "machine_size": None,
-            "cost_month_usd": 0.0,
-            "starts_month": 0,
-            "runner_id": None,
-            "problem": "",
-            "restarting": False,
-        }
-    return {
-        "size": current["size"],
-        "always_on": bool(current["always_on"]),
-        "pause_minutes": current["pause_minutes"] or PAUSE_MINUTES,
-        "grow_storage": grows(current, shared),
-        "grow_note": shown_note(current),
-        "resizing": resizing(current),
-        "state": current["state"],
-        "machine_size": current["machine_size"],
-        "cost_month_usd": round(current["cost_month_usd"] or 0, 2),
-        "starts_month": current["starts_month"],
-        "runner_id": current["runner_id"],
-        "problem": problem_words(current["problem"]),
-        "restarting": current["problem"] == OFFLINE_RESTARTING,
-    }
-
-
-def shown(bot, current, assigned, shared=None):
-    """`view` from rows already read. `mode` is where the bot runs: a cloud machine (`cloud`) or another computer;
-    `placement` which cloud machine, shared or its own, and the rest is that machine's (machine_view). A bot with no row
-    yet runs where it was put, or on a cloud machine once it has work."""
-    if current is None:
-        return {"mode": "computer" if assigned else "cloud", "placement": "shared", **machine_view(shared, shared)}
-    machine = shared if current["placement"] == "shared" else current
-    return {"mode": current["mode"], "placement": current["placement"], **machine_view(machine, shared)}
-
-
-def change(
-    c, execution, who, bot, mode=None, size=None, always_on=None, placement=None, pause_minutes=None, grow_storage=None
-):
-    """A person's choice for the bot: a cloud machine (`mode` cloud), which one (`placement` shared or own), its own
-    machine's size (a running machine restarts at it once its turns finish), Always on, Pause after (`pause_minutes`,
-    whole minutes) and Grow storage automatically (`grow_storage`; until set, the company's). None leaves a choice as it
-    is. Moving to another computer is Execution.assign's (which sets `computer`). Those who manage the bot only."""
-    auth = execution.auth
-    manage(c, auth, who, bot)
-    if not offered(c, execution.store.settings):
-        raise Problem("not_cloud", "Cloud machines are for Tico Cloud companies", 409)
-    from .agents import external_harness
-
-    if external_harness(c, bot):
-        raise Problem("harness", "This bot is run by an external agent; it has no computer", 422)
-    if size is not None and size not in size_names(c):
-        raise Problem("validation", "Choose one of: " + ", ".join(size_names(c)), 422)
-    if mode is not None and mode != "cloud":
-        raise Problem("validation", "Choose a computer to move it there; mode only takes cloud", 422)
-    if placement is not None and placement not in PLACEMENTS:
-        raise Problem("validation", "Choose shared or own", 422)
-    if pause_minutes is not None:
-        checked_pause(pause_minutes)
-    c.execute(
-        "INSERT OR IGNORE INTO cloud_machines(bot,mode,placement,changed_by,updated_at) VALUES(?,?,?,?,?)",
-        (
-            bot,
-            "computer" if c.execute("SELECT 1 FROM assignments WHERE bot=?", (bot,)).fetchone() else "cloud",
-            placement or default_placement(c, bot),
-            who.actor,
-            H.now(),
-        ),
-    )
-    before = row(c, bot)
-    fields = {"changed_by": who.actor}
-    # The same choice again is no change: a refusal it has (a start HQ said no to) and its wake guard stay, so a repost
-    # that only reads the view does not hide why the machine is not running.
-    if mode is not None and mode != before["mode"]:
-        fields.update(mode=mode, wake_key=None)
-    if placement is not None and placement != before["placement"]:
-        fields.update(placement=placement, wake_key=None)
-    if "wake_key" in fields and not before["deleting"] and before["problem"] != "no_enroll":
-        fields["problem"] = ""
-    fields.update(size_fields(c, before, size, grow_storage))
-    if always_on is not None:
-        fields["always_on"] = int(always_on)
-    if pause_minutes is not None:
-        fields["pause_minutes"] = pause_minutes
-    save(c, bot, **fields)
-    after = row(c, bot)
-    if after["mode"] == "cloud" and after["placement"] == "shared":
-        ensure_shared(c)
-    if after["mode"] == "cloud":
-        chose = mode is not None or placement is not None
-        # onto a machine that is there already; else when it is made. A person's choice of a machine hears a lasting refusal.
-        bind(c, execution, bot, lasting=chose)
-    H.event(
-        c,
-        who.actor,
-        "cloud_machine.changed",
-        bot,
-        {
-            key: after[key]
-            for key in ("mode", "placement", "size", "always_on", "pause_minutes", "grow_storage")
-            if after[key] != before[key]
-        },
-    )
-    return view(c, bot, execution.store.settings)
-
-
-def size_fields(c, before, size, grow_storage):
-    """A person's size and Grow storage choice as row fields. A real change of either clears a refused size (it may be
-    asked again) and a fallback's note; the same value again changes nothing. A size HQ says the plan cannot start is
-    refused (`size_unavailable`, with the sizes it can), and so is one with less disk than the machine has: a disk
-    cannot shrink, so HQ would refuse the restart."""
-    fields = {}
-    if size is not None and size != before["size"]:
-        offered_now = sizes(c)
-        why = unavailable(offered_now, size)
-        if why:
-            # The same answer a person gets in Settings, where the size is greyed out: an agent learns it here.
-            can = [s["name"] for s in offered_now if s.get("available") is not False]
-            raise Problem(
-                "size_unavailable",
-                f"{cloud_size_name(size)}: {why}. Choose one of: " + ", ".join(can),
-                422,
-                extra={"size": size, "reason": why, "available": can},
-            )
-        disk = {s["name"]: s.get("disk_gb") for s in offered_now}
-        have = before["machine_size"] if before["machine_size"] and before["state"] not in DEAD else None
-        if have and disk.get(size) and disk.get(have) and disk[size] < disk[have]:
-            raise Problem(
-                "too_small",
-                f"{cloud_size_name(size)} has less disk than this machine has now "
-                f"({disk[have]} GB). A disk cannot shrink.",
-                422,
-            )
-        fields.update(size=size)
-    if grow_storage is not None and int(grow_storage) != before["grow_storage"]:
-        fields.update(grow_storage=int(grow_storage))
-    if fields:
-        fields.update(grow_refused_size=None, grow_blocked_until=None, grow_note="")
-    return fields
-
-
-def shared_view(c):
-    """The shared machine as Settings shows it, with the bots set to run there."""
-    return {**machine_view(visible_rows(c).get(SHARED)), "bots": members(c)}
-
-
-def change_shared(c, auth, who, size=None, always_on=None, pause_minutes=None, grow_storage=None):
-    """The company's choice for the shared machine: its size (a running one restarts at it once its turns finish),
-    Always on, Pause after and Grow storage automatically, which is also every own machine's until its bot chooses.
-    Owners and admins only: it spends the company's credit for every bot on it. The route checks the company is on
-    Tico Cloud."""
-    if not auth.bot_admin(who):
-        raise Problem("forbidden", "Only owners and admins change the shared cloud machine", 403)
-    if size is not None and size not in size_names(c):
-        raise Problem("validation", "Choose one of: " + ", ".join(size_names(c)), 422)
-    if pause_minutes is not None:
-        checked_pause(pause_minutes)
-    ensure_shared(c)
-    before = row(c, SHARED)
-    fields = {"changed_by": who.actor}
-    fields.update(size_fields(c, before, size, grow_storage))
-    if always_on is not None:
-        fields["always_on"] = int(always_on)
-    if pause_minutes is not None:
-        fields["pause_minutes"] = pause_minutes
-    save(c, SHARED, **fields)
-    after = row(c, SHARED)
-    H.event(
-        c,
-        who.actor,
-        "cloud_machine.changed",
-        SHARED,
-        {
-            key: after[key]
-            for key in ("size", "always_on", "pause_minutes", "grow_storage")
-            if after[key] != before[key]
-        },
-    )
-    return shared_view(c)
-
-
-def manage(c, auth, who, bot):
-    if not (auth.operator(c, who, bot) or auth.bot_manager(c, who, bot)):
-        raise Problem("forbidden", "You do not manage this bot's computer", 403)
-
-
-def removable(c, auth, who, key, replace=False):
-    """The row of machine `key`, for deleting; Problem otherwise. A bot's own: owner, admin or the bot's manager, and
-    never while the bot is set to run there. The shared one (SHARED): owners and admins, whoever runs there: it is
-    deleted to replace a broken one, and the next work of any member makes a fresh one. `replace` permits an own
-    machine still chosen by its bot, with the same permission as changing that bot's machine."""
-    if key == SHARED:
-        if not auth.bot_admin(who):
-            raise Problem("forbidden", "Only owners and admins delete the shared cloud machine", 403)
-    elif replace:
-        manage(c, auth, who, key)
-    elif not (auth.bot_admin(who) or auth.bot_manager(c, who, key)):
-        raise Problem("forbidden", "You do not manage this bot's computer", 403)
-    current = row(c, key)
-    if replace:
-        if not current or current["mode"] != "cloud":
-            raise Problem("not_cloud", "This bot is not on a cloud machine", 409)
-        if current["placement"] != "own":
-            raise Problem("shared", "Replace the shared cloud machine at DELETE /api/v2/cloud-machines/shared", 409)
-    if not current or not (
-        present(current) or current["runner_id"] or (replace or key == SHARED) and current["machine_id"]
-    ):
-        raise Problem(
-            "not_found",
-            "There is no shared cloud machine" if key == SHARED else "This bot has no cloud machine of its own",
-            404,
-        )
-    if not replace and key != SHARED and current["mode"] == "cloud" and current["placement"] == "own":
-        raise Problem("in_use", "Move the bot to another computer or the shared cloud machine first", 409)
-    return current
-
-
-def present(current):
-    """Whether the row names a machine HQ may still have: one deleted here keeps its id (HQ keeps it live until boat
-    confirms, and a create meanwhile answers with it: `act`), but there is nothing left to delete."""
-    return bool(current["machine_id"]) and current["state"] != "deleted"
-
-
-def deleted(c, current, actor, changed_by=None, details=None, replacing=False, *, execution=None):
-    """Finish a deletion under the write lock, revoking the old computer and its codes while keeping fresh attempts.
-    `replacing`: the next machine takes this one's place (a Replace, the shared machine, one HQ lost, or an attempt
-    that never enrolled), so its computer is kept for the next to carry its plans over (`left`). Any other deletion
-    forgets the computers kept: a machine deleted for good gives a later one no plan, a person's included, without a
-    new grant."""
-    key = current["bot"]
-    burst = burst_key(key)
-    fails = row(c, key)["enroll_fails"]
-    fresh_runner = replacement_runner(c, key, current["machine_id"]) if current["machine_id"] else None
-    if not replacing and not burst:
-        c.execute("DELETE FROM registry_metadata WHERE key=?", (REPLACES_KEY + key,))
-    if current["runner_id"] and current["runner_id"] != fresh_runner:
-        mark_revoked(c, current["runner_id"], execution=execution if burst else None)
-        if replacing and not burst:
-            left(c, key)
-    c.execute(
-        "DELETE FROM enrollments WHERE code_hash IN (SELECT code_hash FROM cloud_machine_codes "
-        "WHERE bot=? AND (replacement_for IS NOT ? OR ? IS NULL))",
-        (key, current["machine_id"], current["machine_id"]),
-    )
-    c.execute(
-        "DELETE FROM cloud_machine_codes WHERE bot=? AND (replacement_for IS NOT ? OR ? IS NULL)",
-        (key, current["machine_id"], current["machine_id"]),
-    )
-    # Keep the choices and old id: a create before boat confirms gets this same doomed machine from HQ, which act
-    # takes for no new one. A fresh id can run while HQ still settles this old disk's deletion.
-    save(
-        c,
-        key,
-        runner_id=fresh_runner,
-        state="deleted",
-        machine_size=None,
-        started_at=None,
-        stopped_at=None,
-        cost_month_usd=0,
-        starts_month=0,
-        last_error="",
-        active_at=None,
-        heartbeat_at=None,
-        ttl_s=None,
-        next_try_at=None,
-        failures=0,
-        problem="no_enroll" if fails >= ENROLL_TRIES else "",
-        problem_at=H.now() if fails >= ENROLL_TRIES else None,
-        wake_key=None,
-        woke_at=None,
-        enroll_by=None,
-        stop_until=None,
-        start_asked_at=None,
-        burst_launch_at=None,
-        grow_note="",
-        grow_refused_size=None,
-        drain_started_at=None,
-        grow_blocked_until=None,
-        changed_by=current["changed_by"] if changed_by is None else changed_by,
-    )
-    H.event(c, actor, "cloud_machine.deleted", key, {"machine": current["machine_id"], **(details or {})})
-
-
-def remove(service, who, auth, key, request, mutate, replace=False):
-    """Delete machine `key` at HQ (its disk; the month's cost stays billed) and the computer it was: a bot's own once
-    the bot runs elsewhere (the bot keeps where it runs now), or the shared one (its members' next work makes a new
-    one), or an own machine replaced in place. Serialize with the manager's whole look, including its HQ calls and
-    completion writes: a start or stop already in flight finishes before the deletion reserves the machine."""
-    with service.lock:
-        return _remove(service, who, auth, key, request, mutate, replace)
-
-
-def _remove(service, who, auth, key, request, mutate, replace):
-    """The successful local deletion and its retry receipt commit together. An uncertain HQ answer holds claims
-    until HQ reports deletion or no pending delete; a DELETE response alone cannot release the intent."""
-    store = service.store
-    token = request.headers.get("idempotency-key")
-    if not token or len(token) > 200:
-        raise Problem("idempotency_key", "Provide an Idempotency-Key of 1–200 characters", 422)
-    explicit = replace or key == SHARED
-    with store.transaction() as c:
-        replay = store.saved(c, who, request.url.path, token)
-        if not replay:
-            current = removable(c, auth, who, key, replace)
-            # The claim takes this same write lock. Hold new work before asking HQ, without holding SQLite over HTTP.
-            if c.execute(
-                "SELECT 1 FROM attempts WHERE state IN ('leased','running') AND "
-                "(runner_id=? OR (bot_id=? AND ?)) LIMIT 1",
-                (current["runner_id"], key, replace),
-            ).fetchone():
-                raise Problem("busy", "Wait for the current turn to finish", 409)
-            if not explicit and (current["deleting"] or (current["stop_until"] or 0) > now()):
-                raise Problem("busy", "This cloud machine is stopping. Try again shortly", 409)
-            # An existing intent owns its retry clock. Recovery must not wait for that old disk or rush its retries.
-            send_delete = present(current) and not current["deleting"]
-            hq = service.hq(c) if send_delete else None
-            if send_delete and hq is None:
-                raise Problem("gateway", "Connect Tico Gateway first", 409)
-            hold = now() + STOP_HOLD
-            save(
-                c,
-                key,
-                stop_until=hold,
-                problem="replacing",
-                **({"enroll_fails": 0, "create_asked_at": None} if explicit else {}),
-            )
-            if send_delete:
-                intend_delete(c, current)
-    if replay:
-        return mutate(request, Empty(), lambda c: {"ok": True})
-    if explicit:
-        service.relist_until = 0
-
-    def finish(c):
-        from . import model_subscriptions as MS
-
-        live = row(c, key)
-        if not live or live["machine_id"] != current["machine_id"]:
-            raise Problem("changed", "The cloud machine changed. Try again", 409)
-        # Enrollment can finish during HQ's call. Revoke the runner found here, under the same lock enrollment takes.
-        # A manager's repair preserves an admin's placement for the new computer's first-enrollment plan rule.
-        deleted(
-            c,
-            live,
-            who.actor,
-            live["changed_by"] if replace and not MS.may_grant(c, auth, who.actor) else who.actor,
-            replacing=explicit,
-            execution=service.execution,
-        )
-        return {"ok": True}
-
-    refusal, answer = None, None
-    try:
-        if send_delete:
-            try:
-                answer = hq.delete(current["machine_id"])
-            except Refused as refused:
-                refusal = refused
-                if not deletion_settled(None, current["machine_id"], refused):
-                    raise Problem(
-                        "gateway",
-                        "Tico did not answer. Try again in a minute."
-                        if refused.status == 0
-                        else f"Tico refused this ({refused.code}).",
-                        502,
-                    ) from None
-        return mutate(request, Empty(), finish)
-    finally:
-        with store.transaction() as c:
-            if send_delete:
-                if deletion_settled(answer, current["machine_id"], refusal):
-                    intent = c.execute(
-                        "SELECT * FROM cloud_machine_deletions WHERE machine_id=?", (current["machine_id"],)
-                    ).fetchone()
-                    if intent:
-                        service.deletion_done(c, intent)
-                else:
-                    deletion_retry(c, current["machine_id"], refusal)
-                c.execute(
-                    "UPDATE cloud_machines SET stop_until=?,problem='delete_unknown',problem_at=? "
-                    "WHERE bot=? AND machine_id=? AND stop_until=? AND state<>'deleted'",
-                    (now() + STOP_HOLD, H.now(), key, current["machine_id"], hold),
-                )
-                service.synced = None  # HQ's list first, including after a server restart
-            else:
-                c.execute(
-                    "UPDATE cloud_machines SET stop_until=?,problem=? WHERE bot=? AND machine_id=? AND stop_until=?",
-                    (current["stop_until"], current["problem"], key, current["machine_id"], hold),
-                )
-
-
-def machine_name(c, key):
-    if key == SHARED:
-        return "Shared cloud machine"
-    found = H.bot(c, key) or {}
-    return f"{found.get('slug') or key}'s cloud machine"
-
-
-def disk_words(c):
-    """{computer id: {"disk", "advice"}} for each cloud machine's computer, for Health's disk check: `disk` its reading
-    since it last started, or None to say nothing (stopped, or nothing read since a restart: an older reading is of
-    the old disk); `advice` what happens next or why it cannot grow, and how to let it."""
-    from .performance import latest_disks
-
-    shared, offered, found = row(c, SHARED), sizes(c), rows(c)
-    disks = latest_disks(c, [m["runner_id"] for m in found.values() if m["runner_id"]])
-    out = {}
-    for key, current in found.items():
-        if not current["runner_id"]:
-            continue
-        disk = fresh_disk(current, disks.get(current["runner_id"])) if current["state"] in ON else None
-        if disk is None:
-            advice = ""
-        elif unresized(current, disk, offered):
-            advice = f"Its disk was not resized to {cloud_size_name(current['machine_size'])}. Free space on it."
-        elif resizing(current):
-            advice = f"It restarts at {cloud_size_name(current['size'])} once its turns finish."
-        elif current["problem"] == "disk_full":
-            note = current["grow_note"] or "It cannot grow"
-            # A note from `grow_plan` at RECOMMENDED_TOP already says what to do.
-            advice = f"{note}." if " full at " in note else f"{note}. Free space on it."
-        elif grows(current, None if key == SHARED else shared):
-            advice = "It grows to a bigger size at the next look."
-        else:
-            advice = "Turn on Grow storage, or choose a bigger size."
-        out[current["runner_id"]] = {"disk": disk, "advice": advice}
-    return out
-
-
-def health(c, settings=None, skip=frozenset()):
-    """Name active machine problems and old deletion fences, even after the bot has moved to a fresh id, and each machine
-    whose disk is nearly full with no bigger size to grow to, or whose restart at a new size has waited DRAIN_WARN or
-    more for its turns. Machines whose computer is in `skip` (Check health's stuck updates) are left out."""
-    old = c.execute(
-        "SELECT d.machine_id,d.bot,b.slug,count(*) OVER() AS total FROM cloud_machine_deletions d "
-        "LEFT JOIN bots b ON b.id=d.bot WHERE d.created_at<? "
-        "AND (d.runner_id IS NULL OR d.runner_id NOT IN (SELECT value FROM json_each(?))) "
-        "ORDER BY d.created_at,d.machine_id LIMIT 5",
-        (now() - DELETION_WARN, json.dumps(sorted(skip))),
-    ).fetchall()
-    if not offered(c, settings) and not old:
-        return None
-    active = {
-        r["id"]
-        for r in c.execute(
-            "SELECT b.id FROM bots b LEFT JOIN bot_control bc ON bc.bot=b.id "
-            "WHERE b.state='active' AND coalesce(bc.draining,0)=0"
-        )
-    }
-    machines = {bot: m for bot, m in homes(c).items() if m["runner_id"] not in skip}
-    # A full disk is the machine's, said once below, not once per bot on it.
-    stuck = sorted(
-        bot
-        for bot, machine in machines.items()
-        if bot in active
-        and machine["problem"]
-        and machine["problem"] != "disk_full"
-        # Out of credit is one account-wide cause Health names once, with Add credit (health.view, task #423).
-        and not (machine["problem"] == "out_of_credit" and cloud_access.access(c) == "frozen")
-    )
-    machines_by_key = {key: m for key, m in rows(c).items() if m["runner_id"] not in skip}
-    shared_stuck = (machines_by_key.get(SHARED) or {}).get("problem") == "no_enroll"
-    lines = []
-    for key, current in sorted(machines_by_key.items()):
-        if current["problem"] == "disk_full" and current["state"] in ON:
-            lines.append(f"{machine_name(c, key)}: {current['grow_note'] or PROBLEMS['disk_full']}.")
-        elif resizing(current) and current["grow_note"] == STOP_REFUSED:
-            lines.append(
-                f"{machine_name(c, key)}: Stop refused. It restarts at {cloud_size_name(current['size'])} once "
-                f"Tico stops it (try {current['failures']} of {STOP_TRIES})."
-            )
-        elif resizing(current) and current["drain_started_at"] and now() - current["drain_started_at"] >= DRAIN_WARN:
-            lines.append(
-                f"{machine_name(c, key)}: waiting {int(now() - current['drain_started_at']) // 60} minutes for "
-                f"its turns to finish before it restarts at {cloud_size_name(current['size'])}."
-            )
-    for key, current in sorted(machines_by_key.items()):
-        failed = update_failed(c, current["runner_id"]) if current["runner_id"] and current["mode"] == "cloud" else None
-        if failed and (key == SHARED or key in active):
-            why = str(failed["update_error"] or "").strip()[:120]
-            lines.append(
-                f"{machine_name(c, key)}: still on Tico {failed['release']}; its update to {failed['update_target']} "
-                f"failed{' (' + why + ')' if why else ''}. It tries again when it next starts."
-            )
-    if not shared_stuck and not stuck and not old and not lines:
-        return None
-    names = [
-        f"{(H.bot(c, bot) or {}).get('slug') or bot}: {problem_words(machines[bot]['problem'])}" for bot in stuck[:5]
-    ]
-    summary = []
-    if shared_stuck:
-        summary.append("Shared cloud machine never connected. Its member bots cannot run. Replace it in Computers.")
-    if stuck:
-        summary.append(
-            f"{len(stuck)} bot{'s have' if len(stuck) != 1 else ' has'} a cloud machine problem: {'; '.join(names)}"
-        )
-    if old:
-        names = [
-            f"{'shared (_shared)' if r['bot'] == SHARED else r['slug'] or r['bot']}: {r['machine_id']}" for r in old
-        ]
-        count = old[0]["total"]
-        summary.append(
-            f"{count} cloud machine deletion{'s' if count != 1 else ''} waiting over 24 hours: {'; '.join(names)}. "
-            "Old disks may still cost money."
-        )
-    summary.extend(lines[:5])
-    return {"status": "bad" if shared_stuck else "warn", "summary": " ".join(summary)}
 
 
 # ----------------------------------------------------------------------------- routes
@@ -4228,237 +2182,294 @@ CLOUD_SUPPORT_ERRORS = {
 }
 
 
-def install(app, settings, store, auth, execution, mutate):
+def wire(app, settings: "Settings", store: "Store", execution: "Execution") -> None:
+    """The cloud machines' manager on `app` (`app.state.cloud_machines`, started by the lifespan), where the old install
+    call stood: it reads the app's vault when it needs one, and tells onboarding when a cloud machine is offered."""
     service = Manager(store, settings, execution)
     service.vault_of = lambda: getattr(app.state, "vault", None)
     onboarding = getattr(app.state, "onboarding", None)
     service.on_offered = onboarding.on_cloud_offered if onboarding is not None else None
     app.state.cloud_machines = service
+    app.state.cloud_machines_services = Services(service=service, execution=execution)
 
-    def support_state(on=None, revision=None, idempotency_key=None):
-        # Read the current gateway key, and release the database before waiting for HQ. No local switch is kept.
-        with store.read() as c:
-            cloud = cloud_company(c, settings)
-            hq = service.hq(c) if cloud else None
-        if cloud:
-            if hq is None:
-                raise Problem("hq_unreachable", "Didn't reach Tico HQ. Try again.", 502)
-            try:
-                return {"available": True, **hq.support(on, revision=revision, idempotency_key=idempotency_key)}
-            except Refused as exc:
-                if exc.status == 409 and exc.code == "stale_revision":
-                    raise Problem(
-                        "stale_revision", "A newer change already reached Tico HQ.", 409, extra={"on": exc.on}
-                    ) from None
-                if exc.status != 404 or exc.code != "not_cloud":
-                    raise Problem("hq_unreachable", "Didn't reach Tico HQ. Try again.", 502) from None
-        if on is not None:
-            raise Problem("not_cloud", "Tico support on cloud machines is not available here", 404)
-        return {"available": False, "on": None, "machines": []}
 
-    @app.get(
-        "/api/v2/cloud-machines/support",
-        response_model=CloudSupportView,
-        **api_v2(
-            "Computers",
-            "getCloudMachineSupport",
-            "Read Tico support's cloud-machine switch and helper states from HQ; unavailable off Tico Cloud",
-            description=CLOUD_SUPPORT_DESCRIPTION,
-            responses=CLOUD_SUPPORT_ERRORS,
-        ),
-    )
-    def cloud_machine_support(request: Request):
-        """The switch and each machine's helper state, read from HQ every time. Unavailable off Tico Cloud.
-        Signed-in people only; demo and rehearsal never contact HQ."""
-        who = request.state.identity
-        auth.domain(who)
-        if who.role not in ("owner", "human"):
-            raise Problem("forbidden", "Only people see Tico support on cloud machines", 403)
-        return support_state()
+@dataclass(frozen=True)
+class Services:
+    """The manager and the execution the routes were set up with, kept as the old install's closure kept them."""
 
-    @app.put(
-        "/api/v2/cloud-machines/support",
-        response_model=CloudSupportView,
-        **api_v2(
-            "Computers",
-            "setCloudMachineSupport",
-            "Let Tico support reach the company's cloud machines, or stop it; owner only",
-            description=CLOUD_SUPPORT_DESCRIPTION,
-            responses={
-                **CLOUD_SUPPORT_ERRORS,
-                "404": error("not_cloud: cloud-machine support is not available"),
-            },
-        ),
-    )
-    def cloud_machine_support_set(request: Request, body: CloudSupportChange):
-        """Let Tico support reach this company's cloud machines, or stop it, at HQ. Owner only; support sessions
-        cannot change their own access. Retries keep the same revision; HQ refuses a change older than its latest."""
-        who = request.state.identity
-        auth.domain(who)
-        if who.role != "owner" or who.support:
-            raise Problem("forbidden", "Only the owner changes Tico support on cloud machines", 403)
-        # One manager belongs to one company. Order its writes through HQ and their receipts, so a delayed enable
-        # cannot overtake a disable. Reads and the database writer remain free while HQ answers.
-        with service.support_lock:
-            return change_support(request, body, who)
+    service: Manager
+    execution: "Execution"
 
-    def change_support(request, body, who):
-        claimed = False
 
-        def claim(c):
-            nonlocal claimed
-            if body.on:
-                cloud_access.require_unlocked(store)
-            previous = c.execute("SELECT value FROM registry_metadata WHERE key=?", (SUPPORT_REVISION_KEY,)).fetchone()
-            # Keep ordering across restarts and a clock moving back, including writes whose HQ answer was lost.
-            revision = max(now_ns(), int(previous[0]) + 1 if previous else 1)
-            c.execute(
-                "INSERT INTO registry_metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                (SUPPORT_REVISION_KEY, str(revision)),
-            )
-            claimed = True
-            return {"pending": True, "revision": revision}
+def _services(request: Request) -> Services:
+    services: Services = request.app.state.cloud_machines_services
+    return services
 
-        def result(answer):
-            if answer.get("error") == "stale_revision":
-                raise Problem(
-                    "stale_revision", "A newer change already reached Tico HQ.", 409, extra={"on": answer["on"]}
-                )
-            return answer
 
-        # Reserve through the same receipt helper as other v2 writes, then release its transaction before HQ.
-        # A lost HQ answer leaves its revision in the receipt: HQ can refuse a retry older than a later disable.
-        receipt = mutate(request, body, claim)
-        if not claimed:
-            if not receipt.get("pending"):
-                return result(receipt)
-            if body.on:
-                cloud_access.require_unlocked(store)
-        revision = receipt.get("revision")
-        if type(revision) is not int or not 0 < revision < 2**63:
-            # Receipts from before revisions cannot be retried safely after a newer choice.
-            raise Problem("hq_unconfirmed", "Could not confirm the change at Tico HQ. Read the switch again.", 409)
+def _service(request: Request) -> Manager:
+    return _services(request).service
+
+
+def _support_state(
+    store: "Store", settings: "Settings", service: Manager, on=None, revision=None, idempotency_key=None
+):
+    # Read the current gateway key, and release the database before waiting for HQ. No local switch is kept.
+    with store.read() as c:
+        cloud = cloud_company(c, settings)
+        hq = service.hq(c) if cloud else None
+    if cloud:
+        if hq is None:
+            raise Problem("hq_unreachable", "Didn't reach Tico HQ. Try again.", 502)
         try:
-            # HQ allows only 1-200 printable characters without spaces; a digest keeps any key core accepts stable and valid.
-            hq_key = "core-" + hashlib.sha256(request.headers["idempotency-key"].encode()).hexdigest()
-            answer = support_state(body.on, revision=revision, idempotency_key=hq_key)
-        except Problem as exc:
-            if exc.code != "stale_revision":
-                raise
-            answer = {"error": "stale_revision", "on": exc.extra["on"]}
+            return {"available": True, **hq.support(on, revision=revision, idempotency_key=idempotency_key)}
+        except Refused as exc:
+            if exc.status == 409 and exc.code == "stale_revision":
+                raise Problem(
+                    "stale_revision", "A newer change already reached Tico HQ.", 409, extra={"on": exc.on}
+                ) from None
+            if exc.status != 404 or exc.code != "not_cloud":
+                raise Problem("hq_unreachable", "Didn't reach Tico HQ. Try again.", 502) from None
+    if on is not None:
+        raise Problem("not_cloud", "Tico support on cloud machines is not available here", 404)
+    return {"available": False, "on": None, "machines": []}
 
-        def finish(c):
-            c.execute(
-                "UPDATE idempotency SET response=? WHERE binding IS NULL AND actor=? AND operation=? AND key=?",
-                (encode(answer), who.actor, request.url.path, request.headers["idempotency-key"]),
-            )
-            if answer.get("error") != "stale_revision":
-                H.event(c, who.actor, "access.rules_updated", "", {"after": {"cloud_machine_support": answer["on"]}})
 
-        store.write(who, finish)
-        return result(answer)
+router = api_routing.router()
 
-    @app.get("/api/v2/cloud-machines")
-    def cloud_machine_sizes(request: Request):
-        """Whether bots here may run on cloud machines, the sizes HQ offers (CPUs, memory, `disk_gb`, its customer price
-        per hour and one start's price), and the shared machine (`shared`: its size, Always on, Pause after,
-        `grow_storage` (on unless turned off; every own machine's too until its bot chooses), state and the bots set to
-        run there). `offered` false off Tico Cloud."""
-        who = request.state.identity
-        auth.domain(who)
-        with store.read() as c:
-            if not offered(c, settings):
-                return {"offered": False, "sizes": [], "caps": {}, "shared": None}
-            return {
-                "offered": True,
-                "sizes": with_advice(sizes(c) or [{"name": n} for n in SIZES]),
-                "caps": listed_caps(c),
-                "shared": shared_view(c),
-            }
 
-    @app.post("/api/v2/cloud-machines/shared")
-    def cloud_machine_shared_set(request: Request, body: SharedChange):
-        """The shared cloud machine's `size` (a running one restarts at it once its turns finish), `always_on`,
-        `pause_minutes` (5 to 1440) and `grow_storage` (the company's: also each own machine's until its bot chooses).
-        Owners and admins only."""
-        who = request.state.identity
-        auth.domain(who)
+@router.get(
+    "/api/v2/cloud-machines/support",
+    response_model=CloudSupportView,
+    **api_v2(
+        "Computers",
+        "getCloudMachineSupport",
+        "Read Tico support's cloud-machine switch and helper states from HQ; unavailable off Tico Cloud",
+        description=CLOUD_SUPPORT_DESCRIPTION,
+        responses=CLOUD_SUPPORT_ERRORS,
+    ),
+)
+def cloud_machine_support(request: Request, deps: Injected):
+    """The switch and each machine's helper state, read from HQ every time. Unavailable off Tico Cloud.
+    Signed-in people only; demo and rehearsal never contact HQ."""
+    auth = deps.auth
+    who = request.state.identity
+    auth.domain(who)
+    if who.role not in ("owner", "human"):
+        raise Problem("forbidden", "Only people see Tico support on cloud machines", 403)
+    return _support_state(deps.store, deps.settings, _service(request))
 
-        def run(c):
-            if not offered(c, settings):
-                raise Problem("not_cloud", "Cloud machines are for Tico Cloud companies", 409)
-            return {
-                "shared": change_shared(c, auth, who, body.size, body.always_on, body.pause_minutes, body.grow_storage),
-                **note_field(c, body.size),
-            }
 
-        return mutate(request, body, run)
+@router.put(
+    "/api/v2/cloud-machines/support",
+    response_model=CloudSupportView,
+    **api_v2(
+        "Computers",
+        "setCloudMachineSupport",
+        "Let Tico support reach the company's cloud machines, or stop it; owner only",
+        description=CLOUD_SUPPORT_DESCRIPTION,
+        responses={
+            **CLOUD_SUPPORT_ERRORS,
+            "404": error("not_cloud: cloud-machine support is not available"),
+        },
+    ),
+)
+def cloud_machine_support_set(request: Request, body: CloudSupportChange, deps: Injected):
+    """Let Tico support reach this company's cloud machines, or stop it, at HQ. Owner only; support sessions
+    cannot change their own access. Retries keep the same revision; HQ refuses a change older than its latest."""
+    auth, service = deps.auth, _service(request)
+    who = request.state.identity
+    auth.domain(who)
+    if who.role != "owner" or who.support:
+        raise Problem("forbidden", "Only the owner changes Tico support on cloud machines", 403)
+    # One manager belongs to one company. Order its writes through HQ and their receipts, so a delayed enable
+    # cannot overtake a disable. Reads and the database writer remain free while HQ answers.
+    with service.support_lock:
+        return _change_support(deps, service, request, body, who)
 
-    @app.delete("/api/v2/cloud-machines/shared")
-    def cloud_machine_shared_delete(request: Request):
-        """Delete the shared cloud machine (its disk) and the computer it was, to replace a broken one: a member's next
-        work makes a new one. Its size, Always on and Pause after stay. Owners and admins only."""
-        who = request.state.identity
-        auth.domain(who)
-        with store.read() as c:
-            if not auth.bot_admin(who):
-                raise Problem("forbidden", "Only owners and admins delete the shared cloud machine", 403)
-            if not offered(c, settings):
-                raise Problem("not_cloud", "Cloud machines are for Tico Cloud companies", 409)
-        return remove(service, who, auth, SHARED, request, mutate)
 
-    @app.post("/api/v2/bots/{bot}/cloud-machine")
-    def cloud_machine_set(bot: str, request: Request, body: Change):
-        """Where the bot runs and how: `mode` cloud puts it on a cloud machine (another computer is chosen with a
-        machine transition), `placement` on the shared one or its own; its own machine's `size` (a running one
-        restarts at it once its turns finish), `always_on` keeps it running, `pause_minutes` (5 to 1440)
-        pauses it after that many idle minutes, and `grow_storage` (until set, the company's) moves it to the next size
-        with more disk when its disk is nearly full. Those who manage the bot only; Tico Cloud only."""
-        who = request.state.identity
-        auth.domain(who)
-        return mutate(
-            request,
-            body,
-            lambda c: {
-                "cloud_machine": change(
-                    c,
-                    execution,
-                    who,
-                    _known(c, bot),
-                    body.mode,
-                    body.size,
-                    body.always_on,
-                    body.placement,
-                    body.pause_minutes,
-                    body.grow_storage,
-                ),
-                **note_field(c, body.size),
-            },
+def _change_support(deps: "Deps", service: Manager, request: Request, body, who):
+    store, mutate = deps.store, deps.mutate
+    claimed = False
+
+    def claim(c):
+        nonlocal claimed
+        if body.on:
+            cloud_access.require_unlocked(store)
+        previous = c.execute("SELECT value FROM registry_metadata WHERE key=?", (SUPPORT_REVISION_KEY,)).fetchone()
+        # Keep ordering across restarts and a clock moving back, including writes whose HQ answer was lost.
+        revision = max(now_ns(), int(previous[0]) + 1 if previous else 1)
+        c.execute(
+            "INSERT INTO registry_metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (SUPPORT_REVISION_KEY, str(revision)),
         )
+        claimed = True
+        return {"pending": True, "revision": revision}
 
-    @app.delete("/api/v2/bots/{bot}/cloud-machine")
-    def cloud_machine_delete(bot: str, request: Request):
-        """Delete the bot's own cloud machine (its disk) and the computer it was, once the bot runs elsewhere."""
-        who = request.state.identity
-        auth.domain(who)
-        with store.read() as c:
-            bot = _known(c, bot)
-            if not (auth.bot_admin(who) or auth.bot_manager(c, who, bot)):
-                raise Problem("forbidden", "You do not manage this bot's computer", 403)
-        return remove(service, who, auth, bot, request, mutate)
+    def result(answer):
+        if answer.get("error") == "stale_revision":
+            raise Problem("stale_revision", "A newer change already reached Tico HQ.", 409, extra={"on": answer["on"]})
+        return answer
 
-    @app.post("/api/v2/bots/{bot}/cloud-machine/replace")
-    def cloud_machine_replace(bot: str, request: Request):
-        """Replace a bot's own cloud machine and disk. Its settings stay; its next work makes a fresh machine.
-        Those who manage the bot only. Wait for its current turn to finish."""
-        who = request.state.identity
-        auth.domain(who)
-        with store.read() as c:
-            bot = _known(c, bot)
-            manage(c, auth, who, bot)
-            if not offered(c, settings):
-                raise Problem("not_cloud", "Cloud machines are for Tico Cloud companies", 409)
-        return remove(service, who, auth, bot, request, mutate, replace=True)
+    # Reserve through the same receipt helper as other v2 writes, then release its transaction before HQ.
+    # A lost HQ answer leaves its revision in the receipt: HQ can refuse a retry older than a later disable.
+    receipt = mutate(request, body, claim)
+    if not claimed:
+        if not receipt.get("pending"):
+            return result(receipt)
+        if body.on:
+            cloud_access.require_unlocked(store)
+    revision = receipt.get("revision")
+    if type(revision) is not int or not 0 < revision < 2**63:
+        # Receipts from before revisions cannot be retried safely after a newer choice.
+        raise Problem("hq_unconfirmed", "Could not confirm the change at Tico HQ. Read the switch again.", 409)
+    try:
+        # HQ allows only 1-200 printable characters without spaces; a digest keeps any key core accepts stable and valid.
+        hq_key = "core-" + hashlib.sha256(request.headers["idempotency-key"].encode()).hexdigest()
+        answer = _support_state(store, deps.settings, service, body.on, revision=revision, idempotency_key=hq_key)
+    except Problem as exc:
+        if exc.code != "stale_revision":
+            raise
+        answer = {"error": "stale_revision", "on": exc.extra["on"]}
+
+    def finish(c):
+        c.execute(
+            "UPDATE idempotency SET response=? WHERE binding IS NULL AND actor=? AND operation=? AND key=?",
+            (encode(answer), who.actor, request.url.path, request.headers["idempotency-key"]),
+        )
+        if answer.get("error") != "stale_revision":
+            H.event(c, who.actor, "access.rules_updated", "", {"after": {"cloud_machine_support": answer["on"]}})
+
+    store.write(who, finish)
+    return result(answer)
+
+
+@router.get("/api/v2/cloud-machines")
+def cloud_machine_sizes(request: Request, deps: Injected):
+    """Whether bots here may run on cloud machines, the sizes HQ offers (CPUs, memory, `disk_gb`, its customer price
+    per hour and one start's price), and the shared machine (`shared`: its size, Always on, Pause after,
+    `grow_storage` (on unless turned off; every own machine's too until its bot chooses), state and the bots set to
+    run there). `offered` false off Tico Cloud."""
+    store, auth, settings = deps.store, deps.auth, deps.settings
+    who = request.state.identity
+    auth.domain(who)
+    with store.read() as c:
+        if not offered(c, settings):
+            return {"offered": False, "sizes": [], "caps": {}, "shared": None}
+        return {
+            "offered": True,
+            "sizes": with_advice(sizes(c) or [{"name": n} for n in SIZES]),
+            "caps": listed_caps(c),
+            "shared": shared_view(c),
+        }
+
+
+@router.post("/api/v2/cloud-machines/shared")
+def cloud_machine_shared_set(request: Request, body: SharedChange, deps: Injected):
+    """The shared cloud machine's `size` (a running one restarts at it once its turns finish), `always_on`,
+    `pause_minutes` (5 to 1440) and `grow_storage` (the company's: also each own machine's until its bot chooses).
+    Owners and admins only."""
+    auth, mutate, settings = deps.auth, deps.mutate, deps.settings
+    who = request.state.identity
+    auth.domain(who)
+
+    def run(c):
+        if not offered(c, settings):
+            raise Problem("not_cloud", "Cloud machines are for Tico Cloud companies", 409)
+        return {
+            "shared": change_shared(c, auth, who, body.size, body.always_on, body.pause_minutes, body.grow_storage),
+            **note_field(c, body.size),
+        }
+
+    return mutate(request, body, run)
+
+
+@router.delete("/api/v2/cloud-machines/shared")
+def cloud_machine_shared_delete(request: Request, deps: Injected):
+    """Delete the shared cloud machine (its disk) and the computer it was, to replace a broken one: a member's next
+    work makes a new one. Its size, Always on and Pause after stay. Owners and admins only."""
+    store, auth, mutate, settings, service = deps.store, deps.auth, deps.mutate, deps.settings, _service(request)
+    who = request.state.identity
+    auth.domain(who)
+    with store.read() as c:
+        if not auth.bot_admin(who):
+            raise Problem("forbidden", "Only owners and admins delete the shared cloud machine", 403)
+        if not offered(c, settings):
+            raise Problem("not_cloud", "Cloud machines are for Tico Cloud companies", 409)
+    return remove(service, who, auth, SHARED, request, mutate)
+
+
+@router.post("/api/v2/bots/{bot}/cloud-machine")
+def cloud_machine_set(bot: str, request: Request, body: Change, deps: Injected):
+    """Where the bot runs and how: `mode` cloud puts it on a cloud machine (another computer is chosen with a
+    machine transition), `placement` on the shared one or its own; its own machine's `size` (a running one
+    restarts at it once its turns finish), `always_on` keeps it running, `pause_minutes` (5 to 1440)
+    pauses it after that many idle minutes, and `grow_storage` (until set, the company's) moves it to the next size
+    with more disk when its disk is nearly full. Those who manage the bot only; Tico Cloud only."""
+    auth, mutate = deps.auth, deps.mutate
+    execution = _services(request).execution
+    who = request.state.identity
+    auth.domain(who)
+    return mutate(
+        request,
+        body,
+        lambda c: {
+            "cloud_machine": change(
+                c,
+                execution,
+                who,
+                _known(c, bot),
+                body.mode,
+                body.size,
+                body.always_on,
+                body.placement,
+                body.pause_minutes,
+                body.grow_storage,
+            ),
+            **note_field(c, body.size),
+        },
+    )
+
+
+@router.delete("/api/v2/bots/{bot}/cloud-machine")
+def cloud_machine_delete(bot: str, request: Request, deps: Injected):
+    """Delete the bot's own cloud machine (its disk) and the computer it was, once the bot runs elsewhere."""
+    store, auth, mutate, service = deps.store, deps.auth, deps.mutate, _service(request)
+    who = request.state.identity
+    auth.domain(who)
+    with store.read() as c:
+        bot = _known(c, bot)
+        if not (auth.bot_admin(who) or auth.bot_manager(c, who, bot)):
+            raise Problem("forbidden", "You do not manage this bot's computer", 403)
+    return remove(service, who, auth, bot, request, mutate)
+
+
+@router.post("/api/v2/bots/{bot}/cloud-machine/wake")
+def cloud_machine_wake(bot: str, request: Request, deps: Injected):
+    """Wake now: wake the bot's stopped cloud machine once more for work a wake already ran nothing for (#3967).
+    Those who manage the bot only. `woken` false: there was no spent wake to forget (it is up, or held for
+    another reason the status names)."""
+    store, auth = deps.store, deps.auth
+    who = request.state.identity
+    auth.domain(who)
+    with store.transaction() as c:
+        bot = _known(c, bot)
+        manage(c, auth, who, bot)
+        return {"woken": asked_again(c, bot)}
+
+
+@router.post("/api/v2/bots/{bot}/cloud-machine/replace")
+def cloud_machine_replace(bot: str, request: Request, deps: Injected):
+    """Replace a bot's own cloud machine and disk. Its settings stay; its next work makes a fresh machine.
+    Those who manage the bot only. Wait for its current turn to finish."""
+    store, auth, mutate, settings, service = deps.store, deps.auth, deps.mutate, deps.settings, _service(request)
+    who = request.state.identity
+    auth.domain(who)
+    with store.read() as c:
+        bot = _known(c, bot)
+        manage(c, auth, who, bot)
+        if not offered(c, settings):
+            raise Problem("not_cloud", "Cloud machines are for Tico Cloud companies", 409)
+    return remove(service, who, auth, bot, request, mutate, replace=True)
 
 
 def _known(c, bot):

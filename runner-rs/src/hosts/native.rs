@@ -88,12 +88,12 @@ impl Host {
         }
     }
 
-    /// The turn the harness is running on `thread` now, when it says (Codex).
+    /// The turn the harness is running on `thread` now, when it says (Codex, pi, an ACP CLI).
     pub fn active_turn(&self, thread: &str) -> Option<String> {
         match self {
             Host::Codex(h) => h.active_turn(thread),
             Host::Pi(h) => h.active_turn(thread),
-            Host::Cursor(h) => h.active_turn(thread),
+            Host::Acp(h) => h.active_turn(thread),
             #[cfg(test)]
             Host::Claude(h) => h.running_turn(thread),
             #[allow(unreachable_patterns)]

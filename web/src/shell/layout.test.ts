@@ -18,13 +18,14 @@ const ARRS: [string, ArrangementSpec][] = [
 ];
 
 // left to right: an open sheet's width, or its edge. With the stretching sheet under, the open sheets share the window.
+// Tico and the menu both tucked share one bar (J1c): two edges, one edge's width.
 const TABLE: Record<string, Record<number, string>> = {
-  page: { 2560: '300, 248, 1980', 1440: '300, 248, 860', 1280: '300, 248, 700', 1080: '300, 248, 500', 1024: 'edge, 248, 708', 840: 'edge, 248, 524', 800: 'edge, edge, 696', 760: 'cards' },
+  page: { 2560: '300, 248, 1980', 1440: '300, 248, 860', 1280: '300, 248, 700', 1080: '300, 248, 500', 1024: 'edge, 248, 708', 840: 'edge, 248, 524', 800: 'edge, edge, 740', 760: 'cards' },
   chat: { 2560: '300, 248, 320, 1652', 1440: '300, 248, 320, 532', 1360: '443, 366, 475, edge', 1080: '347, 286, 371, edge', 1024: '499, 413, edge, edge', 840: '398, 330, edge, edge', 800: '652, edge, edge, edge', 760: 'cards' },
   'chat + panel': { 2560: '300, 248, 320, 1300, 344', 1440: '300, 248, 320, 488, edge', 1280: '400, 331, 429, edge, edge', 1024: '475, 393, edge, edge, edge' },
   'panel only': { 1728: '300, 248, 796, 344', 1440: '300, 248, 508, 344', 1280: '300, 248, 656, edge', 1024: 'edge, 248, 664, edge' },
-  agent: { 1920: '300, 248, 972, 360', 1440: '300, 248, 492, 360', 1360: 'edge, 248, 676, 360', 1100: 'edge, edge, 628, 360', 800: 'edge, edge, edge, 652' },
-  call: { 1920: 'edge, edge, 1424, 384', 1024: 'edge, edge, 528, 384', 900: 'edge, edge, 752, edge' },
+  agent: { 1920: '300, 248, 972, 360', 1440: '300, 248, 492, 360', 1360: 'edge, 248, 676, 360', 1100: 'edge, edge, 672, 360', 800: 'edge, edge, edge, 696' },
+  call: { 1920: 'edge, edge, 1468, 384', 1024: 'edge, edge, 572, 384', 900: 'edge, edge, 796, edge' },
 };
 
 // the window width under which each sheet tucks, in order, at default sizes. A view a thread leads (a page with a
@@ -35,8 +36,8 @@ const TUCKS: Record<string, [SheetId, number][]> = {
   chat: [['page', 1388], ['chat', 1080], ['menu', 840]],
   'chat + panel': [['panel', 1740], ['page', 1432], ['chat', 1080], ['menu', 840]],
   'panel only': [['panel', 1412], ['tico', 1104], ['menu', 840]],
-  agent: [['tico', 1428], ['menu', 1164], ['chat', 952]],
-  call: [['side', 976]],
+  agent: [['tico', 1428], ['menu', 1164], ['chat', 908]],
+  call: [['side', 932]],
 };
 
 describe('layout', () => {
@@ -97,31 +98,53 @@ describe('layout', () => {
         for (let i = 1; i < L.sheets.length; i++) {
           const a = L.sheets[i - 1]!;
           const b = L.sheets[i]!;
-          // a gap only between two open sheets; an edge sits against its neighbour
-          expect(b.x).toBe((a.x ?? 0) + a.width + (a.state === 'open' && b.state === 'open' ? C.GAP : 0));
+          // a gap only between two open sheets; an edge sits against its neighbour; the menu merged into Tico's bar
+          // sits on Tico's edge
+          expect(b.x).toBe(b.merged ? a.x : (a.x ?? 0) + a.width + (a.state === 'open' && b.state === 'open' ? C.GAP : 0));
         }
       }
     }
   });
 
-  it('draws a tucked card under its left neighbour, one step shorter, with the neighbour casting on it', () => {
+  it('draws a tucked card flat under its left neighbour: no step back, no shadow cast (J1c)', () => {
     const L = layout(1200, 'chat', {});
     const chat = sheet(L, 'chat');
     const page = sheet(L, 'page');
-    expect(page).toMatchObject({ state: 'tucked', width: C.EDGE, depth: 1 });
+    expect(page).toMatchObject({ state: 'tucked', width: C.EDGE });
     expect(page.card!.x).toBe(chat.x); // reaches back under the thread, never past its left
     expect(page.card!.x + page.card!.width).toBe((page.x ?? 0) + C.EDGE);
-    expect(chat.cast).toBe(true);
-    expect(sheet(L, 'tico')).toMatchObject({ depth: 0 });
+    for (const s of L.sheets) {
+      expect(s).not.toHaveProperty('depth');
+      expect(s).not.toHaveProperty('cast');
+    }
+  });
+
+  it('merges a tucked menu into a tucked Tico: one bar on Tico\'s edge, taking no width of its own', () => {
+    const both = layout(800, 'page', {});
+    const tico = sheet(both, 'tico');
+    const menu = sheet(both, 'menu');
+    expect([tico.state, menu.state]).toEqual(['tucked', 'tucked']);
+    expect(menu.merged).toBe(true);
+    expect(tico.merged).toBeUndefined();
+    expect(menu.x).toBe(tico.x);
+    expect(menu.card).toEqual({ x: tico.x, width: C.EDGE }); // its card under Tico's
+    expect(sheet(both, 'page').x).toBe((tico.x ?? 0) + C.EDGE);
+    // by hand too, and on a call, where both tuck by default
+    expect(sheet(layout(1920, 'page', { fold: { tico: true, menu: true } }), 'menu').merged).toBe(true);
+    expect(sheet(layout(1920, 'call', {}), 'menu').merged).toBe(true);
+    // only one tucked: each is its own bar in its place
+    expect(sheet(layout(1024, 'page', {}), 'menu').merged).toBeUndefined();
+    const menuOnly = layout(1920, 'page', { fold: { menu: true } });
+    expect(sheet(menuOnly, 'menu')).toMatchObject({ state: 'fold', x: C.MARGIN + 300 });
+    expect(sheet(menuOnly, 'menu').merged).toBeUndefined();
   });
 
   it('opens a lower sheet by its edge: the sheets above it collapse to edges, Tico too', () => {
     const L = layout(1200, 'chat', {}, 'page');
-    expect(line(L)).toBe('edge, edge, edge, 1052');
-    expect(L.sheets.map(s => s.depth)).toEqual([0, 1, 2, 3]);
+    expect(line(L)).toBe('edge, edge, edge, 1096'); // Tico and the company one bar
     expect(sheet(L, 'page').card!.x).toBe((sheet(L, 'page').x ?? 0) - C.UNDER); // its corners hide under the thread's edge
     // the thread opened at 1024: Tico and the company draw in; the page below follows the window (2 open)
-    expect(line(layout(1024, 'chat', {}, 'chat'))).toBe('edge, edge, 320, 592');
+    expect(line(layout(1024, 'chat', {}, 'chat'))).toBe('edge, edge, 320, 636');
     // once the window has room for it, the usual layout is back
     expect(forwardFor(1200, 'chat', {}, 'page')).toBe('page');
     expect(forwardFor(1600, 'chat', {}, 'page')).toBeNull();

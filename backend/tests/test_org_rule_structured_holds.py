@@ -245,7 +245,7 @@ def test_the_third_structured_block_in_a_day_escalates_with_one_review_task(bloc
     assert len(sql(api, "SELECT id FROM tasks WHERE title LIKE 'Held by: %'")) == 1
 
 
-# ---- letters: a do-not-contact by letter holds a bot's letter (backend/letters.py) --------------------------------
+# ---- letters: a do-not-contact by letter holds a bot's letter (backend/modules/channels/mail/letters.py) --------------------------------
 from backend.tests.helpers.letters import RECIPIENT, grant, hq, quote, send  # noqa: F401
 
 JANE_DNC = "Do not contact Jane Doe by letter."

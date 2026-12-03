@@ -34,7 +34,7 @@ ask what is written down.
 5. **Goals that ladder up.** For each owner, one goal that serves the company goal, read back together in one
    `tico goal read-back` and saved on their yes. No owner acts before its goal is saved.
 6. **First drafts.** Say that each owner drafts its first work toward its goal, and the drafts wait for them in Needs you
-   (`tico needs-you show`): one decision at a time in Flow, Send, Edit or Later.
+   (`tico needs-you show`): one decision at a time in Flow, Approve, Edit or Drop.
 7. **Feedback becomes rules.** When they say how something should always go ("Reply to good reviews without asking
    me"), add it in their words: `tico rules add --kind internal --text "<the rule>"`. Say it once: "Every agent follows
    it."

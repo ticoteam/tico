@@ -22,6 +22,10 @@ lists it as changed). A change keeps the entry where it is: one task with the wh
 followed by an add.
 """
 
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+
 from fastapi import Request
 
 from clients import access_entry, harness_manifests, mcp_servers
@@ -33,6 +37,11 @@ from .store import H, Problem, encode, readiness_document, repo_url
 from . import bot_settings as BS
 from . import tool_access as TA
 from .api_contract import api_v2
+from . import api_routing
+from .deps import Injected
+
+if TYPE_CHECKING:
+    from .credentials import Vault
 
 CREDENTIALS_NOTE = (
     "Store a needed Credential through Credentials or its chat card, and grant it to this bot. "
@@ -233,7 +242,7 @@ def _declared_tool(entry, used, label):
             "problem",
             problem
             or "Tico has no Google access for this bot's mailbox: mail and calendar run on the server, so connect Google in "
-            "Tools > Settings > Email and give the bot its mailbox",
+            "Library > Tools > Email (Connect Workspace) and give the bot its mailbox",
         )
     elif credential == "missing":
         status, problem = "problem", problem or f"Credential missing on {label}"
@@ -471,7 +480,7 @@ def _state(c, settings, bot):
 
 def reported_tools(c, settings, bot):
     """The `tools:` entries the bot's computer (or its external harness) reports, each with its scope: what a server
-    gate on a tool reads (backend/slack_bots.py)."""
+    gate on a tool reads (backend/modules/channels/slack/slack_bots.py)."""
     return _state(c, settings, bot)["raw"]
 
 
@@ -848,7 +857,7 @@ def _task_text(verb, bot, name, entry, computer, repo=None):
 def _request_task(c, auth, who, verb, bot, name, entry, computer, taken, repo=None, title_prefix=""):
     from . import getting_started as G
 
-    external = resolve_harness(H._json(c.execute(BS.ONE_SQL, (bot,)).fetchone()[0], {})) in EXTERNAL_HARNESSES
+    external = resolve_harness(H._json(BS.one(c, bot)[0], {})) in EXTERNAL_HARNESSES
     if not external:
         G._agent_ops(c)
     slug = (H.bot(c, bot) or {}).get("slug") or bot
@@ -1193,122 +1202,156 @@ def shown(c, who, bot, near, admins, auth):
     return keep
 
 
-def install(app, store, auth, mutate, settings_admin, requester=None):
+@dataclass(frozen=True)
+class Services:
+    acting: Callable[..., Any]
+
+
+def wire(app: Any, requester: Callable[..., Any] | None = None) -> None:
     """`requester(c, who)` is the person Agent Ops is acting for when `who` is Agent Ops in a turn a person's chat message
     started, else `who`: a tool is a bot's owner's to add, and Agent Ops is nobody's bot but the requester's to manage."""
     acting = requester or (lambda c, who: who)
+    app.state.bot_tools_services = Services(acting=acting)
 
-    def admins():
-        vault = getattr(app.state, "vault", None)
-        return vault.admins if vault is not None else ()
 
-    @app.get(
-        "/api/v2/bots/{bot}/tools",
-        **api_v2(
-            "Bots",
-            "listBotTools",
-            "The tools a bot uses, for the row at the top of its page: its model and harness, its repository, each declared `tools:` entry and each tool granted to it in Tools, with its status; names and verbs, never a secret",
-            "BotTools",
-        ),
+def services(request: Request) -> Services:
+    return request.app.state.bot_tools_services
+
+
+def _admins(request: Request):
+    vault: Vault | None = getattr(request.app.state, "vault", None)
+    return vault.admins if vault is not None else ()
+
+
+router = api_routing.router()
+
+
+@router.get(
+    "/api/v2/bots/{bot}/tools",
+    **api_v2(
+        "Bots",
+        "listBotTools",
+        "The tools a bot uses, for the row at the top of its page: its model and harness, its repository, each declared `tools:` entry and each tool granted to it in Tools, with its status; names and verbs, never a secret",
+        "BotTools",
+    ),
+)
+def bot_tools(request: Request, bot: str, deps: Injected):
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    auth.domain(who)
+    from . import task_privacy as privacy
+
+    with store.read() as c:
+        # One snapshot for the whole answer: who may see what and the rows it shows agree, and each row is read once.
+        privacy.snapshot(c)
+        bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
+        auth.require_read(c, who, bot)  # a 404 for someone who cannot even see the bot
+        if not H.bot(c, bot):
+            raise Problem("not_found", "Bot not found", 404)
+        result = listing(c, store.settings, bot)
+        near = close(c, who, bot, _admins(request), auth)
+        result["tools"] = _merge_granted(result["tools"], shown(c, who, bot, near, _admins(request), auth))
+        if near:
+            result["tools"] += _choices(c, bot, result["tools"])
+
+        def redact(value):
+            if isinstance(value, dict):
+                tid = value.get("task_id")
+                if tid and not privacy.task_readable(c, who, H.task(c, tid)):
+                    value.pop("task_id", None)
+                    value.pop("pending", None)
+                for item in value.values():
+                    redact(item)
+            elif isinstance(value, list):
+                for item in value:
+                    redact(item)
+
+        redact(result)
+        return result
+
+
+@router.post(
+    "/api/v2/bots/{bot}/tools",
+    **api_v2(
+        "Bots",
+        "registerBotTool",
+        "Add a note entry for a bot you manage: validated, kept as a pending request and handed to Agent Ops as a task with the exact `tools:` entry. One that only names a tool the bot already holds through a grant opens no task. Never a credential: `env` is a variable's name",
+        "BotToolRegistered",
+    ),
+)
+def register_tool(request: Request, bot: str, body: M.ToolRegister, deps: Injected):
+    """Register a tool for a bot: checked, kept as a pending request, and handed to Agent Ops as a task
+    with the exact `tools:` entry. A credential is never accepted; `env` is a variable's name."""
+    store = deps.store
+    auth = deps.auth
+    mutate = deps.mutate
+    acting = services(request).acting
+    who = request.state.identity
+    return mutate(
+        request,
+        body,
+        lambda c: register(c, auth, store.settings, acting(c, who), bot, body, _admins(request)),
     )
-    def bot_tools(request: Request, bot: str):
-        who = request.state.identity
-        auth.domain(who)
-        from . import task_privacy as privacy
 
-        with store.read() as c:
-            # One snapshot for the whole answer: who may see what and the rows it shows agree, and each row is read once.
-            privacy.snapshot(c)
-            bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
-            auth.require_read(c, who, bot)  # a 404 for someone who cannot even see the bot
-            if not H.bot(c, bot):
-                raise Problem("not_found", "Bot not found", 404)
-            result = listing(c, store.settings, bot)
-            near = close(c, who, bot, admins(), auth)
-            result["tools"] = _merge_granted(result["tools"], shown(c, who, bot, near, admins(), auth))
-            if near:
-                result["tools"] += _choices(c, bot, result["tools"])
 
-            def redact(value):
-                if isinstance(value, dict):
-                    tid = value.get("task_id")
-                    if tid and not privacy.task_readable(c, who, H.task(c, tid)):
-                        value.pop("task_id", None)
-                        value.pop("pending", None)
-                    for item in value.values():
-                        redact(item)
-                elif isinstance(value, list):
-                    for item in value:
-                        redact(item)
-
-            redact(result)
-            return result
-
-    @app.post(
-        "/api/v2/bots/{bot}/tools",
-        **api_v2(
-            "Bots",
-            "registerBotTool",
-            "Add a note entry for a bot you manage: validated, kept as a pending request and handed to Agent Ops as a task with the exact `tools:` entry. One that only names a tool the bot already holds through a grant opens no task. Never a credential: `env` is a variable's name",
-            "BotToolRegistered",
-        ),
+def _remove(deps, request, bot, tool_id):
+    store = deps.store
+    auth = deps.auth
+    mutate = deps.mutate
+    acting = services(request).acting
+    who = request.state.identity
+    return mutate(
+        request,
+        M.Empty(),
+        lambda c: unregister(c, auth, store.settings, acting(c, who), bot, tool_id, _admins(request)),
     )
-    def register_tool(request: Request, bot: str, body: M.ToolRegister):
-        """Register a tool for a bot: checked, kept as a pending request, and handed to Agent Ops as a task
-        with the exact `tools:` entry. A credential is never accepted; `env` is a variable's name."""
-        who = request.state.identity
-        return mutate(
-            request,
-            body,
-            lambda c: register(c, auth, store.settings, acting(c, who), bot, body, admins()),
-        )
 
-    def remove(request, bot, tool_id):
-        who = request.state.identity
-        return mutate(
-            request,
-            M.Empty(),
-            lambda c: unregister(c, auth, store.settings, acting(c, who), bot, tool_id, admins()),
-        )
 
-    @app.post(
-        "/api/v2/bots/{bot}/tools/{tool_id}/update",
-        **api_v2(
-            "Bots",
-            "updateBotTool",
-            "Change a declared tool's `can`, `scope` or `note` in place (bot managers): one Agent Ops task with the changed entry; the tool shows `pending: update` until the computer reports it",
-            "BotToolUpdated",
-        ),
+@router.post(
+    "/api/v2/bots/{bot}/tools/{tool_id}/update",
+    **api_v2(
+        "Bots",
+        "updateBotTool",
+        "Change a declared tool's `can`, `scope` or `note` in place (bot managers): one Agent Ops task with the changed entry; the tool shows `pending: update` until the computer reports it",
+        "BotToolUpdated",
+    ),
+)
+def update_tool(request: Request, bot: str, tool_id: str, body: M.ToolUpdate, deps: Injected):
+    """Change a declared tool's `can`, `scope` or `note` in place: one task for Agent Ops with the changed entry,
+    the tool shown as pending its change. Agent Ops acts for the person who asked it, like `register_tool`."""
+    store = deps.store
+    auth = deps.auth
+    mutate = deps.mutate
+    acting = services(request).acting
+    who = request.state.identity
+    return mutate(
+        request,
+        body,
+        lambda c: update(c, auth, store.settings, acting(c, who), bot, tool_id, body, _admins(request)),
     )
-    def update_tool(request: Request, bot: str, tool_id: str, body: M.ToolUpdate):
-        """Change a declared tool's `can`, `scope` or `note` in place: one task for Agent Ops with the changed entry,
-        the tool shown as pending its change. Agent Ops acts for the person who asked it, like `register_tool`."""
-        who = request.state.identity
-        return mutate(
-            request,
-            body,
-            lambda c: update(c, auth, store.settings, acting(c, who), bot, tool_id, body, admins()),
-        )
 
-    @app.delete(
-        "/api/v2/bots/{bot}/tools/{tool_id}",
-        **api_v2(
-            "Bots",
-            "removeBotTool",
-            "Ask Agent Ops to remove a declared tool, or withdraw a pending request (bot managers)",
-            "BotToolRemoval",
-        ),
-    )
-    def delete_tool(request: Request, bot: str, tool_id: str):
-        """Ask Agent Ops to remove a declared tool (or withdraw a pending request)."""
-        return remove(request, bot, tool_id)
 
-    @app.post(
-        "/api/v2/bots/{bot}/tools/{tool_id}/delete",
-        **api_v2(
-            "Bots", "removeBotToolPost", "The same as DELETE, for clients that only send GET and POST", "BotToolRemoval"
-        ),
-    )
-    def delete_tool_post(request: Request, bot: str, tool_id: str, body: M.Empty):
-        """The same as DELETE, for clients (the tico CLI, MCP) that only send GET and POST."""
-        return remove(request, bot, tool_id)
+@router.delete(
+    "/api/v2/bots/{bot}/tools/{tool_id}",
+    **api_v2(
+        "Bots",
+        "removeBotTool",
+        "Ask Agent Ops to remove a declared tool, or withdraw a pending request (bot managers)",
+        "BotToolRemoval",
+    ),
+)
+def delete_tool(request: Request, bot: str, tool_id: str, deps: Injected):
+    """Ask Agent Ops to remove a declared tool (or withdraw a pending request)."""
+    return _remove(deps, request, bot, tool_id)
+
+
+@router.post(
+    "/api/v2/bots/{bot}/tools/{tool_id}/delete",
+    **api_v2(
+        "Bots", "removeBotToolPost", "The same as DELETE, for clients that only send GET and POST", "BotToolRemoval"
+    ),
+)
+def delete_tool_post(request: Request, bot: str, tool_id: str, body: M.Empty, deps: Injected):
+    """The same as DELETE, for clients (the tico CLI, MCP) that only send GET and POST."""
+    return _remove(deps, request, bot, tool_id)

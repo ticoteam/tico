@@ -2,7 +2,8 @@
 
 import dataclasses
 from datetime import datetime, timezone
-from backend import demo, devcopy
+from backend import devcopy
+from backend.modules.demo import demo
 from backend.auth import Auth, Identity
 from backend.store import H, Store
 

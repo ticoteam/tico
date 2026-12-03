@@ -122,7 +122,54 @@ def test_callers_that_ask_together_wait_on_one_build(api, monkeypatch):
     # Each caller has a copy of its own: changing one changes no other's.
     monkeypatch.setattr(V, "_needs_items", real)
     lists[0][0]["line"] = "changed"
-    assert _items(api)[0]["line"] != "changed"
+    lists[0][0]["task"]["title"] = "changed"
+    again = _items(api)[0]
+    assert again["line"] != "changed" and again["task"]["title"] != "changed"
+
+
+def test_a_kept_list_is_copied_with_the_lock_free(api, monkeypatch):
+    """A caller copying a kept list does not hold every other caller's lookup behind its copy."""
+    _ask(api, "Renew the office lease")
+    first = _items(api)
+    real, copied = needs_share._copy, []
+
+    def unlocked(value):
+        copied.append(needs_share._lock.locked())
+        return real(value)
+
+    monkeypatch.setattr(needs_share, "_copy", unlocked)
+    before = needs_share.builds
+    again = _items(api)
+    assert needs_share.builds == before and again == first
+    assert copied and not any(copied)
+
+
+def test_a_caller_does_not_wait_on_a_build_begun_more_than_wait_ago(api, monkeypatch):
+    """A build stuck past WAIT holds no later caller: it builds its own list at once (live: 56.8 s waits, each a
+    30 s wait on a slow build and then a build of its own)."""
+    _ask(api, "Pick a payroll vendor")
+    real = V._needs_items
+    started, release = threading.Event(), threading.Event()
+    at = [needs_share.clock()]
+    monkeypatch.setattr(needs_share, "clock", lambda: at[0])
+
+    def stuck(*args, **kwargs):
+        started.set()
+        assert release.wait(timeout=10), "the stuck build was never let go"
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(V, "_needs_items", stuck)
+    before = needs_share.builds
+    with ThreadPoolExecutor(1) as pool:
+        first = pool.submit(_items, api)
+        assert started.wait(timeout=10)
+        at[0] += needs_share.WAIT + 1
+        monkeypatch.setattr(V, "_needs_items", real)
+        alone = _items(api)  # returns while the first build is still held
+        assert not first.done()
+        release.set()
+        assert first.result(timeout=10) == alone
+    assert needs_share.builds - before == 2
 
 
 def test_a_write_that_adds_an_ask_is_listed_on_the_next_request(api):

@@ -2,7 +2,8 @@ from datetime import datetime, timezone
 
 import pytest
 
-from backend import gmail_live, mailbox_access, never_stuck, outside_intake, stage_rules, task_wakes
+from backend import gmail_live, never_stuck, outside_intake, stage_rules, task_wakes
+from backend.modules.channels.mail import mailbox_access
 from backend import task_engine as E
 from backend.entities import store as ES
 from backend.item_sources import github

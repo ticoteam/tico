@@ -261,6 +261,10 @@ def test_a_new_electron_build_keeps_the_earlier_blockmaps_and_uploads_its_feeds_
     assert "--pattern '*.blockmap'" in steps["Carry the previous release's Electron files forward"]["run"]
     upload = steps["Add the Electron files to the release"]["run"].strip().splitlines()
     assert "! -name 'latest*.yml'" in "\n".join(upload[:-1]) and '"${feeds[@]}"' in upload[-1]
+    report = steps["Report desktop asset upload failure"]
+    assert report["if"] == "failure()" and report["continue-on-error"] is True
+    assert "release-train" in report["run"]
+    assert JOBS["electron-assets"]["permissions"] == {"contents": "write", "issues": "write"}
 
 
 @pytest.mark.slow
@@ -432,7 +436,7 @@ def test_train_triggers_match_the_script_and_every_acting_job_shares_one_lane():
     assert set(guard["permissions"].values()) == {"read"}
     hotfix, hotfix_on = _workflow("hotfix.yml")
     for job in (train["jobs"]["train"], hotfix["jobs"]["hotfix"]):
-        assert job["concurrency"] == {"group": "release-train", "cancel-in-progress": False}
+        assert job["concurrency"] == {"group": "release-train", "queue": "max"}
         assert job["environment"] == "release"
         assert "github.ref == 'refs/heads/main'" in job["if"]
         # Read access to pull requests and checks is for the release notes an approval issue carries.
@@ -474,10 +478,11 @@ def test_the_train_starts_release_yml_on_the_tag_with_inputs_it_declares():
     sent = re.findall(r'dispatch\("release\.yml", version, (\{[^}]*\})\)', inspect.getsource(release_train))
     assert sent and all(set(eval(literal)) <= declared for literal in sent)
     assert all(eval(literal)["latest"] == "false" for literal in sent)
-    # latest=false: published, but neither the latest release nor the images' latest tags until the canary is healthy.
+    # latest defaults to false and only marks latest on explicit workflow_dispatch with latest=true;
+    # the release train marks latest after stable promotes.
     release = JOBS["release"]
-    assert release["env"]["LATEST"] == "${{ github.event_name != 'workflow_dispatch' || inputs.latest }}"
-    assert on["workflow_dispatch"]["inputs"]["latest"]["default"] is True
+    assert release["env"]["LATEST"] == "${{ github.event_name == 'workflow_dispatch' && inputs.latest == true }}"
+    assert on["workflow_dispatch"]["inputs"]["latest"]["default"] is False
     steps = {step.get("name"): step.get("run", "") for step in release["steps"]}
     assert (
         '[ "$LATEST" = false ] || tags+=(-t "ghcr.io/ticoteam/$image:latest")'
@@ -492,67 +497,11 @@ def test_the_train_starts_release_yml_on_the_tag_with_inputs_it_declares():
     )
 
 
-@pytest.mark.parametrize(
-    "train, shipped, shots_run",
-    [("success", "true", True), ("failure", "true", True), ("success", "false", False), ("failure", "", False)],
-    ids=["shipped", "shipped-but-train-failed", "not-shipped", "train-died-before-reporting"],
-)
-def test_shots_run_for_a_shipped_candidate_and_never_hold_the_train_or_the_canary(train, shipped, shots_run):
-    jobs = _workflow("train.yml")[0]["jobs"]
-    outputs = {"train": {"shipped": shipped}}
-    results = {"guard": "success", "train": train}
-    assert _runs(jobs, "shots", results, outputs) is shots_run
-    results["shots"] = "success" if shots_run else "skipped"
-    assert _runs(jobs, "approval-shots", results, outputs) is shots_run
-    # The issue says the pictures could not be made when the shots job failed, so it runs after a failed shots job too.
-    results["shots"] = "failure"
-    assert _runs(jobs, "approval-shots", results, outputs) is shots_run
-
-
-def test_shots_and_their_issue_update_are_scoped_jobs_that_nothing_else_waits_for():
-    train, _ = _workflow("train.yml")
-    jobs = train["jobs"]
-    # Only the approval issue update waits for the shots; the train job and the canary never do.
-    assert {name for name, job in jobs.items() if "shots" in str(job.get("needs", ""))} == {"approval-shots"}
-    assert jobs["train"]["needs"] == "guard"
-    shots = jobs["shots"]
-    assert shots["needs"] == "train" and shots["uses"] == "./.github/workflows/release-shots.yml"
-    assert shots["with"] == {
-        "base": "${{ needs.train.outputs.base }}",
-        "head": "${{ needs.train.outputs.sha }}",
-        "version": "${{ needs.train.outputs.version }}",
-    }
-    assert shots["permissions"] == {"contents": "write"}
-    assert not {"runs-on", "concurrency", "environment", "steps"} & set(shots)
-    approval = jobs["approval-shots"]
-    assert approval["needs"] == ["train", "shots"] and approval["if"] == shots["if"]
-    assert approval["runs-on"] == "ubuntu-24.04" and approval["timeout-minutes"] <= 10
-    assert approval["permissions"] == {"actions": "read", "contents": "read", "issues": "write"}
-    assert "concurrency" not in approval and "environment" not in approval
-    assert "RELEASE_TAG_TOKEN" not in approval.get("env", {})
-    # The pictures' download is allowed to fail: the issue then says so, with this run.
-    download = next(step for step in approval["steps"] if "download-artifact" in step.get("uses", ""))
-    assert download["continue-on-error"] is True
-    assert download["with"]["name"] == "release-shots-${{ needs.train.outputs.version }}"
-    put = approval["steps"][-1]
-    put_pictures = (
-        'python3 scripts/release_train.py shots-into-approval "$VERSION" "$RUNNER_TEMP/release-shots/release-shots.md"'
-    )
-    assert put["run"] == put_pictures
-    assert put["env"] == {"VERSION": "${{ needs.train.outputs.version }}"}
-
-
-def test_the_pictures_artifact_is_the_one_release_shots_uploads_on_a_spot_4cpu_runner():
-    shots, on = _workflow("release-shots.yml")
-    assert shots["permissions"] == {}
-    job = shots["jobs"]["shots"]
-    assert job["permissions"] == {"contents": "write"}
-    assert job["outputs"]["artifact"] == "release-shots-${{ inputs.version }}"
-    assert on["workflow_call"]["outputs"]["artifact"]["value"] == "${{ jobs.shots.outputs.artifact }}"
-    upload = next(step for step in job["steps"] if "upload-artifact" in step.get("uses", ""))
-    assert upload["with"]["name"] == "release-shots-${{ inputs.version }}"
-    assert "spot=false" not in job["runs-on"] and "runner=4cpu-linux-x64" in job["runs-on"]
-    train, _ = _workflow("train.yml")
+def test_train_workflow_has_no_release_shots_and_runs_only_on_linux():
+    train, on = _workflow("train.yml")
+    assert set(train["jobs"]) == {"guard", "train"}
+    assert on["push"]["branches"] == ["main"]
+    assert not (ROOT / ".github" / "workflows" / "release-shots.yml").exists()
     assert all("macos" not in str(job.get("runs-on", "")) for job in train["jobs"].values())
 
 
@@ -611,28 +560,29 @@ def test_each_main_validation_hands_its_run_to_main_red_which_waits_for_it_to_fi
 
 
 @pytest.mark.parametrize(
-    "gate, images, web, failed",
+    "gate, images, web, scale, failed",
     [
-        ("success", "success", "success", None),
-        ("failure", "success", "success", "gate (failure)"),
-        ("success", "skipped", "success", "images (skipped)"),
-        ("success", "success", "failure", "web journeys (failure)"),
+        ("success", "success", "success", "success", None),
+        ("failure", "success", "success", "success", "gate (failure)"),
+        ("success", "skipped", "success", "success", "images (skipped)"),
+        ("success", "success", "failure", "success", "web journeys (failure)"),
+        ("success", "success", "success", "failure", "scale plans (failure)"),
     ],
 )
 def test_the_release_check_step_name_never_reads_as_a_result_and_its_exit_code_is_the_verdict(
-    gate, images, web, failed
+    gate, images, web, scale, failed
 ):
     """A red gate once showed a step named "...passed" followed by exit 1: the name is neutral, the log names the part."""
     jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
     (step,) = jobs["release-check"]["steps"]
     assert "pass" not in step["name"].lower() and "fail" not in step["name"].lower()
     assert (
-        jobs["release-check"]["needs"] == ["gate", "images", "web-journeys"]
+        jobs["release-check"]["needs"] == ["gate", "images", "web-journeys", "scale-plans"]
         and jobs["release-check"]["if"] == "always()"
     )
     done = subprocess.run(
         ["bash", "-e", "-c", step["run"]],
-        env={**os.environ, "GATE": gate, "IMAGES": images, "WEB": web},
+        env={**os.environ, "GATE": gate, "IMAGES": images, "WEB": web, "SCALE": scale},
         capture_output=True,
         text=True,
     )
@@ -654,3 +604,19 @@ def test_every_validation_opens_the_app_in_a_browser_and_a_red_journey_fails_the
     run = next(step for step in web["steps"] if step.get("name") == "The web app's journeys")
     assert run["working-directory"] == "web" and "npm run e2e" in run["run"]
     assert "web-journeys" in jobs["release-check"]["needs"]
+
+
+def test_every_validation_checks_the_hot_plans_at_scale_and_a_red_one_fails_the_release():
+    """An empty test database plans the hot statements differently from an install with ANALYZE statistics: the scale
+    plans run in every validation, full or incremental, on the candidate's own code, and the verdict needs them. A
+    candidate from before the check passes with a notice."""
+    jobs = _workflow("ci.yml")[0]["jobs"]
+    scale = jobs["scale-plans"]
+    assert scale["needs"] == "candidate" and "if" not in scale and "continue-on-error" not in scale
+    assert scale["runs-on"] == "ubuntu-24.04" and scale["timeout-minutes"] <= 5
+    checkout = next(step for step in scale["steps"] if "actions/checkout" in step.get("uses", ""))
+    assert checkout["with"]["ref"] == "${{ needs.candidate.outputs.sha }}"
+    run = scale["steps"][-1]
+    assert run["if"] == "steps.has.outputs.check == 'true'" and "scripts/check_scale_plans.py" in run["run"]
+    assert "--fast" not in run["run"]
+    assert "scale-plans" in jobs["release-check"]["needs"]

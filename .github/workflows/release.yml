@@ -33,9 +33,9 @@ on:
         type: string
         default: ''
       latest:
-        description: Make it the latest release and move the images' latest tags (the release train passes false and do it once the canary is healthy)
+        description: Make it the latest release and move the images' latest tags (default false; the release train marks latest after stable promotes)
         type: boolean
-        default: true
+        default: false
 
 # Read-only by default; only the jobs that write to the GitHub release (release and the *-assets jobs) get contents: write.
 permissions:
@@ -171,7 +171,7 @@ jobs:
       RUN: ${{ needs.validated.outputs.run }}
       VERSION: ${{ needs.validated.outputs.version }}
       DRY_RUN: ${{ needs.validated.outputs.dry_run }}
-      LATEST: ${{ github.event_name != 'workflow_dispatch' || inputs.latest }}
+      LATEST: ${{ github.event_name == 'workflow_dispatch' && inputs.latest == true }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -467,6 +467,7 @@ jobs:
     runs-on: runs-on=${{ github.run_id }}/volume=30gb:gp3:125mbs:3000iops/runner=2cpu-linux-x64
     permissions:
       contents: write   # uploads the Electron files to the published release
+      issues: write     # posts a notice on the release-train issue if desktop asset upload fails
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -508,3 +509,17 @@ jobs:
           find dist/electron -type f ! -name 'latest*.yml' -print0 \
             | xargs -0 bash scripts/ci/retry.sh -- gh release upload "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --clobber
           bash scripts/ci/retry.sh -- gh release upload "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" "${feeds[@]}" --clobber
+      - name: Report desktop asset upload failure
+        if: failure()
+        continue-on-error: true
+        env:
+          VERSION: ${{ github.ref_name }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          issue="$(gh issue list -R "$GITHUB_REPOSITORY" --label release-train --state open --limit 1 --json number -q '.[0].number // empty')"
+          body="Desktop assets (\`latest*.yml\`) failed to upload for **$VERSION** ([run]($RUN_URL)). Clients following \`$VERSION\` will fall back to \`latest\` bounded by cap until rebuilt with \`workflow_dispatch\` (\`desktop=true\`)."
+          if [ -n "$issue" ]; then
+            gh issue comment "$issue" -R "$GITHUB_REPOSITORY" --body "$body"
+          else
+            gh issue create -R "$GITHUB_REPOSITORY" --label release-train --title "Release train: desktop assets failed for $VERSION" --body "$body"
+          fi

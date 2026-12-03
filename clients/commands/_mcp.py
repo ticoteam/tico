@@ -8,7 +8,7 @@ from clients.tico import APIError
 
 from clients.commands._registry import INSTRUCTIONS, PROTOCOL_VERSIONS, SERVER_INFO, TOOLS, release_version
 from clients.commands._requester import kind_of
-from clients.commands._access import listing, offered_to
+from clients.commands._access import MODULE_TOOLS, listing, module_of, offered_to
 
 
 BY_NAME = {t["name"]: t for t in TOOLS}
@@ -150,9 +150,22 @@ class Protocol:
     is a bug and surfaces as a JSON-RPC error.
     """
 
-    def __init__(self, api, api_error=Exception, local=False, kind=None, profile=None):
+    def __init__(self, api, api_error=Exception, local=False, kind=None, profile=None, off=None):
         self.api, self.api_error, self.local = api, api_error, local
-        self._kind, self._profile, self._me = kind, profile, None
+        self._kind, self._profile, self._me, self._off = kind, profile, None, off
+
+    def off(self):
+        """The optional modules this company runs off (MODULE_TOOLS): given by the server that binds this protocol to
+        its running app, else read afresh from `GET /config` (`features.<module>` is false only where it is off) at each
+        ask, so a session left open across a restart that turns a module off or on lists what the company runs now.
+        None are off when it cannot be read; the server still refuses every call to a module that is off."""
+        if self._off is not None:
+            return self._off
+        try:
+            features = (self.api.get("config") or {}).get("features") or {}
+        except (self.api_error, APIError, OSError, ValueError):
+            features = {}
+        return frozenset(m for m in MODULE_TOOLS if isinstance(features, dict) and features.get(m) is False)
 
     def me(self):
         """`GET /me`, read once; {} when it cannot be read."""
@@ -202,7 +215,7 @@ class Protocol:
         if method == "ping":
             return self._result(rid, {})
         if method == "tools/list":
-            return self._result(rid, {"tools": listing(self.local, self.kind(), self.profile())})
+            return self._result(rid, {"tools": listing(self.local, self.kind(), self.profile(), self.off())})
         if method == "tools/call":
             return self._call(rid, params)
         return self._error(rid, -32601, f"Method not found: {method}")
@@ -223,6 +236,14 @@ class Protocol:
             )
         if not entry:
             return self._error(rid, -32602, f"Unknown tool: {name}")
+        module = module_of(entry)
+        module_off = {
+            "error": "module_off",
+            "detail": f"{(module or '').title()} is off for this company",
+            "retryable": False,
+        }
+        if module is not None and self._off is not None and module in self._off:  # the server knows its own mode
+            return self._tool_error(rid, module_off)
         if not isinstance(args, dict):
             return self._error(rid, -32602, "arguments must be an object")
         kind = self.kind()
@@ -250,6 +271,8 @@ class Protocol:
         except ValueError as exc:
             return self._tool_error(rid, {"error": "usage", "detail": str(exc), "retryable": False})
         except (self.api_error, APIError) as exc:  # a refusal the tool itself raises reads like the API's
+            if module is not None and getattr(exc, "status", 0) == 404 and module in self.off():
+                return self._tool_error(rid, module_off)  # its routes are not mounted: asked only after the refusal
             return self._tool_error(rid, error_payload(exc))
         return self._result(
             rid,

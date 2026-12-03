@@ -876,6 +876,7 @@ def test_codex_exit_owns_refresh_and_usage_even_with_a_local_turn(api, computers
         "id": usage["id"],
         "token": json.loads(result["value"])["tokens"]["access_token"],
         "account_id": "acct-1",
+        "models": True,
     }
     report = {"id": usage["id"], "state": "succeeded", "seven_day": window(42)}
     endpoint = f"runner-claude-logins/{sid}/usage"
@@ -883,3 +884,191 @@ def test_codex_exit_owns_refresh_and_usage_even_with_a_local_turn(api, computers
     assert post(api, endpoint, report, e["token"])["state"] == "succeeded"
     select(api, a)
     post(api, endpoint, report, e["token"], expected=404)
+
+
+def test_a_running_codex_turn_on_the_exit_gets_the_plans_refreshed_access_token_only(api, computers):
+    """A long Codex turn outlives its access token: Codex asks the runner for a new one, which the runner has from
+    this poll once the exit refreshed the plan (runner-rs codex_plans.rs). The refresh token never goes to a turn."""
+    e, a = computers
+    sid = add(api, "codex_login", codex_value(1, 30))["id"]
+    select(api, e)
+    on(api, "ops", "codex", "")
+    assign(api, e, "ops")
+    heartbeat(api, e, "ops", tool="codex")
+    pick(api, "ops", "codex", sid)
+    post(api, "chat/ops", {"text": "Use my plan."})
+    local = claim(api, e)
+    post(api, f"attempts/{local['id']}/started", {"thread_id": "codex-long"}, e["token"])
+    [job] = poll(api, e, sid)["refreshes"]
+    assert poll(api, e, sid)["tokens"] == []
+    value = codex_value(2, 360)
+    result = {"lease": job["lease"], "revision": 1, "state": "succeeded", "value": value}
+    assert post(api, f"runner-claude-logins/{sid}/refreshed", result, e["token"]) == {"stored": True, "revision": 2}
+    [token] = poll(api, e, sid)["tokens"]
+    assert token["subscription"] == sid and token["revision"] == 2
+    assert json.loads(token["value"]) == {
+        "auth_mode": "chatgptAuthTokens",
+        "tokens": {"access_token": json.loads(value)["tokens"]["access_token"], "account_id": "acct-1"},
+    }
+    assert poll(api, e, sid, revision=2)["tokens"] == []
+    assert poll(api, a, sid)["tokens"] == []
+
+
+def codex_turn_on(api, machine, bot, sid):
+    on(api, bot, "codex", "")
+    assign(api, machine, bot)
+    heartbeat(api, machine, bot, tool="codex")
+    pick(api, bot, "codex", sid)
+    post(api, f"chat/{bot}", {"text": "Use my plan."})
+    turn = claim(api, machine)
+    post(api, f"attempts/{turn['id']}/started", {"thread_id": f"codex-{bot}"}, machine["token"])
+    return turn
+
+
+def test_two_computers_on_a_plan_without_an_exit_hold_its_access_token_and_one_refreshes(api, computers):
+    """With no exit for the plan, every computer running it used to get the whole login and could refresh it at the
+    same time as another (a refresh token works once, and a second use may revoke the login). Now each turn holds the
+    access token alone and one computer at a time refreshes the plan, the others getting the new token from it."""
+    e, a = computers
+    sid = add(api, "codex_login", codex_value(1, 30))["id"]
+    with api.app.state.store.transaction() as c:
+        c.execute("DELETE FROM plan_exits WHERE person_id='ana'")
+        assert plan_exits.routed(c, MS.row(c, sid)) is None
+    turns = {m["runner_id"]: codex_turn_on(api, m, bot, sid) for m, bot in ((e, "ops"), (a, "cpo"))}
+    for turn in turns.values():
+        handed = json.loads(turn["attempt_credential"]["value"])
+        assert handed["auth_mode"] == "chatgptAuthTokens"
+        assert set(handed["tokens"]) == {"access_token", "account_id"}
+    jobs = {m["runner_id"]: poll(api, m, sid)["refreshes"] for m in (e, a, e, a)}
+    leased = [rid for rid, got in jobs.items() if got]
+    assert len(leased) == 1, jobs
+    [job] = jobs[leased[0]]
+    assert job["provider"] == "codex" and json.loads(job["value"])["tokens"]["refresh_token"] == "codex-refresh-1"
+    owner, other = (e, a) if leased[0] == e["runner_id"] else (a, e)
+    value = codex_value(2, 360)
+    result = {"lease": job["lease"], "revision": 1, "state": "succeeded", "value": value}
+    assert post(api, f"runner-claude-logins/{sid}/refreshed", result, other["token"]) == {"stored": False}
+    assert post(api, f"runner-claude-logins/{sid}/refreshed", result, owner["token"]) == {"stored": True, "revision": 2}
+    for machine in (e, a):
+        [token] = poll(api, machine, sid)["tokens"]
+        assert json.loads(token["value"]) == {
+            "auth_mode": "chatgptAuthTokens",
+            "tokens": {"access_token": json.loads(value)["tokens"]["access_token"], "account_id": "acct-1"},
+        }
+
+
+def test_a_plan_login_kept_for_shell_commands_carries_no_refresh_token(api, computers):
+    """A ChatGPT plan a turn on another runtime keeps for its `codex` commands cannot rotate the plan either."""
+    _, a = computers
+    sid = add(api, "codex_login", codex_value(1, 30))["id"]
+    with api.app.state.store.read() as c:
+        sub = MS.row(c, sid)
+        given = {"runtime": "codex", "exit_generation": None, "capabilities": "[]"}
+        shell = json.loads(MS._lease_value(c, api.app.state.vault, given, sub, "shell")["value"])
+    assert shell["tokens"]["refresh_token"] == ""
+    assert shell["tokens"]["access_token"].startswith("h.") and shell["tokens"]["account_id"] == "acct-1"
+    assert shell["tokens"]["id_token"] and shell["last_refresh"]
+
+
+def codex_rows(api):
+    return {m["id"]: m for m in get(api, "models")["models"] if m["runtime"] == "codex"}
+
+
+def test_the_model_list_shows_only_the_codex_models_a_chatgpt_plan_can_run_with_their_efforts(api, computers):
+    """T3 Code lists a ChatGPT login's models through Codex's model/list (hidden ones left out) with their efforts.
+    The plan's usage read brings that list, and the model pickers offer only those Codex models."""
+    e, _ = computers
+    sid = add(api, "codex_login", codex_value(1, 360))["id"]
+    select(api, e)
+    everything = codex_rows(api)
+    assert {"gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra"} <= set(everything), "no plan has said: the whole table"
+    request_usage(api, sid)
+    [usage] = poll(api, e, sid)["usage"]
+    assert usage["models"] is True, "the job asks the computer for the plan's model list"
+    report = {
+        "id": usage["id"],
+        "state": "succeeded",
+        "seven_day": window(42),
+        "codex_models": [
+            {"slug": "gpt-6.2-sol", "efforts": ["low", "medium", "high"], "default_effort": "low"},
+            # Codex lists an effort Tico's table does not take: the picker offers only what a bot may be set to.
+            {"slug": "gpt-6.1-terra", "efforts": ["low", "high", "ultra"], "default_effort": "ultra"},
+            {"slug": "gpt-9-unknown", "efforts": ["low"], "default_effort": "low"},
+        ],
+    }
+    assert post(api, f"runner-claude-logins/{sid}/usage", report, e["token"])["state"] == "succeeded"
+    rows = codex_rows(api)
+    assert {slug for slug, m in rows.items() if not m.get("deprecated")} == {"gpt-6.2-sol", "gpt-6.1-terra"}
+    # One the plan does not list is not offered, but stays for a bot already on it to show; one Tico has no row for
+    # is never added.
+    assert rows["gpt-6.2-astra"]["deprecated"] is True
+    assert "gpt-9-unknown" not in rows
+    assert list(rows["gpt-6.2-sol"]["efforts"]) == ["low", "medium", "high"]
+    assert rows["gpt-6.2-sol"]["default_effort"] == "low"
+    assert list(rows["gpt-6.1-terra"]["efforts"]) == ["low", "high"]
+    # Neither the plan's default (ultra) nor the table's (medium) is offered: the first offered effort is.
+    assert rows["gpt-6.1-terra"]["default_effort"] == "low"
+    # Other providers' rows are untouched.
+    assert any(m["runtime"] == "claude" for m in get(api, "models")["models"])
+
+
+def test_a_plan_that_lists_no_model_it_can_run_offers_no_codex_model(api, computers):
+    """An empty list is the plan's answer, not a missing one: neither the full table nor the last list comes back."""
+    e, _ = computers
+    sid = add(api, "codex_login", codex_value(1, 360))["id"]
+    select(api, e)
+
+    def offered():
+        return {slug for slug, m in codex_rows(api).items() if not m.get("deprecated")}
+
+    with api.app.state.store.transaction() as c:
+        claude_login._save_usage_meta(c, sid, {"codex_models": []})
+    assert offered() == set(), "an empty first list"
+    with api.app.state.store.transaction() as c:
+        claude_login._save_usage_meta(c, sid, {"codex_models": [{"slug": "gpt-6.2-sol", "efforts": ["low"]}]})
+    assert offered() == {"gpt-6.2-sol"}
+    request_usage(api, sid)
+    [usage] = poll(api, e, sid)["usage"]
+    body = {"id": usage["id"], "state": "succeeded", "seven_day": window(42), "codex_models": []}
+    assert post(api, f"runner-claude-logins/{sid}/usage", body, e["token"])["state"] == "succeeded"
+    assert offered() == set(), "an empty list after one that named a model"
+
+
+def test_an_older_runner_without_a_model_list_leaves_the_codex_table_whole(api, computers):
+    e, _ = computers
+    sid = add(api, "codex_login", codex_value(1, 360))["id"]
+    select(api, e)
+    everything = codex_rows(api)
+    request_usage(api, sid)
+    [usage] = poll(api, e, sid)["usage"]
+    report = {"id": usage["id"], "state": "succeeded", "seven_day": window(42)}
+    assert post(api, f"runner-claude-logins/{sid}/usage", report, e["token"])["state"] == "succeeded"
+    assert codex_rows(api) == everything
+
+
+def test_a_disconnected_plan_or_a_model_with_no_shared_effort_offers_nothing(api, computers):
+    """Only connected plans decide what is offered, and a row the plan lists with none of the table's efforts is not
+    offered: its picker would otherwise offer efforts the plan never named."""
+    store = api.app.state.store
+    live = add(api, "codex_login", codex_value(1, 360))["id"]
+    gone = add(api, "codex_login", codex_value(2, 360))["id"]
+    with store.transaction() as c:
+        claude_login._save_usage_meta(
+            c,
+            live,
+            {
+                "codex_models": [
+                    {"slug": "gpt-6.2-sol", "efforts": ["minimal"], "default_effort": "minimal"},
+                    {"slug": "gpt-6-luna", "efforts": ["low", "max"], "default_effort": "max"},
+                ]
+            },
+        )
+        claude_login._save_usage_meta(
+            c, gone, {"codex_models": [{"slug": "gpt-6.2-astra", "efforts": ["low"], "default_effort": "low"}]}
+        )
+        c.execute("UPDATE model_subscriptions SET status='needs_reconnect' WHERE id=?", (gone,))
+    rows = codex_rows(api)
+    assert {slug for slug, m in rows.items() if not m.get("deprecated")} == {"gpt-6-luna"}
+    assert rows["gpt-6.2-astra"]["deprecated"] is True, "a plan that needs reconnecting offers nothing"
+    assert rows["gpt-6.2-sol"]["deprecated"] is True, "no effort both sides take"
+    assert list(rows["gpt-6-luna"]["efforts"]) == ["low", "max"] and rows["gpt-6-luna"]["default_effort"] == "max"

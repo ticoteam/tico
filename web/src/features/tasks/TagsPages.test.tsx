@@ -200,14 +200,20 @@ describe('A tag @s4', () => {
   });
 
   it('files a new task with the tag on it from the head + @s4', async () => {
-    serve((url, method) => (method === 'POST' && url === '/api/v2/tasks' ? { status: 200, body: { task: task('n', 12, 'Check the refund') } } : undefined));
+    const filed = task('n', 12, 'Check the refund');
+    // the tag read again once it is filed (no live topic brings its echo), as the server answers it then
+    const after = { tag: tag('t1', 'bug'), editable: true, next_offset: null, tasks: [filed, task('a', 7, 'Fix the cart')] };
+    serve((url, method) =>
+      method === 'POST' && url === '/api/v2/tasks' ? { status: 200, body: { task: filed } } : url === '/api/v2/tags/t1' ? { status: 200, body: after } : undefined,
+    );
     seedTag(tag('t1', 'bug'), [task('a', 7, 'Fix the cart')]);
     show(<TagPage tag="t1" />, '/tags/t1');
     fireEvent.click(await screen.findByRole('button', { name: 'New task' }));
     const dialog = await screen.findByRole('dialog', { name: 'New task' });
     fireEvent.change(within(dialog).getByLabelText('Title'), { target: { value: 'Check the refund' } });
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Create' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Add' }));
     expect(await screen.findByTitle('Check the refund')).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'New task' })).toBeNull());
     await waitFor(() => expect(posted('/api/v2/tasks')?.body).toEqual({ title: 'Check the refund', pipeline: 'eng', labels: ['bug'] }));
   });
 

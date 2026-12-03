@@ -1,11 +1,11 @@
-"""The Slack link routes (`/api/v2/slack/links`, backend/slack_threads.py `install`): ask, list, unlink and check again.
+"""The Slack link routes (`/api/v2/slack/links`, backend/modules/channels/slack/slack_threads.py `install`): ask, list, unlink and check again.
 
 Admins only. No Slack is needed: these routes only write the rows the gateway acts on later.
 """
 
 import pytest
 
-from backend import slack_app
+from backend.modules.channels.slack import slack_app
 from backend.store import H
 from backend.tests.helpers.api import headers  # noqa: F401  (the api fixture)
 

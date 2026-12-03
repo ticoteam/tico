@@ -1,6 +1,7 @@
 import { render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
-import { AskCard } from './AskCard';
+import { onAnswered } from './answered';
+import { AskCard, PageAnswers, useAnswering } from './AskCard';
 
 /* On a computer the note sits in the buttons' row, at its left, only while that row is the card's last line: with no
    buttons, or with what went wrong said under them, it stays in the card's top line. On a phone it is always there. */
@@ -35,4 +36,41 @@ describe('AskCard', () => {
     expect(where({ actions: approve, asking: true })).toBe('top');
   });
 
+});
+
+/* A card that is a row of Comments' list can go while its answer is on its way (scrolled away, or its ask settled
+   first): the page still hears the answer. Anywhere else a card that went says nothing to the page. */
+describe('useAnswering', () => {
+  const heard: unknown[] = [];
+  let off = () => {};
+  afterEach(() => {
+    off();
+    heard.length = 0;
+  });
+
+  const answerThenGo = (owned: boolean) => {
+    let moveOn = () => {};
+    function Card() {
+      moveOn = useAnswering().moveOn;
+      return null;
+    }
+    off = onAnswered((a) => heard.push(a));
+    const { unmount } = render(
+      <PageAnswers value={owned}>
+        <Card />
+      </PageAnswers>,
+    );
+    unmount();
+    moveOn();
+  };
+
+  it('tells the page of an answer that lands after its row went, in a list the page owns', () => {
+    answerThenGo(true);
+    expect(heard).toHaveLength(1);
+  });
+
+  it('says nothing of an answer that lands after a card elsewhere went', () => {
+    answerThenGo(false);
+    expect(heard).toHaveLength(0);
+  });
 });

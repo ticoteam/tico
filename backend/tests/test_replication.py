@@ -166,12 +166,12 @@ def test_the_loop_reports_the_key_copy_keeps_it_out_of_logs_and_the_status_file(
 
     key.write_bytes(KEY + b"")
     os.utime(key, (1, 1))
-    from unittest import mock
 
     def quoting_location(env):
         return Broken(tmp_path / "x")  # double: its failure message quotes the key; no real location does that
 
-    with mock.patch.object(replication, "mirror_from_env", quoting_location):
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(replication, "mirror_from_env", quoting_location)
         replication.loop(env, sleep=lambda s: None, rounds=1)
     out = capsys.readouterr()
     assert "RuntimeError" in out.out and KEY.hex() not in out.out + out.err
@@ -309,7 +309,7 @@ SLACK_BOT, SLACK_APP = "xoxb-synthetic-0000000000", "xapp-synthetic-0000000000"
 
 def seal_secrets(data):
     """A local-key install (no TICO_CREDENTIAL_KMS_KEY) with a GitHub App, directory sync credentials and Slack tokens."""
-    from backend import slack_app
+    from backend.modules.channels.slack import slack_app
     from backend.config import Settings
     from backend.directory import Directory
     from backend.github_app import GitHubApp
@@ -343,7 +343,7 @@ def seal_secrets(data):
 
 def open_secrets(data):
     """What a server on `data` can decrypt: {github, directory, slack}, each the plaintext or the error."""
-    from backend import slack_app
+    from backend.modules.channels.slack import slack_app
     from backend.config import Settings
     from backend.directory import Directory
     from backend.github_app import GitHubApp

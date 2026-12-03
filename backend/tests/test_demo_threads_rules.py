@@ -10,9 +10,9 @@ import pytest
 import time_machine
 from fastapi.testclient import TestClient
 
-from backend import demo
+from backend.modules.demo import demo
 from backend.app import create_app
-from backend.demo_sections.threads_rules import CONTENT
+from backend.modules.demo.demo_sections.threads_rules import CONTENT
 
 NOW = datetime(2026, 9, 25, 18, 30, tzinfo=timezone.utc)
 

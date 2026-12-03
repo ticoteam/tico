@@ -1,11 +1,14 @@
-import { CancelledError, notifyManager, QueryClientProvider } from '@tanstack/react-query';
+import { notifyManager, QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider, useSearch } from '@tanstack/react-router';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
+import type { DirectoryView } from '@/api/schema';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActionsRoot } from '@/actions';
-import { queryClient } from '@/data';
+import { clearHeld, heldCount, noteView, queryClient, recentViewsNow, setRecentHere } from '@/data';
+import { hold } from '@/data/held';
 import { Toasts } from '@/kit/Toast';
+import { fmtDate } from '@/lib';
 import { Route as settingsRoute } from '@/routes/settings.$section';
 import { Providers } from './Providers';
 import { run } from '@/actions/run';
@@ -20,8 +23,6 @@ import {
   contactTypesQuery,
   historyQuery,
   humansQuery,
-  labelsQuery,
-  roadmapQuery,
   screeningQuery,
   settingsCatalogQuery,
   sleepQuery,
@@ -30,6 +31,8 @@ import {
   type AccessView,
 } from './queries';
 import { SettingsPage } from './SettingsPage';
+import { listedPlan, plansList } from './subscriptionFixture';
+import type { Subscription } from './queries';
 
 // jsdom has no layout: the list draws every row, and End stands for reaching its end.
 vi.mock('@/kit/VirtualList', () => ({
@@ -56,15 +59,28 @@ function serve(reply: (url: string, method: string) => Reply | Promise<Reply> | 
     const method = init?.method ?? 'GET';
     if (method === 'GET') read.push(String(url));
     else sent.push({ url: String(url), method, body: typeof init?.body === 'string' ? JSON.parse(init.body) : init?.body });
-    const r = (await reply(String(url), method)) ?? ok({});
+    const r = (await reply(String(url), method)) ?? (String(url) === '/api/v2/directory' ? ok(NO_DIRECTORY) : ok({}));
     return new Response(JSON.stringify(r.body), { status: r.status, headers: { 'Content-Type': 'application/json' } });
   });
 }
 
 const ok = (body: unknown): Reply => ({ status: 200, body });
 
+/** No directory connected, as the server answers it: every field there, at its empty value. */
+const NO_DIRECTORY: DirectoryView = {
+  source: '',
+  confirmed: false,
+  credentials: { entra: { configured: false, hint: '' }, google: { configured: false, hint: '' } },
+  filter: { domains: [], groups: [], org_units: [] },
+  interval_minutes: 360,
+  last: {},
+  mass_leave_limit: 10,
+  revision: 0,
+  scim: { created_at: '', enabled: false, url: '' },
+};
+
 /** `load`: the route's loader; what it throws goes to the router's error component (the app's is the shell's PageFault). */
-function show(node: ReactNode, at: string, load?: () => Promise<unknown>) {
+function show(node: ReactNode, at: string, load?: () => unknown) {
   const root = createRootRoute({
     loader: load,
     errorComponent: () => <p>The router’s fault page</p>,
@@ -124,13 +140,6 @@ function Opened({ section }: { section: 'contacts' }) {
   return <SettingsPage section={section} open={open} />;
 }
 
-async function pick(box: HTMLElement, name: RegExp) {
-  fireEvent.click(box);
-  const option = await screen.findByRole('option', { name });
-  fireEvent.pointerDown(option, { pointerType: 'mouse' });
-  fireEvent.click(option);
-}
-
 const unfold = async (name: string) => {
   const region = await screen.findByRole('region', { name });
   fireEvent.click(within(region).getAllByRole('button', { expanded: false })[0] as HTMLElement);
@@ -155,7 +164,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 describe('Settings', () => {
   it('ignores results for the previous search while new words settle', async () => {
-    serve(() => ({ status: 200, body: ACCESS }));
+    serve((url) => (url === '/api/v2/directory' ? undefined : ok(ACCESS)));
     queryClient.setQueryData(accessQuery.queryKey, ACCESS);
     queryClient.setQueryData(settingsCatalogQuery('billing').queryKey, [
       { key: 'plan', name: 'Billing plan', card: '#/settings/billing' },
@@ -227,19 +236,62 @@ describe('Settings', () => {
     expect(screen.getByRole('link', { name: 'General' })).toBeTruthy();
   });
 
-  it('a section that does not load goes to the router’s fault page', async () => {
-    serve(() => ({ status: 500, body: { error: { code: 'down', detail: 'down' } } }));
+  it('keeps the section list up and shows an inline fault with Try again when a section fails to load', async () => {
+    let calls = 0;
+    serve((url) => {
+      if (!url.startsWith('/api/v2/history')) return undefined;
+      calls += 1;
+      return calls <= 2
+        ? { status: 500, body: { error: { code: 'down', detail: 'down' } } }
+        : ok({ items: [], names: {}, next: null });
+    });
     show(<SettingsPage section="history" />, '/settings/history', () => loadSection(queryClient, 'history'));
-    expect(await screen.findByText('The router’s fault page')).toBeTruthy();
+    expect(await screen.findByText('History did not load')).toBeTruthy();
+    // The section list stays beside the fault so the person can still switch sections or retry.
+    expect(screen.getByRole('link', { name: 'General' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText('Nothing yet')).toBeTruthy();
   });
 
-  it('completes the section load when a shell observer cancels a shared read', async () => {
-    const read = vi.spyOn(queryClient, 'ensureQueryData').mockRejectedValueOnce(new CancelledError({ revert: true }));
-    try {
-      await expect(loadSection(queryClient, 'general')).resolves.toBeUndefined();
-    } finally {
-      read.mockRestore();
-    }
+  it('loads a slow section in place without blocking the Settings nav or fetching access until searching', async () => {
+    let finish!: (reply: Reply) => void;
+    serve((url) => {
+      if (url.startsWith('/api/v2/history')) return new Promise<Reply>((resolve) => (finish = resolve));
+      return undefined;
+    });
+    expect(loadSection(queryClient, 'history')).toBeUndefined();
+    show(<SettingsPage section="history" />, '/settings/history', () => loadSection(queryClient, 'history'));
+    // The nav renders at once while only the section body waits on History.
+    expect(await screen.findByRole('link', { name: 'General' })).toBeTruthy();
+    expect(screen.getByRole('status', { name: 'Loading' })).toBeTruthy();
+    expect(read.some((url) => url.startsWith('/api/v2/access'))).toBe(false);
+    await act(async () => finish(ok({ items: [], names: {}, next: null })));
+    expect(await screen.findByText('Nothing yet')).toBeTruthy();
+  });
+
+  it('waits on access before showing search results for a non-owner admin and hides head actions while loading', async () => {
+    let finishAccess!: (reply: Reply) => void;
+    let finishHealth!: (reply: Reply) => void;
+    queryClient.setQueryData(['me'], { id: 'human:p2', email: 'ben@example.test', role: 'human' });
+    serve((url) => {
+      if (url.startsWith('/api/v2/health')) return new Promise<Reply>((resolve) => (finishHealth = resolve));
+      if (url.startsWith('/api/v2/access')) return new Promise<Reply>((resolve) => (finishAccess = resolve));
+      if (url.startsWith('/api/v2/settings/catalog')) {
+        return ok({ settings: [{ key: 'screening.mail', name: 'Mail screening', where: 'Security', card: '#/settings/security/set-screening-card', who: 'admin' }] });
+      }
+      return undefined;
+    });
+    show(<SettingsPage section="health" />, '/settings/health');
+    expect(await screen.findByRole('link', { name: 'General' })).toBeTruthy();
+    // Head action does not flash before Health finishes loading.
+    expect(screen.queryByRole('button', { name: 'Check now' })).toBeNull();
+    // Search waits for access rather than flashing "No settings found" for an admin.
+    fireEvent.change(screen.getByLabelText('Search settings'), { target: { value: 'mail' } });
+    await waitFor(() => expect(finishAccess).toBeTypeOf('function'));
+    expect(screen.queryByText('No settings found')).toBeNull();
+    await act(async () => finishAccess(ok({ ...ACCESS, you: 'admin' })));
+    expect(await screen.findByRole('link', { name: 'Mail screening' })).toBeTruthy();
+    await act(async () => finishHealth(ok({ checked: '2026-12-01T00:00:00Z', attention: 0, checks: [], stuck: [], computers: [] })));
   });
 
   it('says so when there are no API tokens', async () => {
@@ -247,6 +299,73 @@ describe('Settings', () => {
     show(<SettingsPage section="account" />, '/settings/account');
     expect(await screen.findByRole('heading', { name: 'No tokens' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Make token' })).toBeTruthy();
+  });
+});
+
+describe('Settings › General › Assistant', () => {
+  /** The server: the setting as GET /api/v2/assistant/settings answers it, and POST takes {gives_oks}. */
+  const serveOks = (view: { gives_oks: boolean; may_change: boolean }) =>
+    serve((url, method) => {
+      if (method === 'POST' && url === '/api/v2/assistant/settings') view = { ...view, ...(sent.at(-1)?.body as object) };
+      if (url === '/api/v2/assistant/settings') return ok(view);
+      if (url.startsWith('/api/v2/access')) return ok(ACCESS);
+      return ok({ pages: {} });
+    });
+  const theSwitch = () => screen.findByRole('switch', { name: 'Give OKs for me when I tell you to' });
+
+  it('turns on Give OKs for me with the person’s own click', async () => {
+    serveOks({ gives_oks: false, may_change: true });
+    show(<SettingsPage section="general" />, '/settings/general');
+    const sw = await theSwitch();
+    expect(sw.getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(sw);
+    await waitFor(() => expect(sent).toContainEqual({ url: '/api/v2/assistant/settings', method: 'POST', body: { gives_oks: true } }));
+    await waitFor(async () => expect((await theSwitch()).getAttribute('aria-checked')).toBe('true'));
+  });
+
+  it('is shown but cannot be changed by anyone acting for the person', async () => {
+    serveOks({ gives_oks: true, may_change: false });
+    show(<SettingsPage section="general" />, '/settings/general');
+    const sw = await theSwitch();
+    expect(sw.getAttribute('aria-checked')).toBe('true');
+    expect(sw.hasAttribute('disabled') || sw.getAttribute('aria-disabled') === 'true' || sw.hasAttribute('data-disabled')).toBe(true);
+    fireEvent.click(sw);
+    expect(sent.filter((x) => x.url === '/api/v2/assistant/settings')).toEqual([]);
+  });
+
+  it('sends one change at a time: the switch waits for the server before it takes another', async () => {
+    let answer!: () => void;
+    serve((url, method) => {
+      if (method === 'POST' && url === '/api/v2/assistant/settings') return new Promise<Reply>((r) => (answer = () => r(ok({ gives_oks: true, may_change: true }))));
+      if (url === '/api/v2/assistant/settings') return ok({ gives_oks: false, may_change: true });
+      if (url.startsWith('/api/v2/access')) return ok(ACCESS);
+      return ok({ pages: {} });
+    });
+    show(<SettingsPage section="general" />, '/settings/general');
+    fireEvent.click(await theSwitch());
+    await waitFor(() => expect(sent.filter((x) => x.url === '/api/v2/assistant/settings')).toHaveLength(1));
+    fireEvent.click(await theSwitch());
+    expect(sent.filter((x) => x.url === '/api/v2/assistant/settings')).toHaveLength(1);
+    await act(async () => answer());
+    await waitFor(async () => expect((await theSwitch()).hasAttribute('disabled') || (await theSwitch()).hasAttribute('data-disabled')).toBe(false));
+  });
+
+  it('says so when the setting does not load', async () => {
+    serve((url) => {
+      if (url === '/api/v2/assistant/settings') return { status: 403, body: { error: { code: 'forbidden', detail: 'Not yours' } } };
+      if (url.startsWith('/api/v2/access')) return ok(ACCESS);
+      return ok({ pages: {} });
+    });
+    show(<SettingsPage section="general" />, '/settings/general');
+    expect(await screen.findByText(/Assistant didn.t load/)).toBeTruthy();
+  });
+
+  it('Tico cannot turn it on or off: the action is the person’s own press only', async () => {
+    serveOks({ gives_oks: false, may_change: true });
+    show(<SettingsPage section="general" />, '/settings/general');
+    await theSwitch();
+    expect(await run('settings.assistantGivesOks', { on: true }, { via: 'tico' })).toMatchObject({ ok: false, error: 'not_allowed' });
+    expect(sent.filter((x) => x.url === '/api/v2/assistant/settings')).toEqual([]);
   });
 });
 
@@ -263,7 +382,7 @@ describe('A model sign-in @s746', () => {
           : { status: 404, body: { detail: 'not_found' } },
     );
     const kind = { connect: true, paste: true, help: '', kind: 'codex_login' as const, label: 'ChatGPT plan', owned: true, runtime: 'codex' as const, secret_label: 'auth.json' };
-    queryClient.setQueryData(subscriptionsQuery.queryKey, { kinds: [kind], subscriptions: [] });
+    queryClient.setQueryData(subscriptionsQuery.queryKey, plansList({ kinds: [kind], subscriptions: [] }));
     queryClient.setQueryData(computersQuery.queryKey, []);
     show(<Providers />, '/settings/providers');
     fireEvent.click(await screen.findByRole('button', { name: 'Add' }));
@@ -284,7 +403,7 @@ describe('A model sign-in @s746', () => {
       if (url.endsWith('/logins/l1')) return ok({ ...waiting, code_sent: codeSent });
     });
     const kind = { connect: true, paste: true, help: '', kind: 'claude_token' as const, label: 'Claude plan', owned: true, runtime: 'claude' as const, secret_label: 'Setup token' };
-    queryClient.setQueryData(subscriptionsQuery.queryKey, { kinds: [kind], subscriptions: [] });
+    queryClient.setQueryData(subscriptionsQuery.queryKey, plansList({ kinds: [kind], subscriptions: [] }));
     show(<Providers />, '/settings/providers');
     fireEvent.click(await screen.findByRole('button', { name: 'Add' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: /Claude plan/ }));
@@ -308,7 +427,7 @@ describe('A model sign-in @s746', () => {
       if (url.endsWith('/logins/l1')) return ok(waiting);
     });
     const kind = { connect: true, paste: false, help: '', kind: 'antigravity_login' as const, label: 'Antigravity plan', owned: true, runtime: 'antigravity' as const, secret_label: 'Sign-in' };
-    queryClient.setQueryData(subscriptionsQuery.queryKey, { kinds: [kind], subscriptions: [] });
+    queryClient.setQueryData(subscriptionsQuery.queryKey, plansList({ kinds: [kind], subscriptions: [] }));
     show(<Providers />, '/settings/providers');
     fireEvent.click(await screen.findByRole('button', { name: 'Add' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: /Antigravity plan/ }));
@@ -326,7 +445,7 @@ describe('A model sign-in @s746', () => {
   ] as const)('an Antigravity plan says why it waits and never offers Paste', async (reply, said) => {
     serve((url, method) => (method === 'POST' && url.endsWith('/connect') ? reply : undefined));
     const kind = { connect: true, paste: false, help: '', kind: 'antigravity_login' as const, label: 'Antigravity plan', owned: true, runtime: 'antigravity' as const, secret_label: 'Sign-in' };
-    queryClient.setQueryData(subscriptionsQuery.queryKey, { kinds: [kind], subscriptions: [] });
+    queryClient.setQueryData(subscriptionsQuery.queryKey, plansList({ kinds: [kind], subscriptions: [] }));
     show(<Providers />, '/settings/providers');
     fireEvent.click(await screen.findByRole('button', { name: 'Add' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: /Antigravity plan/ }));
@@ -401,8 +520,8 @@ describe('Settings › Account › API tokens', () => {
 
 describe('Settings › People › the owner', () => {
   const MINE: AccessView = { ...ACCESS, people: ACCESS.people.map((p) => (p.id === 'p2' ? { ...p, sign_in: true } : p)) };
-  const held = (url: string, method: string): Reply =>
-    method === 'POST' ? { status: 409, body: { error: { code: 'version_conflict', detail: 'Changed' } } } : url.startsWith('/api/v2/access') ? { status: 200, body: MINE } : { status: 200, body: {} };
+  const held = (url: string, method: string): Reply | undefined =>
+    method === 'POST' ? { status: 409, body: { error: { code: 'version_conflict', detail: 'Changed' } } } : url.startsWith('/api/v2/access') ? { status: 200, body: MINE } : undefined;
 
   it('Make owner needs the email typed, keeps no admin unless chosen, and sends the hand-over @s753', async () => {
     serve(held);
@@ -440,13 +559,46 @@ describe('Settings › People › the owner', () => {
       }),
     );
   });
+
+  it('Change email on a proxy session clears held writes and recent views before signing out', async () => {
+    const assign = vi.fn();
+    vi.stubGlobal('location', { ...window.location, assign });
+    try {
+      serve((url, method) => (url === '/api/v2/access/owner/email' ? ok({}) : held(url, method)));
+      queryClient.setQueryData(['me'], { id: 'human:p1', email: 'maya@acme.test', role: 'owner', slug: null, proxy_session: true });
+      queryClient.setQueryData(accessQuery.queryKey, MINE);
+      const pending = hold(async () => 'x').catch((e: unknown) => e);
+      setRecentHere('co\0human:p1', 'page:/tasks');
+      noteView({ key: 'page:/inbox', to: '/inbox', trail: ['Inbox'] }, 'co\0human:p1');
+      expect(recentViewsNow()).toHaveLength(1);
+
+      show(<SettingsPage section="people" open="p1" />, '/settings/people?open=p1');
+      fireEvent.click(await screen.findByRole('button', { name: 'Change email' }));
+      const ask = await screen.findByRole('alertdialog', { name: 'Change your sign-in email?' });
+      fireEvent.change(within(ask).getByLabelText('New sign-in email'), { target: { value: 'new@example.test' } });
+      fireEvent.change(within(ask).getByLabelText('Type it again'), { target: { value: 'new@example.test' } });
+      fireEvent.click(within(ask).getByRole('button', { name: 'Change email' }));
+
+      await waitFor(() => expect(assign).toHaveBeenCalledWith('/api/v2/logout'));
+      expect(await pending).toBeInstanceOf(Error);
+      expect(heldCount()).toBe(0);
+      expect(recentViewsNow()).toEqual([]);
+    } finally {
+      clearHeld();
+      localStorage.clear();
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 describe('Settings › Computers › when idle', () => {
   it('the computers-sleep switch sends at once @s705', async () => {
     serve((url) => (url === '/api/v2/operations' ? ok({ computers: [] }) : { status: 404, body: { detail: 'not_found' } }));
     queryClient.setQueryData(accessQuery.queryKey, ACCESS);
-    queryClient.setQueryData(sleepQuery.queryKey, { hosted: true, managed: false, hours: 2, runners: false });
+    queryClient.setQueryData(sleepQuery.queryKey, {
+      ...{ active: false, blocker: '', idle_since: null, last_error: '', last_request: null, layout: null, minutes: 120, source: 'owner', wake_at: null },
+      ...{ hosted: true, managed: false, hours: 2, runners: false },
+    } as const);
     show(<SettingsPage section="computers" />, '/settings/computers', () => loadSection(queryClient, 'computers'));
     const sw = await screen.findByRole('switch', { name: "Agents' computers sleep too" });
     fireEvent.click(sw);
@@ -457,9 +609,9 @@ describe('Settings › Computers › when idle', () => {
 describe('Settings › Providers › a subscription', () => {
   it('Rename saves the name without changing ownership @s747', async () => {
     serve((url, method) => (method === 'POST' ? { status: 200, body: {} } : url.startsWith('/api/v2/access') ? { status: 200, body: ACCESS } : { status: 404, body: { detail: 'not_found' } }));
-    const kind = { connect: true, help: '', kind: 'claude_login' as const, label: 'Claude', owned: true, runtime: 'claude' as const, secret_label: '' };
-    const plan = { id: 's1', kind: 'claude_login', name: 'Plan One', label: 'Claude', status: 'working', in_use_on: [], owner_id: 'human:p2', owner_name: 'Ben Sample' };
-    queryClient.setQueryData(subscriptionsQuery.queryKey, { kinds: [kind], subscriptions: [plan] } as never);
+    const kind = { connect: true, help: '', kind: 'claude_login' as const, label: 'Claude', owned: true, paste: false, runtime: 'claude' as const, secret_label: '' };
+    const plan = listedPlan({ id: 's1', kind: 'claude_login', name: 'Plan One', label: 'Claude', owner_id: 'human:p2', owner_name: 'Ben Sample' });
+    queryClient.setQueryData(subscriptionsQuery.queryKey, plansList({ kinds: [kind], subscriptions: [plan] }));
     queryClient.setQueryData(computersQuery.queryKey, []);
     queryClient.setQueryData(accessQuery.queryKey, ACCESS);
     show(<Providers open="s1" />, '/settings/providers?open=s1');
@@ -480,12 +632,45 @@ describe('Settings › Providers › a subscription', () => {
     await waitFor(() => expect(sent[0]).toMatchObject({ url: '/api/v2/model-subscriptions/s1', method: 'POST', body: { name } }));
     expect((sent[0]?.body as Record<string, unknown>).owner_id).toBeUndefined();
   });
+
+  it("a Claude plan's reset credits show on its row and in its facts", async () => {
+    serve((url) => (url.startsWith('/api/v2/access') ? ok(ACCESS) : { status: 404, body: { detail: 'not_found' } }));
+    const kind = { connect: true, help: '', kind: 'claude_login' as const, label: 'Claude', owned: true, paste: false, runtime: 'claude' as const, secret_label: '' };
+    const ends = '2031-03-04T10:00:00+00:00';
+    const usage: NonNullable<Subscription['usage']> = {
+      window: 'week', used_pct: 40, cost_usd_month: null, resets_at: null,
+      reset_credits: {
+        available: 3,
+        next_expires_at: ends,
+        options: [{ kind: 'session', count: 1, expires_at: null }, { kind: 'weekly', count: 2, expires_at: ends }],
+      },
+    };
+    const plan = listedPlan({ id: 's1', kind: 'claude_login', name: 'Plan One', label: 'Claude', owner_id: 'human:p2', owner_name: 'Ben Sample', usage });
+    const bare = { ...plan, id: 's2', name: 'Plan Two', usage: { ...usage, reset_credits: undefined } };
+    // No percentage to show (its week reset since the read): the reason, and still its credits.
+    const unread = { ...plan, id: 's3', name: 'Plan Three', usage: { ...usage, window: null, used_pct: null, reason: 'Waiting for a computer to report' } };
+    queryClient.setQueryData(subscriptionsQuery.queryKey, plansList({ kinds: [kind], subscriptions: [plan, bare, unread] }));
+    queryClient.setQueryData(computersQuery.queryKey, []);
+    queryClient.setQueryData(accessQuery.queryKey, ACCESS);
+    show(<Providers open="s1" />, '/settings/providers?open=s1');
+    const row = (await screen.findByTitle('Plan One')).closest('.g-provider') as HTMLElement;
+    expect(row.textContent).toContain('3 reset credits');
+    const facts = await screen.findByText('Reset credits');
+    expect(facts.parentElement?.textContent).toBe(`Reset credits5-hour reset, 2 weekly resets (next expires ${fmtDate(ends)})`);
+    // A plan with none says nothing about them and has no facts to open for them.
+    const other = (await screen.findByTitle('Plan Two')).closest('.g-provider') as HTMLElement;
+    expect(other.textContent).not.toContain('reset credit');
+    expect(within(other).queryByRole('link', { name: 'Plan Two' })).toBeNull();
+    const waiting = (await screen.findByTitle('Plan Three')).closest('.g-provider') as HTMLElement;
+    expect(waiting.textContent).toContain('Waiting for a computer to report · 3 reset credits');
+  });
 });
 
 describe('Settings › Security', () => {
   it('a detector switch sends at once; Tico may turn one on but not off, nor open Tico support @s1079', async () => {
     serve();
-    queryClient.setQueryData(screeningQuery.queryKey, { modes: { webhook: 'hold', mail: 'warn' }, layers: { patterns: true, model: true }, sources: [] });
+    const modes = { document: 'hold', slack: 'hold', watcher: 'hold', webhook: 'hold', mail: 'warn' } as const;
+    queryClient.setQueryData(screeningQuery.queryKey, { modes, defaults: modes, layers: { patterns: true, model: true }, model: true, sources: [], recent: [] });
     show(<SettingsPage section="security" />, '/settings/security');
     fireEvent.click(await screen.findByRole('switch', { name: 'Patterns' }));
     await waitFor(() => expect(sent[0]).toMatchObject({ url: '/api/v2/screening', method: 'PUT', body: { patterns: false } }));
@@ -496,12 +681,12 @@ describe('Settings › Security', () => {
   });
 
   it('When caught sets every door but mail, which has its own row @s1079', async () => {
-    const SCREEN = { modes: { webhook: 'warn', idea: 'warn', mail: 'warn' }, layers: { patterns: true, model: true }, sources: [] };
+    const SCREEN = { modes: { webhook: 'warn', watcher: 'warn', mail: 'warn' }, layers: { patterns: true, model: true }, sources: [] };
     serve(() => ({ status: 200, body: SCREEN }));
     queryClient.setQueryData(screeningQuery.queryKey, SCREEN as never);
     show(<SettingsPage section="security" />, '/settings/security');
     fireEvent.click(within(await screen.findByRole('group', { name: 'When caught' })).getByRole('button', { name: 'Hold' }));
-    await waitFor(() => expect(sent.map((x) => x.body)).toEqual([{ webhook: 'hold' }, { idea: 'hold' }]));
+    await waitFor(() => expect(sent.map((x) => x.body)).toEqual([{ webhook: 'hold' }, { watcher: 'hold' }]));
     expect(within(screen.getByRole('group', { name: 'In mail' })).queryByRole('button', { name: 'Hold' })).toBeNull();
   });
 
@@ -556,7 +741,7 @@ describe('Settings › Providers @s710', () => {
     ['agents', 'alpha', 'agents', false],
     ['agents', 'computer:studio', 'agents', false],
   ])('routes the %s bookmark for %s to %s with a cached list %s', async (section, open, expected, cached) => {
-    if (cached) queryClient.setQueryData(subscriptionsQuery.queryKey, { kinds: [], subscriptions: [] });
+    if (cached) queryClient.setQueryData(subscriptionsQuery.queryKey, plansList({ kinds: [], subscriptions: [] }));
     serve((url) => url === '/api/v2/model-subscriptions' ? ok({ kinds: [], subscriptions: [{ id: planId }, { id: '5ed13d77db8942a390a6cd51a8d977f1' }] }) : undefined);
     const root = createRootRoute();
     const beforeLoad = settingsRoute.options.beforeLoad!;
@@ -580,12 +765,14 @@ describe('Settings › Providers @s710', () => {
 
   it('keeps Gateway limits in Providers and computer switches in the computer panel', async () => {
     serve();
-    queryClient.setQueryData(subscriptionsQuery.queryKey, { kinds: [], subscriptions: [] });
+    queryClient.setQueryData(subscriptionsQuery.queryKey, plansList({ kinds: [], subscriptions: [] }));
     queryClient.setQueryData(computersQuery.queryKey, [{ id: 'r1', label: 'Studio', online: true, gateway_fallback: false }]);
     show(<SettingsPage section="providers" />, '/settings/providers', () => loadSection(queryClient, 'providers'));
     const gateway = await screen.findByRole('region', { name: 'Tico Gateway' });
     expect(within(gateway).getByRole('link', { name: 'Limits' }).getAttribute('href')).toBe('/company/usage?view=limits');
     expect(within(gateway).queryByRole('switch')).toBeNull();
+    // the pools are one flush section before it, so the sections' hairline (.stage+.stage) divides them, not a card
+    expect(gateway.previousElementSibling?.matches('.stage.provider-pools')).toBe(true);
   });
 });
 
@@ -674,7 +861,9 @@ describe('Settings › General @s1072', () => {
     general();
     expect(await screen.findByRole('region', { name: 'Page owners' })).toBeTruthy();
     expect(screen.queryByRole('combobox', { name: 'Finance owner' })).toBeNull();
-    act(() => queryClient.setQueryData(['settings', 'page-owners'], { pages, canChange: true }));
+    act(() => {
+      queryClient.setQueryData(['settings', 'page-owners'], { pages, canChange: true });
+    });
     expect(await screen.findByRole('combobox', { name: 'Finance owner' })).toBeTruthy();
   });
 
@@ -848,6 +1037,110 @@ describe('Settings › People: joining, left and adds @s1073', () => {
     await waitFor(() => expect(sent).toContainEqual({ url: '/api/v2/access/humans/p3', method: 'POST', body: { left: false } }));
   });
 
+  const NOTHING = { person: { id: 'p2', name: 'Ben Sample' }, plans: [], bots: [], reports: [], to: null, tasks: 0, asks: 0, message_bot: null, groups: [] };
+  const bot = (slug: string, name: string) => ({ id: `id-${slug}`, slug, name });
+
+  it('Remove names the plan and the bots that lose their model first, and Cancel changes nothing', async () => {
+    const seen = {
+      ...NOTHING,
+      plans: [{ id: 's1', name: 'Company Max', kind: 'Claude', bots: [bot('builder', 'Builder'), bot('support', 'Support')] }],
+      bots: [bot('builder', 'Builder'), bot('support', 'Support')],
+      reports: [{ id: 'p4', name: 'Sam' }],
+      to: { id: 'p1', name: 'Ana Test' },
+    };
+    serveFull((url) => (url === '/api/v2/humans/p2/leaving' ? ok(seen) : undefined));
+    show(<People open="p2" />, '/settings/people');
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove' }));
+    const dlg = await screen.findByRole('alertdialog', { name: 'Remove Ben Sample?' });
+    const press = await within(dlg).findByRole('button', { name: "Remove, and stop 2 bots' model" });
+    expect(within(dlg).getByRole('link', { name: 'Builder' })).toBeTruthy();
+    expect(within(dlg).getByTestId('leaving').textContent).toContain('Ana Test');
+    fireEvent.click(within(dlg).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(press.isConnected).toBe(false));
+    expect(sent).toEqual([]);
+  });
+
+  it('someone with nothing to move gets the plain dialog and a plain Remove', async () => {
+    serveFull((url) => (url === '/api/v2/humans/p2/leaving' ? ok(NOTHING) : undefined));
+    show(<People open="p2" />, '/settings/people');
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove' }));
+    const dlg = await screen.findByRole('alertdialog', { name: 'Remove Ben Sample?' });
+    await waitFor(() => expect(read).toContain('/api/v2/humans/p2/leaving'));
+    await waitFor(() => expect((within(dlg).getByRole('button', { name: 'Remove' }) as HTMLButtonElement).disabled).toBe(false));
+    expect(within(dlg).queryByTestId('leaving')).toBeNull();
+    fireEvent.click(within(dlg).getByRole('button', { name: 'Remove' }));
+    await waitFor(() => expect(sent).toContainEqual({ url: '/api/v2/humans/p2', method: 'POST', body: { left: true } }));
+  });
+
+  it('Remove stays off until the list loads; a failed list says so and Try again reads it again', async () => {
+    let calls = 0;
+    serveFull((url) => {
+      if (url !== '/api/v2/humans/p2/leaving') return undefined;
+      calls += 1;
+      return calls === 1 ? { status: 403, body: { code: 'forbidden', message: 'No' } } : ok(NOTHING);
+    });
+    show(<People open="p2" />, '/settings/people');
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove' }));
+    const dlg = await screen.findByRole('alertdialog', { name: 'Remove Ben Sample?' });
+    expect(await within(dlg).findByTestId('leaving-error')).toBeTruthy();
+    const press = within(dlg).getByRole('button', { name: 'Remove' }) as HTMLButtonElement;
+    expect(press.disabled).toBe(true);
+    fireEvent.click(press);
+    fireEvent.click(within(dlg).getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect((within(dlg).getByRole('button', { name: 'Remove' }) as HTMLButtonElement).disabled).toBe(false));
+    expect(within(dlg).queryByTestId('leaving-error')).toBeNull();
+    expect(calls).toBe(2);
+    expect(sent).toEqual([]);
+  });
+
+  it('reopened, Remove shows nothing from the last list and stays off until the fresh one loads', async () => {
+    const before = { ...NOTHING, plans: [{ id: 's1', name: 'Company Max', kind: 'Claude', bots: [bot('builder', 'Builder')] }], bots: [bot('builder', 'Builder')] };
+    let calls = 0;
+    let answer: (r: Reply) => void = () => {};
+    serve((url) => {
+      if (url === '/api/v2/access') return ok(FULL);
+      if (url !== '/api/v2/humans/p2/leaving') return undefined;
+      calls += 1;
+      return calls === 1 ? ok(before) : new Promise<Reply>((done) => (answer = done));
+    });
+    show(<People open="p2" />, '/settings/people');
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove' }));
+    let dlg = await screen.findByRole('alertdialog', { name: 'Remove Ben Sample?' });
+    await within(dlg).findByRole('button', { name: "Remove, and stop 1 bot's model" });
+    fireEvent.click(within(dlg).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove' }));
+    dlg = await screen.findByRole('alertdialog', { name: 'Remove Ben Sample?' });
+    await waitFor(() => expect(calls).toBe(2));
+    // The plan was disconnected since: the old list must not stand in for the new one.
+    expect(within(dlg).queryByTestId('leaving')).toBeNull();
+    const press = within(dlg).getByRole('button', { name: 'Remove' }) as HTMLButtonElement;
+    expect(press.disabled).toBe(true);
+    answer(ok(NOTHING));
+    await waitFor(() => expect((within(dlg).getByRole('button', { name: 'Remove' }) as HTMLButtonElement).disabled).toBe(false));
+    expect(within(dlg).queryByTestId('leaving')).toBeNull();
+    expect(sent).toEqual([]);
+  });
+
+  it('Restore says which plan went and which bots to set to it again', async () => {
+    const restored = {
+      name: 'Cal Former',
+      reports: [{ id: 'p4', name: 'Sam' }],
+      plans: [
+        { name: 'Company Max', kind: 'Claude', bots: [bot('builder', 'Builder')] },
+        { name: 'Cal Codex', kind: 'Codex', bots: [bot('support', 'Support')] },
+      ],
+      bots: [bot('builder', 'Builder'), bot('support', 'Support')],
+    };
+    serveFull((url, method) => (url === '/api/v2/access/humans/p3' && method === 'POST' ? ok({ person: 'p3', restored }) : undefined));
+    show(<People />, '/settings/people');
+    const left = await unfold('Left');
+    fireEvent.click(within(left).getByRole('button', { name: 'Restore' }));
+    const said = (await screen.findByText(/Cal Former is back\./)).textContent ?? '';
+    // Each plan names only its own bots.
+    expect(said).toMatch(/Company Max was removed: [^.]*then set Builder to it\. Their Cal Codex was removed: [^.]*then set Support to it\./);
+  });
+
   it('widening who can join, raising the limit and restoring are closed to Tico; tightening is open', async () => {
     serve();
     expect(await run('settings.setJoining', { allowed: FULL.allowed, domains: ['other.test', 'example.test'] }, { via: 'tico' })).toMatchObject({
@@ -863,33 +1156,11 @@ describe('Settings › People: joining, left and adds @s1073', () => {
 });
 
 describe('Settings › Tasks @s1077', () => {
-  const ROAD = { labels: ['feature'], bot_public_approval: true };
   const RULES = { mode: 'on', budget: 10, criteria: ['Spending', 'Hiring'], own: false };
-
-  it('lists the public roadmap labels with their address, adds one; Tico may only take one off', async () => {
-    serve((url) => (url === '/api/v2/roadmaps/settings' ? ok({ labels: ['feature', 'idea'], bot_public_approval: true }) : undefined));
-    queryClient.setQueryData(roadmapQuery.queryKey, { labels: ['feature'], bot_public_approval: true });
-    queryClient.setQueryData(labelsQuery.queryKey, [
-      { id: '1', key: 'feature', label: 'Feature' },
-      { id: '2', key: 'idea', label: 'Idea' },
-    ] as never);
-    show(<SettingsPage section="tasks" />, '/settings/tasks');
-    const road = await screen.findByRole('region', { name: /Public roadmap/ });
-    expect(within(road).getByText(/\/public\/roadmaps\/feature$/)).toBeTruthy();
-    expect(within(road).getByRole('switch', { name: "Ask before an agent's words go public" })).toBeTruthy();
-    await pick(within(road).getByRole('combobox', { name: 'Add a label' }), /^Idea$/);
-    await waitFor(() => expect(sent.at(-1)).toMatchObject({ url: '/api/v2/roadmaps/settings', method: 'POST', body: { labels: ['feature', 'idea'] } }));
-    // Tico may take a label off, but not put one on.
-    expect(await run('settings.roadmapLabels', { labels: ['feature', 'idea', 'secret'] }, { via: 'tico' })).toMatchObject({ ok: false, error: 'not_allowed' });
-    expect(await run('settings.roadmapLabels', { labels: [] }, { via: 'tico' })).toMatchObject({ ok: true });
-    expect(sent.at(-1)).toMatchObject({ url: '/api/v2/roadmaps/settings', body: { labels: [] } });
-  });
 
   it('what agents may ask: Screen asks saves your own rules, Everyone saves the team default', async () => {
     const ASK = { settings: RULES, team: { ...RULES, own: true }, may_edit_team: true };
-    serve((url, method) => (method === 'GET' && url === '/api/v2/ask-ingest/settings' ? ok(ASK) : url === '/api/v2/roadmaps/settings' ? ok(ROAD) : undefined));
-    queryClient.setQueryData(roadmapQuery.queryKey, ROAD);
-    queryClient.setQueryData(labelsQuery.queryKey, [{ id: '1', key: 'feature', label: 'Feature' }] as never);
+    serve((url, method) => (method === 'GET' && url === '/api/v2/ask-ingest/settings' ? ok(ASK) : undefined));
     queryClient.setQueryData(askQuery.queryKey, ASK);
     show(<SettingsPage section="tasks" />, '/settings/tasks');
     const ask = await screen.findByRole('region', { name: 'What agents may ask' });
@@ -941,7 +1212,7 @@ describe('Settings › Contacts @s1078', () => {
 describe('Search settings @s1130', () => {
   const HITS = {
     settings: [
-      { key: 'a', name: 'Public roadmap labels', who: 'admin', card: '#/settings/tasks/settings-roadmaps', where: 'Tasks' },
+      { key: 'a', name: 'Screening', who: 'admin', card: '#/settings/security/set-screening-card', where: 'Security' },
       { key: 'b', name: 'Theme', who: 'person', card: '#/settings/general', where: 'General' },
     ],
   };
@@ -952,8 +1223,8 @@ describe('Search settings @s1130', () => {
     show(<SettingsPage section="general" />, '/settings/general');
     const box = await screen.findByRole('textbox', { name: 'Search settings' });
     fireEvent.change(box, { target: { value: 'the' } });
-    const first = await screen.findByRole('link', { name: 'Public roadmap labels' });
-    expect(first.getAttribute('href')).toBe('/settings/tasks');
+    const first = await screen.findByRole('link', { name: 'Screening' });
+    expect(first.getAttribute('href')).toBe('/settings/security');
     fireEvent.keyDown(box, { key: 'ArrowDown' });
     expect(first.getAttribute('aria-current')).toBe('true');
     fireEvent.keyDown(box, { key: 'ArrowDown' });
@@ -965,14 +1236,14 @@ describe('Search settings @s1130', () => {
 
   it('a result opens the setting itself: its part of the section takes the focus', async () => {
     serve((url) => (url.startsWith('/api/v2/settings/catalog') ? ok(HITS) : undefined));
-    queryClient.setQueryData(roadmapQuery.queryKey, { labels: ['feature'], bot_public_approval: true });
-    queryClient.setQueryData(labelsQuery.queryKey, [{ id: '1', key: 'feature', label: 'Feature' }] as never);
-    show(<SettingsPage section="tasks" />, '/settings/tasks');
+    queryClient.setQueryData(accessQuery.queryKey, FULL);
+    queryClient.setQueryData(screeningQuery.queryKey, { modes: { webhook: 'warn' }, layers: { patterns: true, model: true }, sources: [], recent: [] } as never);
+    show(<SettingsPage section="security" />, '/settings/security');
     const box = await screen.findByRole('textbox', { name: 'Search settings' });
-    fireEvent.change(box, { target: { value: 'road' } });
-    await screen.findByRole('link', { name: 'Public roadmap labels' });
+    fireEvent.change(box, { target: { value: 'scr' } });
+    await screen.findByRole('link', { name: 'Screening' });
     fireEvent.keyDown(box, { key: 'Enter' });
-    const road = await screen.findByRole('region', { name: /Public roadmap/ });
-    await waitFor(() => expect(road.contains(document.activeElement)).toBe(true));
+    const part = await screen.findByRole('region', { name: 'Screening' });
+    await waitFor(() => expect(part.contains(document.activeElement)).toBe(true));
   });
 });

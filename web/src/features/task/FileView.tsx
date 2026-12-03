@@ -20,7 +20,7 @@ import { failedToast, isPage } from './model';
 import { Face } from './parts';
 import { frameDoc, parsePage } from './changes';
 import { useTaskWords } from './routing';
-import { fileMetaQuery, pageShownQuery, pageVersionQuery, taskFilesQuery, type TaskData } from './queries';
+import { fileMetaQuery, pageShownQuery, pageVersionQuery, taskFileVersionsQuery, taskFilesQuery, type TaskData } from './queries';
 import { isWord, WordPages } from './Word';
 
 /* What a task shows in its page sheet: one of its pages (a tab), or one of its files opened from Details. Both keep
@@ -36,6 +36,9 @@ function useIsPerson(): boolean {
   const role = useQuery(meQuery).data?.role;
   return role === 'person' || role === 'owner';
 }
+
+/** What a version read by the file's id alone does not say: drawn without them, never with another version's. */
+const UNLISTED = { width: null, height: null, poster_url: null, thumb_url: null, signed: null, answers: [], ask: null } satisfies Partial<FileVersion>;
 
 const currentOf = (f: TaskFileView): FileVersion | undefined => f.versions.find((x) => x.n === f.current_version) ?? f.versions.at(-1);
 
@@ -85,13 +88,20 @@ export function DocFrame({ task, doc, pin }: { task: string; doc: TaskDocument; 
 export function FileTab({ task, f, version }: { task: string; f: TaskFileView; version?: number }) {
   const isPerson = useIsPerson();
   const now = currentOf(f);
-  const listed = version !== undefined ? f.versions.find((x) => x.n === version) : now;
-  // A version the listing no longer reaches (it keeps the newest): its own name and type, read by the file's id.
-  const meta = useQuery({ ...fileMetaQuery(f.id, version ?? 0), enabled: !listed && version !== undefined });
-  const v =
-    listed ??
-    (now && meta.data && { ...now, n: version as number, url: `/api/v2/files/${encodeURIComponent(f.id)}?v=${version}`, mime: meta.data.content_type, name: meta.data.name, size: meta.data.size ?? null });
-  if (meta.isError) return <ReadFault what="This file" reads={[meta]} />;
+  const inListing = version !== undefined ? f.versions.find((x) => x.n === version) : now;
+  // A pinned version past the task's listing (it holds the current one): the file's own versions hold it, its still
+  // and size with it. One past those too (they keep the newest) is read by the file's id: its own name and type, and
+  // no still, since the current version's would be another video's.
+  const past = !inListing && version !== undefined;
+  const history = useQuery({ ...taskFileVersionsQuery(task, f.id), enabled: past });
+  const listed = inListing ?? history.data?.versions.find((x) => x.n === version);
+  const meta = useQuery({ ...fileMetaQuery(f.id, version ?? 0), enabled: past && !listed && !history.isPending });
+  const byId =
+    !listed && now && meta.data
+      ? { ...now, ...UNLISTED, n: version as number, url: `/api/v2/files/${encodeURIComponent(f.id)}?v=${version}`, mime: meta.data.content_type, name: meta.data.name, size: meta.data.size ?? null }
+      : undefined;
+  const v = listed ?? byId;
+  if (!listed && !history.isPending && meta.isError) return <ReadFault what="This file" reads={[meta]} />;
   if (!v) return <PageBones />;
   const name = f.title || f.name;
   // Each version keeps the name it was stored under: its viewer and its download follow that version's own.
@@ -146,45 +156,44 @@ function Body({ f, v, onPicture, signable = false }: { f: TaskFileView; v: FileV
   return <FileFrame id={f.id} version={v.n} mime={v.mime} title={`${name}, v${v.n}`} url={v.url} name={stored} size={v.size} poster={v.poster_url} signable={signable} />;
 }
 
+/** The file as the task's listing holds it, with the versions its history read adds (the listing's own first). */
+function withVersions(f: TaskFileView | undefined, history: TaskFileView | undefined): TaskFileView | undefined {
+  if (!f || !history) return f;
+  const known = new Set(f.versions.map((v) => v.n));
+  return { ...f, versions: [...f.versions, ...history.versions.filter((v) => !known.has(v.n))].sort((a, b) => b.n - a.n) };
+}
+
 /** A file open one layer over the task (more.js fileBar): back to the tab under it, its name, which of the task's files
     it is, and its ⋯ (Download, its versions, Compare, Remove). The address keeps its version (`fv`) and the one compared
     with (`fvs`), apart from the tab's own (`v`, `vs`): closing it leaves the tab as it was read. `back` names that tab;
     `onClose` takes the file away, back to it. */
 export function FileView({ t, file, full, back, onClose }: { t: TaskData; file: string; full?: string; back: string; onClose: () => void }) {
   const files = useQuery(taskFilesQuery(t.id));
+  // The task's listing holds each file's current version; its earlier ones come with this file's own read, as it opens.
+  const history = useQuery(taskFileVersionsQuery(t.id, file));
   const me = useQuery(meQuery);
   const search = useTaskWords();
   const navigate = useNavigate();
   // An archived file opens from the Archive menu too; it is not one of the task's files to step through.
   const list = (files.data ?? []).filter((f) => !f.archived);
   const i = list.findIndex((f) => f.id === file);
-  const f = (files.data ?? []).find((x) => x.id === file);
+  const f = withVersions((files.data ?? []).find((x) => x.id === file), history.data ?? undefined);
   const current = f && currentOf(f);
+  // Versions not read yet (or not readable): a file past its first version has earlier ones the listing leaves out.
+  const owed = !history.isSuccess && !!f && (f.current_version > 1 || f.versions.some((x) => x.n > 1));
   // The version the address names (`fv`), else its current one. The listing keeps only a file's newest versions: one
   // past them is read by the file's id, its own name and type, and says so when it cannot be read; never the current.
   const listed = search.fv ? f?.versions.find((x) => x.n === search.fv) : current;
-  const meta = useQuery({ ...fileMetaQuery(file, search.fv ?? 0), enabled: !!f && !!search.fv && !listed });
+  const meta = useQuery({ ...fileMetaQuery(file, search.fv ?? 0), enabled: !!f && !!search.fv && !listed && !history.isPending });
   const unlisted: FileVersion | undefined =
     !listed && search.fv && current && meta.data
-      ? {
-          ...current,
-          n: search.fv,
-          url: `/api/v2/files/${encodeURIComponent(file)}?v=${search.fv}`,
-          mime: meta.data.content_type,
-          name: meta.data.name,
-          size: meta.data.size ?? 0,
-          width: null,
-          height: null,
-          poster_url: null,
-          thumb_url: null,
-          signed: null,
-          answers: [],
-          ask: null,
-        }
+      ? { ...current, ...UNLISTED, n: search.fv, url: `/api/v2/files/${encodeURIComponent(file)}?v=${search.fv}`, mime: meta.data.content_type, name: meta.data.name, size: meta.data.size ?? 0 }
       : undefined;
   const v = listed ?? unlisted;
   const versions = [...(f?.versions ?? [])].sort((a, b) => b.n - a.n);
   const other = search.fvs && search.fvs !== v?.n ? f?.versions.find((x) => x.n === search.fvs) : undefined;
+  // A comparison the address names whose other side is in the versions still owed: it waits for them, or says why not.
+  const otherOwed = !!search.fvs && search.fvs !== v?.n && !other && owed;
   // Compare puts the one before the shown version beside it; the oldest is compared with the one after.
   const pair = versions.find((x) => v && x.n < v.n) ?? versions.find((x) => v && x.n > v.n);
   // The server's rule (ui/app/task-files.ts tfCanRemove): its owner, its requester, or someone who may move tasks.
@@ -228,7 +237,9 @@ export function FileView({ t, file, full, back, onClose }: { t: TaskData; file: 
   const menu = f && v && (
     <Menu trigger={<IconButton icon="more" label="More" size="sm" data-target={`task-version:${t.id}`} />}>
       <MenuItem label="Download" icon="download" onSelect={() => download(v.url, v.name || f.name)} />
-      {versions.length > 1 && (
+      {owed && history.isError && <MenuItem label="Versions" icon="clock" sub="Not read. Try again" onSelect={() => void history.refetch()} />}
+      {owed && !history.isError && <MenuItem label="Versions" icon="clock" sub="Reading…" disabled onSelect={() => undefined} />}
+      {!owed && versions.length > 1 && (
         <MenuSub label="Versions" icon="clock">
           {versions.map((x) => (
             <MenuItem
@@ -240,7 +251,7 @@ export function FileView({ t, file, full, back, onClose }: { t: TaskData; file: 
           ))}
         </MenuSub>
       )}
-      {pair && (
+      {!owed && pair && (
         <MenuItem label="Compare" icon="columns" on={!!other} onSelect={() => void run('task.compare', { task: t.id, against: other ? null : pair.n }, { via: 'click' })} />
       )}
       {(f.archived ? mayRestore : mayRemove) && (
@@ -282,6 +293,10 @@ export function FileView({ t, file, full, back, onClose }: { t: TaskData; file: 
         <ReadFault what="This file" reads={[files, meta]} />
       ) : files.isSuccess && !f ? (
         <Empty title="This file is gone" />
+      ) : f && v && otherOwed ? (
+        <div className="frame fv fv-pair" data-target={`task-changes:${t.id}`}>
+          {history.isError ? <ReadFault what="Its versions" reads={[history]} /> : <PageBones />}
+        </div>
       ) : f && v && other ? (
         <div className="frame fv fv-pair" data-target={`task-changes:${t.id}`}>
           {[other, v]

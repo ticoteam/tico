@@ -6,10 +6,11 @@ from __future__ import annotations
 from typing import Annotated, Any, Literal, NotRequired, TypedDict
 
 from pydantic import Field
+from typing_extensions import TypeAliasType
 
 from ..hubdb import LinkKind
 from ..task_documents import NAMES as DOCUMENT_NAMES
-from ._base import DateTime, answer
+from ._base import ONE_OF, DateTime, answer, hand_written
 from .conversations import Message, MessageSource, PostWarning, ReviewAnswer, SentAs, TaskReviewAskView
 from .pages import PageLinkView, PageWriter
 from .risk import Matter
@@ -160,6 +161,8 @@ class TaskFields(TypedDict):
     """A due-date routine's occurrence, "<automation_id>:<due_on>", on the task it opened: the due is its deadline, not a wake date."""
     owner_name: NotRequired[str]
     """Display name of owner (`owner_id` stays the actor id)"""
+    routine: NotRequired[bool]
+    """Present and true only on server-set housekeeping filed for a bot (an auto dream, an automation's or due-date routine's own turn) that nobody asked for; a task for a person never has it. No request sets it"""
     entity_id: NotRequired[str]
     """The Contacts entity the task is for (an outside party's relationship), "" for none. Set with `entity` on create and update; list a relationship's tasks with `entity=`"""
     requester_name: NotRequired[str]
@@ -422,6 +425,12 @@ class TaskResult(TypedDict):
     answer_id: NotRequired[str | None]
 
 
+# A task deleted to the trash (POST /api/v2/tasks/{tid}/delete): its id.
+@answer
+class TaskDeleted(TypedDict):
+    deleted: str
+
+
 @answer
 class TaskMergeResult(TypedDict):
     task: Task
@@ -476,11 +485,72 @@ class TaskSkipped(TypedDict):
 
 
 @answer
+class TaskRuleRef(TypedDict):
+    id: str
+    text: str
+
+
+@answer
+class TaskRuleHold(TypedDict):
+    """A company rule held the write: nothing it would have changed changed (org_rule_check)."""
+
+    id: str
+    outcome: Literal["blocked", "escalated"]
+    rules: list[TaskRuleRef]
+    operation: str
+    reviewer: str | None
+    text: str
+    too_large: NotRequired[bool]
+
+
+@answer
+class TaskRuleWarning(TypedDict):
+    """The write went through with a company rule's warning."""
+
+    rules: list[TaskRuleRef]
+    text: str
+    too_large: NotRequired[bool]
+
+
+@answer
+class TaskMoveSaved(TypedDict):
+    """The move was saved: the task as it is after, and its new `version`, the one an Undo of a Done names."""
+
+    task: Task
+    moved: Literal[True]
+    version: int
+    rule_warning: NotRequired[TaskRuleWarning]
+
+
+@answer
+class TaskMoveUnchanged(TypedDict):
+    """Nothing moved: the task was there already."""
+
+    task: Task
+    moved: Literal[False]
+    rule_warning: NotRequired[TaskRuleWarning]
+
+
+@answer
+class TaskMoveHeld(TypedDict):
+    """A company rule held the move: nothing changed, and there is nothing to undo."""
+
+    task: Task
+    held: TaskRuleHold
+
+
+# A single move (POST /api/v2/tasks/{tid}/move): saved, unchanged or held, exactly one of them.
+TaskMoved = TypeAliasType("TaskMoved", Annotated[TaskMoveSaved | TaskMoveUnchanged | TaskMoveHeld, ONE_OF])
+
+
+@answer
 class TaskMoveResult(TypedDict):
     batch_id: str
     moved: list[str]
     moved_unseen: int
     skipped: list[TaskSkipped]
+    held: NotRequired[TaskRuleHold]
+    rule_warning: NotRequired[TaskRuleWarning]
 
 
 @answer
@@ -579,8 +649,55 @@ class TaskDetailTask(TaskFields):
 
 
 @answer
+class AssistantOkCited(TypedDict):
+    """The person's message an Assistant's OK was given on: open its chat at that message."""
+
+    message_id: str
+    conversation_id: str
+
+
+@answer
+class AssistantOkDelegation(TypedDict):
+    """An OK the person's own Assistant gave on their word (backend/assistant_oks.py): the line says "via assistant"."""
+
+    words: str
+    """Their words, as they were when the OK was written"""
+    cited: AssistantOkCited | None
+    """Their message, for a reader who may open that chat; null for anyone else"""
+    answer_id: str
+    """The answer this OK is (POST /api/v2/answers/{answer_id}/undo takes it back)"""
+    undone: bool
+    """Taken back since: the line stays, marked undone"""
+
+
+@answer
 class TaskDetailEvent(TypedDict):
+    """One row of the task's history (backend/hubdb_history.py TASK_EVENT_COLUMNS), as the reader may read it."""
+
+    id: str
+    field: str | None
+    """What changed: move, reassign, answer, file, link, subtask…"""
+    created_at: str | None
+    actor: str | None
+    """Who changed it"""
+    old: str | None
+    new: str | None
+    note: str | None
+    via: str | None
+    """Whose hand it went through for the actor (slack, report_manager, assistant…), or null"""
     source: MessageSource
+    delegation: NotRequired[AssistantOkDelegation]
+    """On an OK the person's Assistant gave on their word: their words and the message they came from"""
+    move: NotRequired[str]
+    """On a move: how it moved (forward, back, done, closed, reopen…)"""
+    owner: NotRequired[str]
+    """On a move: the owner of the stage it entered"""
+    was_owner: NotRequired[str]
+    """On a move: the owner before it"""
+    from_kind: NotRequired[Literal["work", "done", "closed"] | None]
+    """On a move: the kind of the stage it left"""
+    to_kind: NotRequired[Literal["work", "done", "closed"] | None]
+    """On a move: the kind of the stage it entered"""
 
 
 @answer
@@ -630,8 +747,12 @@ class TaskDetail(TypedDict):
     children: list[TaskDetailChild]
     parent: NotRequired[TaskDetailParent | None]
     comments: list[Message]
+    """Empty with `view=detail`, which reads the task alone (its chat reads the thread's timeline)"""
     messages: list[Message]
+    """Empty with `view=detail`"""
     has_more: bool
+    own_thread: bool
+    """Whether the task's conversation is its own thread, rather than its owner's main chat"""
     can_comment: NotRequired[bool]
     can_direct: NotRequired[bool]
     """Whether the reader may message an agent's session on the task (`to` on POST /api/v2/tasks/{tid}/comments)"""
@@ -719,6 +840,11 @@ class TaskComments(TypedDict):
     comments: list[Message]
 
 
+@hand_written
+class HeldWrite(TypedDict):
+    """A stand-in: backend/api_schemas/rules.py declares HeldWrite by hand (a write a company rule held)."""
+
+
 @answer
 class CommentResult(TypedDict):
     comment: Message
@@ -785,9 +911,10 @@ class TaskCapProposal(TypedDict):
     id: str
     sender: str
     receiver: str
-    per_day: int
-    status: str
+    per_day: int | None  # null: a proposal to remove the cap
+    status: Literal["pending"]
     proposed_by: str
+    proposed_by_name: NotRequired[str]  # added by the answer's names pass (backend/names.py) for a known actor
     created_at: str
 
 
@@ -798,10 +925,20 @@ class TaskCaps(TypedDict):
 
 
 @answer
+class TaskCapSet(TypedDict):
+    sender: str
+    receiver: str
+    per_day: int | None  # null: the cap was removed
+
+
+@answer
 class TaskCapWrite(TypedDict):
-    cap: dict[str, Any]
-    approval: str
-    status: str
+    """The cap as set or removed; a bot's own change is not applied yet: `approval` names the OK a person decides and
+    `status` is pending."""
+
+    cap: TaskCapSet
+    approval: NotRequired[str]
+    status: NotRequired[Literal["pending"]]
 
 
 @answer
@@ -880,3 +1017,15 @@ class PullRequest(TypedDict):
 class PullRequestList(TypedDict):
     prs: list[PullRequest]
     next_offset: int | None
+
+
+@answer
+class TaskLatestLine(TypedDict):
+    line: str
+    by: str | None
+    at: DateTime
+
+
+@answer
+class TaskLatest(TypedDict):
+    latest: dict[str, list[TaskLatestLine]]

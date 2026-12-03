@@ -176,7 +176,7 @@ def test_an_older_bundle_with_the_slack_row_carries_slack_key_and_a_restore_move
 
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-    from backend import slack_app
+    from backend.modules.channels.slack import slack_app
     from backend.credentials import Vault
     from backend.store import Store
 

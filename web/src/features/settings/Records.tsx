@@ -1,4 +1,4 @@
-import { useQueries, useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQueries, useQuery } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { Button } from '@/kit/Button';
 import { Dialog } from '@/kit/Dialog';
@@ -17,13 +17,13 @@ import { FiguresStrip, ReadFault, Section } from '@/pagekinds';
 import { StateBody } from '@/pagekinds';
 import { fixHref } from './fixes';
 import { Foot, NO_ACCESS, Verb, Word, act, isForbidden, micros } from './parts';
-import { billingFor, changelogQuery, healthQuery, type BillingMonth, type HealthFix } from './queries';
+import { billingFor, changelogQuery, healthQuery, type BillingMonth, type HealthFix, type SessionWorktrees } from './queries';
 import type { ChangelogEntry, ChangelogList } from '@/api/schema';
 import { changelogPage, type HealthCheck, type StuckAgent } from './queries';
 
 /* The sections that are mostly read: Billing, History, Health, Changelog. */
 
-// backend/company_billing.py: anything but `ok` comes with no figures.
+// backend/company_billing.py: STATES = ("active", "low", "paused", "grace"); anything else comes with no figures.
 const NOT_OK: Record<string, string> = {
   no_gateway: 'Billing is not set up here',
   unreachable: "Billing can't be reached",
@@ -100,11 +100,11 @@ function Pay({ b }: { b: BillingMonth }) {
   const cloud = b.cloud;
   const pay = payUrl(cloud?.billing_url);
   const book = payUrl(b.booking_url);
-  if (!cloud?.billing_url && !book) return null;
+  if (!pay && !book) return null;
   return (
     <Foot>
-      {cloud?.billing_url && (
-        <a className="verb" href={cloud.billing_url} target="_blank" rel="noreferrer">
+      {pay && (
+        <a className="verb" href={pay} target="_blank" rel="noreferrer">
           Change plan
         </a>
       )}
@@ -129,7 +129,7 @@ function Pay({ b }: { b: BillingMonth }) {
 
 export function Billing() {
   const [month, setMonth] = useState('');
-  const billing = useQuery(billingFor(month));
+  const billing = useQuery({ ...billingFor(month), placeholderData: keepPreviousData });
   const b = billing.data as BillingMonth | undefined;
   if (!b) {
     if (!billing.isError) return null;
@@ -149,7 +149,7 @@ export function Billing() {
         </a>
       </Empty>
     );
-  if (!['ok', 'low', 'paused', 'grace'].includes(b.state) || !Array.isArray(b.usage)) return <Empty icon="lock" title={NOT_OK[b.state] ?? 'Billing is not set up here'} />;
+  if (!['active', 'low', 'paused', 'grace'].includes(b.state) || !Array.isArray(b.usage)) return <Empty icon="lock" title={NOT_OK[b.state] ?? 'Billing is not set up here'} />;
   const total = b.usage.reduce((n, u) => n + u.total_micros, 0);
   const credits = b.credits.filter((c) => c.left_micros > 0 || c.current);
   return (
@@ -159,7 +159,7 @@ export function Billing() {
         figures={[
           { label: 'Balance', value: micros(b.balance_micros), target: 'setting:balance', sub: status(b) },
           { label: month ? monthWords(b.month) : 'This month', value: micros(total) },
-          { label: 'Plan', value: b.cloud?.plan ?? 'Your own servers', sub: b.cloud?.trial_days_left != null ? `${b.cloud.trial_days_left} days of trial left` : undefined },
+          { label: 'Plan', value: b.cloud?.plan ?? 'Your own servers' },
         ]}
       />
       <Section name="Credit" count={credits.length} target="setting:credit">
@@ -272,6 +272,23 @@ function Stuck({ rows }: { rows: StuckAgent[] }) {
   );
 }
 
+/** Each bot's session worktrees on each computer and the space they take, so a pile-up shows before the disk fills. */
+function Worktrees({ rows }: { rows: SessionWorktrees[] }) {
+  if (rows.length === 0) return null;
+  return (
+    <Section name="Session worktrees" count={rows.length} target="setting:session-worktrees">
+      {rows.map((r) => (
+        <div key={`${r.computer}:${r.bot}`} className="row" title={`${r.name} on ${r.label}`}>
+          <span className="row-title">{r.name}</span>
+          <span className="row-sub">
+            {r.label}: {r.count === 1 ? '1 worktree' : `${r.count} worktrees`}, {(r.bytes / 1024 ** 3).toFixed(1)} GB
+          </span>
+        </div>
+      ))}
+    </Section>
+  );
+}
+
 export function Health() {
   const health = useQuery(healthQuery);
   const h = health.data;
@@ -297,6 +314,7 @@ export function Health() {
         )}
       </Section>
       <Stuck rows={h.stuck ?? []} />
+      <Worktrees rows={h.sessions ?? []} />
     </>
   );
 }

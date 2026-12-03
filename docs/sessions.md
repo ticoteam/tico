@@ -153,12 +153,23 @@ its limit its queued work waits on every computer, and its other bots keep their
 free turn on <computer>" in its thread and on its task. The task shows the same waiting reason as the thread (a paused bot,
 an update, a computer being set up) to anyone who can read the task.
 
-Each task session has a git worktree at `sessions/bot-<slug>/<task>` on branch `tico-session/<task>`. Their number
-is not capped (the worktree limit in [Task worktrees](worktrees.md) counts code worktrees under `tasks/`). When the
-computer runs low on disk, its clean-up removes idle ones, oldest first, keeping their branches
-([Low disk](worktrees.md#low-disk)). A task's worktree goes when the task is finished: at the end of
+Each task session has a git worktree at `sessions/bot-<slug>/<task>` on branch `tico-session/<task>`. A bot holds
+up to 30 of these session worktrees on a computer, and a new one is made only while the computer has at least 5 GB
+free. This limit is separate from the 100 code worktrees a bot can hold ([Task worktrees](worktrees.md)). The limit
+removes nothing to make room: a task that gets no session worktree waits up to two minutes for one, then its turn runs in
+the bot's own checkout, one turn at a time, and the turn's log says why. A task that already has its worktree keeps
+using it at the limit or on a low disk. A task's worktree goes when the task is finished: at the end of
 that bot's turn, or within about 10 minutes for another bot's copy or one whose files were still uploading. A worktree
-with unsaved changes, or commits that are on no remote, stays until someone saves or discards them.
+with unsaved changes, or commits that are on no remote, stays until someone saves or discards them. On a low disk,
+the computer's own clean-up also takes away an open task's worktree that its bot has had no turn in for 24 hours and
+that holds nothing unsaved, other bots' tasks first; the next turn on the task checks it out again
+([Low disk](worktrees.md#low-disk)).
+Health lists each bot's session worktrees on each computer with their size for administrators, measured about every 30 minutes, and
+warns when one bot holds more than 30 or more than a quarter of the computer's disk; the low-disk warning names the
+bot whose worktrees take the most. A worktree whose checkout was stopped before it finished (Git's "initializing" lock) is removed at once, with the
+branch that checkout made. One left that way earlier, by an older runner, is never removed or handed to a turn: its
+turns run in the bot's checkout and say why, and a person saves or removes it. One whose whole checkout was written,
+with only the lock left, is unlocked and used as usual.
 Before making or reusing a session folder, the Computer checks its full path against the Tico install. A link
 such as `sessions` pointing into the install stops the turn with the path named in the error, before any folder
 or Git work. See [Task worktrees](worktrees.md) for code worktrees and cleanup.

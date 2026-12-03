@@ -8,7 +8,7 @@ from backend.tests.helpers.fake_gmail import fake_gmail  # noqa: F401
 from backend.tests.helpers.mail_api import put_mail, seed_org
 from backend.tests.helpers.openapi_v2 import conforms
 from backend import bot_settings as BS
-from backend import slack_channels as SC
+from backend.modules.channels.slack import slack_channels as SC
 from backend.auth import Identity
 
 
@@ -129,7 +129,7 @@ def test_the_slack_thread_and_pass_answer_as_the_v2_contract_declares(api, tmp_p
 
 
 def test_a_bots_mail_and_review_count_are_read_from_gmail_with_rule_hits_from_runs(api, tmp_path, fake_gmail):
-    from backend import mailbox_access as MA
+    from backend.modules.channels.mail import mailbox_access as MA
 
     setup_sources(api, tmp_path)
     with api.app.state.store.transaction() as c:

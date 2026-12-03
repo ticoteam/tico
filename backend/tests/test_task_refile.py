@@ -166,6 +166,36 @@ def test_the_hand_off_the_old_stage_filed_closes_as_after_back_and_a_sub_task_st
     assert E.task(c, sub["id"])["status"] == "open"
 
 
+def test_a_refiled_task_that_depends_on_its_hand_off_ends_with_one_open_visit(c, boards):
+    """FV-14 bug 3 (as HotMic #95 was for `move`): the old visit ends before what its stage filed closes. Closing the
+    hand-off releases a task that depends on it (task_depends.release); with its visit still open that moved it on
+    from inside the refile, and the refile then opened a second visit beside it."""
+    from backend import task_relations as TR
+
+    stages = (
+        {
+            "name": "Contract",
+            "owner": "bot:builder",
+            "on_enter": {"file_into": "general"},
+            "requirements": [{"kind": "owner_done"}],
+        },
+        {"name": "Signed", "owner": "bot:builder", "requirements": [{"kind": "owner_done"}]},
+    )
+    X.pipeline(c, "sales", "Sales", stages)
+    deal = X.new_task(c, ANA, "Acme deal", "sales", assignee=ANA)
+    [handoff] = c.execute(
+        "SELECT to_task_id FROM links WHERE from_task_id=? AND kind='handoff'", (deal["id"],)
+    ).fetchone()
+    assert TR.relate(c, ANA, deal["id"], handoff, "depends_on")
+    X.say_done(c, E.task(c, deal["id"]))  # its own work is finished: only the hand-off holds it
+    assert E.task(c, deal["id"])["stage"]["name"] == "Contract"
+    E.refile(c, deal["id"], "backlog", None, ANA, "Not this quarter")
+    assert E.task(c, handoff)["status"] == "closed"
+    opened = c.execute("SELECT stage_id FROM visits WHERE task_id=? AND left_at IS NULL", (deal["id"],)).fetchall()
+    assert [r[0] for r in opened] == [E.task(c, deal["id"])["stage_id"]]
+    assert E.task(c, deal["id"])["pipeline_id"] == "backlog"
+
+
 def test_a_task_made_without_a_prefix_keeps_no_label_after_it_moves(c, boards):
     c.execute("UPDATE pipelines SET prefix=NULL WHERE id='general'")  # a pipeline with no prefix, as General had
     row = X.new_task(c, ANA, "Untitled", "general", assignee=ANA)

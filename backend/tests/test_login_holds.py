@@ -31,12 +31,40 @@ def test_a_reset_in_words_is_honored_and_a_past_or_unreadable_one_falls_back_to_
     assert login_holds.reset_from_text(agy.format("1h13.5s", "soon"), hit) == datetime(
         2026, 10, 19, 2, 47, 0, 500000, tzinfo=timezone.utc
     )
+    # A stamp already past, or further off than any plan's period, gives way to a usable delay.
+    assert login_holds.reset_from_text(agy.format("1h13.5s", "2026-10-19T01:00:00Z"), hit) == datetime(
+        2026, 10, 19, 2, 47, 0, 500000, tzinfo=timezone.utc
+    )
+    assert login_holds.reset_from_text(agy.format("1h13.5s", "2026-12-19T01:00:00Z"), hit) == datetime(
+        2026, 10, 19, 2, 47, 0, 500000, tzinfo=timezone.utc
+    )
     # A stamp shaped right that names no real time falls through to the delay.
     assert login_holds.reset_from_text(agy.format("1h13.5s", "2026-13-45T99:00:00Z"), hit) == datetime(
         2026, 10, 19, 2, 47, 0, 500000, tzinfo=timezone.utc
     )
     assert login_holds.reset_from_text(agy.format("999999999h", "soon"), hit) is None
     assert login_holds.reset_from_text(agy.format("later", "soon"), hit) is None
+    # A rate limit's google.rpc.RetryInfo, and Antigravity 1.5's "Resets in" in its message, are delays too, beside
+    # Google's quota or rate-limit status only; the quota's own delay wins over a retry's, unless it is unusable.
+    rate = "Error 429, Message: Too many requests., Status: RESOURCE_EXHAUSTED, Details: [map[retryDelay:30s]]"
+    assert login_holds.reset_from_text(rate, hit) == datetime(2026, 10, 19, 1, 47, 17, tzinfo=timezone.utc)
+    assert login_holds.reset_from_text(
+        "RESOURCE_EXHAUSTED (code 429): You have exhausted your capacity. Resets in 4m42s.", hit
+    ) == datetime(2026, 10, 19, 1, 51, 29, tzinfo=timezone.utc)
+    assert login_holds.reset_from_text(f"{rate} map[quotaResetDelay:1h]", hit) == datetime(
+        2026, 10, 19, 2, 46, 47, tzinfo=timezone.utc
+    )
+    assert login_holds.reset_from_text(f"{rate} map[quotaResetDelay:0s]", hit) == datetime(
+        2026, 10, 19, 1, 47, 17, tzinfo=timezone.utc
+    )
+    assert login_holds.reset_from_text("Error 503, Status: UNAVAILABLE, Details: [map[retryDelay:30s]]", hit) is None
+    # The reset the runner worked out and wrote into the quota failure (runner-rs hosts/antigravity.rs); the same words
+    # with no quota or rate limit beside them name none.
+    runner_said = "Antigravity usage limit: you have reached your Antigravity quota for this period (QUOTA_EXHAUSTED)"
+    assert login_holds.reset_from_text(f"{runner_said}; it resets at 2026-10-19T03:05:00Z", hit) == datetime(
+        2026, 10, 19, 3, 5, tzinfo=timezone.utc
+    )
+    assert login_holds.reset_from_text("Maintenance; it resets at 2026-10-19T03:05:00Z", hit) is None
     # Never a hold of no time, and a weekly reset days away is kept as it is.
     assert login_holds.believable("2026-10-19T01:00:00Z", hit) is None
     assert login_holds.believable("2026-10-23T09:00:00Z", hit)
@@ -947,6 +975,26 @@ def test_a_refused_request_flagged_with_the_logins_limit_says_it_was_refused(api
     assert login_holds.window("") == "plan usage limit"
 
 
+def test_a_limited_turn_the_runner_says_needs_a_claude_code_update_is_a_refused_request(api, monkeypatch):
+    # The runner's failure text for this refusal (runner-rs/src/hosts/claude.rs needs_update), on a turn it also
+    # flagged limited: the person reads the update, and the login is not held for a usage limit.
+    at(monkeypatch, "2026-10-19T01:46:47.000000Z")
+    machine = runner(api)
+    assign(api, machine, "ops")
+    ready(api, machine, ["ops"])
+    post(api, "tasks", {"owner": "ops", "title": "Work", "body": "Please do it."})
+    error = (
+        "Update Claude Code on this computer: version 2.1.220 cannot run this model, which needs 2.1.280 or newer. "
+        "Claude Code said: API Error: 400 Claude Code 2.1.220 does not support this model; version 2.1.280 or newer "
+        "is required."
+    )
+    limit(api, machine, claim(api, machine), errors=(error,))
+    with api.app.state.store.read() as c:
+        focus = H.status(c, "ops")["focus"]
+        assert focus.startswith("Primary fake refused the request (Update Claude Code on this computer:"), focus
+        assert "plan usage limit" not in focus
+
+
 def test_both_limits_in_one_window_keep_two_holds_each_with_its_own_retry(api, monkeypatch):
     machine = two_bots(api, monkeypatch)
     post(api, "tasks", {"owner": "ops", "title": "Work", "body": "Please do it."})
@@ -1093,6 +1141,46 @@ def test_a_model_at_capacity_holds_the_login_minutes_and_a_later_real_quota_is_s
         assert "API quota or billing limit" in H.status(c, "ops")["focus"]
 
 
+def test_a_typed_failure_decides_quota_or_busy_model_and_keeps_the_runners_reset_over_its_words(api, monkeypatch):
+    # The runner read Claude's own status (runner-rs/src/hosts/failure.rs): a 429 whose error says "at capacity" is the
+    # login's quota until the reset it carries; a 529 in plain words is a busy model.
+    at(monkeypatch, "2026-10-23T03:04:45.000000Z")
+    machine = runner(api)
+    assign(api, machine, "ops")
+    ready(api, machine, ["ops"])
+    post(api, "tasks", {"owner": "ops", "title": "Work", "body": "Please do it."})
+    post(api, "tasks", {"owner": "ops", "title": "More work", "body": "Please do it."})
+    limit(
+        api,
+        machine,
+        claim(api, machine),
+        errors=("Selected model is at capacity. Please try a different model.",),
+        limit_resets_at="2026-10-23T04:34:45Z",
+        failure={"kind": "usage_limit", "code": "api_error_429", "retryable": True, "capacity": False},
+    )
+    with api.app.state.store.read() as c:
+        hold = login_holds.get(c, machine["runner_id"], "", "fake")
+        assert hold["until"].startswith("2026-10-23T04:34:45") and not hold["capacity"]
+    login_holds_clear(api, machine)
+    at(monkeypatch, "2026-10-23T05:00:00.000000Z", api)
+    ready(api, machine, ["ops"])
+    limit(
+        api,
+        machine,
+        claim(api, machine),
+        errors=("API Error: Repeated server errors",),
+        failure={"kind": "usage_limit", "code": "api_error_529", "retryable": True, "capacity": True},
+    )
+    with api.app.state.store.read() as c:
+        hold = login_holds.get(c, machine["runner_id"], "", "fake")
+        assert hold["until"].startswith("2026-10-23T05:02:00") and hold["capacity"]
+
+
+def login_holds_clear(api, machine):
+    with api.app.state.store.transaction() as c:
+        login_holds.clear(c, machine["runner_id"], "", "fake")
+
+
 def test_a_capacity_notice_during_a_quota_hold_leaves_the_providers_reset_where_it_was(api):
     with api.app.state.store.transaction() as c:
         quota = login_holds.record(
@@ -1157,3 +1245,27 @@ def test_canonical_parses_the_readiness_once_per_transaction(api, monkeypatch):
             ),
         )
         assert login_holds.canonical(c, rid, "solo", "fake") == ""
+
+
+def test_a_plan_read_since_the_limit_ends_only_a_quota_hold_it_shows_room_on(api):
+    """login_holds.after_reading: a usage read asked after the limit was met, with every window below it, ends the
+    plan's usage-limit hold as Try now does (`cut` kept). A refusal or a busy model is not the plan's quota, and a read
+    of the week alone says nothing of a 5-hour hold."""
+    week = "You've hit your weekly limit · resets Dec 1, 5am (UTC)"
+    five = "You've hit your session limit · resets 2:40am (UTC)"
+    refused = "API Error: 400 This organization does not support this model"
+    hit = H.shift(H.now(), seconds=-60)
+    with api.app.state.store.transaction() as c:
+        for sid, notice in (("w", week), ("f", five), ("r", refused)):
+            login_holds.record(c, "", login_holds.subscription_login(sid), "claude", hit, error=notice)
+        before = H.shift(hit, seconds=-1)
+        assert not login_holds.after_reading(c, "w", "claude", before, 4)  # asked before the limit
+        assert not login_holds.after_reading(c, "w", "claude", H.now(), 99.5)  # still at it
+        assert not login_holds.after_reading(c, "f", "claude", H.now(), 4, weekly_only=True)
+        assert not login_holds.after_reading(c, "r", "claude", H.now(), 4)
+        assert not login_holds.after_reading(c, "none", "claude", H.now(), 4)
+        held = login_holds.get(c, "", login_holds.subscription_login("w"), "claude")["until"]
+        assert login_holds.after_reading(c, "w", "claude", H.now(), 4, weekly_only=True)
+        hold = login_holds.get(c, "", login_holds.subscription_login("w"), "claude")
+        assert hold["until"] <= H.now() and hold["cut"] == held
+        assert login_holds.after_reading(c, "f", "claude", H.now(), 4)  # a read with the 5 hours too

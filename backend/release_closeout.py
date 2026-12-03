@@ -309,7 +309,7 @@ def slack_actor(conn: "sqlite3.Connection", task_id: str) -> str:
 
 
 def _slack_reply(conn: "sqlite3.Connection", task_id: str, key: str, text: str) -> int:
-    from . import slack_bots as SB
+    from . import channel_hooks
 
     H = _h()
     task: Row = H.task(conn, task_id) or {}
@@ -324,12 +324,7 @@ def _slack_reply(conn: "sqlite3.Connection", task_id: str, key: str, text: str) 
     bot_row: Row = (H.bot(conn, bot) or {}) if bot else {}
     if bot_row.get("state") != "active":
         return 0
-    SB.need(conn, bot, SB.slack_entry(conn, None, bot), "post")
-    SB.not_onboarding(conn, bot)
-    entry = SB.postable(conn, None, thread[0])
-    return int(
-        SB.queue_post(conn, bot, entry, thread[1], SB.check_text(text), task_id=task_id, occurrence_key=key)["created"]
-    )
+    return channel_hooks.slack().reply_in_thread(conn, bot, thread[0], thread[1], text, task_id=task_id, key=key)
 
 
 def _skipped(conn: "sqlite3.Connection", task_id: str, what: str, why: object) -> None:

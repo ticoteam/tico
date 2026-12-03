@@ -5,7 +5,8 @@
   "source": {
     "real": true,
     "recorded": "2026-10-16",
-    "how": "record_replays: the installed CLI through replay_proxy.py"
+    "how": "record_replays: the installed CLI through replay_proxy.py",
+    "edited": "2026-11-28: thread/start and turn/start carry T3 Code's granular approval policy (only MCP elicitations asked) and approvalsReviewer user in place of approvalPolicy never; the CLI's replies are as recorded; 2026-11-28: initialize opts out of turn/diff/updated, and turn/start carries summary auto, the thread's folder and sandbox (T3 Code)"
   },
   "turns": [
     {

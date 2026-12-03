@@ -13,7 +13,9 @@ import base64
 from collections import OrderedDict
 from collections.abc import Callable
 from contextvars import copy_context
+from dataclasses import dataclass
 import hashlib
+import json
 import math
 from pathlib import Path
 import re
@@ -21,11 +23,13 @@ import secrets
 import sqlite3
 import threading
 import time
+from typing import cast
 import weakref
 
 from fastapi import Request
 from pydantic import Field
 
+from . import api_routing
 from . import outcome_stats
 from . import question_marks
 from . import run_triggers as RT
@@ -33,30 +37,20 @@ from . import task_privacy as privacy
 from . import teammate_access as TA
 from .privacy_index import ReadIndex
 from .bot_access import q, qlist
+from .deps import Injected
 from .models import Contract
 from .store import H, Problem
 
 # Rows and seconds per query; `max_rows` in the request may only lower the cap.
 LIMITS = {"owner": (5000, 20.0), "human": (500, 5.0), "bot": (500, 5.0)}
+# The most one answer's rows may take as JSON, base64 included, whatever the row cap: wide values stop it sooner.
+ANSWER_BYTES = 16 << 20
+FETCH_ROWS = 100  # rows read and converted at a time
 # Readable as they are, by everyone: nothing personal, nothing secret, plus the schema.
 OPEN = {"rate_limits", "service_health", "learnings", "sqlite_master"}
 # A message's own read rule (guarded), as a view of the unfiltered messages that no caller reads by name: the views of
 # the tables read it, `messages` among them with the timeline's cut (a person's timeline shows only messages with a seq).
 READABLE_MESSAGES = "readable_messages"
-# The Company page's tables the owner reads as the page's API does; the readers' own tables are not here at all.
-COMPANY_PAGE_OWNER_TABLES = (
-    "company_page_settings",
-    "audiences",
-    "audience_sources",
-    "disclosure_revisions",
-    "disclosure_rules",
-    "editions",
-    "edition_sources",
-    "edition_checks",
-    "page_stats",
-    "stat_board_approvals",
-    "page_releases",
-)
 # Table-valued functions SQLite reports like tables of the main schema.
 TABLE_FUNCTIONS = {"json_each", "json_tree"}
 SAFE_COLUMNS = {
@@ -595,6 +589,7 @@ _TABLE_DEPS: dict[str, tuple[str, ...]] = {
     "attempt_events": ("attempts",),
     "attempt_inputs": ("attempts",),
     "attempt_conversations": ("attempts",),
+    "attempt_notes": ("attempts",),
     "bot_transition_checkpoints": ("conversations",),
     "kpi_readings": ("kpis",),
     "kpi_definitions": ("kpis",),
@@ -660,6 +655,7 @@ GUARDED_TABLES = frozenset(
         "attempt_events",
         "attempt_inputs",
         "attempt_conversations",
+        "attempt_notes",
         "bot_transition_checkpoints",
         "humans",
         "seats",
@@ -701,6 +697,7 @@ GUARDED_TABLES = frozenset(
         "meeting_comments",
         "import_refs",
         "market_pages",
+        "market_docs",
         "docs",
         "doc_versions",
         "linked_docs",
@@ -714,7 +711,6 @@ GUARDED_TABLES = frozenset(
         "slack_posts",
         "read_index",
         "task_file_reviews",
-        *COMPANY_PAGE_OWNER_TABLES,
     }
 )
 # Tables whose predicates or teammate masks consult TA.hidden(..., ("human", "group")).
@@ -1222,10 +1218,10 @@ def guarded(c, auth, who, inner, function, columns=None, unseen=None, private=No
         "json_extract(detail,'$.task_id') IN (SELECT id FROM tasks))"
     )
     if want("events"):
-        from . import mailbox_access, threads
+        from . import channel_hooks, threads
         from .automations import INTAKE_AUTOMATION, readable_intake_ids
 
-        inboxes = mailbox_access.readable_intake_inboxes(c, who)
+        inboxes = channel_hooks.mail().readable_intake_inboxes(c, who)
         events += (
             f" AND (coalesce(target,'') NOT GLOB {q(INTAKE_AUTOMATION + '*')} "
             f"OR target IN {qlist(sorted(readable_intake_ids(c, who, inboxes=inboxes)))})"
@@ -1281,9 +1277,11 @@ def guarded(c, auth, who, inner, function, columns=None, unseen=None, private=No
         "jobs": f"{bots_visible('bot_id')} AND {by_message}",
         # A run with a job is read with its job; one recorded with no lease (the demo seed, a run from before leases)
         # with its bot and the message that started it. Either way its task, when it has one, must be readable too.
+        # CASE WHEN avoids SQLite's MULTI-INDEX OR plan on attempts(task_id), which would scan and sort all attempts
+        # instead of streaming attempts_created_id in (created_at DESC, id DESC) order for LIMIT queries.
         "attempts": (
             f"(CASE WHEN job_id IS NULL THEN {bots_visible('bot_id')} AND (message_id IS NULL OR {by_message}) "
-            f"ELSE {by_job} END) AND (task_id IS NULL OR {by_task}) AND " + attempt_gate
+            f"ELSE {by_job} END) AND (CASE WHEN task_id IS NULL THEN 1 ELSE {by_task} END) AND " + attempt_gate
         ),
         "job_recovery": by_job + " AND " + by_attempt,
         "attempt_events": by_attempt
@@ -1292,6 +1290,7 @@ def guarded(c, auth, who, inner, function, columns=None, unseen=None, private=No
         + (f" AND NOT (kind IN ('delta','message') AND attempt_id IN ({unsettled}))" if unsettled else ""),
         "attempt_inputs": by_attempt,
         "attempt_conversations": by_attempt,
+        "attempt_notes": by_attempt,
         "bot_transition_checkpoints": "conversation_id IN (SELECT id FROM conversations)",
         "humans": TA.sql_visible(c, who, "id", bare="human", unseen=unseen) if want("humans") else "0",
         # Recruiting seats are roles on the company chart that everyone sees (backend/lifecycle.py): their titles,
@@ -1325,7 +1324,7 @@ def guarded(c, auth, who, inner, function, columns=None, unseen=None, private=No
         "market_evidence": "1",
         "market_citations": "1",
         "market_insights": "1",
-        # Page monitors and the weekly briefings (backend/market_watch.py, backend/market_briefing.py): public pages the
+        # Page monitors and the weekly briefings (backend/modules/market/market_watch.py, backend/modules/market/market_briefing.py): public pages the
         # team watches and what the Librarian wrote about them, the market's to read.
         "entity_watches": "1",
         "market_briefings": "1",
@@ -1349,14 +1348,13 @@ def guarded(c, auth, who, inner, function, columns=None, unseen=None, private=No
         # count(*) from the base table, which the authorizer rightly refuses.
         "listening_sources": "id IS NOT NULL" if admin and not bot else "id IS NULL",
         "listening_items": "id IS NOT NULL" if admin and not bot else "id IS NULL",
-        # The roster, the sign-in lists and roles, onboarding: for the owner and the Admins. Never the key that
-        # hashes roadmap visitors' addresses: with it the small IPv4 space turns every stored hash back into an address.
+        # The roster, the sign-in lists and roles, onboarding: for the owner and the Admins.
         # The setup research job (backend/strategy_setup.py) holds the owner's words and an unpublished draft, and the
         # imported company file (backend/company_import.py) its unpublished strategy: the owner's.
         # Nor the never-stuck reading's tasks and break sentences (health.NEVER_STUCK_TASKS_KEY): they name tasks an
         # Admin may not read. Its numbers (health:never_stuck) are readable.
         "registry_metadata": (
-            "key NOT IN ('roadmap_ip_secret','health:never_stuck:tasks')"
+            "key NOT IN ('health:never_stuck:tasks')"
             + ("" if owner else " AND key NOT IN ('strategy.draft_from','onboarding.company_file')")
         )
         if admin and not bot
@@ -1377,6 +1375,7 @@ def guarded(c, auth, who, inner, function, columns=None, unseen=None, private=No
         "meeting_comments": by_meeting,
         "import_refs": by_meeting,
         "market_pages": "1",
+        "market_docs": "1",
         "docs": "id IS NOT NULL",
         "doc_versions": "doc_id IN (SELECT id FROM docs)",
         "linked_docs": "id IS NOT NULL",
@@ -1403,10 +1402,6 @@ def guarded(c, auth, who, inner, function, columns=None, unseen=None, private=No
         "OR id IN (SELECT blob_id FROM media_assets))",
         "archives": "1" if owner else "0" if bot else f"owner={me}",
         "service_jobs": "1" if owner else "0" if bot else f"requested_by={me}",
-        # The Company page's own rules, drafts, stats and approvals: the owner's, as the page's API shows them. The
-        # readers' tables (who they are, their sessions and invites, what they wrote, what they read) are not listed, so
-        # they are denied to everyone, the owner included.
-        **{table: "1" if owner else "0" for table in COMPANY_PAGE_OWNER_TABLES},
         "outbound_actions": f"channel='slack' AND id IN (SELECT id FROM {inner(READABLE_MESSAGES)})" if owner else "0",
         "slack_posts": by_message if owner else "0",
         # Which history rows are settled (backend/read_deps.py): read by the message and run gates, by no caller.
@@ -1909,6 +1904,12 @@ def connect(
             "live_meeting_access",
             "live_meeting_bots",
             "live_meeting_turns",
+            # A private task's reader by a meeting it came from or a call it follows up (hubdb.task_private_readable),
+            # read when a page's check asks whether its reader may read the task the page is attached to.
+            "meeting_participant_readers",
+            "meeting_task_links",
+            "call_follow_ups",
+            "calls",
             "letters",
             "letter_proofs",
             "letter_outbox_grants",
@@ -2213,10 +2214,28 @@ def json_value(value):
     return value
 
 
+def _wire_bytes(row):
+    """Serialized JSON byte length of a converted row (accounts for escapes such as NUL or quotes)."""
+    return len(json.dumps(row, separators=(",", ":"))) + 1
+
+
 def run(conn, sql, params, cap, seconds):
-    """Execute one read statement; returns the response body or raises a Problem with SQLite's words."""
+    """Execute one read statement; returns the response body or raises a Problem with SQLite's words. Rows are read and
+    converted a batch at a time, and the answer stops before the row that would take it past ANSWER_BYTES."""
     deadline = time.monotonic() + seconds
     interrupted = False
+    kind = STATEMENT.match(sql)
+    explain = bool(kind and kind[1].lower().startswith("explain"))
+    blobs = False
+
+    def convert(row):
+        out = []
+        for value in row:
+            value = json_value(value)
+            if isinstance(value, str) and explain:
+                value = value.replace(conn.private_prefix, "").replace(conn._fn_prefix, "")
+            out.append(value)
+        return out
 
     def progress():
         nonlocal interrupted
@@ -2225,9 +2244,28 @@ def run(conn, sql, params, cap, seconds):
 
     conn.set_progress_handler(progress, 2000)
     started = time.monotonic()
+    rows: list[list] = []
+    more = oversize = False
+    size = 0
     try:
         cursor = conn.execute(sql, params)
-        rows = cursor.fetchmany(cap + 1)
+        while not oversize and len(rows) < cap:
+            want = min(FETCH_ROWS, cap - len(rows))
+            batch = cursor.fetchmany(want)
+            for row in batch:
+                converted = convert(row)
+                size += _wire_bytes(converted)
+                if size > ANSWER_BYTES:
+                    oversize = True
+                    break
+                blobs = blobs or any(isinstance(value, bytes) for value in row)
+                rows.append(converted)
+            if len(batch) < want:
+                break
+            if time.monotonic() > deadline:  # converting is Python work the progress handler does not see
+                interrupted = True
+                raise sqlite3.OperationalError("interrupted")
+        more = oversize or (len(rows) == cap and bool(cursor.fetchmany(1)))
     except sqlite3.OperationalError as exc:
         # SQLite wraps an interrupt from a nested SELECT inside a Python UDF
         # as "user-defined function raised exception". Preserve its cause.
@@ -2242,31 +2280,37 @@ def run(conn, sql, params, cap, seconds):
         raise Problem("sql", str(exc), 422) from exc
     finally:
         conn.set_progress_handler(None, 0)
-    ms = round((time.monotonic() - started) * 1000)
-    blobs = any(isinstance(value, bytes) for row in rows for value in row)
-    kind = STATEMENT.match(sql)
-    explain = bool(kind and kind[1].lower().startswith("explain"))
+    finished = time.monotonic()
+    if finished > deadline:
+        conn._tainted = True
+        raise Problem("timeout", f"Query stopped after {seconds:g} s; narrow it or add a LIMIT", 422)
+    ms = round((finished - started) * 1000)
     result = {
         "columns": [d[0] for d in cursor.description or ()],
-        "rows": [
-            [
-                json_value(value).replace(conn.private_prefix, "").replace(conn._fn_prefix, "")
-                if isinstance(value, str) and explain
-                else json_value(value)
-                for value in row
-            ]
-            for row in rows[:cap]
-        ],
-        "row_count": min(len(rows), cap),
-        "truncated": len(rows) > cap,
+        "rows": rows,
+        "row_count": len(rows),
+        "truncated": more,
         "ms": ms,
     }
-    if blobs:
-        result["note"] = "BLOB values are base64"
+    notes = ["BLOB values are base64"] if blobs else []
+    if oversize:
+        notes.append(
+            f"Stopped at {len(rows)} rows: the answer reached its {ANSWER_BYTES >> 20} MiB limit; select fewer or narrower rows"
+        )
+    if notes:
+        result["note"] = "; ".join(notes)
     return result
 
 
-def install_sql(app, store, auth):
+@dataclass(frozen=True)
+class Services:
+    audit: Audit
+    pool: SqlPool
+    limiter: TokenBucket
+
+
+def wire(app, *, store) -> None:
+    """The app's audit, connection pool and rate limiter for `POST /api/v2/sql`, built once where the routes go in."""
     audit = Audit(store)
     pool = SqlPool()
     limiter = TokenBucket()
@@ -2274,65 +2318,79 @@ def install_sql(app, store, auth):
     weakref.finalize(store, pool.close)
     app.state.sql_pool = pool
     app.state.sql_rate_limiter = limiter
+    app.state.sql_services = Services(audit=audit, pool=pool, limiter=limiter)
 
-    @app.post("/api/v2/sql")
-    def query(request: Request, body: Query):
-        who = request.state.identity
-        if not STATEMENT.match(body.sql):
-            raise Problem("sql", "Send one SELECT, WITH or EXPLAIN QUERY PLAN statement", 422)
-        if who.role != "runner":
-            limiter.take(who.actor)
-        # Audit metadata cannot copy literals or SQL error excerpts from private work.
-        detail = {
-            "query_hash": hashlib.sha256(body.sql.encode()).hexdigest(),
-            "query_bytes": len(body.sql.encode()),
-            "rows": 0,
-            "ms": 0,
-            "error": None,
-        }
-        audited = True
-        try:
-            with store.read() as c:
-                principal = who
-                if who.role == "runner":
-                    # Only a personal Mac reads SQL with its registering person's rights.
-                    row = c.execute("SELECT owner_id,platform FROM runners WHERE id=?", (who.runner_id,)).fetchone()
-                    if not str(row["platform"] or "").startswith("darwin"):
-                        raise Problem(
-                            "forbidden",
-                            "Only a Mac's runner credential reads as its operator; use a personal API token",
-                            403,
-                        )
-                    principal = auth.identity_for_actor(c, "human:" + row["owner_id"])
-                    try:
-                        limiter.take(principal.actor)
-                    except Problem:
-                        audited = False
-                        raise
-                    detail["as"] = principal.actor
-                cap, seconds = LIMITS[principal.role]
-                if body.max_rows:
-                    cap = min(cap, body.max_rows)
-                conn = connect(
-                    store.settings.db_path,
-                    c,
-                    auth,
-                    principal,
-                    seconds=seconds,
-                    statement=body.sql,
-                    pool=pool,
-                    pool_age=store.pool_age,
-                    assistant_bot=store.settings.assistant_bot,
+
+router = api_routing.router()
+
+
+@router.post("/api/v2/sql")
+def query(request: Request, body: Query, deps: Injected):
+    store = deps.store
+    auth = deps.auth
+    services: Services = request.app.state.sql_services
+    audit = services.audit
+    pool = services.pool
+    limiter = services.limiter
+    who = request.state.identity
+    if not STATEMENT.match(body.sql):
+        raise Problem("sql", "Send one SELECT, WITH or EXPLAIN QUERY PLAN statement", 422)
+    if who.role != "runner":
+        limiter.take(who.actor)
+    # Audit metadata cannot copy literals or SQL error excerpts from private work.
+    detail = {
+        "query_hash": hashlib.sha256(body.sql.encode()).hexdigest(),
+        "query_bytes": len(body.sql.encode()),
+        "rows": 0,
+        "ms": 0,
+        "error": None,
+    }
+    audited = True
+    try:
+        with store.read() as c:
+            principal = who
+            if who.role == "runner":
+                # Only a personal Mac reads SQL with its registering person's rights.
+                row = cast(
+                    sqlite3.Row,
+                    c.execute("SELECT owner_id,platform FROM runners WHERE id=?", (who.runner_id,)).fetchone(),
                 )
+                if not str(row["platform"] or "").startswith("darwin"):
+                    raise Problem(
+                        "forbidden",
+                        "Only a Mac's runner credential reads as its operator; use a personal API token",
+                        403,
+                    )
+                principal = auth.identity_for_actor(c, "human:" + row["owner_id"])
                 try:
-                    result = run(conn, body.sql, body.params, cap, seconds)
-                    detail.update(rows=result["row_count"], ms=result["ms"])
-                    return result
-                finally:
-                    conn.close()
-        except Problem as exc:
-            detail["error"] = exc.code
-            raise
-        finally:
-            if audited:
-                audit.record(who.actor, detail)
+                    limiter.take(principal.actor)
+                except Problem:
+                    audited = False
+                    raise
+                detail["as"] = principal.actor
+            cap, seconds = LIMITS[principal.role]
+            if body.max_rows:
+                cap = min(cap, body.max_rows)
+            conn = connect(
+                store.settings.db_path,
+                c,
+                auth,
+                principal,
+                seconds=seconds,
+                statement=body.sql,
+                pool=pool,
+                pool_age=store.pool_age,
+                assistant_bot=store.settings.assistant_bot,
+            )
+            try:
+                result = run(conn, body.sql, body.params, cap, seconds)
+                detail.update(rows=result["row_count"], ms=result["ms"])
+                return result
+            finally:
+                conn.close()
+    except Problem as exc:
+        detail["error"] = exc.code
+        raise
+    finally:
+        if audited:
+            audit.record(who.actor, detail)

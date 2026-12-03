@@ -1,21 +1,26 @@
 import { keepPreviousData, queryOptions, type QueryKey } from '@tanstack/react-query';
-import { answered, ApiError, api, toError } from '@/api/client';
-import type { OkPreview, PagePublished, PageShown, PipelineSettingsResult, PublishPageBody, TaskDetail, TaskDetailChild, TaskFileList, TaskLinkView, TaskRequirement, TaskResult } from '@/api/schema';
-import { asksGone, keys, meQuery, queryClient, quietRoot, write } from '@/data';
+import { answered, ApiError, api, operation, toError, type OperationAnswer, type OperationInput } from '@/api/client';
+import type { HistoryEvent } from './Delegated';
+import type { PagePublished, PageShown, TaskDetail, TaskDetailChild, TaskLinkView, TaskRequirement, TaskResult } from '@/api/schema';
+import { asksGone, keys, meQuery, queryClient, quietRoot, readLanded, readStarts, write } from '@/data';
 import { newId } from '@/lib/ids';
 import { timelineQuery } from '@/conversation';
 import { flowQuery, flowSnoozedAsksQuery, leaveNeedsYou, pipelinesQuery, settleNeedsYou } from '@/features/tasks/routing';
-import type { FileLibrary, FileSearch, ReconcileTaskShotsBody, ReconcileTaskShotsResponse, TaskFileResult, TaskFileView } from '@/api/schema';
+import type { TaskFileResult, TaskFileView } from '@/api/schema';
 
 /* One open task: its detail (GET /api/v2/tasks/{tid}, kept current by the stream under keys.tasks.detail), the files
    and pages it shows (under the detail key, re-read when the stream says its files changed), the stages it can move
    to. Every change is a write shown first. */
 
-quietRoot('flow');
+// Flow's root is registered by features/tasks (its reads never read again just for a page opening): registering it
+// here too, after that module, would put its minute back.
 quietRoot('pipelines');
 
 const enc = encodeURIComponent;
 const taskPath = (id: string) => `/api/v2/tasks/${enc(id)}` as const;
+/* Outside the v2 contract, so on `api`: a session's execution, a file's meta and a page version's text, a task's links
+   and readers, a mail message, and the access, key and Tools-chat grants (no api_v2 mark on their routes; access
+   requests are kept internal on purpose, test_openapi_v2). A file upload is a form the contract does not describe. */
 
 /** The task as this view holds it: the task row (with its chat and links) and what its detail adds, flat, so a live
     patch of the row lands. */
@@ -35,6 +40,13 @@ export type TaskData = TaskDetail['task'] & {
   stopped_agent: NonNullable<TaskDetail['stopped_agent']> | null;
   /** The task's note (a legal matter's case in brief): the task read carries it, the schema does not name it yet. */
   note?: string | null;
+  /** Its history as the task read gives it (Details draws the OKs given via the person's Assistant from it). */
+  events?: HistoryEvent[];
+  /** Whether its chat is its own thread (else its owner's main chat): the chat opens on it without reading the
+      thread first. Undefined on a copy made before the read said. */
+  own_thread?: boolean;
+  /** The conversation `own_thread` was said of: the read's own. A copy whose conversation moved since holds no word. */
+  own_thread_of?: string | null;
 };
 
 /** An agent on the task with its session view; `last_seq`, the newest message that view shows (null before one). */
@@ -55,14 +67,28 @@ function flat(d: TaskDetail): TaskData {
     mover: d.mover ?? false,
     can_close: d.can_close ?? false,
     stopped_agent: d.stopped_agent ?? null,
+    events: d.events ?? [],
+    own_thread: d.own_thread,
+    own_thread_of: d.task.conversation_id ?? null,
   };
 }
+
+/** The task read's word on whether its conversation is its own thread, while it still names the conversation that
+    word was said of; undefined otherwise (a copy made before the read said, or a task moved to another room since).
+    A hint until the thread's own read lands, which then says. */
+export const ownThreadHint = (t: Pick<TaskData, 'conversation_id' | 'own_thread' | 'own_thread_of'> | undefined): boolean | undefined =>
+  t?.conversation_id && typeof t.own_thread === 'boolean' && t.own_thread_of === t.conversation_id ? t.own_thread : undefined;
 
 /** What a person types in the address: a task's number (412) or its id. The server reads `#412` as a number. */
 export const refOf = (param: string): string => (/^\d+$/.test(param) ? `#${param}` : param);
 
+/** `view: 'detail'`: the task alone. Its chat reads the thread's timeline and its run /execution, so the comments,
+    messages and runs the full read adds would be read only to be dropped here. */
 async function readTask(ref: string, signal?: AbortSignal): Promise<TaskData> {
-  return flat(await api.get<TaskDetail>(taskPath(ref), { signal }));
+  const n = readStarts();
+  const t = flat(await operation('GET /api/v2/tasks/{tid}', { path: { tid: ref }, query: { view: 'detail' } }, { signal }));
+  readLanded(t.id, n, ref);
+  return t;
 }
 
 /** The address's task to its id. Reading it fills the detail too, so the page draws from one read. */
@@ -101,6 +127,8 @@ export interface SessionRun {
   attempt_id?: string | null;
   text?: string;
   parts?: { kind: string; text: string }[];
+  /** When its run started, while one is under way: its working line counts the minutes from it. */
+  started_at?: string | null;
 }
 export const sessionRunQuery = (task: string, agent: string) =>
   queryOptions({
@@ -109,11 +137,21 @@ export const sessionRunQuery = (task: string, agent: string) =>
       (await api.get<{ execution: SessionRun | null }>(`${taskPath(task)}/execution?agent=${enc(agent)}`, { signal })).execution,
   });
 
-/** The task's files, pages first (GET /api/v2/tasks/{tid}/files). */
+/** The task's files, pages first, each at its current version alone (GET /api/v2/tasks/{tid}/files?versions=latest):
+    what a task's tabs, Details and cards read. A file's earlier versions are `taskFileVersionsQuery`'s. */
 export const taskFilesQuery = (id: string) =>
   queryOptions({
     queryKey: [...keys.tasks.detail(id), 'files'] as const,
-    queryFn: async ({ signal }) => (await api.get<TaskFileList>(`${taskPath(id)}/files?all=1`, { signal })).files,
+    queryFn: async ({ signal }) => (await operation('GET /api/v2/tasks/{tid}/files', { path: { tid: id }, query: { all: true, versions: 'latest' } }, { signal })).files,
+  });
+
+/** One of the task's files with its versions (GET /api/v2/tasks/{tid}/files?file=): an open file's version list. Under
+    the files key, so whatever re-reads the task's files re-reads this too. Undefined when the task no longer holds it. */
+export const taskFileVersionsQuery = (id: string, file: string) =>
+  queryOptions({
+    queryKey: [...keys.tasks.detail(id), 'files', 'versions', file] as const,
+    queryFn: async ({ signal }) =>
+      (await operation('GET /api/v2/tasks/{tid}/files', { path: { tid: id }, query: { all: true, file } }, { signal })).files.find((f) => f.id === file) ?? null,
   });
 
 /** One version of a file's name, size and type, without its bytes (GET /api/v2/files/{fid}/meta?v=<n>): a version
@@ -137,7 +175,7 @@ export const pageVersionQuery = (file: string, n: number) =>
 export const retiredStagesQuery = (id: string) =>
   queryOptions({
     queryKey: [...pipelinesQuery.queryKey, 'stages', id] as const,
-    queryFn: async ({ signal }) => (await api.get<PipelineSettingsResult>(`/api/v2/pipelines/${enc(id)}`, { signal })).pipeline.stages,
+    queryFn: async ({ signal }) => (await operation('GET /api/v2/pipelines/{pipeline_id}', { path: { pipeline_id: id } }, { signal })).pipeline.stages,
   });
 
 /* ---------------------------------------------------------------- writes */
@@ -171,17 +209,19 @@ function change(id: string, fields: Fields | ((t: TaskData) => Fields), send: (i
   return write<TaskResult>({ key: shownIn(id), optimistic: patch(id, fields), send, settle: settled(id) });
 }
 
-const post = (path: `/api/${string}`, body: object, idem: string) => api.post<TaskResult>(path, body, { idempotencyKey: idem });
+/** A field edit (POST /api/v2/tasks/{tid}) under the write's key. */
+type TaskUpdate = OperationInput<'POST /api/v2/tasks/{tid}'>['body'];
+const update = (id: string, body: TaskUpdate, idem: string) => operation('POST /api/v2/tasks/{tid}', { path: { tid: id }, body }, { idempotencyKey: idem });
 
-export const renameTask = (id: string, title: string) => change(id, { title }, (idem) => post(taskPath(id), { title }, idem));
+export const renameTask = (id: string, title: string) => change(id, { title }, (idem) => update(id, { title }, idem));
 
 /** `due` is a day (YYYY-MM-DD) or null to clear it. The old app sets 5 PM local on that day. */
 export function setTaskDue(id: string, due: string | null) {
   const at = due ? new Date(`${due}T17:00:00`).toISOString() : null;
-  return change(id, { due_at: at }, (idem) => post(taskPath(id), { due: at ?? '' }, idem));
+  return change(id, { due_at: at }, (idem) => update(id, { due: at ?? '' }, idem));
 }
 
-export const tagTask = (id: string, labels: string[]) => change(id, { labels }, (idem) => post(taskPath(id), { labels }, idem));
+export const tagTask = (id: string, labels: string[]) => change(id, { labels }, (idem) => update(id, { labels }, idem));
 
 /** `to`: a stage's id, or next, done, closed or reopen. `why` moves it past what is missing. `undo` with reopen: a
  *  Close's own Undo, which gets the closed visit back (backend task_engine.move). */
@@ -196,7 +236,9 @@ export function moveTask(id: string, to: string, why?: string, undo?: boolean) {
     if (to === 'reopen') return { status: 'open' };
     return {};
   };
-  return change(id, shown, (idem) => post(`${taskPath(id)}/move`, { to, ...(why && { why }), ...(undo && { undo }) }, idem));
+  return change(id, shown, (idem) =>
+    operation('POST /api/v2/tasks/{tid}/move', { path: { tid: id }, body: { to, ...(why && { why }), ...(undo && { undo }) } }, { idempotencyKey: idem }),
+  );
 }
 
 /** Snooze one ask for the person alone until `until` (POST /api/v2/needs-you/snooze, backend/ask_snoozes.py): it leaves
@@ -205,7 +247,7 @@ export function moveTask(id: string, to: string, why?: string, undo?: boolean) {
 export async function snoozeAsk(id: string, rid: string, visit: string, until: string): Promise<void> {
   const undo = leaveNeedsYou(id, rid);
   try {
-    await api.post('/api/v2/needs-you/snooze', { id: `${visit}:${rid}`, until }, { idempotencyKey: newId() });
+    await operation('POST /api/v2/needs-you/snooze', { body: { id: `${visit}:${rid}`, until } }, { idempotencyKey: newId() });
   } catch (e) {
     undo(); // refused: back as it was, then read again
     settleNeedsYou();
@@ -216,25 +258,28 @@ export async function snoozeAsk(id: string, rid: string, visit: string, until: s
 }
 
 export const giveTask = (id: string, owner: string, setAnyway?: boolean) =>
-  change(id, { owner_id: owner }, (idem) => post(`${taskPath(id)}/owner`, { owner, ...(setAnyway && { set_anyway: true }) }, idem));
+  change(id, { owner_id: owner }, (idem) =>
+    operation('POST /api/v2/tasks/{tid}/owner', { path: { tid: id }, body: { owner, ...(setAnyway && { set_anyway: true }) } }, { idempotencyKey: idem }),
+  );
 
 /** Release the agent Tico stopped that this task is the notice for (POST /api/v2/bots/{bot}/release): its queued work
     starts again, and the server closes this task. The card stays, busy, until the answer; the task is read again after. */
 export async function releaseAgent(id: string, bot: string): Promise<unknown> {
-  const done = await api.post<unknown>(`/api/v2/bots/${enc(bot)}/release`, {}, { idempotencyKey: crypto.randomUUID() });
+  const done = await operation('POST /api/v2/bots/{bot}/release', { path: { bot }, body: {} }, { idempotencyKey: crypto.randomUUID() });
   // the server closes the notice: it leaves Needs you, its Dot with it, and Needs you is read again
   settleNeedsYou({ task: id, wait: null });
   void queryClient.invalidateQueries({ queryKey: keys.tasks.detail(id) });
   return done;
 }
 
-export const markDone = (id: string) => change(id, { status: 'done' }, (idem) => post(`${taskPath(id)}/done`, {}, idem));
+export const markDone = (id: string) =>
+  change(id, { status: 'done' }, (idem) => operation('POST /api/v2/tasks/{tid}/done', { path: { tid: id }, body: {} }, { idempotencyKey: idem }));
 
 /** `until`: an ISO time the task wakes at; null wakes it now (ui/app/task-props.ts snoozeMenu, Unsnooze). */
 export const snoozeTask = (id: string, until: string | null) =>
   until
-    ? change(id, { snoozed: true }, (idem) => post(`${taskPath(id)}/snooze`, { until }, idem))
-    : change(id, { snoozed: false, snooze: null }, (idem) => post(`${taskPath(id)}/unsnooze`, {}, idem));
+    ? change(id, { snoozed: true }, (idem) => operation('POST /api/v2/tasks/{tid}/snooze', { path: { tid: id }, body: { until } }, { idempotencyKey: idem }))
+    : change(id, { snoozed: false, snooze: null }, (idem) => operation('POST /api/v2/tasks/{tid}/unsnooze', { path: { tid: id }, body: {} }, { idempotencyKey: idem }));
 
 /** Approve or ask changes on one requirement. The row leaves Needs you at once and comes back if the server refuses.
     `shown` is the hash of what the person was shown (decisionShownQuery): an OK bound to it is given with it; null
@@ -256,7 +301,10 @@ export function answerAsk(id: string, rid: string, value: 'ok' | 'no', note?: st
   const answer = write<TaskResult>({
     key: shownIn(id),
     optimistic: patch(id, answered),
-    send: (idem) => (value === 'ok' && shown ? post(`${taskPath(id)}/asks/${enc(rid)}/ok`, { shown_hash: shown }, idem) : sendAnswer(id, rid, value, note, idem, key)),
+    send: (idem) =>
+      value === 'ok' && shown
+        ? operation('POST /api/v2/tasks/{tid}/asks/{requirement_id}/ok', { path: { tid: id, requirement_id: rid }, body: { shown_hash: shown } }, { idempotencyKey: idem })
+        : sendAnswer(id, rid, value, note, idem, key),
     settle: settled(id),
   });
   void answer.then(
@@ -286,7 +334,11 @@ export function answerKey(req: TaskRequirement | undefined, visit?: string | nul
 function sendAnswer(id: string, rid: string, value: 'ok' | 'no', note: string | undefined, idem: string, key?: AnswerKey): Promise<TaskResult> {
   const held = queryClient.getQueryData<TaskData>(keys.tasks.detail(id));
   const on = key ?? answerKey(held?.to_leave?.find((r) => r.requirement_id === rid), held?.visit_id);
-  return post(`${taskPath(id)}/asks/${enc(rid)}/answer`, { value, ...(note && { note }), ...on }, idem);
+  return operation(
+    'POST /api/v2/tasks/{tid}/asks/{requirement_id}/answer',
+    { path: { tid: id, requirement_id: rid }, body: { value, ...(note && { note }), ...on } },
+    { idempotencyKey: idem },
+  );
 }
 
 type Named = { id: string; name?: string };
@@ -295,7 +347,7 @@ export interface BoundRule {
   rule: string;
   version: number;
   text: string;
-  who: { everyone?: boolean; all_bots?: boolean; outside_editions?: boolean; groups?: Named[]; bots?: Named[]; people?: Named[] };
+  who: { everyone?: boolean; all_bots?: boolean; groups?: Named[]; bots?: Named[]; people?: Named[] };
   with: { groups?: Named[]; bots?: Named[]; people?: Named[] };
   where: string[];
   if_broken: 'block' | 'escalate' | 'warn';
@@ -322,7 +374,7 @@ export const decisionShownQuery = (task: string, rid: string, version: number, s
   queryOptions({
     queryKey: [...keys.tasks.detail(task), 'shown', rid, version, send ?? null, outbound] as const,
     queryFn: async ({ signal }): Promise<{ hash: string | null; complete: boolean; stage?: boolean; rule?: BoundRule; action?: BoundAction }> => {
-      const shown = await api.get<OkPreview>(`/api/v2/oks/${enc(rid)}`, { signal }).catch((e: unknown) => {
+      const shown = await operation('GET /api/v2/oks/{requirement_id}', { path: { requirement_id: rid } }, { signal }).catch((e: unknown) => {
         if (e instanceof ApiError && e.status === 404) return null;
         throw e;
       });
@@ -368,7 +420,7 @@ export const requestChanges = (id: string, rid: string, note: string, key?: Answ
 
 /** Take an answer back (POST /api/v2/answers/{aid}/undo): the task is read again, and Needs you with it. */
 export async function undoAnswer(id: string, answer: string): Promise<TaskResult> {
-  const r = await api.post<TaskResult>(`/api/v2/answers/${enc(answer)}/undo`, {});
+  const r = await operation('POST /api/v2/answers/{answer_id}/undo', { path: { answer_id: answer }, body: {} });
   queryClient.setQueryData(keys.tasks.detail(id), settled(id)(queryClient.getQueryData(keys.tasks.detail(id)), r));
   void queryClient.invalidateQueries({ queryKey: ['flow'] });
   return r;
@@ -384,15 +436,16 @@ const reread = (id: string) => queryClient.invalidateQueries({ queryKey: keys.ta
     when a company rule held the reply (nothing sent yet), else null. Sent, the ❓ leaves Needs you at once (its row,
     Dot and count, as an approval's answer does); refused, Needs you is read again. The task is read again either way. */
 export async function answerQuestion(task: string, question: string, text: string): Promise<{ id: string; reason: string } | null> {
-  let r: { comment?: { id?: string }; held?: { id?: string; reason?: string } };
+  let r: OperationAnswer<'POST /api/v2/tasks/{tid}/comments'>;
   try {
-    r = await api.post<typeof r>(`${taskPath(task)}/comments`, { text, ask: question }, { idempotencyKey: newId() });
+    r = await operation('POST /api/v2/tasks/{tid}/comments', { path: { tid: task }, body: { text, ask: question } }, { idempotencyKey: newId() });
   } catch (e) {
     settleNeedsYou();
     throw e;
   }
   void reread(task);
-  if (r.comment?.id) {
+  // Sent: the comment. Held by a company rule: `held`, the hold, and no comment.
+  if ('comment' in r && r.comment.id) {
     // the ❓ no longer waits on the task as read now either: what the page does next reads it before the new read lands
     queryClient.setQueryData<TaskData>(keys.tasks.detail(task), (t) => t && { ...t, waits: t.waits?.filter((w) => w.requirement_id !== question) });
     leaveNeedsYou(task, question);
@@ -400,7 +453,8 @@ export async function answerQuestion(task: string, question: string, text: strin
     return null;
   }
   void queryClient.invalidateQueries({ queryKey: ['flow'] });
-  return { id: r.held?.id ?? '', reason: r.held?.reason ?? 'Held for review' };
+  const held = 'comment' in r ? undefined : r.held;
+  return { id: held?.id ?? '', reason: held?.reason ?? 'Held for review' };
 }
 
 /** The same answer to a ❓ in the person's 1:1 chat with the agent that asked (POST /api/v2/threads/{id}/messages with
@@ -409,8 +463,10 @@ export async function answerQuestion(task: string, question: string, text: strin
     reply or a 409 `answered` must not leave the card standing). */
 export async function answerInChat(thread: string, question: string, text: string): Promise<{ id: string; reason: string } | null> {
   try {
-    const r = await api.post<{ id?: string; held?: { id?: string; reason?: string } }>(`/api/v2/threads/${enc(thread)}/messages`, { text, ask: question }, { idempotencyKey: newId() });
-    if (!r.id) return { id: r.held?.id ?? '', reason: r.held?.reason ?? 'Held for review' };
+    const r = await operation('POST /api/v2/threads/{thread_id}/messages', { path: { thread_id: thread }, body: { text, ask: question } }, { idempotencyKey: newId() });
+    // Held by a company rule: no message, its hold.
+    const held = 'held' in r ? r.held : undefined;
+    if (!('id' in r) || !r.id) return { id: held?.id ?? '', reason: held?.reason ?? 'Held for review' };
     // sent: the Agent bar's line to it goes now, and no read begun before brings it back
     void queryClient.cancelQueries({ queryKey: flowQuery.queryKey, exact: true });
     asksGone([question]);
@@ -436,7 +492,7 @@ const rereadNamed = (other: string) => {
 /** Put a task (as a person names it) under `parent` as its subtask: both are read again, the one for its parent, the
     other for its subtasks. */
 export async function setTaskParent(id: string, parent: string) {
-  const r = await api.post<TaskResult>(`${taskPath(named(id))}/parent`, { parent: named(parent) });
+  const r = await operation('POST /api/v2/tasks/{tid}/parent', { path: { tid: named(id) }, body: { parent: named(parent) } });
   await Promise.all([reread(r.task.id), rereadNamed(parent)]);
   return r;
 }
@@ -447,15 +503,15 @@ export type RelationKind = 'related' | 'depends_on' | 'blocks';
 export async function relateTask(id: string, other: string, kind: RelationKind, remove = false) {
   const r =
     kind === 'blocks'
-      ? await api.post<TaskResult>(`${taskPath(named(other))}/relations`, { task: id, kind: 'depends_on', ...(remove && { remove }) })
-      : await api.post<TaskResult>(`${taskPath(id)}/relations`, { task: named(other), kind, ...(remove && { remove }) });
+      ? await operation('POST /api/v2/tasks/{tid}/relations', { path: { tid: named(other) }, body: { task: id, kind: 'depends_on', ...(remove && { remove }) } })
+      : await operation('POST /api/v2/tasks/{tid}/relations', { path: { tid: id }, body: { task: named(other), kind, ...(remove && { remove }) } });
   await reread(id);
   return r;
 }
 
 /** A new task filed under this one, given to this one's owner until someone gives it on. */
 export async function addSubtask(id: string, title: string, owner?: string | null) {
-  const r = await api.post<TaskResult>('/api/v2/tasks', { title, parent: named(id), ...(owner && { owner }) });
+  const r = await operation('POST /api/v2/tasks', { body: { title, parent: named(id), ...(owner && { owner }) } });
   await rereadNamed(id);
   return r;
 }
@@ -463,7 +519,7 @@ export async function addSubtask(id: string, title: string, owner?: string | nul
 /** The card's paid shots the person was shown (their keys) marked reconciled (backend/paid_renders.py): they leave its
     Reconcile wait. */
 export async function reconcileShots(id: string, shots: string[]) {
-  const r = await api.post<ReconcileTaskShotsResponse>(`${taskPath(id)}/shots/reconcile`, { shots } satisfies ReconcileTaskShotsBody);
+  const r = await operation('POST /api/v2/tasks/{tid}/shots/reconcile', { path: { tid: id }, body: { shots } });
   await reread(id);
   return r;
 }
@@ -471,7 +527,7 @@ export async function reconcileShots(id: string, shots: string[]) {
 /** Ask a person or an agent for an OK, as a requirement of the stage. */
 export async function askSomeone(id: string, to: string, line: string) {
   const version = queryClient.getQueryData<TaskData>(keys.tasks.detail(id))?.version;
-  const r = await api.post<TaskResult>(`${taskPath(id)}/asks`, { to, line, kind: 'ok', ...(version != null && { version }) });
+  const r = await operation('POST /api/v2/tasks/{tid}/asks', { path: { tid: id }, body: { to, line, kind: 'ok', ...(version != null && { version }) } });
   queryClient.setQueryData(keys.tasks.detail(id), settled(id)(queryClient.getQueryData(keys.tasks.detail(id)), r));
   return r;
 }
@@ -488,7 +544,7 @@ const pageName = (title: string) =>
 
 /** A new page on the task, from a title and its text (POST /api/v2/pages, as the task's related page). */
 export async function newTaskPage(id: string, title: string, text: string): Promise<PagePublished> {
-  const r = await api.post<PagePublished>('/api/v2/pages', { title, text, task: id, as: 'related', name: pageName(title) } satisfies PublishPageBody);
+  const r = await operation('POST /api/v2/pages', { body: { title, text, task: id, as: 'related', name: pageName(title) } });
   await reread(id);
   return r;
 }
@@ -521,12 +577,12 @@ export function dropLink(id: string, link: string) {
 
 /* ---------------------------------------------------------------- Details' facts and the head's ⋯ (s58) */
 
-import type { GoalResult, TaskMeeting, TaskMeetings } from '@/api/schema';
+import type { TaskMeeting } from '@/api/schema';
 
 /** The detail's task as Details reads its facts: its goal, which the schema's task leaves out. */
 export type TaskFacts = TaskData & { goal_id?: string | null };
 
-/** Who may see it: its team, the public roadmap too, or only its people. */
+/** Who may see it: its team, its team with its public text cleared to go outside, or only its people. */
 export type Visible = 'team' | 'public' | 'private';
 export const visibleOf = (t: Pick<TaskData, 'private' | 'visibility'>): Visible => (t.private ? 'private' : t.visibility === 'public' ? 'public' : 'team');
 
@@ -536,7 +592,7 @@ export const taskMeetingsQuery = (id: string) =>
     queryKey: [...keys.tasks.detail(id), 'meetings'] as const,
     queryFn: async ({ signal }): Promise<TaskMeeting[]> => {
       try {
-        const r = await api.get<TaskMeetings>(`${taskPath(id)}/meetings?limit=20`, { signal });
+        const r = await operation('GET /api/v2/tasks/{tid}/meetings', { path: { tid: id }, query: { limit: 20 } }, { signal });
         return [...(r.meetings ?? [])].sort((a, b) => Date.parse(b.started_at) - Date.parse(a.started_at));
       } catch (e) {
         if (e instanceof ApiError && (e.status === 403 || e.status === 404)) return [];
@@ -551,11 +607,11 @@ quietRoot('task-goal');
 export const taskGoalQuery = (goal: string) =>
   queryOptions({
     queryKey: ['task-goal', goal] as const,
-    queryFn: async ({ signal }) => (await api.get<GoalResult>(`/api/v2/goals/${enc(goal)}`, { signal })).goal.title,
+    queryFn: async ({ signal }) => (await operation('GET /api/v2/goals/{gid}', { path: { gid: goal } }, { signal })).goal.title,
   });
 
 /** A field edit (POST /api/v2/tasks/{tid}): shown at once, the server's task in its place. */
-const edit = (id: string, fields: Fields | ((t: TaskData) => Fields), body: object) => change(id, fields, (idem) => post(taskPath(id), body, idem));
+const edit = (id: string, fields: Fields | ((t: TaskData) => Fields), body: TaskUpdate) => change(id, fields, (idem) => update(id, body, idem));
 
 export const setTaskSize = (id: string, size: number) => edit(id, { size }, { size });
 
@@ -569,10 +625,10 @@ export function setTaskRoles(id: string, role: string, people: string[]) {
   return edit(id, shown, { roles: { [role]: people } });
 }
 
-/** The public roadmap's title or summary. */
+/** A task's public title or summary: its words for people outside the team. */
 export const setTaskPublic = (id: string, field: 'public_title' | 'public_summary', text: string) => edit(id, { [field]: text }, { [field]: text });
 
-/** Team, Public roadmap or Private (ui/app/task-props.ts, Visible to). Out of private, then onto the roadmap, is two saves. */
+/** Team, Public or Private (ui/app/task-props.ts, Visible to). Out of private, then public, is two saves. */
 export async function setTaskVisible(id: string, to: Visible) {
   const held = queryClient.getQueryData<TaskData>(keys.tasks.detail(id));
   const now = held ? visibleOf(held) : 'team';
@@ -600,11 +656,13 @@ export function setTaskReaders(id: string, add: string[], remove: string[]) {
 
 /** To another pipeline: its stage `stage`, its first when left out. The server's task replaces what was shown. */
 export const moveTaskTo = (id: string, pipeline: string, stage?: string, why?: string) =>
-  change(id, {}, (idem) => post(`${taskPath(id)}/move`, { to_pipeline: pipeline, ...(stage && { to: stage }), ...(why && { why }) }, idem));
+  change(id, {}, (idem) =>
+    operation('POST /api/v2/tasks/{tid}/move', { path: { tid: id }, body: { to_pipeline: pipeline, ...(stage && { to: stage }), ...(why && { why }) } }, { idempotencyKey: idem }),
+  );
 
 /** To the trash, from which it can be restored; the lists that held it are read again. */
 export async function deleteTask(id: string) {
-  await api.post(`${taskPath(id)}/delete`, {});
+  await operation('POST /api/v2/tasks/{tid}/delete', { path: { tid: id }, body: {} });
   void queryClient.invalidateQueries({ queryKey: ['tasks', 'list'] });
 }
 
@@ -615,7 +673,7 @@ export async function deleteTask(id: string) {
 export const pageShownQuery = (task: string, file: string) =>
   queryOptions({
     queryKey: [...keys.tasks.detail(task), 'page', file, 'shown'] as const,
-    queryFn: ({ signal }) => api.get<PageShown>(`/api/v2/pages/${enc(file)}`, { signal }),
+    queryFn: ({ signal }) => operation('GET /api/v2/pages/{fid}', { path: { fid: file } }, { signal }),
   });
 
 export interface PagePick {
@@ -631,8 +689,8 @@ export const pagePickQuery = (q: string) =>
     queryFn: async ({ signal }): Promise<PagePick[]> => {
       const text = q.trim();
       const rows = text
-        ? (await api.get<FileSearch>(`/api/v2/files/search?${new URLSearchParams({ q: text, kind: 'page', limit: '20' })}`, { signal })).results
-        : (await api.get<FileLibrary>('/api/v2/files?kind=page&limit=8', { signal })).files;
+        ? (await operation('GET /api/v2/files/search', { query: { q: text, kind: 'page', limit: 20 } }, { signal })).results
+        : (await operation('GET /api/v2/files', { query: { kind: 'page', limit: 8 } }, { signal })).files;
       return rows.filter((r) => r.may_write !== false).map((r) => ({ id: r.id, title: r.title }));
     },
     staleTime: 30_000,
@@ -642,6 +700,7 @@ export const pagePickQuery = (q: string) =>
 export async function uploadTaskFile(id: string, file: File): Promise<TaskFileResult> {
   const fd = new FormData();
   fd.append('file', file, file.name);
+  // A form with the file: the contract describes this route's JSON body only, so it stays on `api`.
   const r = await api.post<TaskFileResult>(`${taskPath(id)}/files`, fd);
   await reread(id);
   return r;
@@ -652,7 +711,7 @@ export async function archiveTaskFile(id: string, file: string, archived: boolea
   const r = await write<unknown>({
     key: taskFilesQuery(id).queryKey,
     optimistic: (cur: TaskFileView[] | undefined) => cur?.map((f) => (f.id === file ? { ...f, archived } : f)),
-    send: (idem) => api.patch(`/api/v2/files/${enc(file)}`, { archived }, { idempotencyKey: idem }),
+    send: (idem) => operation('PATCH /api/v2/files/{fid}', { path: { fid: file }, body: { archived } }, { idempotencyKey: idem }),
   });
   await reread(id);
   return r;
@@ -660,7 +719,7 @@ export async function archiveTaskFile(id: string, file: string, archived: boolea
 
 /** Link a page to the task as related (POST /api/v2/pages/{fid}/links). */
 export async function linkTaskPage(id: string, page: string) {
-  const r = await api.post<PageShown>(`/api/v2/pages/${enc(page)}/links`, { target: `task:${id}`, role: 'related' });
+  const r = await operation('POST /api/v2/pages/{fid}/links', { path: { fid: page }, body: { target: `task:${id}`, role: 'related' } });
   await reread(id);
   return r;
 }
@@ -672,7 +731,7 @@ export async function archivePage(task: string, file: string, archived: boolean)
   const r = await write<PageShown>({
     key: shownKey(task, file),
     optimistic: (cur: PageShown | undefined) => cur && { ...cur, page: { ...cur.page, archived } },
-    send: (idem) => api.patch<PageShown>(`/api/v2/pages/${enc(file)}`, { archived }, { idempotencyKey: idem }),
+    send: (idem) => operation('PATCH /api/v2/pages/{fid}', { path: { fid: file }, body: { archived } }, { idempotencyKey: idem }),
     settle: (cur: PageShown | undefined, answer) => (cur ? { ...cur, page: answer.page } : answer),
   });
   await reread(task);
@@ -681,7 +740,7 @@ export async function archivePage(task: string, file: string, archived: boolean)
 
 /** Delete a page and every version for good (DELETE /api/v2/files/{fid}); the task is read again. */
 export async function deletePage(task: string, file: string) {
-  const r = await api.delete<unknown>(`/api/v2/files/${enc(file)}`);
+  const r = await operation('DELETE /api/v2/files/{fid}', { path: { fid: file } });
   await reread(task);
   return r;
 }
@@ -690,7 +749,7 @@ export async function deletePage(task: string, file: string) {
 
 import type { EmailSendDetail } from '@/api/schema';
 
-/** A frozen file of the email (backend/email_content.py `attachments`): `part` names it in its download address. */
+/** A frozen file of the email (backend/modules/channels/mail/email_content.py `attachments`): `part` names it in its download address. */
 export interface EmailFile {
   part: number;
   name: string;
@@ -703,13 +762,12 @@ export interface EmailFile {
 /** The send's state as a task row carries it: with the day it is held for (the preview's `not_before`). */
 const withHeld = (r: { send: MailSend; not_before?: string | null }): MailSend => ({ ...r.send, not_before: r.not_before ?? null });
 
-/** The send as its preview gives it. `reply_to_id` (the Gmail message it answers) is read when the server gives it:
-    backend/email_sending.py `public` keeps it on the row but leaves it out today. */
-export type MailSend = EmailSendDetail['send'] & { reply_to_id?: string | null; thread_id?: string | null; not_before?: string | null };
+/** The send as its preview gives it, with the day it is held for (the preview's `not_before`, moved onto the send). */
+export type MailSend = EmailSendDetail['send'] & { not_before?: string | null };
 
-/** The preview's answer: what the schema has, and what the server adds when it carries them (PR #4540): the hash the
-    OK sends back, and the frozen copy's To, Cc and Bcc apart (`send.recipients` is all of them in one list). */
-type EmailPreview = Omit<EmailSendDetail, 'send'> & { send: MailSend; shown_hash?: string | null; to?: string[]; cc?: string[]; bcc?: string[] };
+/** The preview's answer, as the contract declares it: the hash the OK sends back, and the frozen copy's To, Cc and Bcc
+    apart (`send.recipients` is all of them in one list). */
+type EmailPreview = EmailSendDetail;
 
 /** The email as it will be sent, frozen (GET /api/v2/email/sends/{sid}). Reading it is what lets the person's OK count:
     the server records that it showed them the whole email. */
@@ -717,7 +775,7 @@ export const emailSendQuery = (task: string, send: string) =>
   queryOptions({
     queryKey: [...keys.tasks.detail(task), 'email', send] as const,
     queryFn: async ({ signal }) => {
-      const r = await api.get<EmailPreview>(`/api/v2/email/sends/${enc(send)}`, { signal });
+      const r = (await operation('GET /api/v2/email/sends/{sid}', { path: { sid: send } }, { signal }));
       queryClient.setQueryData(sendStateQuery(send).queryKey, withHeld(r));
       return { ...r, files: r.send.attachments as unknown as EmailFile[] };
     },
@@ -736,7 +794,7 @@ export const SEND_BACKSTOP_MS = 5 * 60_000;
 export const sendStateQuery = (send: string, approved = false) =>
   queryOptions({
     queryKey: keys.emailSend(send),
-    queryFn: async ({ signal }): Promise<MailSend> => withHeld(await api.get<EmailPreview>(`/api/v2/email/sends/${enc(send)}`, { signal })),
+    queryFn: async ({ signal }): Promise<MailSend> => withHeld((await operation('GET /api/v2/email/sends/{sid}', { path: { sid: send } }, { signal }))),
     refetchInterval: (q) => {
       const state = q.state.data?.state ?? '';
       return OUTGOING.includes(state) || (approved && state === 'waiting_approval') ? SEND_BACKSTOP_MS : false;
@@ -751,7 +809,7 @@ export function addressesOf(d: Pick<EmailPreview, 'send' | 'to' | 'cc' | 'bcc'>)
   return split ? { to: d.to ?? [], cc: d.cc ?? [], bcc: d.bcc ?? [] } : { to: d.send.recipients, cc: [], bcc: [] };
 }
 
-/** One received email (backend/mail.py `message_public`, with its body). */
+/** One received email (backend/modules/channels/mail/mail.py `message_public`, with its body). */
 export interface Letter {
   msg_id: string;
   thread_id?: string;
@@ -768,7 +826,7 @@ export interface Letter {
     person's own read of that mailbox and a live mail connection: without either it is simply not shown. */
 export const answeredQuery = (task: string, send: string, mailbox: string, id: string) =>
   queryOptions({
-    queryKey: [...keys.tasks.detail(task), 'email', send, 'answers', id] as const,
+    queryKey: [...keys.tasks.detail(task), 'email', send, 'answers', mailbox, id] as const,
     queryFn: ({ signal }) => api.get<Letter>(`/api/v2/mail/messages/${enc(id)}?mailbox=${enc(mailbox)}`, { signal }),
     enabled: !!id && !!mailbox,
     retry: false,
@@ -873,6 +931,28 @@ function answerRequest<T>(item: string, send: (idem: string) => Promise<T>, take
     send,
   }).finally(again);
 }
+
+/** The company-wide pause (GET /api/v2/company/pause, people only): whether it is on, and whether the reader may resume
+    it (the owner and admins). Not in the v2 spec, so read by hand. */
+export interface CompanyPause {
+  paused: boolean;
+  can_control: boolean;
+}
+export const companyPauseQuery = queryOptions({
+  queryKey: ['company-pause'] as const,
+  queryFn: ({ signal }) => api.get<CompanyPause>('/api/v2/company/pause', { signal }),
+});
+
+/** Lift the company pause (POST /api/v2/company/resume): every agent paused by it runs again; one paused on its own
+    stays paused. Shown once the server has taken it. */
+export const resumeCompany = () =>
+  write({
+    key: companyPauseQuery.queryKey,
+    wait: true,
+    optimistic: (cur: CompanyPause | undefined) => cur,
+    settle: (cur: CompanyPause | undefined) => cur && { ...cur, paused: false },
+    send: (idem) => api.post<unknown>('/api/v2/company/resume', {}, { idempotencyKey: idem }),
+  });
 
 /** An access request as its route answers: where it stands now, whoever settled it, and the level it is for. */
 export interface AccessAnswer {

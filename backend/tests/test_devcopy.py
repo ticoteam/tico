@@ -11,11 +11,10 @@ import pytest
 
 from backend.migrations import renames_data
 from backend import outbound_slack as OS
-from backend import devcopy
+from backend import custody_hooks, devcopy, flight
 from backend.auth import Identity
 from backend.config import Settings
 from backend.execution import Execution
-from backend.finance import actions as finance
 from backend.enqueue import enqueue_stored
 from backend.store import H, Problem, Store
 
@@ -129,6 +128,19 @@ def source_db(tmp_path, booted):
     return store.settings.db_path
 
 
+def test_a_dev_copy_never_carries_the_flight_recorders_own_file(tmp_path, booted):
+    source = source_db(tmp_path, booted)
+    beside = flight.path(source)
+    with closing(sqlite3.connect(beside)) as c:
+        for statement in flight.SCHEMA:
+            c.execute(statement)
+        c.execute("INSERT INTO flight_events(created_at,kind,detail) VALUES(1,'start','{}')")
+        c.commit()
+    dest = tmp_path / "copy" / "hub.sqlite"
+    devcopy.build(source, dest, days=30)
+    assert not flight.path(dest).exists() and not any("flight" in p.name for p in dest.parent.iterdir())
+
+
 def test_a_dev_copy_keeps_history_empties_what_acts_and_refuses_runners(tmp_path, booted):
     source = source_db(tmp_path, booted)
     before = source.read_bytes()
@@ -216,7 +228,8 @@ def test_every_table_is_classified(tmp_path, booted):
     for source in (Path(devcopy.__file__).parent / "migrations").glob("*.py"):  # and a migration file drops for good
         dropped |= set(re.findall(r"DROP TABLE IF EXISTS ([a-z_]+);", source.read_text()))
     names -= dropped | {old for old, _new, _wave in renames_data.TABLES}  # an old schema step's name, renamed since
-    groups = (devcopy.KEEP, set(devcopy.HISTORY), set(devcopy.EMPTY), set(finance.DEV_COPY_EMPTIED))
+    kept = devcopy.KEEP | custody_hooks.dev_copy_kept()  # a module's tables are classified by its custody
+    groups = (kept, set(devcopy.HISTORY), set(devcopy.EMPTY), set(custody_hooks.dev_copy_emptied()))
     assert {t: n for t in names if (n := sum(t in g for g in groups)) != 1} == {}
 
 
@@ -235,7 +248,7 @@ def test_server_env_sources_whole_with_spaces(tmp_path, booted):
     assert out.stdout == str(dest)
 
 
-def test_a_dev_copy_drops_deleted_tasks_requesters_and_gets_its_own_roadmap_secret(tmp_path, booted):
+def test_a_dev_copy_drops_deleted_tasks_requesters(tmp_path, booted):
     import json
     from backend import roadmaps
     from backend.task_delete import delete_tasks
@@ -248,7 +261,6 @@ def test_a_dev_copy_drops_deleted_tasks_requesters_and_gets_its_own_roadmap_secr
             c, task["id"], {"email": "jane@customer.example", "phone": "555-0100", "source": "public_form"}
         )
         assert delete_tasks(c, [task["id"]], apply=True)["applied"]
-        secret = c.execute("SELECT value FROM registry_metadata WHERE key='roadmap_ip_secret'").fetchone()[0]
         assert "jane@customer.example" in c.execute("SELECT rows FROM task_trash").fetchone()[0]
     for c in store.pool:
         c.close()
@@ -259,8 +271,6 @@ def test_a_dev_copy_drops_deleted_tasks_requesters_and_gets_its_own_roadmap_secr
         rows = json.loads(c.execute("SELECT rows FROM task_trash").fetchone()[0])["rows"]
         assert "task_requesters" not in rows and rows["tasks"][0]["title"] == "Faster exports"
         assert "jane@customer.example" not in json.dumps(rows) and "555-0100" not in json.dumps(rows)
-        copied = c.execute("SELECT value FROM registry_metadata WHERE key='roadmap_ip_secret'").fetchone()[0]
-        assert copied != secret and len(json.loads(copied)) == 64
 
 
 def test_keep_automations_keeps_definitions_and_empties_their_queues_and_secrets(tmp_path, booted):

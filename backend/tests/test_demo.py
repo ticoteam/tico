@@ -7,6 +7,7 @@ import signal
 import socket
 import sqlite3
 import tempfile
+import threading
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -15,7 +16,8 @@ import pytest
 import time_machine
 from fastapi.testclient import TestClient
 
-from backend import demo, demo_seed, screen_binary, usage_limits
+from backend import file_metadata, screen_binary, usage_limits
+from backend.modules.demo import demo, demo_seed
 from backend import server as serving
 from backend.app import create_app
 
@@ -29,10 +31,28 @@ def demo_clock():
         yield
 
 
+WORKER_BATCHES = []  # the previews batches run off the build's own thread while `built` builds
+
+
 @pytest.fixture(scope="module")
 def built(tmp_path_factory):
     directory = tmp_path_factory.mktemp("demo")
-    return directory, demo.build(directory, now=NOW)
+    real_batch = file_metadata.Metadata.batch
+
+    def batch(self):
+        if threading.current_thread() is not threading.main_thread():
+            WORKER_BATCHES.append(threading.current_thread().name)
+        return real_batch(self)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(file_metadata.Metadata, "batch", batch)
+        return directory, demo.build(directory, now=NOW)
+
+
+def test_the_build_settles_previews_itself_and_the_apps_previews_worker_runs_no_batch(built):
+    """The build describes pending files in its own order (demo_seed `drain_media`), so the same build writes the same
+    rows; a batch from the app's worker would land at a moment of its own."""
+    assert built and WORKER_BATCHES == []
 
 
 def rows(path):
@@ -72,7 +92,7 @@ def _saved_demo_reopens_with_edits_and_the_same_owner_session(built):
             task_id = response.json()["task"]["id"]
         before = rows(settings.db_path)
         token = settings.local_owner_token_file.read_bytes()
-        from backend import demo_seed
+        from backend.modules.demo import demo_seed
 
         monkeypatch.setattr(demo_seed, "populate", lambda *args: pytest.fail("saved demo was reseeded"))
         reopened = demo.build(directory, now=NOW)
@@ -164,9 +184,11 @@ def _nothing_leaves_the_machine(built):
                 ).status_code
                 == 200
             )  # falls back to the graph, no model
-            from backend import market
+            from backend.modules.market import market
 
-            assert market.complete.__module__ == "backend.market"  # the demo never replaces the model call for everyone
+            assert (
+                market.complete.__module__ == "backend.modules.market.market"
+            )  # the demo never replaces the model call for everyone
     server.close()
     assert demo.ATTEMPTS == ["example.com", "93.184.216.34", "api.github.com"]  # only the three we tried
     with pytest.raises(OSError):  # and the block is gone outside

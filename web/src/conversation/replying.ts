@@ -3,15 +3,24 @@
 // backend/thread_bot_status.py) says what became of each message that woke an agent, and the chat draws exactly that:
 // the `runs` topic only writes the reply into the row whose run the status names.
 import { useQuery } from '@tanstack/react-query';
-import { liveQuery, liveText, waitsQuery } from './queries';
+import { liveQuery, liveText, useRootOf, waitsQuery } from './queries';
 import type { BotWait, LiveRun } from './types';
 
 /** What the chat draws for one agent answering: its reply being written (or that it got the message, `doing: 'wait'`),
     a line that something stops it, or a line that its run ended with no reply. */
 export type Answering =
   | { k: 'live'; key: string; r: LiveRun; text: string }
-  | { k: 'stuck'; key: string; bot: string; name: string; detail: string }
-  | { k: 'quiet'; key: string; bot: string; why: 'none' | 'failed' };
+  | { k: 'stuck'; key: string; bot: string; name: string; detail: string; fix: BotWait['fix']; code: BotWait['code']; until: BotWait['until'] }
+  | { k: 'quiet'; key: string; bot: string; why: 'none' | 'failed'; wake?: string; retry?: WakeRetry };
+
+/** What a Retry of a stopped wake names: its wake and the stopped run (the status row's `retry_id`). */
+export interface WakeRetry {
+  wake: string;
+  run: string;
+}
+
+/** A stopped row's Retry, only while the server says this reader may retry it now. */
+const retryOf = (w: BotWait): WakeRetry | undefined => (w.state === 'stopped' && w.retryable && w.retry_id && w.wake_id ? { wake: w.wake_id, run: w.retry_id } : undefined);
 
 /** Which agents' answers a view of the thread draws: `bot`, and `message`, the person's message it answers. */
 export type ShownIn = (bot: string, message: string) => boolean;
@@ -46,11 +55,14 @@ export function replyingRows(live: readonly LiveRun[], waits: readonly BotWait[]
     if (done.has(w.actor) || !shown(w.actor, w.message_id)) continue;
     done.add(w.actor);
     if (w.state === 'replied') continue;
-    if (w.state === 'cant_reply') out.push({ k: 'stuck', key: `stuck:${w.actor}`, bot: w.actor, name: w.name, detail: w.detail });
+    if (w.state === 'cant_reply') out.push({ k: 'stuck', key: `stuck:${w.actor}`, bot: w.actor, name: w.name, detail: w.detail, fix: w.fix ?? null, code: w.code ?? null, until: w.until ?? null });
     else if (w.state === 'no_reply' || w.state === 'stopped')
-      out.push({ k: 'quiet', key: `quiet:${w.actor}:${w.message_id}`, bot: w.actor, why: w.state === 'no_reply' ? 'none' : 'failed' });
+      out.push({ k: 'quiet', key: `quiet:${w.actor}:${w.message_id}`, bot: w.actor, why: w.state === 'no_reply' ? 'none' : 'failed', wake: w.wake_id, retry: retryOf(w) });
     else {
-      const r = (w.state === 'working' && w.run_id && live.find((x) => x.run === w.run_id)) || waitRun(w);
+      const found = (w.state === 'working' && w.run_id && live.find((x) => x.run === w.run_id)) || waitRun(w);
+      // counted from the run's own start where known, else from when the wait began
+      const since = found.since ?? (w.state === 'working' ? w.since : undefined);
+      const r = since && since !== found.since ? { ...found, since } : found;
       out.push({ k: 'live', key: `live:${r.run}`, r, text: liveText(r) });
     }
   }
@@ -60,6 +72,7 @@ export function replyingRows(live: readonly LiveRun[], waits: readonly BotWait[]
 /** A thread's agents answering, as `replyingRows` draws them, for every chat. */
 export function useReplying(id: string, shown?: ShownIn, session?: string): Answering[] {
   const { data: live = [] } = useQuery(liveQuery(id));
-  const { data: waits } = useQuery(waitsQuery(id));
+  // the root's: one bot status for a thread and its sub-threads, as the stream sends it
+  const { data: waits } = useQuery(waitsQuery(useRootOf(id)));
   return replyingRows(live, waits?.bots ?? [], shown, session);
 }

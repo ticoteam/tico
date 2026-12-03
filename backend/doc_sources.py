@@ -17,7 +17,9 @@ from fastapi import Query, Request
 from pydantic import Field
 
 from clients import github_scope
-from . import manual
+from . import api_routing, manual
+from .deps import Injected
+from .docs import Docs, LinkCreate, LinkEdit, add_link
 from .models import Empty
 from .store import H, Problem, encode
 from .api_contract import api_v2
@@ -761,123 +763,140 @@ class Sources:
                 '(SELECT 1 FROM external_snapshot_docs m WHERE m.version_id=v.id) LIMIT 50)'
             )
 
-    async def loop(self, stop):
-        import asyncio
+    def periodic(self):
+        """The indexing loop (backend/loops.py): a tick at once, then every 5 s; a failed tick is logged."""
+        from .loops import Periodic
 
-        while not stop.is_set():
-            try:
-                await asyncio.to_thread(self.tick)
-            except Exception:
-                log.exception('Doc source worker failed')
-            try:
-                await asyncio.wait_for(stop.wait(), 5)
-            except TimeoutError:
-                pass
+        return Periodic('docs', self.tick, every=5, on_error=_tick_failed)
 
 
-def install(app, docs, mutate):
-    from .docs import LinkCreate, LinkEdit, add_link
+def _tick_failed(exc):
+    log.error('Doc source worker failed', exc_info=exc)
 
-    class SourceCreate(LinkCreate):
-        reference: str = Field(default='', max_length=256)
 
-    class SourceEdit(LinkEdit):
-        reference: str | None = Field(default=None, max_length=256)
+class SourceCreate(LinkCreate):
+    reference: str = Field(default='', max_length=256)
 
+
+class SourceEdit(LinkEdit):
+    reference: str | None = Field(default=None, max_length=256)
+
+
+def wire(app, docs):
+    """The app's Sources, made once per app where the old install stood (backend/docs.py `wire`): the indexing
+    loop and the routes below read it from `app.state.doc_sources`."""
     sources = Sources(app, docs)
     app.state.doc_sources = sources
-
-    @app.get(
-        '/api/v2/doc-sources',
-        **api_v2("Docs", "listDocSources", "External sources and indexing state; limit/cursor page", "DocSourceList"),
-    )
-    def list_sources(
-        request: Request, limit: int = Query(default=100, ge=1, le=500), cursor: str = Query(default='', max_length=100)
-    ):
-        return sources.listing(request.state.identity, limit, cursor)
-
-    @app.post(
-        '/api/v2/doc-sources',
-        **api_v2(
-            "Docs",
-            "addDocSource",
-            "Save a URL and queue public GitHub indexing; duplicate URLs open the existing source",
-            "DocSourceResult",
-        ),
-    )
-    def add_source(request: Request, body: SourceCreate):
-        docs.reader(request.state.identity)
-
-        def work(c):
-            try:
-                linked = add_link(c, request.state.identity.actor, body)
-            except Problem as exc:
-                if exc.code != 'already_linked':
-                    raise
-                linked = exc.extra['linked']
-                # A duplicate URL opens the source; it never edits another person's scope.
-                return {'source': sources.view(c, linked['id'])}
-            sync_link(c, linked['id'], body.reference)
-            return {'source': sources.view(c, linked['id'])}
-
-        return mutate(request, body, work)
-
-    @app.patch(
-        '/api/v2/doc-sources/{source_id}',
-        **api_v2("Docs", "updateDocSource", "Edit or remove a source; follows linked-doc permissions"),
-    )
-    def edit_source(request: Request, source_id: str, body: SourceEdit):
-        change = docs.link_edit(request, source_id, body)
-
-        def work(c):
-            result = change(c)
-            sync_link(c, source_id, body.reference)
-            return {'source': sources.view(c, source_id)} if not body.archived else result
-
-        return mutate(request, body, work)
-
-    @app.post(
-        '/api/v2/doc-sources/{source_id}/refresh',
-        **api_v2(
-            "Docs", "refreshDocSource", "Queue one coalesced refresh without waiting for GitHub", "DocSourceResult"
-        ),
-    )
-    def refresh_source(request: Request, source_id: str, body: Empty):
-        docs.reader(request.state.identity)
-
-        def work(c):
-            sources.view(c, source_id)
-            queue(c, source_id)
-            c.execute(
-                "UPDATE doc_source_jobs SET next_try_at=0 WHERE source_id=? AND lease_until<=?",
-                (source_id, time.time()),
-            )
-            return {'source': sources.view(c, source_id)}
-
-        return mutate(request, body, work)
-
-    @app.get(
-        '/api/v2/doc-sources/{source_id}/documents',
-        **api_v2("Docs", "listSourceDocuments", "Included file metadata, limit/cursor page", "SourceDocumentList"),
-    )
-    def source_documents(
-        request: Request,
-        source_id: str,
-        limit: int = Query(default=100, ge=1, le=500),
-        cursor: str = Query(default='', max_length=2000),
-    ):
-        return sources.files(request.state.identity, source_id, limit, cursor)
-
-    @app.get(
-        '/api/v2/docs/external/{document_id}',
-        **api_v2(
-            "Docs",
-            "getExternalDoc",
-            "Untrusted external text and provenance; optional observed revision",
-            "ExternalDocResult",
-        ),
-    )
-    def external_doc(request: Request, document_id: str, revision: str = Query(default='', max_length=64)):
-        return sources.read(request.state.identity, document_id, revision)
-
     return sources
+
+
+router = api_routing.router()
+
+
+@router.get(
+    '/api/v2/doc-sources',
+    **api_v2("Docs", "listDocSources", "External sources and indexing state; limit/cursor page", "DocSourceList"),
+)
+def list_sources(
+    request: Request, limit: int = Query(default=100, ge=1, le=500), cursor: str = Query(default='', max_length=100)
+):
+    sources: Sources = request.app.state.doc_sources
+    return sources.listing(request.state.identity, limit, cursor)
+
+
+@router.post(
+    '/api/v2/doc-sources',
+    **api_v2(
+        "Docs",
+        "addDocSource",
+        "Save a URL and queue public GitHub indexing; duplicate URLs open the existing source",
+        "DocSourceResult",
+    ),
+)
+def add_source(request: Request, body: SourceCreate, deps: Injected):
+    mutate = deps.mutate
+    docs: Docs = request.app.state.docs
+    sources: Sources = request.app.state.doc_sources
+    docs.reader(request.state.identity)
+
+    def work(c):
+        try:
+            linked = add_link(c, request.state.identity.actor, body)
+        except Problem as exc:
+            if exc.code != 'already_linked':
+                raise
+            linked = exc.extra['linked']
+            # A duplicate URL opens the source; it never edits another person's scope.
+            return {'source': sources.view(c, linked['id'])}
+        sync_link(c, linked['id'], body.reference)
+        return {'source': sources.view(c, linked['id'])}
+
+    return mutate(request, body, work)
+
+
+@router.patch(
+    '/api/v2/doc-sources/{source_id}',
+    **api_v2("Docs", "updateDocSource", "Edit or remove a source; follows linked-doc permissions"),
+)
+def edit_source(request: Request, source_id: str, body: SourceEdit, deps: Injected):
+    mutate = deps.mutate
+    docs: Docs = request.app.state.docs
+    sources: Sources = request.app.state.doc_sources
+    change = docs.link_edit(request, source_id, body)
+
+    def work(c):
+        result = change(c)
+        sync_link(c, source_id, body.reference)
+        return {'source': sources.view(c, source_id)} if not body.archived else result
+
+    return mutate(request, body, work)
+
+
+@router.post(
+    '/api/v2/doc-sources/{source_id}/refresh',
+    **api_v2("Docs", "refreshDocSource", "Queue one coalesced refresh without waiting for GitHub", "DocSourceResult"),
+)
+def refresh_source(request: Request, source_id: str, body: Empty, deps: Injected):
+    mutate = deps.mutate
+    docs: Docs = request.app.state.docs
+    sources: Sources = request.app.state.doc_sources
+    docs.reader(request.state.identity)
+
+    def work(c):
+        sources.view(c, source_id)
+        queue(c, source_id)
+        c.execute(
+            "UPDATE doc_source_jobs SET next_try_at=0 WHERE source_id=? AND lease_until<=?",
+            (source_id, time.time()),
+        )
+        return {'source': sources.view(c, source_id)}
+
+    return mutate(request, body, work)
+
+
+@router.get(
+    '/api/v2/doc-sources/{source_id}/documents',
+    **api_v2("Docs", "listSourceDocuments", "Included file metadata, limit/cursor page", "SourceDocumentList"),
+)
+def source_documents(
+    request: Request,
+    source_id: str,
+    limit: int = Query(default=100, ge=1, le=500),
+    cursor: str = Query(default='', max_length=2000),
+):
+    sources: Sources = request.app.state.doc_sources
+    return sources.files(request.state.identity, source_id, limit, cursor)
+
+
+@router.get(
+    '/api/v2/docs/external/{document_id}',
+    **api_v2(
+        "Docs",
+        "getExternalDoc",
+        "Untrusted external text and provenance; optional observed revision",
+        "ExternalDocResult",
+    ),
+)
+def external_doc(request: Request, document_id: str, revision: str = Query(default='', max_length=64)):
+    sources: Sources = request.app.state.doc_sources
+    return sources.read(request.state.identity, document_id, revision)

@@ -2,6 +2,7 @@
 Flow until its time and stays in everyone else's; the task and its bot are untouched; it comes back at the time, or
 when the ask is asked again; only a person the ask waits on snoozes it, for themselves, at most a year on."""
 
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
@@ -17,6 +18,7 @@ from backend.blobs import Blobs
 from backend.store import H, Problem
 from backend.tests.helpers import engine as X
 from backend.tests.helpers.api import get, post
+from backend.tests.helpers.openapi_v2 import conforms
 from backend.tests.helpers.page_requirement import _page, _pipeline, _say, _task
 
 ANA, BEN, CARA = "human:ana", "human:ben", "human:cara"
@@ -43,6 +45,30 @@ def count(api, token):
     return get(api, "needs-you?count=true", token=token)["count"]
 
 
+def test_the_snoozed_list_is_declared_as_what_it_answers(api):
+    """GET /api/v2/needs-you/snoozed publishes its answer (NeedsYouSnoozed: `items` as Needs you lists them, `count`,
+    `next`), so the web's typed call reads those fields and not a bare object. An item's brief task is declared as
+    the list sends it (views.BRIEF_FIELDS), in the snoozed list and in Needs you itself."""
+    _task, item = ask_ben(api)
+    document = get(api, "openapi.json", token="ben-test")
+    listed = get(api, "needs-you", token="ben-test")
+    assert listed["items"][0]["task"], "an item with its brief task"
+    assert conforms(listed, {"$ref": "#/components/schemas/NeedsYou"}, document) is None
+    until = at(hours=1)
+    post(api, "needs-you/snooze", {"id": item, "until": until}, token="ben-test")
+    schema = document["paths"]["/api/v2/needs-you/snoozed"]["get"]["responses"]["200"]["content"]["application/json"]
+    assert schema["schema"] == {"$ref": "#/components/schemas/NeedsYouSnoozed"}
+    declared = document["components"]["schemas"]["NeedsYouSnoozed"]
+    assert sorted(declared["required"]) == ["count", "items", "next"]
+    item_ref, each = declared["properties"]["items"]["items"]["allOf"]
+    assert item_ref == {"$ref": "#/components/schemas/NeedsYouItem"} and each["required"] == ["snoozed_until"]
+    snoozed = get(api, "needs-you/snoozed", token="ben-test")
+    assert [i["snoozed_until"] for i in snoozed["items"]] == [until]
+    assert conforms(snoozed, schema["schema"], document) is None
+    for one in snoozed["items"]:  # conforms reads no allOf: each item against its parts
+        assert conforms(one, item_ref, document) is None and conforms(one, each, document) is None
+
+
 def test_a_snoozed_ask_leaves_only_that_persons_list_and_count_and_undo_brings_it_back(api):
     task, item = ask_ben(api)
     with api.app.state.store.transaction() as c:
@@ -67,6 +93,69 @@ def test_a_snoozed_ask_leaves_only_that_persons_list_and_count_and_undo_brings_i
     post(api, "needs-you/unsnooze", {"id": item}, token="ben-test")
     assert item in ids(api, "ben-test") and count(api, "ben-test") == ben_before
     assert get(api, "needs-you", token="ben-test")["snoozed_until"] is None
+
+
+def test_with_no_snooze_the_snoozed_list_answers_without_building_needs_you(api, monkeypatch):
+    """Most people have nothing snoozed: their snoozed list is answered from one look at their snoozes, not from a build
+    of their whole Needs you (hundreds of statements and seconds on a large company)."""
+    _task, item = ask_ben(api)
+    post(api, "needs-you/snooze", {"id": item, "until": at(hours=1)}, token="ben-test")
+    store = api.app.state.store
+    statements: list[str] = []
+    real = store.read_transaction
+
+    @contextmanager
+    def traced():
+        with real() as c:
+            c.set_trace_callback(statements.append)
+            yield c
+
+    monkeypatch.setattr(store, "read_transaction", traced)
+    built = S._needs
+    monkeypatch.setattr(S, "_needs", lambda *args, **kwargs: pytest.fail("Needs you was built"))
+    assert get(api, "needs-you/snoozed", token="ana-test") == {"items": [], "count": 0, "next": None}
+    assert len(statements) <= 10, statements
+    monkeypatch.setattr(S, "_needs", built)
+    assert [i["id"] for i in get(api, "needs-you/snoozed", token="ben-test")["items"]] == [item]
+
+
+def test_snoozing_a_task_ask_works_out_its_own_task_not_the_whole_list(api, monkeypatch):
+    """The snooze runs under the write lock: a task's ask is found on its own task, and stored as the whole list would
+    store it. An ask on a task the person may not read, or that waits on someone else, is still refused."""
+    task, item = ask_ben(api)
+    with api.app.state.store.transaction() as c:  # another task waiting on Ben, which the snooze need not work out
+        other = H.task_create(c, ANA, "Plan the offsite", "Next month.", ANA, lint=False)
+        H.task_ask(c, ANA, other["id"], BEN, "OK the venue?", kind="ok", seen_version=H.task(c, other["id"])["version"])
+    ben = Identity(BEN, "human")
+    with api.app.state.store.read_transaction() as c:
+        listed = S._needs(c, api.app.state.auth, ben, count_only=True, snoozed="keep")
+    whole = next(i for i in listed if i["id"] == item)
+    worked: list[list[str]] = []
+    real_lists = W._lists
+
+    def lists(conn, task_ids, *people, **kw):
+        worked.append(list(task_ids))
+        return real_lists(conn, task_ids, *people, **kw)
+
+    monkeypatch.setattr(W, "_lists", lists)
+    built = S._needs
+    monkeypatch.setattr(S, "_needs", lambda *args, **kwargs: pytest.fail("Needs you was built"))
+    until = at(hours=1)
+    done = post(api, "needs-you/snooze", {"id": item, "until": until}, token="ben-test")
+    assert done == {"id": item, "snoozed_until": until}
+    assert worked == [[task["id"]]]
+    with api.app.state.store.read() as c:
+        stored = c.execute(
+            "SELECT task_id, asked_at, requirement_id FROM ask_snoozes WHERE person_id=?", (BEN,)
+        ).fetchone()
+    assert tuple(stored) == (whole["task_id"], whole["since"], whole["requirement_id"])
+    monkeypatch.setattr(S, "_needs", built)
+    assert item not in ids(api, "ben-test")
+    post(api, "needs-you/snooze", {"id": item, "until": until}, token="cara-test", expected=404)
+    auth = api.app.state.auth
+    monkeypatch.setattr(auth, "task_sql", lambda *args, **kwargs: "0")  # no task is Ben's to read
+    with api.app.state.store.read_transaction() as c:
+        assert S._task_ask(c, auth, ben, item) is None
 
 
 def test_the_task_and_its_bot_are_untouched(api):
@@ -120,7 +209,8 @@ def test_it_comes_back_at_its_time_with_nothing_run(api):
     assert get(api, "needs-you/snoozed", token="ben-test")["items"] == []
 
 
-def test_count_reports_the_next_expiry_in_server_time(api, monkeypatch):
+def test_count_and_list_report_the_next_expiry_in_server_time(api, monkeypatch):
+    # the web app times its next read from these (never its own clock), the list's alone while the list is open
     _, item = ask_ben(api)
     now = at()
     until = H.shift(now, seconds=60)
@@ -128,10 +218,12 @@ def test_count_reports_the_next_expiry_in_server_time(api, monkeypatch):
     post(api, "needs-you/snooze", {"id": item, "until": until}, token="ben-test")
     read = get(api, "needs-you?count=true", token="ben-test")
     assert read["snooze_refresh_in_ms"] == 60_000
+    assert get(api, "needs-you?limit=50", token="ben-test")["snooze_refresh_in_ms"] == 60_000
     assert get(api, "needs-you?count=true", token="ana-test")["snooze_refresh_in_ms"] is None
     monkeypatch.setattr(H, "now", lambda: until)
     after = get(api, "needs-you?count=true", token="ben-test")
     assert after["snooze_refresh_in_ms"] is None and after["flow_count"] == read["flow_count"] + 1
+    assert get(api, "needs-you?limit=50", token="ben-test")["snooze_refresh_in_ms"] is None
 
 
 def test_given_to_someone_else_the_ask_is_in_their_list(api):
@@ -294,7 +386,8 @@ def test_a_new_version_of_a_page_the_ask_shows_unpinned_ends_the_snooze(api):
     with store.transaction() as c:
         _page(c, store, "<h1>Approve 100000 dollars</h1>", fid=fid)
     assert item in ids(api, "ben-test"), "the page it shows is not the one snoozed"
-    assert get(api, "needs-you/snoozed", token="ben-test")["items"] == []
+    snoozed = get(api, "needs-you/snoozed", token="ben-test")
+    assert (snoozed["items"], snoozed["count"], snoozed["next"]) == ([], 0, None), "nothing listed comes back"
 
 
 def test_an_ok_whose_words_change_ends_the_snooze(api):

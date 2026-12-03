@@ -171,7 +171,7 @@ function DueEditor({ due, rule: preset, onDone, onClose }: { due?: DueDetail; ru
   const [busy, setBusy] = useState(false);
   const owners = actors.map((a) => ({ value: a.id, label: a.name }));
   if (owner && !owners.some((o) => o.value === owner)) owners.unshift({ value: owner, label: name(owner) });
-  const lead = task === 'task' ? Number(days) : null;
+  const lead = task === 'task' ? (days.trim() === '' ? Number.NaN : Number(days)) : null;
   const badDays = lead !== null && !(Number.isInteger(lead) && lead >= 0 && lead <= 366);
   const ready = !!day && !!owner && !badDays && (!!due || !!rule);
 

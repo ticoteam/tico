@@ -158,9 +158,34 @@ function MaxLiveTurnsDialog({ s, onClose }: { s: Subscription; onClose: () => vo
   );
 }
 
+type ResetCredits = NonNullable<NonNullable<Subscription['usage']>['reset_credits']>;
+const RESET_KINDS: Record<ResetCredits['options'][number]['kind'], string> = {
+  session: '5-hour',
+  weekly: 'weekly',
+  fable: 'Fable',
+  full: 'full',
+};
+
+/** "5-hour reset, 2 weekly resets (next expires Mar 4)": each kind of reset a Claude plan can use now, with when the
+ * soonest of them expires, from its last usage read. */
+function resetCreditsText(credits: ResetCredits) {
+  return credits.options
+    .map(({ kind, count, expires_at }) => {
+      const what = count === 1 ? `${RESET_KINDS[kind]} reset` : `${count} ${RESET_KINDS[kind]} resets`;
+      const ends = expires_at && fmtDate(expires_at);
+      return ends ? `${what} (${count === 1 ? 'expires' : 'next expires'} ${ends})` : what;
+    })
+    .join(', ');
+}
+
+function creditsWord(count: number | undefined) {
+  return count ? ` · ${count} reset credit${count === 1 ? '' : 's'}` : '';
+}
+
 function Usage({ s, canRefresh }: { s: Subscription; canRefresh: boolean }) {
   const [refreshing, setRefreshing] = useState(false);
   const u = s.usage;
+  const credits = u?.reset_credits?.available;
   if (u?.used_pct != null) {
     const reset = limitReset(s);
     return (
@@ -168,6 +193,7 @@ function Usage({ s, canRefresh }: { s: Subscription; canRefresh: boolean }) {
         <Meter pct={u.used_pct} over={atUsageLimit(s)} />
         <small>
           {Number(u.used_pct.toFixed(1))}%{u.window ? ` of ${u.window === 'week' ? 'week' : '5 hours'}` : ''}{reset && `, resets ${reset}`}
+          {creditsWord(credits)}
         </small>
       </span>
     );
@@ -183,7 +209,7 @@ function Usage({ s, canRefresh }: { s: Subscription; canRefresh: boolean }) {
   };
   return (
     <span className="provider-usage provider-usage-missing">
-      <span>{u?.cost_usd_month != null ? `${usd(u.cost_usd_month)} this month` : u?.reason || '—'}</span>
+      <span>{u?.cost_usd_month != null ? `${usd(u.cost_usd_month)} this month` : u?.reason || '—'}{creditsWord(credits)}</span>
       {canRefresh && (
         <button type="button" className="verb is-quiet" disabled={refreshing} onClick={() => void refresh()}>
           Refresh
@@ -213,7 +239,8 @@ function ProviderRow({
   const agents = s.agents ?? [];
   const badge = providerBadge(s);
   const atLimit = atUsageLimit(s) || !!s.usage?.quota_hold_until;
-  const expandable = !!badge.detail || agents.length > 0 || (plan && s.max_live_turns !== undefined);
+  const credits = s.usage?.reset_credits;
+  const expandable = !!badge.detail || agents.length > 0 || (plan && s.max_live_turns !== undefined) || !!credits?.options.length;
   const { primary, customName, tokenPreview, by } = planDisplay(s, pooled);
   const byWhen = s.reconnect_by && !needsReconnect(s) && fmtDate(s.reconnect_by);
   const manage = admin || own;
@@ -261,6 +288,9 @@ function ProviderRow({
           {(manage || mayRemove) && (
             <Menu trigger={<IconButton icon="more" label={`More for ${primary}`} size="sm" quiet />}>
               {manage && <MenuItem label={plan ? 'Reconnect' : 'Replace key'} onSelect={() => setChanging(plan ? 'reconnect' : 'replace')} />}
+              {manage && plan && s.usage?.quota_hold_until && (
+                <MenuItem label="Try now" onSelect={() => void act('settings.tryPlanNow', { subscription: s.id })} />
+              )}
               {canRefreshUsage && (
                 <MenuItem label="Refresh usage" onSelect={() => void act('settings.refreshUsage', { subscription: s.id })} />
               )}
@@ -277,6 +307,7 @@ function ProviderRow({
         <Facts label={primary}>
           {badge.detail && <Line label="State">{badge.detail}</Line>}
           {plan && s.max_live_turns !== undefined && <Line label="Max live turns">{s.max_live_turns}</Line>}
+          {!!credits?.options.length && <Line label="Reset credits">{resetCreditsText(credits)}</Line>}
           {agents.length > 0 && (
             <Line label="Picked by">
               {agents.map((a, i) => (
@@ -294,21 +325,19 @@ function ProviderRow({
       {changing === 'replace' && manage && <KeyDialog kind={s.kind} label="API key" subscription={s} onClose={close} />}
       {changing === 'limit' && manage && plan && s.max_live_turns !== undefined && <MaxLiveTurnsDialog s={s} onClose={close} />}
       {changing === 'rename' && manage && <RenameDialog s={s} onClose={close} />}
-      {changing === 'remove' && mayRemove && (
-        <Dialog
-          open
-          onOpenChange={(o) => !o && close()}
-          alert
-          title={`Remove ${s.name}?`}
-          description={s.removal_agents === undefined ? undefined : `${agentsWord(s.removal_agents)} will lose Paid by.`}
-          actions={
-            <>
-              <Button variant="quiet" onClick={close}>Cancel</Button>
-              <Button variant="primary" onClick={async () => { if (await act('settings.removeSubscription', { subscription: s.id })) close(); }}>Remove</Button>
-            </>
-          }
-        />
-      )}
+      <Dialog
+        open={changing === 'remove' && mayRemove}
+        onOpenChange={(o) => !o && close()}
+        alert
+        title={`Remove ${s.name}?`}
+        description={s.removal_agents === undefined ? undefined : `${agentsWord(s.removal_agents)} will lose Paid by.`}
+        actions={
+          <>
+            <Button variant="quiet" onClick={close}>Cancel</Button>
+            <Button variant="primary" onClick={async () => { if (await act('settings.removeSubscription', { subscription: s.id })) close(); }}>Remove</Button>
+          </>
+        }
+      />
     </>
   );
 }
@@ -479,7 +508,7 @@ export function Providers({ open }: { open?: string }) {
   );
   return (
     <>
-      <div className="provider-pools" data-target="setting:subscriptions">
+      <div className="stage provider-pools" data-target="setting:subscriptions">
         <SectionHead name="Providers" actions={add} />
         <Pool name="Your pool" list={mine} admin={admin} own pooled open={open} exit={exits.get(me?.id ?? '')} />
         {[...other].sort(([, a], [, b]) => a.name.localeCompare(b.name)).map(([id, pool]) => (

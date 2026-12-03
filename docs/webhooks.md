@@ -415,8 +415,8 @@ tico webhook replay acme --since 2026-10-20
 Tico checks the address twice. When you save it, it must be `https`, with no name or password in it, and it may not be an IP
 address outside public space (`10.0.0.1`, `192.168.1.10`, `169.254.169.254`, `::1`) or a local name (`localhost`, `*.localhost`,
 `*.local`, `*.internal`); Tico looks nothing up then. On every try it checks again, and every address the name resolves to must be
-a public one. Tico uses no proxy. For development, the owner can switch on **Allow plain http to this computer** for one
-endpoint (`--allow-http`), which lets that endpoint use `http://localhost`, `127.0.0.1` or `::1`, and nothing else.
+a public one. Tico uses no proxy. For development, the owner can switch on **Allow plain http to this computer** for an
+endpoint they made (`--allow-http`), which lets that endpoint use `http://localhost`, `127.0.0.1` or `::1`, and nothing else.
 
 ### Rehearsal copies
 
@@ -431,8 +431,14 @@ is refused (`tico webhook example` too); turn the endpoint back on first.
 
 ### Rights
 
-- People make and manage their own endpoints. The owner and admins manage all of them. Agent Ops asked by a person has that person's
-  rights.
+- People make and manage their own endpoints. An endpoint sends what its maker may read, so only its maker edits it,
+  turns it back on, rotates its secret, sends it a test or sends its log again (retry, recover, replay). The owner and
+  admins may pause or delete anyone's endpoint, and nothing else (`can_change`; `can_edit` is the maker's). Agent Ops
+  asked by a person has that person's rights.
+- When a person leaves or their sign-in is turned off, their endpoints are turned off and their waiting sends are
+  canceled; turning sign-in on again leaves the endpoints off until their maker turns them on. Each send is checked
+  again as it goes out: one whose maker may no longer read its subject is canceled, never sent, and so is a failed send
+  the maker retries once they may no longer read it.
 - A bot cannot make an endpoint itself. Its request asks a person for an OK of those exact details, on a task
   ([Asks and OKs](tasks.md#asks-and-oks)). Once the person OKs it from its preview, the bot repeats the call and the
   endpoint is made, owned by that person.
@@ -467,7 +473,7 @@ The same choice is on the command line. Changing the address needs the revision 
 tico webhook update acme --url https://hooks.example.org/tico --expected-revision 4 --credentials clear
 ```
 
-Whoever may edit the endpoint decides: its creator, an admin or the owner. If Agent Ops makes the change for someone, it asks
+Only the endpoint's maker changes its address. If Agent Ops makes the change for someone, it asks
 in a Confirm card in that person's Agent Ops chat, and only that person can tap it.
 
 Each move is recorded once in Tico's audit log as `integration.destination_changed`: who made it and when, the old and

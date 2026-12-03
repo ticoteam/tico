@@ -6,11 +6,13 @@ ben and cara (humans); the bots come from the api fixture.
 
 import json
 import threading
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
 from backend.tests.slug_ids import bot_ids_are_their_slugs  # noqa: F401  (each bot's id is its slug)
 from backend import file_library, thread_bot_digest, thread_retention, thread_webhooks, threads
+from backend import system_routines as SR
 from backend.store import H
 from backend.tests.helpers.api import headers, post  # noqa: F401  (the fixture and its helpers)
 from backend.tests.helpers.threads_delivery import bot_post, delivery, new_thread, queued_job, rows, say
@@ -564,8 +566,7 @@ def test_a_purge_runs_in_bounded_batches_and_the_next_run_goes_on(api, monkeypat
 
 
 def test_a_busy_root_never_keeps_later_roots_waiting_run_after_run(api, monkeypatch):
-    store = api.app.state.store
-    monkeypatch.setattr(thread_retention, "_after", {"root": ""})
+    store, after = api.app.state.store, {"root": ""}  # one worker's cursor, run after run
     monkeypatch.setattr(thread_retention, "BATCH", 2)
     monkeypatch.setattr(thread_retention, "MAX_BATCHES", 1)
     busy, *quiet = sorted((new_thread(api, audience="company")["id"] for _ in range(3)))
@@ -577,11 +578,84 @@ def test_a_busy_root_never_keeps_later_roots_waiting_run_after_run(api, monkeypa
         patch(api, thread_id, {"retention_days": 1})
         age(api, thread_id)
     for _ in range(3):  # the busy root still has a backlog after every run
-        thread_retention.sweep(store)
+        thread_retention.sweep(store, after=after)
     for thread_id in quiet:
         assert rows(api, "SELECT 1 FROM messages WHERE conversation_id=? AND deleted_at IS NULL", thread_id) == []
     # the busy root took its batch too, and keeps the rest for its next turn
     assert len(rows(api, "SELECT 1 FROM messages WHERE conversation_id=? AND deleted_at IS NULL", busy)) == 10
+
+
+def old_messages(api, roots, n):
+    """`n` messages past a day in each of `roots`, each root keeping a day."""
+    for thread_id in roots:
+        for i in range(n):
+            say(api, thread_id, f"Old {i}")
+        patch(api, thread_id, {"retention_days": 1})
+        age(api, thread_id)
+
+
+def kept(api, thread_id):
+    return len(rows(api, "SELECT 1 FROM messages WHERE conversation_id=? AND deleted_at IS NULL", thread_id))
+
+
+def test_the_retention_worker_runs_every_fifteen_minutes_from_its_last_start(api):
+    # Its own loop (backend/loops.py) looks every 10 s, as the scheduler's beat did; a run starts once 15 minutes have
+    # passed since the last one started (Settings > Routines' record), as the scheduler's fixed-cadence jobs do.
+    store = api.app.state.store
+    worker = thread_retention.Retention(store)
+    periodic = worker.periodic()
+    assert (periodic.name, periodic.interval(), periodic.wait_first) == ("thread_retention", 10, False)
+    (thread_id,) = [new_thread(api, audience="company")["id"]]
+    old_messages(api, [thread_id], 2)
+    worker.one_pass()
+    assert kept(api, thread_id) == 0
+    with store.read() as c:
+        started = SR.last_started(c, ["thread_retention"])["thread_retention"]
+    old_messages(api, [thread_id], 1)
+    worker.one_pass(at=started + timedelta(minutes=14, seconds=59))
+    assert kept(api, thread_id) == 1, "not due yet"
+    worker.one_pass(at=started + timedelta(minutes=15))
+    assert kept(api, thread_id) == 0
+    assert worker.take_failures() == []
+
+
+def test_each_apps_retention_worker_keeps_its_own_cursor(api, monkeypatch):
+    # One app's worker stopping part way through the roots never makes another's start after that root.
+    store = api.app.state.store
+    monkeypatch.setattr(thread_retention, "BATCH", 2)
+    monkeypatch.setattr(thread_retention, "MAX_BATCHES", 1)
+    first, second = sorted(new_thread(api, audience="company")["id"] for _ in range(2))
+    old_messages(api, [first], 4)
+    old_messages(api, [second], 2)
+    one, other = thread_retention.Retention(store), thread_retention.Retention(store)
+    one.one_pass()
+    assert (kept(api, first), kept(api, second), one.after) == (2, 2, {"root": first})
+    other.one_pass(at=datetime.now(timezone.utc) + timedelta(minutes=15))
+    assert (kept(api, first), kept(api, second)) == (0, 2), "the other worker began at the first root"
+    assert other.after == {"root": first} and one.after == {"root": first}
+
+
+def test_a_failed_retention_run_is_recorded_and_goes_on_the_schedulers_health_row(api):
+    from backend.scheduler import Scheduler
+
+    store = api.app.state.store
+    worker = thread_retention.Retention(store)
+    with store.transaction() as c:
+        c.execute("ALTER TABLE conversations RENAME TO gone_conversations")
+    try:
+        worker.one_pass()
+    finally:
+        with store.transaction() as c:
+            c.execute("ALTER TABLE gone_conversations RENAME TO conversations")
+    with store.read() as c:
+        failed = c.execute("SELECT result FROM system_runs WHERE job='thread_retention' AND ok=0").fetchall()
+    assert len(failed) == 1, "Settings > Routines shows the failed run"
+    scheduler = Scheduler(store, api.app.state.execution)
+    scheduler.retention = worker
+    scheduler.tick()
+    health = json.loads(rows(api, "SELECT detail FROM service_health WHERE service='scheduler'")[0]["detail"])
+    assert {"helper": "OperationalError"} in health["failures"]
+    assert worker.take_failures() == [], "each failure goes on one row"
 
 
 def test_a_purge_sends_no_tombstone_and_nothing_not_yet_sent_to_an_outside_destination(api):

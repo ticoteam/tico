@@ -5,7 +5,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { queryClient } from '@/data';
 // eslint-disable-next-line no-restricted-imports -- the router's error component, as the app wires it
 import { PageFault } from '@/shell/PageFault';
-import type { GoalTree, Kpi, KpiDetail } from '@/api/schema';
+import type { GoalTree, Kpi, KpiDetail, StrategySections } from '@/api/schema';
 import { goalLink } from './exports';
 import {
   brandProposalsQuery,
@@ -85,8 +85,13 @@ async function pick(box: HTMLElement, name: RegExp) {
 
 // ---------------------------------------------------------------- Strategy
 
+/** Every section the server sends (backend/strategy.py _sections), blank unless given. */
+const sections = (o: Partial<StrategySections> = {}): StrategySections => ({ serve: '', sell: '', proof: '', now: '', know: '', how: '', not: '', extra: {}, ...o });
+const page = { label: 'Strategy', may_edit: false, goals_by_bet: {}, health_by_bet: {} };
+
 const strategy: Strategy = {
-  current: { n: 3, summary: 'Sell kits to new gardeners.', sections: { serve: 'First gardeners.\n\nRenters with a balcony.' }, published_by: 'bot:strat', published_at: '2026-11-18T10:00:00Z' },
+  ...page,
+  current: { n: 3, summary: 'Sell kits to new gardeners.', sections: sections({ serve: 'First gardeners.\n\nRenters with a balcony.' }), published_by: 'bot:strat', published_at: '2026-11-18T10:00:00Z', bets: [] },
   bets: [{ id: 'b1', statement: 'Balcony kits', status: 'active' }],
 };
 
@@ -95,7 +100,7 @@ describe('Strategy versions @s355', () => {
     serve(nothing);
     queryClient.setQueryData(strategyQuery.queryKey, strategy);
     queryClient.setQueryData(strategyVersionsQuery.queryKey, [{ n: 3 }, { n: 2, published_at: '2026-11-12T10:00:00Z' }]);
-    queryClient.setQueryData(strategyVersionQuery(2).queryKey, { n: 2, summary: 'Sell kits to gardeners.', sections: {}, bets: [], published_by: 'human:me' });
+    queryClient.setQueryData(strategyVersionQuery(2).queryKey, { n: 2, summary: 'Sell kits to gardeners.', sections: sections(), bets: [], published_by: 'human:me' });
     const router = show('strategy', '/company/strategy');
     expect(await screen.findByText('Sell kits to new gardeners.')).toBeTruthy();
     expect(screen.getByText('Renters with a balcony.').tagName).toBe('P');
@@ -127,7 +132,7 @@ describe('Strategy: where we play @s304', () => {
       return status === 200 ? ok(spend) : { status, body: { detail: status === 403 ? 'forbidden' : 'down' } };
     });
   }
-  const plain: Strategy = { current: { n: 3, summary: 'Sell kits to new gardeners.', sections: {}, published_by: 'bot:strat', published_at: '2026-11-18T10:00:00Z' }, bets: [] };
+  const plain: Strategy = { ...page, current: { n: 3, summary: 'Sell kits to new gardeners.', sections: sections(), published_by: 'bot:strat', published_at: '2026-11-18T10:00:00Z', bets: [] }, bets: [] };
   beforeEach(() => {
     queryClient.setQueryData(strategyQuery.queryKey, plain);
     queryClient.setQueryData(strategyVersionsQuery.queryKey, [{ n: 3 }]);
@@ -521,7 +526,7 @@ describe('Brand edit @s308', () => {
   it('adds a suggested change to the draft from the rail', async () => {
     const sent = serve((_url, method) => (method === 'POST' ? ok({ proposal: { id: 'bp1' } }) : nothing()));
     queryClient.setQueryData(brandQuery.queryKey, book({ draft: null, versions: [], may_edit: true }));
-    queryClient.setQueryData(brandProposalsQuery.queryKey, [{ id: 'bp1', kind: 'brand_draft', reason: 'Say kit, not bundle', proposed_by: 'bot:writer', proposed_at: '2026-11-18T10:00:00Z' }]);
+    queryClient.setQueryData(brandProposalsQuery.queryKey, [{ id: 'bp1', kind: 'brand_draft', goal_id: null, kpi_id: null, payload: {}, status: 'pending', reason: 'Say kit, not bundle', proposed_by: 'bot:writer', proposed_at: '2026-11-18T10:00:00Z' }]);
     show('brand', `${BRAND}?edit=true`);
     const rail = await screen.findByRole('region', { name: 'Suggested' });
     expect(within(rail).getByText('Say kit, not bundle')).toBeTruthy();

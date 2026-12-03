@@ -22,7 +22,7 @@ from urllib.parse import quote
 from clients import cli_plumbing
 from clients.cli_spec import Arg, Command, Group
 from clients.commands._registry import tool
-from clients.commands._requester import PEOPLE
+from clients.commands._requester import PEOPLE, _as_person
 from clients.commands._schemas import TASK_ID, _key, _s
 from clients.commands.tasks import task_create
 from clients.tico import APIError
@@ -352,7 +352,14 @@ def _answer(api, args, value, note):
     if note:
         body["note"] = note
     page = entry.get("page") or {}
-    if page.get("file_id") and page.get("version"):
+    approval = entry.get("approval") or {}
+    if approval.get("page_version") or (approval.get("file_id") and approval.get("version")):
+        # A document approval's key: every page submitted, at its version, and the visit it was asked on.
+        key = approval.get("page_version") or f"{approval['file_id']}@{approval['version']}"
+        body["page_version"] = key
+        if approval.get("visit_id"):
+            body["visit_id"] = approval["visit_id"]
+    elif page.get("file_id") and page.get("version"):
         body["page_version"] = f"{page['file_id']}@{page['version']}"  # the OK is for the version you were shown
     path = f"tasks/{task.get('id') or args['id']}/asks/{quote(str(entry['requirement_id']), safe='')}/answer"
     done = api.post(path, body, key=_key(args))
@@ -378,7 +385,9 @@ ANSWER_FIELDS = {
     writes=True,
 )
 def task_approve(api, args):
-    return _answer(api, args, "ok", args.get("note"))
+    # Agent Ops approves as the person whose own chat asked it (the run's turn): an OK is a person's, so its own rights
+    # would find nothing waiting on it (backend/assistant_oks.py says when the person's word lends one).
+    return _answer(_as_person(api), args, "ok", args.get("note"))
 
 
 @tool(

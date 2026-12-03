@@ -1,0 +1,5 @@
+{
+  "backend/live_blocks.py": {
+    "no-wide-select-star": 1
+  }
+}

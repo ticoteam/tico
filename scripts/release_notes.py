@@ -9,7 +9,7 @@ only; release_train loads this file by path, because the Actions checkout is spa
 
 A pull request is in the notes when a commit in the range names it (a merge commit's subject, or a squash commit's
 "(#N)") and that commit is the pull request's merge commit. A "(#N)" that names no pull request here (a commit on a
-branch citing a ticket) is skipped: `api.get` raises an error whose `status` is 404 for it. Order: high risk, then user-facing (web/, clients/, app/),
+branch citing a ticket) is skipped: `api.get` raises an error whose `status` is 404 for it. Order: high risk, then user-facing (web/, desktop/, clients/),
 then backend, then internal, which prints one line each. A block gives the Spec, the demo steps and the risk when they
 are given (one line when none are), the checks only when one failed or none ran, the reviews and receipts, and the
 areas its files touch.
@@ -36,6 +36,7 @@ HTML_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 HEADING = re.compile(r"^##\s+(.+?)\s*$")
 RISK = re.compile(r"^(high|medium|low)\b(?:\s+risk\b)?[\s:,.;—–-]*(.*)$", re.IGNORECASE)
 RISK_LABELS = {"risk:high": "high", "high-risk": "high", "risk:medium": "medium", "risk:low": "low"}
+RISK_RANK: dict[str, int] = {"": 0, "low": 1, "medium": 2, "high": 3}
 RECEIPT = re.compile(r"^\s*[-*]?\s*\**(verdict|receipt)\**\s*:\s*(.+)$", re.IGNORECASE)
 # The line Tico writes into a Dev ticket's pull request at merge: `Review page: <url>`, or `Review page: none (<reason>)`.
 # A Dev ticket's pull request with no line at all shows `missing`; a pull request that names no Dev ticket is exempt.
@@ -48,8 +49,8 @@ NONE_RECORDED = "none recorded"  # checks_of's answer for a head commit with no 
 NOTHING_GIVEN = "No spec, demo steps or risk given."
 AREAS = (
     ("web/", "web"),
+    ("desktop/", "desktop"),
     ("clients/", "clients"),
-    ("app/", "app"),
     ("backend/", "backend"),
     ("runner-rs/", "runner"),
     ("runner_support/", "runner"),
@@ -58,7 +59,7 @@ AREAS = (
     ("scripts/", "scripts"),
     (".github/", "ci"),
 )
-USER_AREAS = frozenset({"web", "clients", "app"})
+USER_AREAS = frozenset({"web", "desktop", "clients"})
 BACKEND_AREAS = frozenset({"backend", "runner", "templates"})
 GROUPS = (("high", "High risk"), ("user", "User-facing"), ("backend", "Backend"), ("internal", "Internal"))
 HIGH_RISK_HEADING = "## " + dict(GROUPS)["high"]
@@ -129,18 +130,20 @@ def sections_of(body: str) -> dict[str, str]:
 
 
 def risk_of(sections: dict[str, str], labels: list[str]) -> tuple[str, str]:
-    """(level, the rest of the Risk section). The section starts with the level; a risk label is the fallback."""
+    """(level, the rest of the Risk section). Takes the highest severity across the Risk section and risk labels, so a
+    `risk:high` or `high-risk` label is never downgraded by a lower `## Risk` section."""
     text = sections.get("risk", "")
     first = text.splitlines()[0] if text else ""
     found = RISK.match(first)
-    if found:
-        rest = "\n".join([found.group(2)] + text.splitlines()[1:]).strip()
-        return found.group(1).lower(), rest
+    section_level = found.group(1).lower() if found else ""
+    rest = "\n".join([found.group(2)] + text.splitlines()[1:]).strip() if found else text
+    label_level = ""
     for name in labels:
         level = RISK_LABELS.get(name.lower().replace(" ", ""))
-        if level:
-            return level, text
-    return "", text
+        if level and RISK_RANK[level] > RISK_RANK[label_level]:
+            label_level = level
+    best = section_level if RISK_RANK[section_level] >= RISK_RANK[label_level] else label_level
+    return best, rest
 
 
 def checks_of(runs: list[dict[str, Any]]) -> tuple[str, tuple[str, ...]]:

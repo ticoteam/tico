@@ -1,13 +1,24 @@
 """Branches share their original's definition and repository, with personal work and computers."""
 
 import json
+from dataclasses import dataclass
 from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any
 
+from fastapi import Request
+
+from . import api_routing
+from .deps import Injected
+from .models import BotBranch
 from .store import H, Problem, encode, repo_url
 from . import profiles
 from . import bot_settings as BS
 from . import read_cache
 from .slugs import slugify
+
+if TYPE_CHECKING:
+    from .execution import Execution
+    from .settings_admin import SettingsAdmin
 
 # What a branch takes from its original at every claim. Everything else (its name, its person,
 # its computer) is the branch's own.
@@ -216,9 +227,9 @@ def add_copy(c, who, source, runner_id, settings_admin, execution, github_owner)
 
         seed_owner_pool(c, bot_id, person, who.actor, now)
         arrive(c, "bot:" + bot_id, config["reports_to"])  # a new bot goes last among its manager's reports
-        from .finance import actions as FA
+        from . import org_hooks
 
-        FA.revalidate_org(c)  # a new bot joins the org chart Finance's grants follow (spec 7.5)
+        org_hooks.changed(c)  # a new bot joins the org chart Finance's grants follow (spec 7.5)
         c.execute("UPDATE bot_config SET bot_owners=? WHERE bot=?", (encode([person]), bot_id))
         H.event(c, who.actor, "bot.shared_copy_added", bot_id, {"source": source, "runner": runner_id})
     assignment = c.execute("SELECT * FROM assignments WHERE bot=?", (bot_id,)).fetchone()
@@ -316,9 +327,10 @@ def cascade_archive(c, actor, source):
         config["branch_previous_status"] = state
         config["status"] = "archived"
         c.execute("UPDATE bots SET state='archived' WHERE id=?", (slug,))
-        from . import pages
+        from . import issue_sync, pages
 
         pages.forget_audience_member(c, actor, "bots", slug)
+        issue_sync.owner_gone(c, "bot:" + slug)
         BS.write(c, slug, config)
         c.execute("UPDATE bot_config SET revision=revision+1 WHERE bot=?", (slug,))
         H.event(c, actor, "bot.branch_archived", slug, {"source": source, "previous": state})
@@ -342,47 +354,67 @@ def cascade_restore(c, actor, source):
         H.event(c, actor, "bot.branch_restored", slug, {"source": source, "status": previous})
 
 
-def install(app, store, auth, mutate, settings_admin, execution):
-    from fastapi import Request
-    from .models import BotBranch
+@dataclass(frozen=True)
+class Services:
+    settings_admin: "SettingsAdmin"
 
-    @app.post("/api/v2/bots/{bot}/branches")
-    @app.post("/api/v2/bots/{bot}/copies")
-    def branch(request: Request, bot: str, body: BotBranch):
-        who = request.state.identity
-        auth.domain(who)
-        return mutate(
-            request,
-            body,
-            lambda c: add_copy(
-                c,
-                who,
-                (H.resolve_bot(c, bot) or {}).get("id", bot),
-                body.runner_id,
-                settings_admin,
-                execution,
-                store.settings.github_owner,
-            ),
-        )
 
-    @app.get("/api/v2/bots/{bot}/branches")
-    def branches(request: Request, bot: str):
-        who = request.state.identity
-        auth.domain(who)
-        with store.read() as c:
-            bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
-            auth.require_read(c, who, bot)
-            source = source_of(declared(c, bot)) or bot
-            auth.require_read(c, who, source)
-            return {
-                "original": source,
-                "shared": bool(declared(c, source).get("shared")),
-                "branches": [
-                    settings_admin.definition(c, slug)
-                    for slug in copies(c, source)
-                    if auth.bot_access(c, who, slug)["read"]
-                ],
-            }
+def wire(app: Any, *, settings_admin: "SettingsAdmin") -> None:
+    """The settings admin the branch routes read a definition with, kept on the app where the old install call stood."""
+    app.state.shared_bots_services = Services(settings_admin=settings_admin)
+
+
+router = api_routing.router()
+
+
+@router.post("/api/v2/bots/{bot}/branches")
+@router.post("/api/v2/bots/{bot}/copies")
+def branch(request: Request, deps: Injected, bot: str, body: BotBranch):
+    store = deps.store
+    auth = deps.auth
+    mutate = deps.mutate
+    services: Services = request.app.state.shared_bots_services
+    settings_admin = services.settings_admin
+    execution: Execution = request.app.state.execution
+    who = request.state.identity
+    auth.domain(who)
+    return mutate(
+        request,
+        body,
+        lambda c: add_copy(
+            c,
+            who,
+            (H.resolve_bot(c, bot) or {}).get("id", bot),
+            body.runner_id,
+            settings_admin,
+            execution,
+            store.settings.github_owner,
+        ),
+    )
+
+
+@router.get("/api/v2/bots/{bot}/branches")
+def branches(request: Request, deps: Injected, bot: str):
+    store = deps.store
+    auth = deps.auth
+    services: Services = request.app.state.shared_bots_services
+    settings_admin = services.settings_admin
+    who = request.state.identity
+    auth.domain(who)
+    with store.read() as c:
+        bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
+        auth.require_read(c, who, bot)
+        source = source_of(declared(c, bot)) or bot
+        auth.require_read(c, who, source)
+        return {
+            "original": source,
+            "shared": bool(declared(c, source).get("shared")),
+            "branches": [
+                settings_admin.definition(c, slug)
+                for slug in copies(c, source)
+                if auth.bot_access(c, who, slug)["read"]
+            ],
+        }
 
 
 def retire_assignments(c):
@@ -406,9 +438,10 @@ def retire_assignments(c):
         if row["state"] != "archived" or config.get("status") != "archived":
             config["status"] = "archived"
             c.execute("UPDATE bots SET state='archived' WHERE id=?", (bot,))
-            from . import pages
+            from . import issue_sync, pages
 
             pages.forget_audience_member(c, H.TICO_ACTOR, "bots", bot)
+            issue_sync.owner_gone(c, "bot:" + bot)
             BS.write(c, bot, config)
             c.execute("UPDATE bot_config SET revision=revision+1 WHERE bot=?", (bot,))
         H.setup_finished(c, bot, archived=True)

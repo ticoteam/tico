@@ -11,7 +11,7 @@ import logging
 
 import pytest
 
-from backend import postal_mail
+from backend.modules.channels.mail import postal_mail
 from backend import task_privacy as privacy
 from backend import files as F
 from backend.enqueue import enqueue_stored

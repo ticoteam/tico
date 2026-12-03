@@ -98,6 +98,29 @@ describe("a pipeline's list", () => {
     await waitFor(() => expect(titles()).toEqual(['Rate fallback', 'Bulk edit stock']));
   });
 
+  it('reads a task the pointer rests on, never one it sweeps past or the one open', async () => {
+    show({ list: 'eng', open: '7', current: cur(row(7, 'Bulk edit stock', 'review')) });
+    const rate = await screen.findByRole('link', { name: /Rate fallback/ });
+    const bulk = screen.getByRole('link', { name: /Bulk edit stock/ });
+    const reads = (n: number) => calls.filter((c) => c.includes(`/api/v2/tasks/%23${n}`));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      fireEvent.pointerEnter(rate);
+      vi.advanceTimersByTime(30);
+      fireEvent.pointerLeave(rate);
+      fireEvent.pointerEnter(bulk);
+      vi.advanceTimersByTime(200);
+      expect(reads(5)).toEqual([]);
+      expect(reads(7)).toEqual([]);
+      fireEvent.pointerEnter(rate);
+      vi.advanceTimersByTime(60);
+    } finally {
+      vi.useRealTimers();
+    }
+    await waitFor(() => expect(reads(5)).toHaveLength(1));
+    expect(reads(7)).toEqual([]);
+  });
+
   it('sorted, a failed read says why, though the open task names its stage', async () => {
     changeBoardSearch('eng', { sort: 'oldest' });
     vi.stubGlobal('fetch', async (url: string) => {
@@ -141,10 +164,15 @@ describe("a list a page drew (an agent's own list, its done tasks)", () => {
 describe('Needs you', () => {
   it('lists what waits on the person in its order, the task chosen; an answer goes on down it', async () => {
     const item = (n: number, title: string) => ({ id: `t${n}`, number: n, title, pipeline_id: 'eng', stage_id: 'qa', owner_id: 'bot:qa', late: false, stuck: false, since: '2026-11-18T09:00:00Z' });
-    queryClient.setQueryData(['flow'], { count: 2, items: [item(3, 'Approve the note'), item(4, 'Pick the date')] });
+    queryClient.setQueryData(['flow'], { count: 2, items: [{ ...item(3, 'Approve the note'), late: true }, item(4, '(B) (SHIP ASAP) - Pick the date')] });
     show({ list: undefined, open: '3' });
     await waitFor(() => expect(titles()).toEqual(['Approve the note', 'Pick the date']));
     expect(head().textContent).toBe('Needs you');
+    // every row is the person's: no dot on any; a row shows its title without leading tags, the whole one on hover
+    expect(screen.queryByRole('img', { name: 'Waits on you' })).toBeNull();
+    // a late row carries no Late word: status shows inside the task
+    expect(screen.queryByText('Late')).toBeNull();
+    expect(screen.getByRole('link', { name: /Pick the date/ }).getAttribute('title')).toBe('(B) (SHIP ASAP) - Pick the date');
     expect(screen.getByRole('link', { name: /Approve the note/ }).getAttribute('aria-current')).toBe('true');
     expect(nextInList('t3', NEEDS_YOU)).toBe('4');
   });
@@ -188,11 +216,16 @@ describe("a teammate's list", () => {
 
 describe('search hits', () => {
   it("are Cmd+K's: the same few, the id a board shows found by its number first, the task picked among them", async () => {
-    tasks = (p) => (p.get('search') === '412' ? { tasks: [row(412, 'Rate fallback', 'qa')] } : { tasks: [row(7, 'G412 notes', 'qa')] });
+    tasks = (p) => (p.get('number') === '412' ? { tasks: [row(412, 'Rate fallback', 'qa')] } : { tasks: [row(7, 'G412 notes', 'qa')] });
     show({ list: 'search:G412', open: '412', current: cur(row(412, 'Rate fallback', 'qa')) });
     await waitFor(() => expect(titles()).toEqual(['Rate fallback', 'G412 notes']));
     expect(head().textContent).toBe('“G412”');
-    expect(calls.filter((c) => c.includes('search=')).map((c) => new URL(c, 'http://x').searchParams.get('limit'))).toEqual(['8', '8']);
+    // the words, Cmd+K's few; the id a board shows, by its exact number: that one task
+    const asked = calls.map((c) => new URL(c, 'http://x').searchParams).filter((p) => p.has('search') || p.has('number'));
+    expect(asked.map((p) => [p.get('search') ?? `number=${p.get('number')}`, p.get('limit')])).toEqual([
+      ['G412', '8'],
+      ['number=412', '1'],
+    ]);
     expect(screen.getByRole('link', { name: /Rate fallback/ }).getAttribute('aria-current')).toBe('true');
   });
 });

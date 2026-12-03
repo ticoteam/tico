@@ -29,7 +29,7 @@ sent to whoever handles that kind. Legal papers reach the owner at once, includi
 2. It is read through Tico Gateway (Low tier, which reads PDFs and images): sender, a one-line summary, the response
    deadline, if any.
 3. A Decide call ([question set](../questions/README.md) `physical-mail`) says its kind. Letters read in the same drain
-   can share one call, each judged from its own answer only (`GROUP` in `backend/postal_mail.py`, today one letter a
+   can share one call, each judged from its own answer only (`GROUP` in `backend/modules/channels/mail/postal_mail.py`, today one letter a
    call); a letter whose answer is missing is asked again alone, and a failed call leaves each letter to the reader's
    word.
 
@@ -210,6 +210,6 @@ spend are visible in Alerts settings. Tests bypass quiet hours but still require
 These controls use `/api/v2/alerts/me` and `/api/v2/alerts/company`, with `/me/phone`, `/me/phone/confirm` and `/me/test`
 subroutes (see [the v2 contract](api.md#the-contract)). The same actions are `tico alerts show|set|verify|confirm|remove|test|company`
 and MCP's `tico_alerts_*`, offered only to people. `tico alerts test --accept-charge --operation-id <stable-id>` keeps
-retries to one paid test. They are personal settings, including in the Tauri app; Slack/Agent Ops directs you to them.
+retries to one paid test. They are personal settings, including in the desktop app; Slack/Agent Ops directs you to them.
 HQ must deploy the person-scoped paging API and configure its signed Twilio opt-out webhook before personal
 verification/sending works. Demo and rehearsal mode send nothing.

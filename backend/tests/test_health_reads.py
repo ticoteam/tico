@@ -150,6 +150,33 @@ def test_refused_queue_checks_read_the_company_limit_once_for_all_bots(api, monk
     assert many == few, (few, many)
 
 
+def test_the_queue_check_reads_the_fleet_together_and_says_the_same(api, monkeypatch):
+    # The scheduler's queue check (queue_refusals.pending) ran each queued bot's claim check on its own, every pass: its
+    # assignment, queue, holds and the company's limit default read again per bot. It reads them once for the fleet
+    # now, as Health's aged refusals do, and observes exactly what the per-bot reads observed.
+    from backend import queue_refusals as Q
+    from backend.store import H
+
+    stuck_company(api, monkeypatch, 12)
+    store, at = api.app.state.store, H.now()
+
+    def observed():
+        seen = []
+        with store.read_transaction() as c:
+            c.set_trace_callback(seen.append)
+            try:
+                return Q.pending(c, store.settings, at, []), len(seen)
+            finally:
+                c.set_trace_callback(None)
+
+    primed, batched = observed()
+    with monkeypatch.context() as unprimed:
+        unprimed.setattr(Q, "_fleet", lambda c, settings, bots: (None, None))
+        alone, slow = observed()
+    assert primed and primed == alone
+    assert slow > 2 * batched, (batched, slow)
+
+
 def test_health_claim_checks_read_every_queued_job_together_and_say_the_same(api, monkeypatch):
     # Tico Team (Oct 30): GET /api/v2/health ran about 1,600 statements a poll, 1.1 s of SQL. Every queued job of
     # every bot with old work was checked by the claim's rules one at a time, twice (bot_claimable, then

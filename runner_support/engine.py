@@ -1,6 +1,6 @@
 """`python -m runner_support run` is a shim: it execs this checkout's Rust runner (runner-rs/). launchd plists and systemd
-units from every install start it (as `python -m runner run`, runner/__main__.py), and the binary's path changes with
-the checkout, so no unit names the binary.
+units from every install start it (the legacy `python -m runner run` forwarder is deleted), and
+the binary's path changes with the checkout, so no unit names the binary.
 
 The binary is $TICO_RUNNER_BIN (the Docker image's), else this checkout's runner-rs/target/release/tico-runner, else
 the one downloaded for this release (runner-rs/target/dist/<source id>/tico-runner), and only one whose `--version` is
@@ -8,8 +8,7 @@ this checkout's RUNNER_VERSION and whose `--build-id` is this checkout's source 
 runner-rs/build.rs), so a checkout that moved on while the binary stayed put is never run. Without one, a checkout on
 a release tag downloads that release's binary from GitHub (checked against the release's tico-runner-SHA256SUMS);
 otherwise, with cargo on PATH, it is built now, behind a lock. When neither works the shim says why and exits 75, so
-launchd or systemd starts it again. `"engine": "python"` in runner.json and TICO_RUNNER_ENGINE=python are ignored with
-a warning: there is no Python runner any more.
+launchd or systemd starts it again. There is no Python runner any more.
 
 `python -m runner_support.engine prepare` gets the binary ready (scripts/tico-computer install, a release update) and exits non-zero
 with the reason when it cannot; `python -m runner_support.engine path` prints the ready binary's path.
@@ -18,16 +17,18 @@ with the reason when it cannot; `python -m runner_support.engine path` prints th
 import fcntl
 import gzip
 import hashlib
-import json
 import os
 import platform
 import shutil
 import subprocess
 import sys
 import time
-import urllib.request
 import zlib
 from pathlib import Path
+
+from clients import runner_binary
+from clients.runner_binary import asset, candidates, dist, source_id
+from clients.runner_binary import download as _get
 
 from .version import RUNNER_VERSION
 
@@ -35,7 +36,6 @@ ROOT = Path(__file__).resolve().parents[1]
 BUILD_TIMEOUT_S = 1800
 RELEASES = "https://github.com/ticoteam/tico/releases"
 SUMS = "tico-runner-SHA256SUMS"
-FETCH_TIMEOUT_S = 30
 MAX_BINARY_BYTES = 64 << 20
 RETRY_EXIT = 75  # EX_TEMPFAIL: the supervisor starts the shim again
 
@@ -45,58 +45,9 @@ def log(line):
     print(time.strftime("%Y-%m-%d %H:%M:%S") + " " + line, file=sys.stderr, flush=True)
 
 
-def ignored(config, env):
-    """Warn once per start about a Python-engine setting left from an older release."""
-    if str(env.get("TICO_RUNNER_ENGINE") or "").strip().lower() == "python":
-        log("Tico runner: TICO_RUNNER_ENGINE=python is ignored; the Python runner was removed")
-    if str((config or {}).get("engine") or "").strip().lower() == "python":
-        log('Tico runner: "engine": "python" in runner.json is ignored; the Python runner was removed')
-
-
-def _ask(binary, flag):
-    """The last word `binary flag` prints, or "" when it fails (a binary from before --build-id fails)."""
-    try:
-        out = subprocess.run([str(binary), flag], capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.SubprocessError):
-        return ""
-    words = out.stdout.split() if out.returncode == 0 else []
-    return words[-1] if words else ""
-
-
-def version_of(binary):
-    return _ask(binary, "--version")
-
-
-def source_id(root):
-    """The source fingerprint runner-rs/build.rs stamps into the binary, or "" when this tree has no runner-rs:
-    the first 16 hex digits of the SHA-256 of `path \0 length \0 bytes` for every file of runner-rs/build.rs,
-    Cargo.toml, Cargo.lock, runner-rs/src/** and runner-rs/harnesses/*.toml, sorted by path from `root`."""
-    root = Path(root)
-    if not (root / "runner-rs" / "src").is_dir():
-        return ""
-    paths = [root / "runner-rs" / name for name in ("build.rs", "Cargo.toml", "Cargo.lock")]
-    paths += [p for p in (root / "runner-rs" / "src").rglob("*")]
-    paths += list((root / "runner-rs" / "harnesses").glob("*.toml"))
-    digest = hashlib.sha256()
-    for name, path in sorted((p.relative_to(root).as_posix(), p) for p in paths if p.is_file()):
-        data = path.read_bytes()
-        digest.update(f"{name}\0{len(data)}\0".encode())
-        digest.update(data)
-    return digest.hexdigest()[:16]
-
-
 def current(binary, root):
-    """Why `binary` cannot run this checkout, or "" when it can. The fingerprint applies to $TICO_RUNNER_BIN too:
-    the image builds it from the tree it ships, so there it always matches."""
-    if not binary.is_file() or not os.access(binary, os.X_OK):
-        return f"{binary} is missing"
-    found = version_of(binary)
-    if found != RUNNER_VERSION:
-        return f"{binary} is version {found or 'unknown'}, this checkout is {RUNNER_VERSION}"
-    wanted = source_id(root)
-    if wanted and _ask(binary, "--build-id") != wanted:
-        return f"{binary} was built from other runner-rs sources"
-    return ""
+    """Why `binary` cannot run this checkout, or "" when it can (clients/runner_binary.py says how it is told)."""
+    return runner_binary.current(binary, root, RUNNER_VERSION)
 
 
 def build(root, env):
@@ -129,40 +80,9 @@ def build(root, env):
         return f"the build does not fit this checkout ({problem})" if problem else ""
 
 
-def asset(system=sys.platform, machine=None):
-    """This computer's release asset name ("tico-runner-macos-arm64.gz"), or "" when no release builds one."""
-    name = {"darwin": "macos", "linux": "linux"}.get(system)
-    arch = {"arm64": "arm64", "aarch64": "arm64", "x86_64": "x86_64", "amd64": "x86_64"}.get(
-        (machine or platform.machine()).lower()
-    )
-    return f"tico-runner-{name}-{arch}.gz" if name and arch else ""
-
-
-def dist(root):
-    """Where a downloaded binary for this tree lives: one folder per source fingerprint, so a rollback finds its own."""
-    return Path(root) / "runner-rs" / "target" / "dist" / (source_id(root) or "none") / "tico-runner"
-
-
-def candidates(env, root):
-    given = str(env.get("TICO_RUNNER_BIN") or "").strip()
-    return [
-        *([Path(given)] if given else []),
-        Path(root) / "runner-rs" / "target" / "release" / "tico-runner",
-        dist(root),
-    ]
-
-
 def ready(env, root):
     """The first current binary, or None."""
     return next((binary for binary in candidates(env, root) if not current(binary, root)), None)
-
-
-def _get(url, limit):
-    with urllib.request.urlopen(url, timeout=FETCH_TIMEOUT_S) as reply:
-        data = reply.read(limit + 1)
-    if len(data) > limit:
-        raise ValueError(f"{url} is larger than {limit} bytes")
-    return data
 
 
 def _release_base(release, env):
@@ -250,20 +170,10 @@ def prepare(root, env):
     return None, f"no Rust runner for this checkout ({missing}); {fetched}; {built}"
 
 
-def read_config(path):
-    try:
-        data = json.loads(Path(path).read_text())
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-
-def exec_binary(argv, config_path=None, env=None, execv=os.execve, root=ROOT):
+def exec_binary(argv, env=None, execv=os.execve, root=ROOT):
     """Become the Rust runner with `argv` (its arguments, --config included). Never returns: when no binary can be
     had it exits RETRY_EXIT, so launchd or systemd tries again shortly."""
     env = dict(os.environ if env is None else env)
-    if config_path is not None:
-        ignored(read_config(config_path), env)
     binary, why = prepare(root, env)
     if binary is None:
         log(f"Tico runner: cannot start: {why}. Trying again shortly.")

@@ -85,7 +85,7 @@ def test_archive_batches_are_human_only_permission_checked_and_atomic(api):
         )
         restrict(c, "inbox", people=["ana"])
 
-    # Ben can read ops but cannot see Ana's inbox-manager update. A mixed request must reject
+    # Ben can read ops but cannot see Ana's private inbox bot update. A mixed request must reject
     # before archiving the valid first ID or creating an audit event.
     rejected = api.post(
         "/api/v2/updates/archive",

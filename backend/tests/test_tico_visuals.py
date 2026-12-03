@@ -9,6 +9,8 @@ import time
 import urllib.parse
 import urllib.request
 
+import time_machine
+
 from backend import file_metadata, tico_storage
 from backend import visuals as V
 from backend.tests.helpers.api import headers, post  # noqa: F401
@@ -58,14 +60,15 @@ def visuals_in(bucket):
     return {k: v for k, v in bucket.objects.items() if k.startswith("c/acme/visuals/")}
 
 
-def check_link(location):
-    """The signed link's path, checked as the edge does (Dev 457 R6): host, path and expiry under HMAC."""
+def check_link(location, signed_at):
+    """The signed link's path, checked as the edge does (Dev 457 R6): host, path and expiry under HMAC. The link was
+    signed with the clock standing at `signed_at`."""
     link = urllib.parse.urlsplit(location)
     query = dict(urllib.parse.parse_qsl(link.query))
     assert (link.scheme, link.netloc) == ("https", ADDRESS) and link.path.startswith("/visuals/"), location
     name = link.path.rsplit("/", 1)[1]
     assert link.path == f"/visuals/{name[:2]}/{name}" and len(name) == 64
-    assert 0 < int(query["e"]) - time.time() <= tico_storage.LINK_SECONDS and query["k"] == "k1"
+    assert int(query["e"]) == signed_at + tico_storage.LINK_SECONDS and query["k"] == "k1"
     mac = hmac.new(SIGNING.encode(), f"{ADDRESS}\n{link.path}\n{query['e']}".encode(), hashlib.sha256).digest()
     assert query["s"] == base64.urlsafe_b64encode(mac).rstrip(b"=").decode()
     assert "tico-files-us" not in location and "amazonaws" not in location
@@ -73,11 +76,13 @@ def check_link(location):
 
 
 def follow(api, src, who_ok=True):
-    sent = api.get(src, follow_redirects=False)
+    signed_at = int(time.time())
+    with time_machine.travel(signed_at, tick=False):  # the clock stands still while the link is signed
+        sent = api.get(src, follow_redirects=False)
     assert sent.status_code == 302, (sent.status_code, sent.text)
     assert sent.headers["cache-control"] == "private, no-store" and sent.headers["referrer-policy"] == "no-referrer"
     assert "set-cookie" not in sent.headers
-    return sent.headers["location"], check_link(sent.headers["location"])
+    return sent.headers["location"], check_link(sent.headers["location"], signed_at)
 
 
 def test_a_page_and_an_svg_uploaded_to_tico_storage_show_inline_from_the_companys_address(api, tico):
@@ -288,7 +293,7 @@ def config(api, who="ben-test"):
 
 
 def test_config_says_pages_show_from_file_hosting_and_names_its_address_for_the_desktop_app(api, tico, monkeypatch):
-    """The desktop app follows a frame only to the address the signed-in config names (app/src/visual_origin.rs), and
+    """The desktop app follows a frame only to the address the signed-in config names (desktop/src/main/shell.ts filesOrigin), and
     Settings says whether pages show inline: hosted while Tico's bucket takes new files; off or a visual address of
     its own, nothing about file hosting."""
     made, hq, sync = tico
@@ -383,7 +388,11 @@ def test_purging_a_deleted_page_removes_its_copy_from_before_pages_ran_as_writte
         "acme" + current,
         f"acme/visuals/{old[:2]}/{old}",
         *("acme" + tico_storage._visual(digest, "page", ancestors, kit)[0] for kit in V.KITS),
-        *("acme" + tico_storage._visual(digest, "page", ancestors, kit, 3)[0] for kit in (None, *V.KITS)),
+        *(
+            "acme" + tico_storage._visual(digest, "page", ancestors, kit, prev)[0]
+            for prev in (3, 4)
+            for kit in (None, *V.KITS)
+        ),
     ]
     deleted.clear()
     Blobs.purge(blobs, digest, "svg")
@@ -396,15 +405,16 @@ def test_a_new_height_reporter_gives_every_published_page_a_new_hosted_copy():
     new name, is made again with the reporter of now on its next view, and the old copy goes when the page is purged."""
     digest, ancestors = "ef" * 32, ["'self'", "https://tico.acme.example"]
     reporter = hashlib.sha256(V.REPORTER.encode()).hexdigest()[:16]
-    assert (reporter, tico_storage.VISUAL_COPY["page"]) == ("f06b4bbf923e6af1", 4), (
+    assert (reporter, tico_storage.VISUAL_COPY["page"]) == ("40edbf76759a4e1d", 5), (
         "the height reporter changed: raise VISUAL_COPY['page'], add the old number to EARLIER_PAGE_COPIES "
         "and set the reporter's hash here"
     )
-    for kit in (None, *V.KITS):
-        now = tico_storage._visual(digest, "page", ancestors, kit)[0]
-        before = tico_storage._visual(digest, "page", ancestors, kit, 3)[0]
-        assert now != before
-        assert before in tico_storage.visual_paths(digest, "page", ancestors)
+    for prev in (3, 4):
+        for kit in (None, *V.KITS):
+            now = tico_storage._visual(digest, "page", ancestors, kit)[0]
+            before = tico_storage._visual(digest, "page", ancestors, kit, prev)[0]
+            assert now != before
+            assert before in tico_storage.visual_paths(digest, "page", ancestors)
 
 
 def test_a_local_install_may_frame_pages_from_either_loopback_spelling(api):

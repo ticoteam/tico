@@ -671,3 +671,238 @@ def test_agent_ops_asking_for_a_credential_cards_the_task_and_waits_on_each_bots
     post(api, f"credential-requests/{first['id']}/save", {"value": "crm-token-9876543210"})
     [woke] = agent_ops_wakes(api, t)
     assert "ops's Acme CRM token is saved." in woke and "cpo's Acme CRM token is saved." in woke
+
+
+VERIFY_LINK = (
+    "https://accounts.google.com/signin/continue?sarp=1&scc=1&plt=AKgnsbvSyntheticPlt0123456789abcdefghijKLMNOP"
+)
+VERIFY_TEXT = (
+    "Authentication required: verify the Google account Antigravity signs in with, then retry this turn "
+    "(VALIDATION_REQUIRED)"
+)
+
+
+def verify_refused(api, machine, attempt, link=VERIFY_LINK, runtime="codex", fallback=None):
+    """A turn the model API refused until a person verifies its Google account (runner-rs hosts/antigravity.rs
+    `verification`): a sign-in refusal whose error row carries the link, whole. `fallback`: the bot's fallback harness
+    ran the turn, and its runtime refused it."""
+    post(api, f"attempts/{attempt['id']}/started", {"thread_id": "verify"}, machine["token"])
+    post(
+        api,
+        f"attempts/{attempt['id']}/events",
+        {
+            "events": [
+                {"seq": 1, "kind": "error", "payload": {"error": VERIFY_TEXT, "limit": False, "verify_url": link}}
+            ]
+        },
+        machine["token"],
+    )
+    post(
+        api,
+        f"attempts/{attempt['id']}/complete",
+        {
+            "outcome": "failed",
+            "last_seq": 1,
+            "auth_rejected": {"runtime": runtime, "reason": VERIFY_TEXT},
+            **({"fallback": fallback} if fallback else {}),
+        },
+        machine["token"],
+    )
+
+
+def card_text(api, t):
+    with api.app.state.store.read() as c:
+        return [
+            r["body"]
+            for r in c.execute(
+                "SELECT m.body FROM messages m JOIN conversations cv ON cv.id=m.conversation_id "
+                f"WHERE {H.MESSAGE_TASK_SQL}=? AND json_extract(m.refs,'$.reconnect') IS NOT NULL",
+                (t["id"],),
+            )
+        ]
+
+
+def test_an_account_to_verify_asks_a_person_with_its_link_and_its_turn_waits_for_them(api):
+    machine = codex_bot(api)
+    t = task(api)
+    verify_refused(api, machine, claim(api, machine))
+    # One card for the person, its own kind, with the link they open: no sign-in card beside it.
+    [card] = cards(api, t)
+    assert card["key"] == f"verify:{machine['runner_id']}:codex:_default"
+    assert (card["service"], card["status"], card["person"]) == ("verify", "open", "human:ana")
+    assert card["fix"]["url"] == VERIFY_LINK
+    [text] = card_text(api, t)
+    assert VERIFY_LINK in text and "reply here" in text
+    with api.app.state.store.read() as c:
+        assert R.hold(c, t["id"])["why"] == "Codex on Test Mac to be verified"
+    # The computer still reports that login signed in: unlike a refused sign-in, its heartbeat does not end the card.
+    heartbeat(api, machine, True)
+    assert [c["status"] for c in cards(api, t)] == ["open"]
+    # The turn is not retried until a person writes on the task.
+    assert next_turn(api, machine) is None
+    post(api, f"tasks/{t['id']}/comments", {"text": "Verified it, go ahead", "to": "bot:ops"}, token="ana-test")
+    again = next_turn(api, machine)
+    assert again is not None
+    # Still refused: the card stays the one card, and the turn waits for the person again.
+    verify_refused(api, machine, again)
+    assert [c["status"] for c in cards(api, t)] == ["open"]
+    heartbeat(api, machine, True)
+    assert next_turn(api, machine) is None
+    # A run handed out on another runtime (the bot was moved while it ran) says nothing of this login: the card stands.
+    post(api, f"tasks/{t['id']}/comments", {"text": "Verified now", "to": "bot:ops"}, token="ana-test")
+    elsewhere = next_turn(api, machine)
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE attempts SET handed_runtime='claude' WHERE id=?", (elsewhere["id"],))
+    post(api, f"attempts/{elsewhere['id']}/started", {"thread_id": "verify"}, machine["token"])
+    post(api, f"attempts/{elsewhere['id']}/complete", {"outcome": "completed", "last_seq": 0}, machine["token"])
+    assert [c["status"] for c in cards(api, t)] == ["open"]
+    # A turn on that login that works ends it, with one wake.
+    post(api, f"tasks/{t['id']}/comments", {"text": "Verified now", "to": "bot:ops"}, token="ana-test")
+    done = next_turn(api, machine)
+    post(api, f"attempts/{done['id']}/started", {"thread_id": "verify"}, machine["token"])
+    post(api, f"attempts/{done['id']}/complete", {"outcome": "completed", "last_seq": 0}, machine["token"])
+    assert [c["status"] for c in cards(api, t)] == ["fixed"]
+    # Tico cannot tell which Google account the turn signed in with, so the wake says only that a turn worked.
+    assert wakes(api, t) == [f"Reconnected: {t['title']}\nA turn on Codex on Test Mac worked again. Continue."]
+    # A link that is not Google's own is never passed on: the card says where to verify instead.
+    drain(api)
+    heartbeat(api, machine, True)
+    t = task(api)
+    verify_refused(api, machine, claim(api, machine), link="https://accounts.google.com.evil.example/verify")
+    [card] = cards(api, t)
+    assert card["fix"]["url"] == "" and "evil" not in card_text(api, t)[0]
+    # A later refusal that carries the link: the person is given it, on the one standing card.
+    post(api, f"tasks/{t['id']}/comments", {"text": "Where do I verify it?", "to": "bot:ops"}, token="ana-test")
+    heartbeat(api, machine, True)
+    verify_refused(api, machine, next_turn(api, machine))
+    [card] = [c for c in cards(api, t) if c["status"] == "open"]
+    assert card["fix"]["url"] == VERIFY_LINK and VERIFY_LINK in card_text(api, t)[-1]
+    with api.app.state.store.read() as c:
+        assert R.verify_waits(c, t["id"])
+
+
+def test_only_a_plain_google_host_is_a_verification_link():
+    assert R.google_link(VERIFY_LINK)
+    for link in (
+        "https://acme.example\\.google.com/verify",
+        "https://acme.example%2F.google.com/verify",
+        "https://accounts.google.com.acme.example/verify",
+        "https://ana@accounts.google.com/verify",
+        "https://accounts.google.com:8443/verify",
+        "http://accounts.google.com/verify",
+        "https://accounts.google.com/a b",
+        "https://[google.com/verify",
+    ):
+        assert not R.google_link(link), link
+
+
+def test_a_reply_about_another_task_in_the_same_chat_leaves_the_verify_wait(api):
+    machine = codex_bot(api)
+    t = task(api)
+    verify_refused(api, machine, claim(api, machine))
+    with api.app.state.store.transaction() as c:
+        conv = H.task(c, t["id"])["conversation_id"]
+        # A person's message in that conversation that is about another task (assistant tasks share a person's chat).
+        c.execute(
+            "INSERT INTO messages(id,conversation_id,sender_id,body,refs,created_at) VALUES(?,?,?,?,?,?)",
+            ("m-other", conv, "human:ana", "About the other quote", json.dumps({"task": "t-other"}), H.now()),
+        )
+        assert R.verify_waits(c, t["id"])
+    post(api, f"tasks/{t['id']}/comments", {"text": "Verified it", "to": "bot:ops"}, token="ana-test")
+    with api.app.state.store.read() as c:
+        assert not R.verify_waits(c, t["id"])
+
+
+def test_a_fallback_refused_for_verification_ends_its_card_when_that_fallback_works(api):
+    machine = codex_bot(api)
+    t = task(api)
+    verify_refused(api, machine, claim(api, machine), runtime="antigravity", fallback="antigravity")
+    [card] = cards(api, t)
+    assert card["key"] == f"verify:{machine['runner_id']}:antigravity:_default"
+    assert next_turn(api, machine) is None
+    post(api, f"tasks/{t['id']}/comments", {"text": "Verified it", "to": "bot:ops"}, token="ana-test")
+    done = next_turn(api, machine)
+    post(api, f"attempts/{done['id']}/started", {"thread_id": "verify"}, machine["token"])
+    post(
+        api,
+        f"attempts/{done['id']}/complete",
+        {
+            "outcome": "completed",
+            "last_seq": 0,
+            "fallback": "antigravity",
+            "usage": {
+                "runtime": "codex",
+                "segments": [{"runtime": "codex"}, {"runtime": "antigravity", "harness": "antigravity"}],
+            },
+        },
+        machine["token"],
+    )
+    assert [c["status"] for c in cards(api, t)] == ["fixed"]
+
+
+def test_a_company_subscription_to_verify_asks_its_owner_and_ends_when_a_turn_on_it_works(api):
+    from backend.tests.helpers.credentials import setup
+    from backend.tests.helpers.model_subscriptions import OTHER, add, company, machine as plan_machine, on, pick
+
+    setup(api)
+    company(api)
+    on(api, "ops", "claude", "claude-sonnet-5-5")
+    sid = add(api)["id"]
+    m = plan_machine(api, signed_in=True)  # its own login could take the work: only the wait holds it
+    pick(api, "ops", "claude", sid)
+    t = task(api)
+    turn = claim(api, m)
+    assert turn["attempt_credential"]["id"] == sid
+    verify_refused(api, m, turn, runtime="claude")
+    [card] = cards(api, t)
+    assert card["key"] == f"verify:subscription:{sid}"
+    assert (card["service"], card["person"], card["fix"]["url"]) == ("verify", "human:ana", VERIFY_LINK)
+    # Its refusal set the subscription to be reconnected: the card says a new sign-in is part of the fix.
+    assert VERIFY_LINK in card_text(api, t)[0] and "sign the subscription in again" in card_text(api, t)[0]
+    with api.app.state.store.transaction() as c:
+        c.execute("DELETE FROM holds WHERE kind='failing' AND holdable_id='ops'")
+        # Still counted as working (another computer refreshed it while the turn ran): only the wait holds the turn.
+        c.execute("UPDATE model_subscriptions SET status='working' WHERE id=?", (sid,))
+    assert claim(api, m) is None
+    # The person verifies, reconnects it and says so: a turn on that subscription that works ends the card.
+    post(api, f"model-subscriptions/{sid}", {"secret": OTHER})
+    post(api, f"tasks/{t['id']}/comments", {"text": "Verified it", "to": "bot:ops"}, token="ana-test")
+    with api.app.state.store.transaction() as c:
+        c.execute("DELETE FROM holds WHERE kind='failing' AND holdable_id='ops'")
+    again = claim(api, m)
+    assert again["attempt_credential"]["id"] == sid
+    post(api, f"attempts/{again['id']}/started", {"thread_id": "verify"}, m["token"])
+    post(api, f"attempts/{again['id']}/complete", {"outcome": "completed", "last_seq": 0}, m["token"])
+    assert [c["status"] for c in cards(api, t)] == ["fixed"]
+
+
+def test_a_check_refused_for_verification_ends_its_card_when_a_check_on_that_login_works(api):
+    from backend.tests.helpers.check_models import GROK, finish, parent_turn
+    from backend.tests.helpers.check_models import heartbeat as check_heartbeat
+
+    machine, parent, turn = parent_turn(api)
+    sub = post(
+        api,
+        "tasks",
+        {
+            "owner": "ops",
+            "title": "Review PR 700 with another model",
+            "body": "https://github.com/ticoteam/tico/pull/700",
+            "check_model": "grok",
+            "check_role": "review",
+            "parent": parent["id"],
+        },
+        turn["token"],
+    )
+    finish(api, machine, turn)
+    check = claim(api, machine)
+    assert check["task"]["id"] == sub["id"]
+    verify_refused(api, machine, check, runtime="grok")
+    [card] = cards(api, sub)
+    assert card["key"] == f"verify:{machine['runner_id']}:grok:_default"
+    post(api, f"tasks/{sub['id']}/comments", {"text": "Verified it", "to": "bot:ops"}, token="ana-test")
+    check_heartbeat(api, machine)  # the refusal marked that login refused until the computer reports it again
+    again = next_turn(api, machine)
+    assert again["task"]["id"] == sub["id"]
+    finish(api, machine, again, GROK)
+    assert [c["status"] for c in cards(api, sub)] == ["fixed"]

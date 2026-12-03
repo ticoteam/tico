@@ -1,6 +1,6 @@
 {
   "backend/sleep_idle.py": {
-    "BLE001": 3,
-    "S110": 2
+    "BLE001": 1,
+    "S110": 1
   }
 }

@@ -391,4 +391,27 @@ describe('Menu', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(screen.getByRole('heading', { name: 'Finance' })).toBeTruthy();
   });
+
+  /* J1c (Dec 2): on a desktop the company and you live in the title bar (TitleBar.tsx). */
+  it('with the title bar: the open head keeps only the "?", the folded rail has no head; its rows, faces and foot stay', async () => {
+    let nav = await show({ titleBar: true, ...PICK });
+    expect(within(nav).queryByRole('button', { name: /^Fernhill/ })).toBeNull();
+    expect(nav.querySelector('.co-pick, .co-mark')).toBeNull();
+    expect(within(nav).getByRole('button', { name: 'Tico support' }).closest('.nav-head')).toBeTruthy();
+    document.body.innerHTML = '';
+    nav = await show({ titleBar: true, folded: true, ...PICK }, '/team/qa');
+    expect(nav.querySelector('.nav-head')).toBeNull();
+    expect(within(nav).queryByRole('button', { name: 'Fernhill' })).toBeNull();
+    for (const name of ['Tasks', 'Calendar', 'Company', 'Library', 'Engineering Manager', 'Ops']) expect(within(nav).getByRole('link', { name })).toBeTruthy();
+    expect(within(nav).getByRole('button', { name: 'Tico support' }).closest('.nav-foot')).toBeTruthy();
+    expect(within(nav).getByRole('button', { name: 'Open the menu' }).closest('.nav-foot')).toBeTruthy();
+  });
+
+  it('with the title bar, a phone’s menu card still has the pick in its head', async () => {
+    const root = createRootRoute({ component: () => <PhoneCards page={<h1>Finance</h1>} tico={<p>Tico's chat</p>} menu={<Menu {...PROPS} titleBar />} /> });
+    render(<RouterProvider router={createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ['/tasks'] }) })} />);
+    fireEvent.click(within(await screen.findByRole('navigation', { name: 'Bar' })).getByRole('button', { name: 'Company' }));
+    const head = screen.getByRole('dialog', { name: 'Menu' }).querySelector<HTMLElement>('.m-head')!;
+    expect(within(head).getByRole('button', { name: /^Fernhill/ })).toBeTruthy();
+  });
 });

@@ -15,7 +15,7 @@ vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: 
 vi.mock('@/live/follow', () => ({ useFollow: vi.fn() }));
 
 // The viewer and its socket are stand-ins: nothing connects anywhere.
-const fake = vi.hoisted(() => ({ viewers: [] as FakeViewer[], sockets: [] as FakeSocket[] }));
+const fake = vi.hoisted(() => ({ viewers: [] as FakeViewer[], sockets: [] as FakeSocket[], throwViewer: false, failImport: false }));
 interface FakeViewer extends EventTarget {
   channel: FakeSocket;
   viewOnly: boolean;
@@ -24,35 +24,43 @@ interface FakeViewer extends EventTarget {
 }
 interface FakeSocket extends EventTarget {
   url: string;
+  closed: boolean;
 }
-vi.mock('@novnc/novnc', () => ({
-  default: class extends EventTarget {
-    viewOnly = false;
-    scaleViewport = false;
-    resizeSession = true;
-    background = '';
-    focusOnClick = true;
-    closed = false;
-    constructor(
-      _target: Element,
-      public channel: FakeSocket,
-    ) {
-      super();
-      fake.viewers.push(this as unknown as FakeViewer);
-    }
-    disconnect() {
-      this.closed = true;
-    }
-    focus() {}
-  },
-}));
+vi.mock('@novnc/novnc', () => {
+  if (fake.failImport) throw new Error('novnc chunk failed');
+  return {
+    default: class extends EventTarget {
+      viewOnly = false;
+      scaleViewport = false;
+      resizeSession = true;
+      background = '';
+      focusOnClick = true;
+      closed = false;
+      constructor(
+        _target: Element,
+        public channel: FakeSocket,
+      ) {
+        super();
+        if (fake.throwViewer) throw new Error('rfb init failed');
+        fake.viewers.push(this as unknown as FakeViewer);
+      }
+      disconnect() {
+        this.closed = true;
+      }
+      focus() {}
+    },
+  };
+});
 class Socket extends EventTarget {
   binaryType = 'blob';
+  closed = false;
   constructor(public url: string) {
     super();
     fake.sockets.push(this);
   }
-  close() {}
+  close() {
+    this.closed = true;
+  }
 }
 
 beforeAll(() => {
@@ -99,6 +107,8 @@ const viewer = (i: number) => fake.viewers[i]!;
 beforeEach(() => {
   fake.viewers.length = 0;
   fake.sockets.length = 0;
+  fake.throwViewer = false;
+  fake.failImport = false;
   vi.stubGlobal('WebSocket', Socket);
   vi.stubGlobal('matchMedia', () => ({ matches: false }));
   queryClient.clear();
@@ -106,7 +116,7 @@ beforeEach(() => {
   queryClient.setQueryData(directoryQuery.queryKey, { actors: [ana], byId: { [ana.id]: ana, ana } });
   queryClient.setQueryData(agentsQuery.queryKey, roster);
   queryClient.setQueryData(computersQuery.queryKey, [studio]);
-  queryClient.setQueryData(modelsQuery.queryKey, { models: [], harnesses: [] });
+  queryClient.setQueryData(modelsQuery.queryKey, { models: [], harnesses: [], default: {}, enabled_providers: [] });
 });
 afterEach(() => {
   cleanup();
@@ -171,6 +181,27 @@ describe("A computer's screen", () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Turn on' }));
     await waitFor(() => expect(sent.find((s) => s.url.endsWith('/computers/r1/screen'))?.body).toEqual({ mode: 'control' }));
   });
+
+  it('closes the socket and shows Could not open the screen when new Viewer() throws', async () => {
+    serve(screenServer);
+    fake.throwViewer = true;
+    show(<TeamWho who="ana" tab="screen" />, '/team/ana?tab=screen');
+    expect(await screen.findByText('Could not open the screen')).toBeTruthy();
+    expect(fake.sockets).toHaveLength(1);
+    expect(fake.sockets[0]!.closed).toBe(true);
+  });
+
+  it('retries loading @novnc/novnc after a dynamic import failure instead of staying poisoned', async () => {
+    vi.resetModules();
+    vi.doMock('@novnc/novnc', () => {
+      throw new Error('novnc chunk failed');
+    });
+    const mod = await import('./Screen');
+    await expect(mod.loadViewer()).rejects.toThrow();
+
+    vi.doMock('@novnc/novnc', () => ({ default: class extends EventTarget {} }));
+    await expect(mod.loadViewer()).resolves.toBeTypeOf('function');
+  });
 });
 
 describe('Open browser', () => {
@@ -231,7 +262,7 @@ describe('A sign-in on a computer', () => {
       if (url.endsWith('/api/v2/computers/r1/logins/l1')) return json({ id: 'l1', runner_id: 'r1', state: 'waiting', url: PAGE, code: CODE, lines: [`Enter ${CODE}`] });
       return undefined;
     });
-    queryClient.setQueryData(modelsQuery.queryKey, { models: [], harnesses: [{ id: 'codex', name: 'Codex', capabilities: { browser_sign_in: true } }] });
+    queryClient.setQueryData(modelsQuery.queryKey, { models: [], harnesses: [{ id: 'codex', name: 'Codex', capabilities: { browser_sign_in: true } }], default: {}, enabled_providers: [] });
     const c = { ...studio, readiness: { runtimes: { codex: { installed: true, authenticated: 'missing' } } } } as Computer;
     show(<SignIns c={c} />, '/team/computers/r1');
     fireEvent.click(await screen.findByRole('button', { name: 'Sign in to Codex' }));
@@ -239,5 +270,38 @@ describe('A sign-in on a computer', () => {
     expect(await within(dialog).findByText(CODE)).toBeTruthy();
     expect(within(dialog).getByRole('link').getAttribute('href')).toBe(PAGE);
     expect(JSON.stringify(queryClient.getQueryCache().getAll().map((q) => [q.queryKey, q.state.data]))).not.toContain(CODE);
+  });
+
+  it('opens Add a sign-in with the first sign-in tool selected and Sign in enabled, resetting on close', async () => {
+    serve((url, method) => {
+      if (method === 'POST' && url.endsWith('/api/v2/computers/r1/logins')) return json({ id: 'l1', runner_id: 'r1', state: 'starting' });
+      return undefined;
+    });
+    queryClient.setQueryData(modelsQuery.queryKey, {
+      models: [],
+      harnesses: [
+        { id: 'claude', name: 'Claude Code', capabilities: { browser_sign_in: true } },
+        { id: 'codex', name: 'Codex', capabilities: { browser_sign_in: true } },
+      ],
+      default: {},
+      enabled_providers: [],
+    });
+    const c = {
+      ...studio,
+      readiness: {
+        runtimes: {
+          claude: { installed: true, authenticated: 'missing' },
+          codex: { installed: true, authenticated: 'missing' },
+        },
+      },
+    } as Computer;
+    show(<SignIns c={c} />, '/team/computers/r1');
+    fireEvent.click(await screen.findByRole('button', { name: 'Add a sign-in' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Add a sign-in' });
+    const go = within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Sign in' });
+    expect(go.disabled).toBe(false);
+    expect(within(dialog).getByRole('combobox', { name: 'AI tool' }).textContent).toContain('Claude Code');
+    fireEvent.click(go);
+    await waitFor(() => expect(sent.find((s) => s.url.endsWith('/logins'))?.body).toEqual({ runtime: 'claude' }));
   });
 });

@@ -2,6 +2,8 @@
 
 from datetime import datetime, timezone
 
+import pytest
+
 from backend import holds, maintenance_health, login_holds, run_failures, turn_budgets
 from backend.store import H
 from backend.tests.helpers.api import claim, get, post, ready
@@ -10,6 +12,31 @@ from backend.tests.helpers.run_failures import TOO_BIG, at, complete, fail, hold
 FAILING = holds.KINDS[holds.FAILING]
 PROBE_FIRST, MAX_WAIT = FAILING.probe_first, FAILING.cap
 WRAPPED = "Prompt is too long · automatic compaction failed: You've hit your weekly limit · resets Oct 26, 8pm (UTC)"
+
+
+@pytest.mark.parametrize(
+    ("error", "failure"),
+    [
+        ("Payment Required", {"kind": "provider_error", "code": "api_error_402"}),
+        ("HTTP 402 Payment Required: Insufficient credits", None),
+        ("Credit balance is too low", None),
+    ],
+)
+def test_provider_credit_refusals_wait_on_the_login_and_keep_the_original_job(api, monkeypatch, error, failure):
+    machine = setup(api, monkeypatch, tasks=1)
+    original = claim(api, machine)
+    attempt = original
+    for _ in range(4):
+        fail(api, machine, attempt, error, failure=failure)
+        with api.app.state.store.read() as c:
+            hold = login_holds.get(c, machine["runner_id"], "", "fake")
+            assert hold and hold["error"] == ("api_error_402" if failure else error)
+            assert not run_failures.get(c, "ops")
+        assert claim(api, machine) is None
+        at(monkeypatch, api, H.shift(hold["until"], seconds=2))
+        ready(api, machine, ["ops"])
+        attempt = claim(api, machine)
+        assert attempt and attempt["job_id"] == original["job_id"]
 
 
 def test_a_weekly_limit_wrapped_in_a_prompt_error_holds_until_its_reset_even_from_a_runner_that_did_not_flag_it(
@@ -337,3 +364,65 @@ def test_a_stopped_agents_notice_names_it_and_offers_release_in_place(api, monke
     with api.app.state.store.read() as c:
         assert c.execute("SELECT status FROM tasks WHERE id=?", (task["id"],)).fetchone()["status"] == "closed"
     assert get(api, f"tasks/{task['id']}")["stopped_agent"] is None
+
+
+def test_a_held_bots_due_try_is_not_spent_on_a_job_the_claim_drops(api, monkeypatch):
+    """The one try a held bot gets is spent only by a run that is handed out. A job the claim drops (here unreadable
+    at the last check, refuse_unreadable) used to take it, so the bot waited out the next gap (1 h up to 8 h) having tried nothing."""
+    from backend import execution
+
+    machine = setup(api, monkeypatch, tasks=12)
+    held = hold_bot(api, machine, monkeypatch)
+    due = H.shift(held, seconds=PROBE_FIRST)
+    tick(api, machine, monkeypatch, due)
+    with monkeypatch.context() as m:
+        m.setattr(execution.privacy, "attempt_readable", lambda c, principal, aid: False)
+        assert claim(api, machine) is None
+    with api.app.state.store.read() as c:
+        kept = run_failures.get(c, "ops")
+        assert (kept["probe_at"], kept["probe_job_id"]) == (due, None)
+    probe = claim(api, machine)
+    assert probe, "the try is still due"
+    with api.app.state.store.read() as c:
+        assert run_failures.get(c, "ops")["probe_job_id"] == probe["job_id"]
+
+
+def test_a_reset_hint_in_an_ordinary_error_holds_no_login_but_an_antigravity_quota_holds_until_its_reset(
+    api, monkeypatch
+):
+    # A server error or an outage may carry google.rpc.RetryInfo, or a summary may name a time something "resets at":
+    # neither is a usage limit, so neither holds the login every bot on it shares.
+    machine = setup(api, monkeypatch, tasks=5)
+    ordinary = [
+        (
+            "Error 503, Message: busy., Status: UNAVAILABLE, Details: [map[@type:type.googleapis.com/google.rpc.RetryInfo"
+            " retryDelay:30s]]",
+            "",
+        ),
+        ("Error 500, Message: internal error., Status: INTERNAL, Details: [map[retryDelay:30s]]", ""),
+        ("The deploy failed.", "Maintenance resets at 2026-10-24T13:00:00Z"),
+    ]
+    for error, summary in ordinary:
+        ready(api, machine, ["ops"])
+        fail(api, machine, claim(api, machine), error, summary=summary)
+        with api.app.state.store.read() as c:
+            assert not login_holds.get(c, machine["runner_id"], "", "fake"), error
+            assert run_failures.get(c, "ops")["details"]["error_class"] != run_failures.USAGE_LIMIT, error
+        with api.app.state.store.transaction() as c:
+            c.execute("DELETE FROM holds")  # the failed-runs wait, so the next run starts at once
+    # A genuine Antigravity quota (the runner's words) and a rate limit with its RetryInfo: each holds until its reset.
+    quota = (
+        "Antigravity usage limit: you have reached your Antigravity quota for this period (QUOTA_EXHAUSTED); "
+        "it resets at 2026-10-24T15:05:00Z"
+    )
+    ready(api, machine, ["ops"])
+    fail(api, machine, claim(api, machine), quota)
+    with api.app.state.store.transaction() as c:
+        assert login_holds.get(c, machine["runner_id"], "", "fake")["until"].startswith("2026-10-24T15:05:00")
+        c.execute("DELETE FROM holds")
+    rate = "Error 429, Message: Too many requests., Status: RESOURCE_EXHAUSTED, Details: [map[retryDelay:90s]]"
+    ready(api, machine, ["ops"])
+    fail(api, machine, claim(api, machine), rate)
+    with api.app.state.store.read() as c:
+        hold = login_holds.get(c, machine["runner_id"], "", "fake")
+        assert hold and hold["until"].startswith("2026-10-24T12:01:30"), hold

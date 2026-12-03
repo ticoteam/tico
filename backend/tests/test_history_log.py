@@ -303,3 +303,89 @@ def test_person_and_group_audience_changes_are_permission_changes(api):
     exported = api.get("/api/v2/history.csv?kind=permission.changed", headers=headers())
     assert exported.status_code == 200
     assert {"who sees them", "who sees the group"} <= {row[4] for row in csv.reader(io.StringIO(exported.text))}
+
+
+def test_history_source_queries_stream_order_indexes_without_temp_sort(api):
+    # Guard against O(N) table scans or MULTI-INDEX OR + TEMP B-TREE sorts on populated tables.
+    from backend import history_log
+
+    store = api.app.state.store
+    auth = api.app.state.auth
+    with store.transaction() as c:
+        c.execute(
+            "INSERT OR IGNORE INTO bots(id,slug,display_name,state) VALUES('perf-bot','perf-bot','Perf','active')"
+        )
+        for i in range(40):
+            c.execute(
+                "INSERT INTO tasks(id,title,status,owner_id,requester_id) VALUES(?,?,'open','bot:perf-bot','human:ana')",
+                (f"perf-t{i}", f"Perf Task {i}"),
+            )
+        c.executemany(
+            "INSERT INTO attempts(id,bot_id,task_id,state,exit,created_at) VALUES(?,'perf-bot',?,'completed','completed',?)",
+            [
+                (f"perf-a{i:04d}", f"perf-t{i % 40}", f"2026-11-{(i % 28) + 1:02d}T12:{i % 60:02d}:00Z")
+                for i in range(300)
+            ],
+        )
+        c.executemany(
+            "INSERT INTO history_events(id,subject_type,subject_id,kind,actor_id,data,created_at) "
+            "VALUES(?,'task',?,'move','bot:perf-bot','{\"move\":\"forward\"}',?)",
+            [
+                (f"perf-he{i:04d}", f"perf-t{i % 40}", f"2026-11-{(i % 28) + 1:02d}T12:{i % 60:02d}:00Z")
+                for i in range(300)
+            ],
+        )
+        c.executemany(
+            "INSERT INTO events(id,actor,action,target,detail,created_at) "
+            "VALUES(?,'bot:perf-bot','credential.sent_to_computer','cred1','{}',?)",
+            [(f"perf-ev{i:04d}", f"2026-11-{(i % 28) + 1:02d}T12:{i % 60:02d}:00Z") for i in range(300)],
+        )
+        c.execute(
+            "INSERT OR IGNORE INTO conversations(id,kind,participants) VALUES('perf-conv','dm','[\"human:ana\",\"bot:perf-bot\"]')"
+        )
+        c.executemany(
+            "INSERT INTO messages(id,conversation_id,sender_id,recipient_id,kind,body,created_at) "
+            "VALUES(?,'perf-conv','human:ana','bot:perf-bot',?,'hello',?)",
+            [
+                (
+                    f"perf-m{i:04d}",
+                    "answer" if i % 5 == 0 else "message",
+                    f"2026-11-{(i % 28) + 1:02d}T12:{i % 60:02d}:00Z",
+                )
+                for i in range(300)
+            ],
+        )
+        c.execute("ANALYZE")
+
+    who = Identity("human:ana", "owner")
+    sources = history_log._sources(list(history_log.KINDS))
+    needed = ";\n".join(
+        branch for _, select, _, _, _ in sources for branch in (select if isinstance(select, list) else [select])
+    )
+    with store.read() as c:
+        people = ["human:" + row["id"] for row in c.execute("SELECT id FROM humans")]
+        with closing(
+            sql.connect(
+                store.settings.db_path,
+                c,
+                auth,
+                who,
+                seconds=5,
+                statement=needed,
+                pool=getattr(api.app.state, "sql_pool", None),
+                pool_age=store.pool_age,
+            )
+        ) as conn:
+            for source in sources:
+                stmt, args = history_log._query(source, None, "", "", None, 100, people, ())
+                plan = [row["detail"] for row in conn.execute("EXPLAIN QUERY PLAN " + stmt, args)]
+                assert not any("MULTI-INDEX OR" in line for line in plan), (source[0], plan)
+                assert not any("SCAN main.events" in line for line in plan), (source[0], plan)
+                if not isinstance(source[1], list):
+                    assert not any("TEMP B-TREE" in line for line in plan), (source[0], plan)
+                else:
+                    # Every UNION ALL branch streams events_action_created_id with LIMIT :n before merging.
+                    searches = [
+                        line for line in plan if "SEARCH main.events USING INDEX events_action_created_id" in line
+                    ]
+                    assert len(searches) == len(source[1]), (source[0], plan)

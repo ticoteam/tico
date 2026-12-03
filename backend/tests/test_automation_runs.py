@@ -9,7 +9,8 @@ from datetime import datetime, timedelta, timezone
 import pytest
 import time_machine
 
-from backend import automations, mailbox_access
+from backend import automations
+from backend.modules.channels.mail import mailbox_access
 from backend.store import H
 from backend.tests.helpers.api import assign, claim, get, headers, post, ready, runner  # noqa: F401
 from backend.tests.helpers.automation_api import patch
@@ -438,6 +439,35 @@ def test_a_run_dropped_mid_step_finishes_that_step_and_runs_nothing_after_it(api
     run = run_row(api, rid)
     assert run["status"] == "skipped" and run["finished_at"] and run["claimed_at"] is None
     assert done == ["First"] and [s["id"] for s in run["state"]["steps"]] == ["one"]  # its step's record is kept
+    assert hub(api).claim() is None
+
+
+def test_a_run_dropped_before_its_step_writes_still_settles_under_its_own_claim(api, monkeypatch):
+    aid = make(
+        api,
+        [
+            {"id": "one", "type": "action", "do": "wake_bot", "args": {"bot": "ops", "text": "First"}},
+            {"id": "two", "type": "action", "do": "wake_bot", "args": {"bot": "ops", "text": "Second"}},
+        ],
+    )
+    rid = queued(api, aid)
+    check, dropped = automations.HubServices._rule_check, []
+
+    def dropping(self, *args):
+        if not dropped:  # the person drops the run after step one starts and before it writes its effect
+            put_on_hold(api, aid)
+            assert post(api, f"automations/{aid}/held", {"action": "drop"})["moved"] == 1
+            dropped.append(True)
+        return check(self, *args)
+
+    monkeypatch.setattr(automations.HubServices, "_rule_check", dropping)
+    hub(api).drain()
+    run = run_row(api, rid)
+    assert dropped and run["status"] == "skipped" and run["finished_at"] and run["claimed_at"] is None
+    assert [(s["id"], s["status"]) for s in run["state"]["steps"]] == [("one", "ok")]  # settled; step two never runs
+    effects = sql(api, "SELECT key FROM automation_effects WHERE run_id=?", (rid,))
+    assert len(effects) == 1, effects  # step one's effect was written, with its receipt, after the drop
+    assert sql(api, "SELECT claim_token FROM automation_runs WHERE id=?", (rid,))[0]["claim_token"] is None
     assert hub(api).claim() is None
 
 
@@ -1060,3 +1090,30 @@ def test_a_turn_has_a_day_to_answer_from_when_its_run_began_waiting(api):
         )
     automations.tick(api.app.state.store)
     assert run_row(api, rid)["status"] == "failed"
+
+
+def test_a_drain_of_an_empty_queue_never_takes_the_write_lock(api, monkeypatch):
+    """The drain worker asks for a run every pass; an empty queue is answered by a read."""
+    store = api.app.state.store
+    assert not sql(api, "SELECT 1 FROM automation_runs WHERE status='queued'")
+
+    def refused(*args, **kwargs):
+        raise AssertionError("an empty queue took the write lock")
+
+    monkeypatch.setattr(store, "transaction", refused)
+    assert store.automations.claim() is None
+
+
+def test_a_schedule_not_yet_due_is_passed_over_without_reading_its_flow(api, monkeypatch):
+    later = make(api, DIGEST, trigger=DAILY)
+    now = make(api, DIGEST, trigger=DAILY)
+    at = datetime(2030, 1, 1, 9, tzinfo=timezone.utc)
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE automations SET next_due_at='2030-01-02T08:00:00.000000Z' WHERE id=?", (later,))
+        c.execute("UPDATE automations SET next_due_at='2030-01-01T08:00:00.000000Z' WHERE id=?", (now,))
+    read, flow_of = [], automations.flow_of
+    monkeypatch.setattr(automations, "flow_of", lambda row: read.append(row["id"]) or flow_of(row))
+    automations.tick(api.app.state.store, at, drain=False)
+    assert now in read and later not in read
+    due = {r["id"]: r["next_due_at"] for r in sql(api, "SELECT id, next_due_at FROM automations")}
+    assert due[later] == "2030-01-02T08:00:00.000000Z" and due[now] == "2030-01-02T08:00:00.000000Z"

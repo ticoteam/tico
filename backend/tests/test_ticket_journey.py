@@ -1,4 +1,5 @@
-"""A ticket's whole journey on a company with separate review stages, in one Product task held by its feature owner.
+"""A ticket's whole journey on a company with Features (pipeline_settings.LEGACY) and separate review stages, in one
+Product task held by its feature owner.
 A person types a request, the owner writes the Spec, the bots it touches comment, and the person approves
 the Spec; the owner builds it, two reviewers review it and the owner fixes what they found; the QA Owner writes the QA
 report and the person approves it; the owner writes the Release report and the person approves it, the Release Owner
@@ -14,7 +15,7 @@ from backend import pipeline_settings as PS
 from backend.tests.helpers import ticket_journey as J
 from backend.tests.helpers.fake_github import FakeGitHub
 from backend.tests.helpers.fresh_install import booted, environment  # noqa: F401
-from backend.tests.helpers.product_engineering_presets import legacy_review_stages
+from backend.tests.helpers.product_engineering_presets import features, legacy_review_stages
 from backend.tests.live import live  # noqa: F401
 from evals.never_stuck.fake_jev import FakeJev
 
@@ -24,7 +25,8 @@ PR = f"https://github.com/{REPO}/pull/1"
 
 @pytest.fixture
 def made(environment):
-    api, computer = J.default_company(environment)
+    # The one-task Features flow this journey walks: Features as a company set up from 0.6 until Nov 26 has it.
+    api, computer = J.default_company(environment, before=features)
     with api.app.state.store.transaction() as c:
         PS.save(c, PS.SYSTEM, legacy_review_stages(c, PS.read(c, "product")))
     return api, computer
@@ -413,9 +415,13 @@ def test_a_question_to_the_person_waits_in_their_list_and_the_answer_wakes_the_a
     )
     owner.end()
     co.beat()
-    assert co.new_in_list(before) == [("question", task)], "the question did not reach the person's list once"
+    seen = {item["id"] for item in before}
+    new_items = [item for item in co.needs_you() if item["id"] not in seen]
+    assert [(item["kind"], item["task_id"]) for item in new_items] == [("question", task)], (
+        "the question did not reach the person's list once"
+    )
     assert not [bot for bot, queued in co.queued() if queued == task], "a bot is woken on a task that waits on a person"
-    co.person("POST", f"tasks/{task}/comments", {"text": "Integers only."})
+    co.person("POST", f"tasks/{task}/comments", {"text": "Integers only.", "ask": new_items[0]["id"]})
     co.beat()
     assert co.new_in_list(before) == [], "the answered question is still in the person's list"
     # The reply is a comment to the asker: it wakes the owner itself (a steer), not a wake Tico writes.

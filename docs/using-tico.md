@@ -8,7 +8,9 @@ How the pieces fit is in [How Tico works](how-it-works.md). Words are defined in
 The screenshots use demo mode or synthetic examples. You can run [demo mode](demo.md) yourself.
 
 **How do I give work to a bot or a human?**
-On **Tasks**, press **+** (New task, or the C key) and pick who it is for — any human or bot. On a human's profile,
+On **Tasks**, press **+** (New task, or the C key): a title, a description if it needs one (sent as the task's first
+message), and its pipeline, stage and owner — any human or bot — as chips you tap to change, then **Add**. When the
+list you are on won't show the new task, "Added to <pipeline> ›" stays for 4 seconds to open it. On a human's profile,
 **Give a task**. On a bot, ask it in Chat. Or ask your own external agent (Grok, Muse, Claude and others) to file
 it through Tico's MCP. Each task shows who added it: you, another human, or a bot.
 
@@ -128,8 +130,9 @@ Not in the Log, because Tico does not keep it in one place: a webhook send refus
 
 **What does the line on a task mean?**
 An open task always says whose turn it is: a bot working, a person asked, Paused (a bot that can't run, with the fix),
-other tasks it filed, or Snoozed. A row shows a mark: a spinner while a bot works, an amber "!" when it needs a person,
-a red dot when it can't run. *Needs you*, or *Needs <Name>* for someone else: a person must act. See
+other tasks it filed, or Snoozed. In a list, a row has one mark: an amber dot when it waits on you, and only in a list
+that mixes those with others; a bot working, a stopped bot and someone else's turn show inside the task. *Needs you*, or
+*Needs <Name>* for someone else: a person must act. See
 [Whose turn it is](tasks.md#whose-turn-it-is).
 
 **How do I answer a bot's question?**

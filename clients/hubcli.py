@@ -475,7 +475,9 @@ def _group_subparsers(sub, name):
     return next(a for a in sub.choices[name]._actions if isinstance(a, argparse._SubParsersAction))
 
 
-def parser():
+def parser(off=frozenset()):
+    """The whole command line. A module the company runs `off` (backend/module_state.py, read by modules_off) adds
+    none of its commands, so help lists none."""
     p = HubParser(
         prog=PROG,
         description="Tico: tasks, messages, bots and the rest of your team's work",
@@ -486,7 +488,7 @@ def parser():
     from clients.commands import mail as mail_commands, rules as rule_commands, strategy as strategy_commands
     from clients.commands import risk as risk_commands
     from clients.commands import market as market_commands
-    from clients.commands import company_page, finance, listening as listening_commands, threads as thread_commands
+    from clients.commands import finance, listening as listening_commands, threads as thread_commands
     from clients.commands import calls, outbound, webhooks
     from clients.commands import contacts as contacts_commands
     from clients.commands import products as products_commands
@@ -518,8 +520,6 @@ def parser():
     cli_spec.add(sub, mail_commands.LETTER)  # tico letter and tico mail: clients/commands/mail.py
     cli_spec.add(sub, mail_commands.MAIL)
     cli_spec.add(sub, mail_commands.CLI)  # tico email: clients/commands/mail.py
-
-    cli_spec.add(sub, company_page.CLI)  # tico company-page, audiences, editions, readers
 
     cli_spec.add(sub, calls.MEETING)  # tico meeting: clients/commands/calls.py (all but `import`)
     meeting = _group_subparsers(sub, "meeting")  # hand-built: it reads the transcript and notes files on this computer
@@ -559,6 +559,12 @@ def parser():
     )
     s.add_argument("--conversation")
     s.add_argument("--ref", action="append")
+    s.add_argument(
+        "--show",
+        action="append",
+        choices=["connect:google"],
+        help="a live card they act on in place: connect:google is the Connect Google card",
+    )
     s.add_argument(
         "--command", action="store_true", help="send the text verbatim as a harness command, such as /compact"
     )
@@ -693,8 +699,12 @@ def parser():
         s.set_defaults(fn="task worktree " + operation)
     s = task.add_parser("create")
     s.add_argument("--visibility", choices=["public", "private"])
-    s.add_argument("--public-title", dest="public_title", help="public roadmap title (needed with --visibility public)")
-    s.add_argument("--public-summary", dest="public_summary", help="public roadmap summary")
+    s.add_argument(
+        "--public-title",
+        dest="public_title",
+        help="public title, for people outside the team (needed with --visibility public)",
+    )
+    s.add_argument("--public-summary", dest="public_summary", help="public summary, for people outside the team")
     s.add_argument("--private", action="store_true", default=None, help="only its requester, owner and readers see it")
     s.add_argument(
         "--share-with",
@@ -1414,7 +1424,8 @@ def parser():
     cli_spec.add(sub, tools_admin.CREDENTIAL_CLI, parents={("credential",): cred})  # clients/commands/tools_admin.py
     cli_spec.add(sub, tools_commands.SLACK)  # tico slack: clients/commands/tools.py
     cli_spec.add(sub, computers.SUPPORT)  # tico support: clients/commands/computers.py
-    cli_spec.add(sub, finance.CLI)  # tico finance: clients/commands/finance.py
+    if "finance" not in off:
+        cli_spec.add(sub, finance.CLI)  # tico finance: clients/commands/finance.py
     # Contacts (backend/entities/routes.py): every reader sees what the read rule lets it see; writes name their actor.
     cli_spec.add(sub, products_commands.PRODUCTS)  # tico products: clients/commands/products.py (backend/products.py)
     cli_spec.add(sub, page_history_commands.PAGE_HISTORY)  # tico page-history: clients/commands/page_history.py
@@ -1442,7 +1453,7 @@ def parser():
     cli_spec.add(sub, task_work_commands.GENERAL_MANAGER)  # tico general-manager: clients/commands/task_work.py
     cli_spec.add(sub, computers.MAINTENANCE)  # tico maintenance: clients/commands/computers.py
     roadmap = sub.add_parser(
-        "roadmap", help="public roadmaps: ranking and company settings (docs/roadmaps.md)"
+        "roadmap", help="the Roadmap: the Product pipeline's tasks ranked by who asked for them"
     ).add_subparsers(dest="sub")
     s = roadmap.add_parser("tasks", help="roadmap tasks ranked by requests, organization or size")
     s.add_argument("--sort", choices=["requester_count", "external_requesters", "important", "organization", "size"])
@@ -1450,37 +1461,6 @@ def parser():
     s.add_argument("--limit", type=int)
     s.add_argument("--offset", type=int)
     s.set_defaults(fn="roadmap tasks")
-    s = roadmap.add_parser(
-        "settings", help="read the company's roadmap settings; any flag changes those named (owners and admins)"
-    )
-    s.add_argument(
-        "--label", dest="labels", action="append", help="a label shown publicly; repeat for more, '' for none"
-    )
-    s.add_argument(
-        "--cors-origin",
-        dest="cors_origins",
-        action="append",
-        help="an exact website origin; repeat for more, '' for none",
-    )
-    s.add_argument("--action-limit", dest="action_limit", type=int, help="visitor writes per address per day")
-    s.add_argument("--suggestion-limit", dest="suggestion_limit", type=int, help="visitor suggestions waiting at once")
-    s.add_argument(
-        "--bot-public-approval",
-        dest="bot_public_approval",
-        action=argparse.BooleanOptionalAction,
-        default=None,
-        help="bots need an approval to publish",
-    )
-    who = s.add_mutually_exclusive_group()
-    who.add_argument(
-        "--suggestions-bot", dest="suggestions_bot", metavar="SLUG", help="the bot that receives visitor suggestions"
-    )
-    who.add_argument(
-        "--automatic",
-        action="store_true",
-        help="suggestions go to the Automatic bot (the Product Owner, then the Product Lead)",
-    )
-    s.set_defaults(fn="roadmap settings")
     keys = sub.add_parser(
         "service-key", help="keys another system uses to file tasks, or to update this install (owner and admins)"
     ).add_subparsers(dest="sub")
@@ -1681,6 +1661,18 @@ def rename_argv(argv):
         return ["note", "create"] + argv[1:], '"tico note <bot> <text>" is now "tico note create <bot> <text>"'
     if argv[:1] == ["notice"] and len(argv) > 1 and (argv[1] in NOTICE_COMMANDS or argv[1].startswith("-")):
         return argv, None  # `tico notice list` is new; only `tico notice <text>` is the old send
+    if argv[:2] == ["human", "remove"] and "--preview" in argv:
+        # `tico human remove <person> --preview` is the read `tico human leaving <person>`: it removes no one, even
+        # with --confirm beside it.
+        rest, i = [], 2
+        while i < len(argv):
+            if argv[i] == "--confirm":
+                i += 2
+                continue
+            if argv[i] not in ("--preview", "--delete") and not argv[i].startswith("--confirm="):
+                rest.append(argv[i])
+            i += 1
+        return ["human", "leaving"] + rest, None
     from clients.commands.org import ORG_COMMANDS
 
     if argv[:1] == ["org"] and argv[1:2] and argv[1] in ORG_COMMANDS:
@@ -1743,10 +1735,51 @@ def main(argv):
     return run(argv, who, **extras)
 
 
+# The commands of an optional module a company can turn off, by its first word (clients/commands/_access.py MODULE_TOOLS).
+MODULE_COMMANDS = ("finance",)
+
+
+def modules_off(argv, profile=None, refused=False):
+    """The optional modules this company runs off, asked of the hub (`GET /config` `features.<module>` false) only for a
+    line that lists commands (no command, help, or a module's bare group) or a module's command the hub `refused` as not found (its routes are
+    not mounted where the module is off): a command it answers, or refuses for another reason, makes
+    no extra request, so a company running Finance sees the same calls as before. The company is the one the command
+    runs as (`--profile`, TICO_PROFILE, HUB_API_URL, the default profile: clients/profiles.py `company`). None are off
+    when it cannot be read: the hub still refuses each call itself."""
+    words = [a for a in argv if not a.startswith("-")]
+    helping = not argv or "-h" in argv or "--help" in argv
+    module = bool(words) and words[0] in MODULE_COMMANDS
+    # the whole list (no line, or help: not `--version`), a module's own list (its help, or the bare group), a refusal
+    if not (helping and not words or module and (helping or len(words) == 1 or refused)):
+        return frozenset()
+    from clients import profiles
+    from clients.tico import APIError, Client
+
+    try:
+        found = profiles.company(profile)
+        if found is None:
+            return frozenset()
+        features = Client(found[0], found[1], timeout=5, retries=0).features()
+    except (profiles.ProfileError, APIError, OSError, ValueError):
+        return frozenset()
+    return frozenset(m for m in MODULE_COMMANDS if isinstance(features, dict) and features.get(m) is False)
+
+
 def run(argv, who, profile=None, fields=None):
     """One command line in its current spelling: parsed here, then answered here or sent to the hub. `profile` and
     `fields` are the global --profile and --fields main() took off the line (clients/cli_plumbing.py)."""
-    p = parser()
+    words = [a for a in argv if not a.startswith("-")]
+    off = modules_off(argv, profile)  # asked only for a listing: help, or no command
+    if not (words and words[0] in off):
+        code = _run(argv, who, profile, fields, off)
+        if code != cli_plumbing.EXIT_NOT_FOUND or not (words and words[0] in modules_off(argv, profile, refused=True)):
+            return code
+    print(f"tico {words[0]}: {words[0].title()} is off for this company", file=sys.stderr)
+    return cli_plumbing.EXIT_USAGE
+
+
+def _run(argv, who, profile, fields, off):
+    p = parser(off)
     try:
         args = parse(p, argv)
     except SystemExit as e:  # argparse already said what was wrong, or printed help

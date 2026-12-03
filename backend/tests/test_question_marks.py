@@ -78,7 +78,8 @@ def test_a_bot_waiting_on_its_own_question_mark_is_not_chased_and_is_again_once_
     [item] = [i for i in W.needs(c, ANA) if i["kind"] == "question"]
     assert item["id"] == "qmark:" + mark["id"] and item["task_id"] == task_id and item["line"] == ASKED
 
-    H.task_comment(c, ANA, task_id, "Yes, Friday works.")
+    with Q.answering(mark["id"]):
+        H.task_comment(c, ANA, task_id, "Yes, Friday works.")
     assert _open(c, task_id) == []
     assert W.turn(c, E.task(c, task_id)) == BUILDER  # her reply hands the task back to the ladder
     assert [i for i in W.needs(c, ANA) if i["kind"] == "question"] == []
@@ -100,10 +101,11 @@ def test_a_reply_by_the_persons_assistant_clears_it_and_says_so(c, general):
 
 def test_a_reply_ends_the_bots_snooze_of_the_task(c, general):
     task_id = X.new_task(c, ANA, "Write the launch note", assignee=BUILDER)["id"]
-    _ask(c, task_id)
+    mark = _ask(c, task_id)
     row = E.task(c, task_id)
     E.snooze(c, task_id, BUILDER, "waiting on Ana", "2099-01-01T00:00:00Z", seen_version=row["version"])
-    H.task_comment(c, ANA, task_id, "Yes, Friday works.")
+    with Q.answering(mark["id"]):
+        H.task_comment(c, ANA, task_id, "Yes, Friday works.")
     assert not E.task(c, task_id).get("snooze")
 
 
@@ -650,12 +652,13 @@ def test_a_reviewer_waiting_on_its_own_question_is_not_chased(c, general):
     ]
     X.pipeline(c, pid="review", name="Review workflow", manager=MANAGER, stages=stages)
     task_id = X.new_task(c, ANA, "Review the launch note", pipeline_id="review", assignee=BUILDER)["id"]
-    _ask(c, task_id, bot="bot:reviewer")
+    mark = _ask(c, task_id, bot="bot:reviewer")
     row = E.task(c, task_id)
     waits = W.of(c, row)
     assert "bot:reviewer" not in W.turns(c, row, waits), [(w.state, w.who, w.ask) for w in waits]
     assert (W.PERSON, ANA, True) in [(w.state, w.who, w.ask) for w in waits]
-    H.task_comment(c, ANA, task_id, "Friday works.")
+    with Q.answering(mark["id"]):
+        H.task_comment(c, ANA, task_id, "Friday works.")
     row = E.task(c, task_id)
     assert "bot:reviewer" in W.turns(c, row, W.of(c, row))  # the answer brings its review back
 
@@ -786,11 +789,10 @@ def _queued(api):
     return sorted(r["bot_id"] for r in sql(api, "SELECT bot_id FROM jobs WHERE state='queued'"))
 
 
-def test_the_persons_plain_reply_wakes_the_bot_that_asked_now_even_on_a_by_hand_stage(api):
+def test_the_persons_reply_to_the_question_wakes_the_bot_that_asked_now_even_on_a_by_hand_stage(api):
     task, mark = _asked_cara(api)
-    r = api.post(
-        f"/api/v2/tasks/{task['id']}/comments", json={"text": "Yes, Friday works."}, headers=headers("cara-test")
-    )
+    reply = {"text": "Yes, Friday works.", "in_reply_to": mark["message_id"]}  # a Reply to the ❓ answers it
+    r = api.post(f"/api/v2/tasks/{task['id']}/comments", json=reply, headers=headers("cara-test"))
     assert r.status_code == 200, r.text
     assert r.json()["woke"] and r.json()["sent_as"]["delivery"] == "steer"
     assert _queued(api) == ["ops"]  # the asker only
@@ -800,23 +802,26 @@ def test_the_persons_plain_reply_wakes_the_bot_that_asked_now_even_on_a_by_hand_
 
 
 def test_the_persons_reply_wakes_no_other_bot_and_a_defer_they_chose_stays(api):
-    task, _mark = _asked_cara(api)
-    api.post(f"/api/v2/tasks/{task['id']}/comments", json={"text": "Friday."}, headers=headers("cara-test"))
+    task, mark = _asked_cara(api)
+    answer = {"text": "Friday.", "ask": Q.wait_id(mark)}
+    api.post(f"/api/v2/tasks/{task['id']}/comments", json=answer, headers=headers("cara-test"))
     steer = {"text": "Use a shorter message.", "delivery": "steer"}  # no ❓ waits on Cara: a plain comment wakes nobody
     plain = api.post(f"/api/v2/tasks/{task['id']}/comments", json=steer, headers=headers("cara-test"))
     assert plain.status_code == 200 and plain.json()["woke"] is False, plain.text
     with api.app.state.store.transaction() as c:
-        Q.ask(c, "bot:ops", task["id"], "human:cara", "Should we send a shorter message?")
+        mark = Q.ask(c, "bot:ops", task["id"], "human:cara", "Should we send a shorter message?")
         c.execute("UPDATE jobs SET state='completed' WHERE state='queued'")
-    r = api.post(f"/api/v2/tasks/{task['id']}/comments", json=steer, headers=headers("cara-test"))
+    r = api.post(
+        f"/api/v2/tasks/{task['id']}/comments", json={**steer, "ask": Q.wait_id(mark)}, headers=headers("cara-test")
+    )
     assert r.status_code == 200, r.text
     assert _queued(api) == ["ops"]
     modes = sql(api, "SELECT recipient FROM message_deliveries WHERE message_id=?", (r.json()["comment"]["id"],))
     assert "bot:finance" not in {m["recipient"] for m in modes}
     with api.app.state.store.transaction() as c:
-        Q.ask(c, "bot:ops", task["id"], "human:cara", "Should it name the venue?")
+        mark = Q.ask(c, "bot:ops", task["id"], "human:cara", "Should it name the venue?")
         c.execute("UPDATE jobs SET state='completed' WHERE state='queued'")
-    later = {"text": "No venue.", "delivery": "defer"}
+    later = {"text": "No venue.", "delivery": "defer", "ask": Q.wait_id(mark)}
     r = api.post(f"/api/v2/tasks/{task['id']}/comments", json=later, headers=headers("cara-test"))
     assert r.status_code == 200 and r.json()["sent_as"]["delivery"] == "defer" and not r.json()["woke"]
     assert _queued(api) == []

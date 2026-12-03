@@ -43,7 +43,7 @@ OUTBOUND_SALES = "outbound-sales-owner"
 INBOUND_SALES = "inbound-sales-owner"
 SUCCESS = "success-owner"
 LEGAL_OWNER = "legal-owner"
-FINANCE_OWNER = "finance-owner"  # the built-in Finance Owner (backend/bookkeeper.py)
+FINANCE_OWNER = "finance-owner"  # the built-in Finance Owner (backend/modules/finance/bookkeeper.py)
 GROWTH_MANAGER = "growth-manager"
 SUCCESS_MANAGER = "success-manager"
 TEMPLATE_ROLES = (
@@ -265,6 +265,8 @@ EARLIER: dict[str, tuple[str, ...]] = {
         ("building/page/rubric", (_GO_LIVE_RC6, _GO_LIVE_NOV11, _GO_LIVE_BEFORE_BOUNDS)),
         # Nov 16: the stage approves the Release report, a task document, not a page attached by hand.
         ("building/page/line", ("Go-live page",)),
+        # Nov 18: Results is a document; its line read "Results page" before.
+        ("running/page/line", ("Results page",)),
         (
             "building/purpose",
             (

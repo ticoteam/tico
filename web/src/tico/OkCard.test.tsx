@@ -51,7 +51,7 @@ afterEach(() => {
 const msg = (body: string): ChatMessage => ({ id: 'm1', seq: 1, sender_id: 'bot:assistant', sender_name: 'Tico', body, created_at: '2026-11-20T09:01:00Z' });
 
 async function show(m: ChatMessage, read = true) {
-  // The tracker over the chat reads Needs you; the card only observes it.
+  // The status dots in Tico's head read Needs you; the card only observes it.
   if (read) queryClient.setQueryData(flowQuery.queryKey, await flowOf());
   gets = [];
   const root = createRootRoute({ component: Outlet });
@@ -87,7 +87,9 @@ describe("Tico's approval card", () => {
     expect(theCards()).toEqual([]);
     expect(screen.queryByRole('link', { name: /Review and approve/ })).toBeNull();
     const flow = await flowOf();
-    act(() => queryClient.setQueryData(flowQuery.queryKey, flow));
+    act(() => {
+      queryClient.setQueryData(flowQuery.queryKey, flow);
+    });
     expect(await screen.findByRole('link', { name: /Review and approve/ })).toBeTruthy();
   });
 

@@ -11,6 +11,7 @@ import { CalendarPage } from './CalendarPage';
 import { calendarSearch, parseDay, rangeOf } from './model';
 import { eventsQuery, findEventsQuery, liveCallsQuery, meetingsQuery } from './queries';
 import { loadCalendar } from './routing';
+import { meetingAnswer } from './meetingFixture';
 
 vi.mock('@/tico/dot', () => ({
   Dot: () => <span className="dot" />,
@@ -121,7 +122,7 @@ describe('Calendar', () => {
     if (!available) {
       expect(picker.getByText('Tico Meet is not set up on this server')).toBeTruthy();
       fireEvent.click(go);
-      expect(fetches).not.toContain('/api/v2/assistant');
+      expect(fetches).not.toContain('/api/v2/assistant/info');
       expect(picker.getByRole('checkbox', { name: 'Just Tico', checked: true })).toBeTruthy();
     }
   });
@@ -208,7 +209,7 @@ describe('Calendar', () => {
 
   it('List shows past meetings; its filter and search go to the server through the address @s980 @s973', async () => {
     queryClient.setQueryData(meetingsQuery().queryKey, {
-      meetings: [{ id: 'mt1', title: 'Weekly sync', review_state: 'live', started: at(9) }],
+      meetings: [meetingAnswer({ id: 'mt1', title: 'Weekly sync', review_state: 'live', started: at(9) })],
       count: 1,
       pending_count: 0,
     });
@@ -257,7 +258,7 @@ describe('Calendar', () => {
     await waitFor(() => expect(router.state.location.search).toMatchObject({ review: 'shared' }));
     expect(await screen.findByText('Nothing shared with you')).toBeTruthy();
     queryClient.setQueryData(meetingsQuery('shared').queryKey, {
-      meetings: [{ id: 'mt2', title: 'Garden plan', review_state: 'live', started: at(9) }],
+      meetings: [meetingAnswer({ id: 'mt2', title: 'Garden plan', review_state: 'live', started: at(9) })],
       count: 1,
       pending_count: 0,
     });

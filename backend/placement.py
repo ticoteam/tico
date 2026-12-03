@@ -49,7 +49,7 @@ def candidates(c, auth, bot):
     ]
     # A bot Agent Ops builds has its repository on Agent Ops's computer, so it goes there when that computer takes it; a starter
     # the runner sets up itself goes anywhere.
-    declared = H._json((c.execute(BS.ONE_SQL, (bot,)).fetchone() or {"config": "{}"})["config"], {}) or {}
+    declared = H._json((BS.one(c, bot) or {"config": "{}"})["config"], {}) or {}
     home = c.execute("SELECT runner_id FROM assignments WHERE bot='botops'").fetchone()
     home = home["runner_id"] if home and not declared.get("materialize") and bot != "botops" else None
     return sorted(

@@ -38,16 +38,20 @@ ensure_user() {
     useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$DEMO_USER"
 }
 
+# A commit's demo command, `python -m backend.demo`: backend/demo.py before the demo moved to backend/modules/demo/,
+# backend/demo/__main__.py after it. Either works, so these tools can deploy a commit from before or after the move.
+has_demo() { [ -f "$1/backend/demo.py" ] || [ -f "$1/backend/demo/__main__.py" ]; }
+
 # The commit's source, from GitHub (the commit must be pushed): $BASE/releases/<sha>/src.
 fetch_source() {
   local sha=$1 rel=$BASE/releases/$1
-  [ -e "$rel/src/backend/demo.py" ] && return 0
+  [ -e "$rel/src" ] && has_demo "$rel/src" && return 0
   local dir
   dir=$rel/src-$(stamp)
   install -d -m 755 "$rel" "$dir"
   curl -fsSL --retry 3 --max-time 300 --max-filesize 500000000 "https://codeload.github.com/$REPO/tar.gz/$sha" |
     tar -xz -C "$dir" --strip-components=1 --no-same-owner
-  [ -f "$dir/backend/demo.py" ] || die "$sha has no backend/demo.py"
+  has_demo "$dir" || die "$sha has no backend/demo.py or backend/demo/__main__.py"
   chmod -R go-w,go+rX "$dir"
   ln -sfn "$(basename "$dir")" "$rel/src"
 }

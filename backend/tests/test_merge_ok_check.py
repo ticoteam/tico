@@ -89,7 +89,8 @@ def test_taking_the_pr_out_fails_the_check_on_its_head(company):
         back(c, task_id)
     gh.calls.clear()
     assert MQ.run(company, gh) == 1
-    assert [call[0] for call in gh.calls] == ["dequeue", "post_check"]
+    # The failure first, then the dequeue: a failed post leaves the PR as it was for the retry (FV-14 bug 4).
+    assert [call[0] for call in gh.calls] == ["post_check", "dequeue"]
     assert gh.merge_ok_on(REPO, head) is False
     assert gh.enqueue(REPO, 1, head)["reason"] == REFUSED  # nor can a bot put it back with Tico's old success
 
@@ -277,3 +278,22 @@ def test_app_github_reads_a_group_as_its_entry_and_every_one_ahead_of_it():
     assert service.calls[-1][3]["variables"] == {"owner": "acme", "name": "app", "branch": "main"}
     assert "write" not in service.minted[-1][1].values()
     assert github.merge_group_prs(REPO, "refs/heads/main", "elsewhere") == []
+
+
+@pytest.mark.parametrize("refusal", ["said_no", "raised"])
+def test_a_queue_github_refuses_takes_back_the_check_it_just_posted(company, refusal):
+    """FV-14 bug 2b. The queue posts `tico/merge-ok` = success on the pinned head before it asks GitHub to queue the PR.
+    When GitHub says no, or the call fails, that success no longer stands for a queued PR: it is taken back at once,
+    so neither a bot nor a person queues the head with Tico's green while Tico has not queued it."""
+    gh = FakeGitHub()
+    with company.transaction() as c:
+        in_merge(c, gh, 1)
+    head = gh.prs[(REPO, 1)]["head_sha"]
+    if refusal == "said_no":
+        gh.rule(REPO, 1)
+    else:
+        gh.fail_next("enqueue")
+    MQ.run(company, gh)
+    assert posted(gh) == [(head, True), (head, False)]
+    assert gh.merge_ok_on(REPO, head) is False
+    assert gh.prs[(REPO, 1)]["queue_state"] != "queued"

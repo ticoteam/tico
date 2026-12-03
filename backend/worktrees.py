@@ -8,18 +8,22 @@ import uuid
 import unicodedata
 from datetime import datetime, timezone
 from pathlib import PurePosixPath
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from fastapi import Request
 from pydantic import Field
 from clients import git_repository, sessions
 
-from . import hubdb as H, repositories as R, runner_wire, worktree_waits as waits
+from . import api_routing, hubdb as H, repositories as R, runner_wire, worktree_waits as waits
 from .auth import validate_identity
+from .deps import Injected
 from .live_privacy import ROOM_PREFIX
 from .models import Contract
 from .slugs import slugify
 from .store import Problem, readiness_document
+
+if TYPE_CHECKING:
+    from .github_app import GitHubApp
 
 CLOSED = ('done', 'closed')
 PR_FINISHED = ('merged', 'closed', 'shipped')
@@ -191,6 +195,11 @@ def recovery_prompt(c, task, bot):
                 f"`tico task worktree {command} {shlex.quote(row['repo'])} --task {task['id']}`. "
                 "This brings back published work on your current computer. Work that was not pushed "
                 "stayed on the retired computer; do not ask a person to restore this checkout first."
+            )
+        elif row['state'] == 'present' and detail.get('backup_error'):
+            notes.append(  # the checkout still works; its unpushed commits are on this computer's disk alone
+                f"{detail['backup_error']} ({row['repo']}, branch {row['branch']}). Push your commits to the task "
+                "branch: a replaced computer loses what is on its disk alone."
             )
     return notes
 
@@ -841,6 +850,8 @@ def heartbeat(c, who, reports, capable, default_org="", live_tasks=None):
             detail['runner_report_at'] = now  # the computer's first report after a push webhook's delivery
         if report.error is None and not refused_cleanup(report.state, detail):
             detail.pop('error', None)  # every report carries the computer's current error, if any
+        if report.backup_error is None:
+            detail.pop('backup_error', None)  # and its latest wip/ copy's failure, if any
         legacy_present = (
             report.state == 'present'
             and report.checkout_state == 'legacy_present'
@@ -1090,6 +1101,143 @@ def heartbeat(c, who, reports, capable, default_org="", live_tasks=None):
     return actions
 
 
+def _recovery(existing, detail):
+    """Turn a checkout record on a retired computer into a queued recovery: its last report becomes history and the
+    next computer restores it from the task branch or a newer wip/ copy (runner-rs recover_retired)."""
+    old = {
+        k: detail[k]
+        for k in (
+            'last_commit',
+            'pushed',
+            'ahead',
+            'behind',
+            'dirty_files',
+            'current_branch',
+            'recovery_note',
+            'backed_up',
+        )
+        if k in detail
+    }
+    old.update(computer_id=existing['computer_id'], branch=existing['branch'], path=existing['path'])
+    # A later checkout cannot account for work left on an earlier computer.
+    history = detail.get('retired_worktrees') or (
+        [detail['retired_worktree']] if detail.get('retired_worktree') else []
+    )
+    history = [*history, old]
+    previous = detail.get('recovery') or {}
+    # A fallback starts another branch; its origin need not contain the abandoned branch's heads.
+    heads = {h for tree in history if tree.get('branch') == existing['branch'] for h in H.worktree_heads(tree)}
+    if previous.get('branch') == existing['branch']:
+        heads.update(previous.get('published_heads') or [previous.get('published_head')])
+    heads = sorted(h for h in heads if isinstance(h, str) and re.fullmatch(r'(?:[0-9a-f]{40}|[0-9a-f]{64})', h))
+    head = detail.get('pushed') or (detail.get('last_commit') if detail.get('ahead') == 0 else None)
+    if not isinstance(head, str) or not re.fullmatch(r'(?:[0-9a-f]{40}|[0-9a-f]{64})', head):
+        head = heads[-1] if heads else None
+    detail['retired_worktree'] = old
+    detail['retired_worktrees'] = history
+    detail['recovery'] = {
+        'branch': existing['branch'],
+        'published_head': head,
+        'published_heads': heads,
+        'fallback_branch': f"tico/{existing['task_id'][:8]}-recovery-{uuid.uuid4().hex[:12]}",
+    }
+    # The old report belongs to that computer. New reports describe only the replacement checkout.
+    for key in (
+        'last_commit',
+        'pushed',
+        'ahead',
+        'behind',
+        'dirty_files',
+        'current_branch',
+        'size_mb',
+        'runner_report_at',
+        'wait_id',
+        'recovery_note',
+        'missing_since',
+        'stale_notified',
+        'backed_up',
+        'backup_error',
+    ):
+        detail.pop(key, None)
+
+
+def _reallocate(c, existing, detail, computer, owner, attaching=False):
+    """Queue link `existing` again on `computer` for `owner`, with `detail` already carrying any recovery."""
+    # This is a new allocation on the same link, not another attempt to release the retired tree.
+    # A link released before the spelling changed holds `cancelled` in its stored detail.
+    for key in (
+        *REMOVAL,
+        'release_reason',
+        'removed_by',
+        'restore_on_reopen',
+        'canceled',
+        'cancelled',
+        'cleanup_attempts',
+        'cleanup_retry_at',
+        'cleanup_gave_up',
+        'cleanup_retry_generation',
+        'pending_expired',
+        'error',
+        'held',
+    ):
+        detail.pop(key, None)
+    detail['allocation_started'] = H.now()
+    detail['owner'] = owner
+    detail.update(checkout_state='attached_pending' if attaching else 'queued', setup_pending=not attaching)
+    detail.pop('expected_head', None)
+    detail.pop('checkout_target', None)
+    detail.pop('expected_base', None)
+    now = detail['record_changed'] = H.now()
+    c.execute(
+        "UPDATE task_links SET state='pending',computer_id=?,detail=?,updated_at=? WHERE id=?",
+        (computer, json.dumps(detail), now, existing['id']),
+    )
+
+
+def follow_replacement(c, gone, computer, bots):
+    """A cloud machine made again on a new disk: its new computer `computer` takes the place of the computers in `gone`
+    (revoked). Each open checkout the machine's `bots` had there moves to `computer` as a queued recovery, so the new
+    computer rebuilds it from the task branch or the newer wip/ copy its predecessor pushed, without the bot asking
+    (task #3448). A checkout of a finished task, one asked to be removed, or one of a task that changed hands is closed
+    instead, its last report kept as history. Other computers
+    (a bot's own, re-registered by a person) never come here. Returns (moved, closed)."""
+    gone = [g for g in gone if g and g != computer and retired(c, g)]
+    owners = {'bot:' + b for b in bots}
+    if not gone or not owners:
+        return 0, 0
+    moved = closed = 0
+    for part in H.chunks(gone):
+        rows = c.execute(
+            "SELECT l.*,t.owner_id,t.status AS task_status FROM task_links l JOIN tasks t ON t.id=l.task_id "
+            "WHERE l.kind='worktree' AND coalesce(l.state,'unknown')<>'removed' AND l.computer_id IN (%s) "
+            "ORDER BY l.created_at" % ','.join('?' * len(part)),
+            part,
+        ).fetchall()
+        for existing in rows:
+            detail = json.loads(existing['detail'] or '{}')
+            owner = detail.get('owner', existing['owner_id'])
+            if owner not in owners or not existing['repo']:
+                continue  # another computer's bot, or an attached folder with no repository to rebuild from
+            # Closed, not moved: a finished task; a checkout someone asked to delete (`tico task unlink`, which a
+            # rebuild would undo); a task that changed hands, whose new owner adds its own checkout. The last report
+            # is kept (head, published head, unpushed count, the wip/ copy's head): reopening the task recovers it.
+            changed_hands = owner != existing['owner_id']
+            if existing['task_status'] in CLOSED or changed_hands or detail.get('delete_requested'):
+                last = json.loads(status(c, existing, gone=True)['detail'] or '{}')
+                now = detail['record_changed'] = H.now()
+                detail.update(removed_by='replacement', release_reason=last.get('error') or RETIRED)
+                c.execute(
+                    "UPDATE task_links SET state='removed',detail=?,updated_at=? WHERE id=?",
+                    (json.dumps(detail), now, existing['id']),
+                )
+                closed += 1
+                continue
+            _recovery(existing, detail)
+            _reallocate(c, existing, detail, computer, owner)
+            moved += 1
+    return moved, closed
+
+
 def provision(c, who, task, repo, path=None, branch=None, default_org='', brief=False):
     """The one path a task worktree is made or reused by: the owner bot's request, a person's, and a worktree wait
     being served (backend/worktree_waits.py) all go through it, so each checks permission, ownership and computer.
@@ -1266,82 +1414,11 @@ def provision(c, who, task, repo, path=None, branch=None, default_org='', brief=
                 raise Problem('computer_update', 'Update this computer to bring back work from a retired computer', 409)
             if attaching:
                 raise Problem('worktree_path', 'Use add to bring back work from a retired computer', 409)
-            old = {
-                k: detail[k]
-                for k in ('last_commit', 'pushed', 'ahead', 'behind', 'dirty_files', 'current_branch', 'recovery_note')
-                if k in detail
-            }
-            old.update(computer_id=existing['computer_id'], branch=existing['branch'], path=existing['path'])
-            # A later checkout cannot account for work left on an earlier computer.
-            history = detail.get('retired_worktrees') or (
-                [detail['retired_worktree']] if detail.get('retired_worktree') else []
-            )
-            history = [*history, old]
-            previous = detail.get('recovery') or {}
-            # A fallback starts another branch; its origin need not contain the abandoned branch's heads.
-            heads = {h for tree in history if tree.get('branch') == existing['branch'] for h in H.worktree_heads(tree)}
-            if previous.get('branch') == existing['branch']:
-                heads.update(previous.get('published_heads') or [previous.get('published_head')])
-            heads = sorted(h for h in heads if isinstance(h, str) and re.fullmatch(r'(?:[0-9a-f]{40}|[0-9a-f]{64})', h))
-            head = detail.get('pushed') or (detail.get('last_commit') if detail.get('ahead') == 0 else None)
-            if not isinstance(head, str) or not re.fullmatch(r'(?:[0-9a-f]{40}|[0-9a-f]{64})', head):
-                head = heads[-1] if heads else None
-            detail['retired_worktree'] = old
-            detail['retired_worktrees'] = history
-            detail['recovery'] = {
-                'branch': existing['branch'],
-                'published_head': head,
-                'published_heads': heads,
-                'fallback_branch': f'tico/{short}-recovery-{uuid.uuid4().hex[:12]}',
-            }
-            # The old report belongs to that computer. New reports describe only the replacement checkout.
-            for key in (
-                'last_commit',
-                'pushed',
-                'ahead',
-                'behind',
-                'dirty_files',
-                'current_branch',
-                'size_mb',
-                'runner_report_at',
-                'wait_id',
-                'recovery_note',
-                'missing_since',
-                'stale_notified',
-            ):
-                detail.pop(key, None)
+            _recovery(existing, detail)
         else:
             # A recovered tree later released here follows the ordinary local reuse rules.
             detail.pop('recovery', None)
-        # This is a new allocation on the same link, not another attempt to release the retired tree.
-        # A link released before the spelling changed holds `cancelled` in its stored detail.
-        for key in (
-            *REMOVAL,
-            'release_reason',
-            'removed_by',
-            'restore_on_reopen',
-            'canceled',
-            'cancelled',
-            'cleanup_attempts',
-            'cleanup_retry_at',
-            'cleanup_gave_up',
-            'cleanup_retry_generation',
-            'pending_expired',
-            'error',
-            'held',
-        ):
-            detail.pop(key, None)
-        detail['allocation_started'] = H.now()
-        detail['owner'] = task['owner_id']
-        detail.update(checkout_state='attached_pending' if attaching else 'queued', setup_pending=not attaching)
-        detail.pop('expected_head', None)
-        detail.pop('checkout_target', None)
-        detail.pop('expected_base', None)
-        now = detail['record_changed'] = H.now()
-        c.execute(
-            "UPDATE task_links SET state='pending',computer_id=?,detail=?,updated_at=? WHERE id=?",
-            (assigned['id'], json.dumps(detail), now, existing['id']),
-        )
+        _reallocate(c, existing, detail, assigned['id'], task['owner_id'], attaching)
         return {
             'link_id': existing['id'],
             'branch': existing['branch'],
@@ -1414,313 +1491,346 @@ def provision(c, who, task, repo, path=None, branch=None, default_org='', brief=
     }
 
 
-def install(app, store, auth, mutate):
-    def check(c, who, tid):
+def _check(c, who, tid, auth):
+    validate_identity(c, who)
+    task_id = auth.resolve_task(c, who, tid)
+    row = auth.task(c, who, task_id)
+    H._writer(c, who.actor, task_id=task_id)
+    human = who.role == 'owner' or who.role == 'human' and H.can_move(c, who.actor)
+    if not H.is_bot(row['owner_id']) or not (human or H.task_represents(c, who.actor, row['owner_id'])):
+        raise Problem(
+            'forbidden', "Only the task's owner bot, its managers or a human mover manages its worktrees", 403
+        )
+    return row
+
+
+router = api_routing.router()
+
+
+@router.post('/api/v2/tasks/{tid}/worktrees')
+def create(request: Request, tid: str, body: Create, deps: Injected):
+    store = deps.store
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+
+    def work(c):
+        task = _check(c, who, tid, auth)
+        try:
+            return provision(c, who, task, body.repo, default_org=store.settings.github_owner)
+        except Problem as problem:
+            # The bot's own turn at its limit: the wait is kept (backend/worktree_waits.py) with the refusal, so
+            # it is returned rather than raised, which would roll it back; a retry with the same key replays it.
+            wait = waits.record(c, who, task, body.repo, problem)
+            if not wait:
+                raise
+            return {'_worktree_wait': waits.refusal(problem, wait)}
+
+    result = mutate(request, body, work)
+    if isinstance(result, dict) and '_worktree_wait' in result:
+        refused = result['_worktree_wait']
+        raise Problem(
+            'worktree_limit',
+            refused['detail'],
+            409,
+            extra={'worktrees': refused['worktrees'], 'limit': LIMIT, 'wait': refused['wait']},
+        )
+    return result
+
+
+@router.post('/api/v2/tasks/{tid}/worktrees/attach')
+def attach(request: Request, tid: str, body: Attach, deps: Injected):
+    store = deps.store
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+
+    def work(c):
+        task = _check(c, who, tid, auth)
+        path = relative(body.path)
+        repo = body.repo
+        return provision(c, who, task, repo, path, body.branch, default_org=store.settings.github_owner)
+
+    return mutate(request, body, work)
+
+
+@router.patch('/api/v2/tasks/{tid}/links/{link_id}')
+def update(request: Request, tid: str, link_id: str, body: Update, deps: Injected):
+    store = deps.store
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+
+    def work(c):
         validate_identity(c, who)
-        task_id = auth.resolve_task(c, who, tid)
-        row = auth.task(c, who, task_id)
-        H._writer(c, who.actor, task_id=task_id)
-        human = who.role == 'owner' or who.role == 'human' and H.can_move(c, who.actor)
-        if not H.is_bot(row['owner_id']) or not (human or H.task_represents(c, who.actor, row['owner_id'])):
-            raise Problem(
-                'forbidden', "Only the task's owner bot, its managers or a human mover manages its worktrees", 403
-            )
-        return row
-
-    @app.post('/api/v2/tasks/{tid}/worktrees')
-    def create(request: Request, tid: str, body: Create):
-        who = request.state.identity
-
-        def work(c):
-            task = check(c, who, tid)
-            try:
-                return provision(c, who, task, body.repo, default_org=store.settings.github_owner)
-            except Problem as problem:
-                # The bot's own turn at its limit: the wait is kept (backend/worktree_waits.py) with the refusal, so
-                # it is returned rather than raised, which would roll it back; a retry with the same key replays it.
-                wait = waits.record(c, who, task, body.repo, problem)
-                if not wait:
-                    raise
-                return {'_worktree_wait': waits.refusal(problem, wait)}
-
-        result = mutate(request, body, work)
-        if isinstance(result, dict) and '_worktree_wait' in result:
-            refused = result['_worktree_wait']
-            raise Problem(
-                'worktree_limit',
-                refused['detail'],
-                409,
-                extra={'worktrees': refused['worktrees'], 'limit': LIMIT, 'wait': refused['wait']},
-            )
-        return result
-
-    @app.post('/api/v2/tasks/{tid}/worktrees/attach')
-    def attach(request: Request, tid: str, body: Attach):
-        who = request.state.identity
-
-        def work(c):
-            task = check(c, who, tid)
-            path = relative(body.path)
-            repo = body.repo
-            return provision(c, who, task, repo, path, body.branch, default_org=store.settings.github_owner)
-
-        return mutate(request, body, work)
-
-    @app.patch('/api/v2/tasks/{tid}/links/{link_id}')
-    def update(request: Request, tid: str, link_id: str, body: Update):
-        who = request.state.identity
-
-        def work(c):
-            validate_identity(c, who)
-            task_id = auth.resolve_task(c, who, tid) if who.role != 'runner' else tid
-            link = c.execute(
-                "SELECT * FROM task_links WHERE id=? AND task_id=? AND kind='worktree'", (link_id, task_id)
-            ).fetchone()
-            if not link:
-                raise Problem('not_found', 'No such task worktree', 404)
-            if who.role == 'runner':
-                if link['computer_id'] != who.runner_id:
-                    raise Problem('forbidden', 'Worktree belongs to another computer', 403)
-            else:
-                check(c, who, tid)
-                if who.role != 'bot' or link['computer_id'] != who.runner_id:
-                    raise Problem('forbidden', 'The computer or owner bot confirms its worktree', 403)
-            if body.computer_id and body.computer_id != who.runner_id:
-                raise Problem('forbidden', 'Cannot attach on another computer', 403)
-            detail = json.loads(link['detail'] or '{}')
-            if body.recovery_branch_missing:
-                recovery = detail.get('recovery') or {}
-                if (
-                    not recovery.get('fallback_branch')
-                    or detail.get('checkout_state') != 'queued'
-                    or any(detail.get(key) for key in IDENTITY)
-                ):
-                    raise Problem('worktree_branch', 'Only a queued recovery can start a new branch', 409)
-                detail['recovery_note'] = (
-                    'No pushed work could be recovered from origin. Starting a new branch from the default branch.'
-                )
-                if link['branch'] != recovery['fallback_branch']:
-                    H._task_event(
-                        c,
-                        task_id,
-                        H.TICO_ACTOR,
-                        'link',
-                        link['branch'],
-                        recovery['fallback_branch'],
-                        detail['recovery_note'],
-                    )
-                c.execute('UPDATE task_links SET branch=? WHERE id=?', (recovery['fallback_branch'], link_id))
-            checkout_state = body.checkout_state if body.checkout_state is not None else detail.get('checkout_state')
-            setup_pending = body.setup_pending if body.setup_pending is not None else detail.get('setup_pending', False)
-            legacy_restore_report = (
-                who.role == 'runner'
-                and body.state == 'present'
-                and body.checkout_state is None
-                and body.setup_pending is True
-                and link['state'] == 'pending'
-                and link['added_by'].startswith('human:')
-                and detail.get('checkout_state') in (None, 'queued')
-            )
-            # A runner from before checkout records adds a worktree, then reports it present with only its path
-            # (and runs setup itself, reporting setup_pending after). Accept that one report on the link it just
-            # added, still queued, as legacy_present with setup still pending; it never certifies a ready checkout.
-            # The same old clients also attach an existing tree (bare present on an attached_pending link; attach runs
-            # no setup) and close both add and attach with one more bare present, which confirms what is recorded.
-            bare_present = (
-                body.state == 'present'
-                and body.checkout_state is None
-                and body.setup_pending is None
-                and body.expected_head is None
-                and body.checkout_target is None
-                and body.expected_base is None
-                and (who.role == 'runner' or link['added_by'] == who.actor)
-            )
-            legacy_add_report = bare_present and link['state'] == 'pending' and detail.get('checkout_state') == 'queued'
-            legacy_attach_report = (
-                bare_present and link['state'] == 'pending' and detail.get('checkout_state') == 'attached_pending'
-            )
-            legacy_confirm = (
-                bare_present and link['state'] == 'present' and detail.get('checkout_state') == 'legacy_present'
-            )
+        task_id = auth.resolve_task(c, who, tid) if who.role != 'runner' else tid
+        link = c.execute(
+            "SELECT * FROM task_links WHERE id=? AND task_id=? AND kind='worktree'", (link_id, task_id)
+        ).fetchone()
+        if not link:
+            raise Problem('not_found', 'No such task worktree', 404)
+        if who.role == 'runner':
+            if link['computer_id'] != who.runner_id:
+                raise Problem('forbidden', 'Worktree belongs to another computer', 403)
+        else:
+            _check(c, who, tid, auth)
+            if who.role != 'bot' or link['computer_id'] != who.runner_id:
+                raise Problem('forbidden', 'The computer or owner bot confirms its worktree', 403)
+        if body.computer_id and body.computer_id != who.runner_id:
+            raise Problem('forbidden', 'Cannot attach on another computer', 403)
+        detail = json.loads(link['detail'] or '{}')
+        if body.recovery_branch_missing:
+            recovery = detail.get('recovery') or {}
             if (
-                body.state == 'present'
-                and (
-                    checkout_state != 'ready'
-                    or setup_pending
-                    or not body.expected_head
-                    or not body.checkout_target
-                    or not body.expected_base
-                )
-                and not (legacy_restore_report or legacy_add_report or legacy_attach_report or legacy_confirm)
+                not recovery.get('fallback_branch')
+                or detail.get('checkout_state') != 'queued'
+                or any(detail.get(key) for key in IDENTITY)
             ):
-                raise Problem(
-                    'worktree_not_ready', 'Checkout and setup must complete before a worktree is reported present', 409
+                raise Problem('worktree_branch', 'Only a queued recovery can start a new branch', 409)
+            detail['recovery_note'] = (
+                'No pushed work could be recovered from origin. Starting a new branch from the default branch.'
+            )
+            if link['branch'] != recovery['fallback_branch']:
+                H._task_event(
+                    c,
+                    task_id,
+                    H.TICO_ACTOR,
+                    'link',
+                    link['branch'],
+                    recovery['fallback_branch'],
+                    detail['recovery_note'],
                 )
-            if body.cleanup and who.role != 'runner':
-                raise Problem('forbidden', 'Only the computer reports cleanup', 403)
-            if body.cleanup and body.state == 'removed':
-                if link['state'] != 'removed':
-                    released_event(c, dict(link), detail)
-                detail['removed_by'] = 'cleanup'
-            elif body.state == 'removed':
-                detail.pop('restore_on_reopen', None)
-                detail['removed_by'] = who.actor
-                detail.pop('cleanup_requested', None)
-            if legacy_restore_report:
-                # Released 0.2.x runners report a restored human worktree as present while
-                # setup_pending, without the newer checkout proof fields. Accept that legacy
-                # receipt so the runner stops repeating restore, but preserve the incomplete
-                # setup state and do not manufacture a completion marker.
-                for key in ('checkout_state', 'expected_head', 'checkout_target', 'expected_base'):
-                    detail.pop(key, None)
-                detail['legacy_restore_pending'] = True
-            if legacy_add_report or legacy_attach_report:
-                for key in ('expected_head', 'checkout_target', 'expected_base'):
-                    detail.pop(key, None)
-                detail.update(checkout_state='legacy_present', setup_pending=legacy_add_report)
-            if body.setup_pending is not None:
-                detail['setup_pending'] = body.setup_pending
-            if body.checkout_state is not None:
-                detail['checkout_state'] = body.checkout_state
-            if body.expected_head is not None:
-                detail['expected_head'] = body.expected_head
-            if body.checkout_target is not None:
-                detail['checkout_target'] = body.checkout_target
-            if body.expected_base is not None:
-                detail['expected_base'] = body.expected_base
-            if body.skipped_files is not None:
-                detail['skipped_files'] = [str(name)[:1000] for name in body.skipped_files]
-            for key in ('snapshot_skipped', 'restore_source'):
-                if getattr(body, key) is not None:
-                    detail[key] = getattr(body, key)
-            if not current_error(body.state or link['state'], detail):
-                detail.pop('error', None)  # a successful setup supersedes the failed action before it
-            if body.checkout_state is not None or body.state in ('present', 'removed'):
-                detail.pop('pending_expired', None)  # the retry is making progress again
-            fields = body.model_dump(
-                exclude_none=True,
-                exclude={
-                    'cleanup',
-                    'recovery_branch_missing',
-                    'setup_pending',
-                    'checkout_state',
-                    'expected_head',
-                    'checkout_target',
-                    'expected_base',
-                    'skipped_files',
-                    'snapshot_skipped',
-                    'restore_source',
-                },
+            c.execute('UPDATE task_links SET branch=? WHERE id=?', (recovery['fallback_branch'], link_id))
+        checkout_state = body.checkout_state if body.checkout_state is not None else detail.get('checkout_state')
+        setup_pending = body.setup_pending if body.setup_pending is not None else detail.get('setup_pending', False)
+        legacy_restore_report = (
+            who.role == 'runner'
+            and body.state == 'present'
+            and body.checkout_state is None
+            and body.setup_pending is True
+            and link['state'] == 'pending'
+            and link['added_by'].startswith('human:')
+            and detail.get('checkout_state') in (None, 'queued')
+        )
+        # A runner from before checkout records adds a worktree, then reports it present with only its path
+        # (and runs setup itself, reporting setup_pending after). Accept that one report on the link it just
+        # added, still queued, as legacy_present with setup still pending; it never certifies a ready checkout.
+        # The same old clients also attach an existing tree (bare present on an attached_pending link; attach runs
+        # no setup) and close both add and attach with one more bare present, which confirms what is recorded.
+        bare_present = (
+            body.state == 'present'
+            and body.checkout_state is None
+            and body.setup_pending is None
+            and body.expected_head is None
+            and body.checkout_target is None
+            and body.expected_base is None
+            and (who.role == 'runner' or link['added_by'] == who.actor)
+        )
+        legacy_add_report = bare_present and link['state'] == 'pending' and detail.get('checkout_state') == 'queued'
+        legacy_attach_report = (
+            bare_present and link['state'] == 'pending' and detail.get('checkout_state') == 'attached_pending'
+        )
+        legacy_confirm = (
+            bare_present and link['state'] == 'present' and detail.get('checkout_state') == 'legacy_present'
+        )
+        if (
+            body.state == 'present'
+            and (
+                checkout_state != 'ready'
+                or setup_pending
+                or not body.expected_head
+                or not body.checkout_target
+                or not body.expected_base
             )
-            now = detail['record_changed'] = H.now()
-            fields['detail'] = json.dumps(detail)
-            if 'path' in fields:
-                fields['path'] = relative(fields['path'])
-                if fields['path'] != link['path']:
-                    raise Problem('worktree_path', 'Attach a new worktree to change its path', 409)
-            if 'branch' in fields and fields['branch'] != link['branch']:
-                raise Problem('worktree_branch', 'Attach a new worktree to change its branch', 409)
-            fields['updated_at'] = now
-            c.execute(
-                'UPDATE task_links SET ' + ','.join(k + '=?' for k in fields) + ' WHERE id=?',
-                (*fields.values(), link_id),
+            and not (legacy_restore_report or legacy_add_report or legacy_attach_report or legacy_confirm)
+        ):
+            raise Problem(
+                'worktree_not_ready', 'Checkout and setup must complete before a worktree is reported present', 409
             )
-            # A worktree set up, failed or removed may be what a waiting task needs, or the place it waits for.
-            owner = detail.get('owner') or H.task(c, task_id)['owner_id']
-            waits.serve(c, [owner], store.settings.github_owner)
-            # Only a computer or its bot changes a link here: the answer keeps the runner wire's names (backend/runner_wire.py).
-            return runner_wire.worktree(dict(c.execute('SELECT * FROM task_links WHERE id=?', (link_id,)).fetchone()))
+        if body.cleanup and who.role != 'runner':
+            raise Problem('forbidden', 'Only the computer reports cleanup', 403)
+        if body.cleanup and body.state == 'removed':
+            if link['state'] != 'removed':
+                released_event(c, dict(link), detail)
+            detail['removed_by'] = 'cleanup'
+        elif body.state == 'removed':
+            detail.pop('restore_on_reopen', None)
+            detail['removed_by'] = who.actor
+            detail.pop('cleanup_requested', None)
+        if legacy_restore_report:
+            # Released 0.2.x runners report a restored human worktree as present while
+            # setup_pending, without the newer checkout proof fields. Accept that legacy
+            # receipt so the runner stops repeating restore, but preserve the incomplete
+            # setup state and do not manufacture a completion marker.
+            for key in ('checkout_state', 'expected_head', 'checkout_target', 'expected_base'):
+                detail.pop(key, None)
+            detail['legacy_restore_pending'] = True
+        if legacy_add_report or legacy_attach_report:
+            for key in ('expected_head', 'checkout_target', 'expected_base'):
+                detail.pop(key, None)
+            detail.update(checkout_state='legacy_present', setup_pending=legacy_add_report)
+        if body.setup_pending is not None:
+            detail['setup_pending'] = body.setup_pending
+        if body.checkout_state is not None:
+            detail['checkout_state'] = body.checkout_state
+        if body.expected_head is not None:
+            detail['expected_head'] = body.expected_head
+        if body.checkout_target is not None:
+            detail['checkout_target'] = body.checkout_target
+        if body.expected_base is not None:
+            detail['expected_base'] = body.expected_base
+        if body.skipped_files is not None:
+            detail['skipped_files'] = [str(name)[:1000] for name in body.skipped_files]
+        for key in ('snapshot_skipped', 'restore_source'):
+            if getattr(body, key) is not None:
+                detail[key] = getattr(body, key)
+        if not current_error(body.state or link['state'], detail):
+            detail.pop('error', None)  # a successful setup supersedes the failed action before it
+        if body.checkout_state is not None or body.state in ('present', 'removed'):
+            detail.pop('pending_expired', None)  # the retry is making progress again
+        fields = body.model_dump(
+            exclude_none=True,
+            exclude={
+                'cleanup',
+                'recovery_branch_missing',
+                'setup_pending',
+                'checkout_state',
+                'expected_head',
+                'checkout_target',
+                'expected_base',
+                'skipped_files',
+                'snapshot_skipped',
+                'restore_source',
+            },
+        )
+        now = detail['record_changed'] = H.now()
+        fields['detail'] = json.dumps(detail)
+        if 'path' in fields:
+            fields['path'] = relative(fields['path'])
+            if fields['path'] != link['path']:
+                raise Problem('worktree_path', 'Attach a new worktree to change its path', 409)
+        if 'branch' in fields and fields['branch'] != link['branch']:
+            raise Problem('worktree_branch', 'Attach a new worktree to change its branch', 409)
+        fields['updated_at'] = now
+        c.execute(
+            'UPDATE task_links SET ' + ','.join(k + '=?' for k in fields) + ' WHERE id=?',
+            (*fields.values(), link_id),
+        )
+        # A worktree set up, failed or removed may be what a waiting task needs, or the place it waits for.
+        owner = detail.get('owner') or H.task(c, task_id)['owner_id']
+        waits.serve(c, [owner], store.settings.github_owner)
+        # Only a computer or its bot changes a link here: the answer keeps the runner wire's names (backend/runner_wire.py).
+        return runner_wire.worktree(dict(c.execute('SELECT * FROM task_links WHERE id=?', (link_id,)).fetchone()))
 
-        return mutate(request, body, work)
+    return mutate(request, body, work)
 
-    @app.post('/api/v2/runners/me/worktrees/{link_id}/token')
-    def token(request: Request, link_id: str):
-        who = request.state.identity
-        with store.read() as c:
-            validate_identity(c, who)
-            if who.role != 'runner':
-                raise Problem('forbidden', 'A registered computer is required', 403)
-            link = next((r for r in inventory(c, who.runner_id) if r['id'] == link_id), None)
-            if not link:
-                raise Problem('not_found', 'No worktree on this computer', 404)
-            if not link['repo']:
-                raise Problem('worktree_repo', 'Repository not identified yet', 409)
-            assigned = c.execute(
-                'SELECT 1 FROM assignments WHERE bot=? AND runner_id=?', (H.actor_id(link['owner_id']), who.runner_id)
+
+@router.post('/api/v2/runners/me/worktrees/{link_id}/token')
+def token(request: Request, link_id: str, deps: Injected):
+    store = deps.store
+    who = request.state.identity
+    with store.read() as c:
+        validate_identity(c, who)
+        if who.role != 'runner':
+            raise Problem('forbidden', 'A registered computer is required', 403)
+        link = next((r for r in inventory(c, who.runner_id) if r['id'] == link_id), None)
+        if not link:
+            raise Problem('not_found', 'No worktree on this computer', 404)
+        if not link['repo']:
+            raise Problem('worktree_repo', 'Repository not identified yet', 409)
+        assigned = c.execute(
+            'SELECT 1 FROM assignments WHERE bot=? AND runner_id=?', (H.actor_id(link['owner_id']), who.runner_id)
+        ).fetchone()
+        detail = json.loads(link['detail'] or '{}')
+        closed = link['task_status'] in CLOSED or link['bot_state'] == 'archived' or detail.get('delete_requested')
+        prs = [
+            r[0] for r in c.execute("SELECT state FROM task_links WHERE task_id=? AND kind='pr'", (link['task_id'],))
+        ]
+        removing = link['state'] != 'removed' and (
+            closed
+            and (all(state in PR_FINISHED for state in prs) or detail.get('delete_requested'))
+            or detail.get('release_requested')
+        )
+        restoring = not closed and restore_requested(link, detail)
+        if not assigned and not (removing or restoring):
+            raise Problem('forbidden', 'No worktree action on this computer', 403)
+        service: "GitHubApp" = request.app.state.github_app
+        connection = service.row(c)
+        if not connection:
+            return {'configured': False, 'token': None}
+        grants = R.access(c, H.actor_id(link['owner_id']), connection['org'])['effective']
+        if not any(r['full_name'].lower() == link['repo'].lower() and r['access'] == 'write' for r in grants):
+            raise Problem('forbidden', 'This bot needs write access to save its worktree', 403)
+    value, expires = service.mint(  # pyright: ignore[reportAssignmentType] - untyped GitHubApp.mint: a pair unless include_cache_status
+        [link['repo']], {'contents': 'write', 'metadata': 'read'}
+    )
+    return {'token': value, 'expires_at': expires}
+
+
+@router.post('/api/v2/runners/me/session-tasks')
+def session_tasks(request: Request, body: SessionTasks, deps: Injected):
+    """The status of each task a bot's session checkout on this computer is kept for (runner-rs/src/sessions.rs),
+    so the computer can take away the checkouts of finished tasks between turns, and idle ones on a low disk. Only
+    a task this computer ran a turn of that bot in that task's lane is answered; any other is left out, and the
+    computer keeps it."""
+    store = deps.store
+    who = request.state.identity
+    with store.read() as c:
+        validate_identity(c, who)
+        if who.role != 'runner':
+            raise Problem('forbidden', 'A registered computer is required', 403)
+        out = []
+        for item in body.sessions:
+            if item.task.startswith(sessions.LEGACY_MEETING_FOLDER):
+                # Older runners still need to clean up worktrees made before the hub upgrade.
+                conv = item.task[len(sessions.LEGACY_MEETING_FOLDER) :]
+                if c.execute(
+                    "SELECT 1 FROM attempts WHERE runner_id=? AND bot_id=? AND lane=?",
+                    (who.runner_id, item.bot, sessions.LEGACY_MEETING_LANE + conv),
+                ).fetchone():
+                    room = c.execute("SELECT room_key FROM conversations WHERE id=?", (conv,)).fetchone()
+                    key = (room["room_key"] if room else "") or ""
+                    meeting = (
+                        key.startswith(ROOM_PREFIX)
+                        and c.execute(
+                            "SELECT state FROM live_meetings WHERE id=?", (key[len(ROOM_PREFIX) :],)
+                        ).fetchone()
+                    )
+                    out.append(
+                        {
+                            'bot': item.bot,
+                            'task': item.task,
+                            'status': 'open' if meeting and meeting['state'] != 'ended' else 'done',
+                        }
+                    )
+                continue
+            # The owner and when that bot's last turn in the lane ended (a running one: when it started) let a
+            # low disk take away idle worktrees of open tasks, other bots' tasks first (runner-rs/src/disk_clean.rs).
+            row = c.execute(
+                "SELECT t.status, t.owner_id, (SELECT MAX(COALESCE(a.finished_at, a.started_at, a.created_at)) "
+                "FROM attempts a WHERE a.runner_id=? AND a.bot_id=? AND a.lane=?) AS last_turn_at "
+                "FROM tasks t WHERE t.id=?",
+                (who.runner_id, item.bot, 'task:' + item.task, item.task),
             ).fetchone()
-            detail = json.loads(link['detail'] or '{}')
-            closed = link['task_status'] in CLOSED or link['bot_state'] == 'archived' or detail.get('delete_requested')
-            prs = [
-                r[0]
-                for r in c.execute("SELECT state FROM task_links WHERE task_id=? AND kind='pr'", (link['task_id'],))
-            ]
-            removing = link['state'] != 'removed' and (
-                closed
-                and (all(state in PR_FINISHED for state in prs) or detail.get('delete_requested'))
-                or detail.get('release_requested')
-            )
-            restoring = not closed and restore_requested(link, detail)
-            if not assigned and not (removing or restoring):
-                raise Problem('forbidden', 'No worktree action on this computer', 403)
-            service = app.state.github_app
-            connection = service.row(c)
-            if not connection:
-                return {'configured': False, 'token': None}
-            grants = R.access(c, H.actor_id(link['owner_id']), connection['org'])['effective']
-            if not any(r['full_name'].lower() == link['repo'].lower() and r['access'] == 'write' for r in grants):
-                raise Problem('forbidden', 'This bot needs write access to save its worktree', 403)
-        value, expires = service.mint([link['repo']], {'contents': 'write', 'metadata': 'read'})
-        return {'token': value, 'expires_at': expires}
+            if row and row['last_turn_at']:
+                out.append(
+                    {
+                        'bot': item.bot,
+                        'task': item.task,
+                        'status': row['status'],
+                        'owner': row['owner_id'] or '',
+                        'last_turn_at': row['last_turn_at'],
+                    }
+                )
+        return {'sessions': out}
 
-    @app.post('/api/v2/runners/me/session-tasks')
-    def session_tasks(request: Request, body: SessionTasks):
-        """The status of each task a bot's session checkout on this computer is kept for (runner-rs/src/sessions.rs),
-        so the computer can take away the checkouts of finished tasks between turns. Only a task this computer ran
-        a turn of that bot in that task's lane is answered; any other is left out, and the computer keeps it."""
-        who = request.state.identity
-        with store.read() as c:
-            validate_identity(c, who)
-            if who.role != 'runner':
-                raise Problem('forbidden', 'A registered computer is required', 403)
-            out = []
-            for item in body.sessions:
-                if item.task.startswith(sessions.LEGACY_MEETING_FOLDER):
-                    # Older runners still need to clean up worktrees made before the hub upgrade.
-                    conv = item.task[len(sessions.LEGACY_MEETING_FOLDER) :]
-                    if c.execute(
-                        "SELECT 1 FROM attempts WHERE runner_id=? AND bot_id=? AND lane=?",
-                        (who.runner_id, item.bot, sessions.LEGACY_MEETING_LANE + conv),
-                    ).fetchone():
-                        room = c.execute("SELECT room_key FROM conversations WHERE id=?", (conv,)).fetchone()
-                        key = (room["room_key"] if room else "") or ""
-                        meeting = (
-                            key.startswith(ROOM_PREFIX)
-                            and c.execute(
-                                "SELECT state FROM live_meetings WHERE id=?", (key[len(ROOM_PREFIX) :],)
-                            ).fetchone()
-                        )
-                        out.append(
-                            {
-                                'bot': item.bot,
-                                'task': item.task,
-                                'status': 'open' if meeting and meeting['state'] != 'ended' else 'done',
-                            }
-                        )
-                    continue
-                row = c.execute(
-                    "SELECT t.status FROM tasks t WHERE t.id=? AND EXISTS (SELECT 1 FROM attempts a "
-                    "WHERE a.runner_id=? AND a.bot_id=? AND a.lane=?)",
-                    (item.task, who.runner_id, item.bot, 'task:' + item.task),
-                ).fetchone()
-                if row:
-                    out.append({'bot': item.bot, 'task': item.task, 'status': row['status']})
-            return {'sessions': out}
 
-    @app.get('/api/v2/runners/me/worktrees')
-    def listing(request: Request):
-        who = request.state.identity
-        with store.read() as c:
-            validate_identity(c, who)
-            if who.role != 'runner':
-                raise Problem('forbidden', 'A registered computer is required', 403)
-            return {'worktrees': [runner_wire.worktree(row) for row in inventory(c, who.runner_id)]}
+@router.get('/api/v2/runners/me/worktrees')
+def listing(request: Request, deps: Injected):
+    store = deps.store
+    who = request.state.identity
+    with store.read() as c:
+        validate_identity(c, who)
+        if who.role != 'runner':
+            raise Problem('forbidden', 'A registered computer is required', 403)
+        return {'worktrees': [runner_wire.worktree(row) for row in inventory(c, who.runner_id)]}

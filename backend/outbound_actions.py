@@ -29,19 +29,33 @@ import logging
 import time
 from dataclasses import dataclass, field
 from datetime import timezone
-from typing import Any, Callable, Literal, NamedTuple, cast
+from typing import TYPE_CHECKING, Any, Callable, Literal, NamedTuple, cast
 
 from fastapi import Request
 from pydantic import Field
 
-from . import background, outbound_email, outbound_slack
+from . import background, channel_hooks, outbound_email, outbound_slack
 from . import outbox as _O
-from . import task_asks
+from . import api_routing, task_asks
+from .api_answers.outbound_actions import (
+    OutboundActionDetail,
+    OutboundActionList,
+    OutboundActionResult,
+    OutboundPolicy,
+)
 from .api_contract import api_v2
+from .deps import Injected
 from .models import Contract, Empty
 from .status_values import OUTBOUND_ACTION_STATES as STATES
 from .store import H as _H
 from .store import Problem
+
+if TYPE_CHECKING:
+    import sqlite3
+    from contextlib import AbstractContextManager
+
+    from .auth import Auth
+    from .credentials import Vault
 
 H: Any = _H  # hubdb and outbox are not typed: Any at the door
 O: Any = _O
@@ -62,10 +76,13 @@ SWEEP = 60.0  # the longest the worker sleeps: recovery and reconciling run at m
 MAX_SAFE_RETRIES = 10  # safe rejections (rate limits) before a row is failed
 SUBJECT = "outbound:"
 RESERVED = "closeout:"  # occurrence keys only Tico itself queues (backend/release_closeout.py), so none can suppress it
+# Two-way issue sync's writes (backend/issue_sync.py): `sync:{pair}:{generation}:{field}:{hash of the value}`, Tico's
+# own too. Each is checked again at its final permit (`issue_sync.permit_stale`) and canceled when stale.
+SYNC = "sync:"
 ENDED = ("done", "failed", "canceled")  # terminal: the payload is wiped
 OPEN = ("waiting_approval", "queued", "blocked")  # a person may cancel these; an unknown one may have gone
 AUDIENCES = ("internal", "external")
-# The policy's choices, spelled as the email policy spells them (backend/email_sending.py MODES): strictest last.
+# The policy's choices, spelled as the email policy spells them (backend/modules/channels/mail/email_sending.py MODES): strictest last.
 CHOICES = ("on_their_own", "ask_first", "never")
 DEFAULTS = {"internal": "on_their_own", "external": "ask_first"}
 POLICY_KEY = "outbound_policy"
@@ -106,7 +123,7 @@ class SafeRejection(NamedTuple):
 class DispatchStopped(NamedTuple):
     """The adapter's final policy check stopped the send and handled the row."""
 
-    state: Literal["blocked", "waiting_approval", "lost"]
+    state: Literal["blocked", "waiting_approval", "lost", "canceled"]
 
 
 class Settled(NamedTuple):
@@ -139,7 +156,12 @@ class Adapter:
     `freeze(c, connection_id, destination)`, optional, answers fields frozen into the payload at enqueue, after
     `prepare`: what the person asked to OK it is shown (Jira's site), so the OK's hash covers them and `prepare` can
     hold the action to them at each attempt. `policy_floor(c, actor)` can tighten the channel's default.
-    `on_sent(c, row, receipt)` records a confirmed send in the action's settlement transaction."""
+    `on_sent(c, row, receipt)` records a confirmed send in the action's settlement transaction.
+
+    `keyed(destination, payload)`, optional, is for a channel that keys its own actions (a Help reply): it answers
+    (destination, payload, occurrence key) in place of the caller's, before anything is looked up, and a failed or
+    canceled action under that key takes a fresh suffix. `one_task`, when set, is the refusal's words for the same key
+    from another task."""
 
     channel: str
     prepare: Callable[..., tuple[str, str]] | None  # None when a separate gateway supplies the permit check
@@ -152,6 +174,8 @@ class Adapter:
     provider_name: str = ""
     policy_floor: Callable[..., str] | None = None
     on_sent: Callable[..., None] | None = None
+    keyed: Callable[[str, Any], tuple[str, dict[str, Any], str]] | None = None
+    one_task: str = ""
 
 
 ADAPTERS: dict[str, Adapter] = {}  # each channel's sender, registered at the end of this module
@@ -171,10 +195,10 @@ def _mod(name: str) -> Any:
         from . import org_rule_check as found
     elif name == "ask_ingest":
         from . import ask_ingest as found
-    elif name == "mail_settings":
-        from . import mail_settings as found
     elif name == "api_tools":
         from . import api_tools as found
+    elif name == "issue_sync":
+        from . import issue_sync as found
     else:
         raise KeyError(name)
     return found
@@ -428,14 +452,14 @@ def enqueue(
     ):
         if len(str(value or "")) > most:
             raise Problem("validation", f"{name} is at most {most} characters", 422)
-    if key.startswith(RESERVED) and actor != H.TICO_ACTOR:
-        raise Problem("validation", f"Occurrence keys starting {RESERVED!r} are Tico's own", 422)
+    for reserved in (RESERVED, SYNC):
+        if key.startswith(reserved) and actor != H.TICO_ACTOR:
+            raise Problem("validation", f"Occurrence keys starting {reserved!r} are Tico's own", 422)
     if channel == outbound_email.CHANNEL:
         raise Problem("validation", "Queue email through /api/v2/email/sends", 422)
-    if channel == support_hq.CHANNEL:
-        destination = destination.strip()
-        payload = {**payload, "body": support_hq.reply_body(payload.get("body"))}
-        key = support_hq.reply_key(destination, payload["body"])
+    own = ADAPTERS.get(channel)
+    if own is not None and own.keyed is not None:
+        destination, payload, key = own.keyed(destination, payload)
         # A stale reply needs a fresh draft, even when a caller now supplies a different message ID.
         base, tries = key, 1
         while (
@@ -457,8 +481,8 @@ def enqueue(
     if key.startswith(outbound_email.PREFIX) and (not found or found["channel"] == outbound_email.CHANNEL):
         raise Problem("validation", "Email occurrence keys are reserved", 422)
     if found:
-        if channel == support_hq.CHANNEL and found["task_id"] != task_id:
-            raise Problem("conflict", "This Help reply belongs to another task", 409)
+        if own is not None and own.one_task and found["task_id"] != task_id:
+            raise Problem("conflict", own.one_task, 409)
         return dict(found), False
     adapter = ADAPTERS.get(channel)
     if adapter is None:
@@ -772,7 +796,9 @@ def reconcile_pass(store: Any, limit: int = 100) -> int:
             dict(r)
             for r in c.execute(
                 f"SELECT * FROM outbound_actions WHERE state='unknown' AND channel IN ({','.join('?' * len(channels))}) "
-                "AND coalesce(json_extract(metadata, '$._tico.looked'), '') < ? ORDER BY updated_at LIMIT ?",
+                "AND coalesce(json_extract(metadata, '$._tico.looked'), '') < ? "
+                # A superseded sync write (issue_sync.supersede) stays unknown, audited, and is never looked up again.
+                "AND json_extract(metadata, '$._tico.superseded') IS NULL ORDER BY updated_at LIMIT ?",
                 (*channels, H.shift(H.now(), seconds=-UNKNOWN_LOOK_S), limit),
             )
         ]
@@ -918,6 +944,13 @@ def _permit(
             stopped = bot_stopped(c, row["actor"])
             if stopped:
                 raise Problem("bot_inactive", stopped, 409)
+            if str(row["occurrence_key"]).startswith(SYNC):
+                # A sync write goes only while its pair, generation, link, owner's key and value still stand: a stale
+                # one is canceled with its ask, never sent.
+                stale = _mod("issue_sync").permit_stale(c, row)
+                if stale:
+                    settle(c, row, "canceled", error=stale, token=claimed.token)
+                    return "canceled"
             if adapter.prepare is None:
                 assert gateway is not None
                 check: GatewayCheck = gateway.check_post(c, row, evidence)
@@ -1164,398 +1197,460 @@ def policy_view(c: Any) -> dict[str, Any]:
     return {"settings": stored, "effective": effective, "choices": list(CHOICES), "channels": channels}
 
 
-def install(app: Any, store: Any, auth: Any, mutate: Any) -> None:
-    from .api_answers.outbound_actions import (
-        OutboundActionDetail,
-        OutboundActionList,
-        OutboundActionResult,
-        OutboundPolicy,
-    )
-
+def wire(app: Any) -> None:
     _state["vault"] = getattr(app.state, "vault", None)  # an adapter sends with a connection's key (`vault`)
 
-    def admin(who: Any) -> bool:
-        """The owner or an admin, as a person (auth.bot_admin)."""
-        return who.role in ("owner", "human") and bool(auth.bot_admin(who))
 
-    def reads(c: Any, who: Any, task: Any) -> bool:
-        """Whether `who`, as the request reads (its task actor and attempt kept), reads the task: auth.task_row."""
+def _admin(auth: "Auth", who: Any) -> bool:
+    """The owner or an admin, as a person (auth.bot_admin)."""
+    return who.role in ("owner", "human") and bool(auth.bot_admin(who))  # pyright: ignore[reportUnknownMemberType]
+
+
+def _reads(auth: "Auth", c: Any, who: Any, task: Any) -> bool:
+    """Whether `who`, as the request reads (its task actor and attempt kept), reads the task: auth.task_row."""
+    try:
+        auth.task_row(c, who, task)  # pyright: ignore[reportUnknownMemberType]
+    except Problem:
+        return False
+    return True
+
+
+def _visible(auth: "Auth", c: Any, who: Any, row: Any) -> bool:
+    """Whoever queued it, the owner or an admin, the parties to its OK (task_asks.party: the person asked), and the
+    person asked about its unknown outcome."""
+    if row["channel"] == "slack":
+        if row["actor"] != who.actor and not _admin(auth, who):
+            return False
+        from . import thread_api
+
+        message = H.message(c, row["id"])
+        if not message:
+            return False
         try:
-            auth.task_row(c, who, task)
+            reader: Any = thread_api
+            reader.require_message_read(c, auth, who, message)
         except Problem:
             return False
         return True
-
-    def visible(c: Any, who: Any, row: Any) -> bool:
-        """Whoever queued it, the owner or an admin, the parties to its OK (task_asks.party: the person asked), and the
-        person asked about its unknown outcome."""
-        if row["channel"] == "slack":
-            if row["actor"] != who.actor and not admin(who):
-                return False
-            from . import thread_api
-
-            message = H.message(c, row["id"])
-            if not message:
-                return False
-            try:
-                reader: Any = thread_api
-                reader.require_message_read(c, auth, who, message)
-            except Problem:
-                return False
-            return True
-        if row["actor"] == who.actor or admin(who):
-            return True
-        ask = asked(row).get("ask")
-        is_asked = bool(ask) and bool(
-            c.execute("SELECT 1 FROM requirements WHERE id=? AND person_id=?", (ask, who.actor)).fetchone()
-        )
-        task = H.task(c, row["task_id"]) if is_asked and row["task_id"] else None
-        if is_asked and (not row["task_id"] or (task and reads(c, who, task))):
-            return True  # the person asked about its unknown outcome (`ask_owner`), while they still read its task
-        found = task_asks.grant(c, row["approval_id"]) if row["approval_id"] else None
-        if not (found and task_asks.party(c, who.actor, found)):
-            return False
-        if not row["task_id"]:
-            return True
-        task = task or H.task(c, row["task_id"])
-        return bool(task) and reads(c, who, task)  # a party to its OK, while the request still reads its task
-
-    def one(c: Any, who: Any, oid: str, *, own_or_admin: bool = False) -> dict[str, Any]:
-        # Email has its own mailbox access and exact-content approval endpoints.
-        access = c.execute(
-            f"SELECT {VISIBILITY_FIELDS} FROM outbound_actions WHERE id=? AND channel<>'email'", (oid,)
-        ).fetchone()
-        if (
-            not access
-            or (own_or_admin and access["actor"] != who.actor and not admin(who))
-            or not visible(c, who, access)
-        ):
-            raise Problem("not_found", "No such outbound action", 404)
-        row = get(c, oid)
-        assert row is not None  # the visibility check and payload read share a transaction
-        return row
-
-    @app.get(
-        "/api/v2/outbound-actions/policy",
-        **api_v2(
-            "Outbound actions",
-            "getOutboundPolicy",
-            "The company's outbound policy per channel and audience",
-            OutboundPolicy,
-        ),
+    if row["actor"] == who.actor or _admin(auth, who):
+        return True
+    ask = asked(row).get("ask")
+    is_asked = bool(ask) and bool(
+        c.execute("SELECT 1 FROM requirements WHERE id=? AND person_id=?", (ask, who.actor)).fetchone()
     )
-    def get_policy(request: Request) -> Any:
-        auth.domain(request.state.identity)
-        with store.read() as c:
-            return policy_view(c)
+    task = H.task(c, row["task_id"]) if is_asked and row["task_id"] else None
+    if is_asked and (not row["task_id"] or (task and _reads(auth, c, who, task))):
+        return True  # the person asked about its unknown outcome (`ask_owner`), while they still read its task
+    found = task_asks.grant(c, row["approval_id"]) if row["approval_id"] else None
+    if not (found and task_asks.party(c, who.actor, found)):
+        return False
+    if not row["task_id"]:
+        return True
+    task = task or H.task(c, row["task_id"])
+    return bool(task) and _reads(auth, c, who, task)  # a party to its OK, while the request still reads its task
 
-    @app.put(
-        "/api/v2/outbound-actions/policy",
-        **api_v2(
-            "Outbound actions",
-            "setOutboundPolicy",
-            "Set the company's outbound policy (owner or admin, as themselves)",
-            OutboundPolicy,
-        ),
-    )
-    def set_policy(request: Request, body: OutboundPolicyUpdate) -> Any:
-        who = request.state.identity
-        _mod("mail_settings").require_person(who)
-        if getattr(who, "support", None):
-            raise Problem("forbidden", "Tico support does not set the company's outbound policy", 403)
-        if not admin(who):
-            raise Problem("forbidden", "Only the owner or an admin sets the outbound policy", 403)
+
+def _one(auth: "Auth", c: Any, who: Any, oid: str, *, own_or_admin: bool = False) -> dict[str, Any]:
+    # Email has its own mailbox access and exact-content approval endpoints.
+    access = c.execute(
+        f"SELECT {VISIBILITY_FIELDS} FROM outbound_actions WHERE id=? AND channel<>'email'", (oid,)
+    ).fetchone()
+    if (
+        not access
+        or (own_or_admin and access["actor"] != who.actor and not _admin(auth, who))
+        or not _visible(auth, c, who, access)
+    ):
+        raise Problem("not_found", "No such outbound action", 404)
+    row = get(c, oid)
+    assert row is not None  # the visibility check and payload read share a transaction
+    return row
+
+
+router = api_routing.router()
+
+
+@router.get(
+    "/api/v2/outbound-actions/policy",
+    **api_v2(
+        "Outbound actions",
+        "getOutboundPolicy",
+        "The company's outbound policy per channel and audience",
+        OutboundPolicy,
+    ),
+)
+def get_policy(request: Request, deps: Injected) -> Any:
+    store = deps.store
+    auth = deps.auth
+    auth.domain(request.state.identity)  # pyright: ignore[reportUnknownMemberType]
+    with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:
+        return policy_view(c)
+
+
+@router.put(
+    "/api/v2/outbound-actions/policy",
+    **api_v2(
+        "Outbound actions",
+        "setOutboundPolicy",
+        "Set the company's outbound policy (owner or admin, as themselves)",
+        OutboundPolicy,
+    ),
+)
+def set_policy(request: Request, body: OutboundPolicyUpdate, deps: Injected) -> Any:
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+    channel_hooks.mail().require_person(who)
+    if getattr(who, "support", None):
+        raise Problem("forbidden", "Tico support does not set the company's outbound policy", 403)
+    if not _admin(auth, who):
+        raise Problem("forbidden", "Only the owner or an admin sets the outbound policy", 403)
+    for key, value in body.settings.items():
+        channel, _, audience = key.partition(":")
+        if channel not in ADAPTERS or audience not in AUDIENCES:
+            known = ", ".join(sorted(ADAPTERS)) or "none yet"
+            raise Problem("validation", f"{key!r} is not <channel>:<audience> (channels: {known})", 422)
+        choices = outbound_slack.POLICY_CHOICES[audience] if channel == "slack" else CHOICES
+        if value is not None and value not in choices:
+            raise Problem("validation", f"{key!r} accepts {', '.join(choices)} or null", 422)
+
+    def work(c: Any) -> Any:
+        stored = company_policy(c)
         for key, value in body.settings.items():
-            channel, _, audience = key.partition(":")
-            if channel not in ADAPTERS or audience not in AUDIENCES:
-                known = ", ".join(sorted(ADAPTERS)) or "none yet"
-                raise Problem("validation", f"{key!r} is not <channel>:<audience> (channels: {known})", 422)
-            choices = outbound_slack.POLICY_CHOICES[audience] if channel == "slack" else CHOICES
-            if value is not None and value not in choices:
-                raise Problem("validation", f"{key!r} accepts {', '.join(choices)} or null", 422)
-
-        def work(c: Any) -> Any:
-            stored = company_policy(c)
-            for key, value in body.settings.items():
-                if value is None:
-                    stored.pop(key, None)
-                else:
-                    stored[key] = value
-            c.execute(
-                "INSERT INTO registry_metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                (POLICY_KEY, _dump(stored)),
-            )
-            H.event(c, who.actor, "outbound.policy", POLICY_KEY, {"settings": body.settings})
-            return policy_view(c)
-
-        return mutate(request, body, work, durable=True)
-
-    @app.post(
-        "/api/v2/outbound-actions",
-        **api_v2(
-            "Outbound actions",
-            "createOutboundAction",
-            "Queue an outbound action through the gate (a bot); the same occurrence_key answers the existing one",
-            OutboundActionResult,
-        ),
-    )
-    def create(request: Request, body: OutboundActionCreate) -> Any:
-        who = request.state.identity
-        bot = who.role == "bot" and H.is_bot(who.actor)
-        if not (bot or who.actor == H.TICO_ACTOR):
-            raise Problem("forbidden", "A bot queues outbound actions; a person sends or approves them in Tico", 403)
-
-        def work(c: Any) -> Any:
-            if body.channel == "slack":
-                raise Problem(
-                    "validation", "Use the Slack routes for Slack posts and a caller-owned occurrence key", 422
-                )
-            task_id = None
-            if body.task_id:
-                task_id = auth.resolve_task(c, who, body.task_id)
-                auth.task(c, who, task_id)
-            if body.connection_id:
-                vault = getattr(app.state, "vault", None)
-                if not _mod("api_tools").visible(c, who, body.connection_id, vault.admins if vault else (), auth):
-                    raise Problem("not_found", "No such connection", 404)
-            row, created = enqueue(
-                c,
-                auth.settings,
-                actor=who.actor,
-                channel=body.channel,
-                operation=body.operation,
-                destination=body.destination,
-                occurrence_key=body.occurrence_key,
-                payload=dict(body.payload),
-                metadata=body.metadata,
-                connection_id=body.connection_id,
-                task_id=task_id,
-                send_after=body.send_after,
-            )
-            if row["actor"] != who.actor:
-                raise Problem("conflict", "This occurrence_key belongs to another action", 409)
-            return {"action": public(c, row), "created": created}
-
-        return mutate(request, body, work, durable=True)
-
-    @app.get(
-        "/api/v2/outbound-actions",
-        **api_v2(
-            "Outbound actions",
-            "listOutboundActions",
-            "Outbound actions you queued (all of them for the owner or an admin), newest first, byte capped",
-            OutboundActionList,
-        ),
-    )
-    def listing(request: Request, state: str = "", channel: str = "", cursor: str = "", limit: int = 50) -> Any:
-        from . import file_library as _file_library
-        from . import visuals as _visuals
-
-        cursors: Any = _file_library
-        visuals: Any = _visuals
-
-        who = request.state.identity
-        auth.domain(who)
-        if state and state not in STATES:
-            raise Problem("validation", f"state is one of {', '.join(STATES)}", 422)
-        cap = min(100, max(1, limit))
-        fields = ",".join(
-            (
-                *(f for f in LIST_FIELDS if f != "last_error"),
-                "substr(last_error,1,300) AS last_error",
-                "policy_decision",
-            )
+            if value is None:
+                stored.pop(key, None)
+            else:
+                stored[key] = value
+        c.execute(
+            "INSERT INTO registry_metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (POLICY_KEY, _dump(stored)),
         )
-        scan_cap = cap * 4
+        H.event(c, who.actor, "outbound.policy", POLICY_KEY, {"settings": body.settings})
+        return policy_view(c)
 
-        def cursor_key() -> bytes:
-            return b"outbound\0" + cast(bytes, visuals.key_for(app, store.settings))
+    return mutate(request, body, work, durable=True)
 
-        with store.read() as c:
-            is_admin = admin(who)
-            index = (
-                " INDEXED BY outbound_actions_non_email_created"
-                if is_admin and not (state or channel)
-                else " INDEXED BY outbound_actions_non_email_state"
-                if is_admin and state and not channel
-                else ""
-            )
-            sql = (
-                f"SELECT {fields} FROM outbound_actions{index} WHERE channel<>'email' AND (channel<>'slack' OR EXISTS "
-                "(SELECT 1 FROM messages m WHERE m.id=outbound_actions.id AND m.deleted_at IS NULL))"
-            )
-            args: list[Any] = []
-            if not is_admin:
-                sql += " AND actor=?"
-                args.append(who.actor)
-            if state:
-                sql += " AND state=?"
-                args.append(state)
-            if channel:
-                sql += " AND channel=?"
-                args.append(channel)
-            position: tuple[str, str] | None = None
-            if cursor.startswith("scan:"):
-                position = cursors.decode_cursor(cursor.removeprefix("scan:"), cursor_key())
-            elif cursor:
-                at = c.execute(
-                    f"SELECT {VISIBILITY_FIELDS},created_at FROM outbound_actions WHERE id=? AND channel<>'email'",
-                    (cursor,),
-                ).fetchone()
-                if at and (is_admin or at["actor"] == who.actor) and visible(c, who, at):
-                    position = (at["created_at"], cursor)
-            if position:
-                sql += " AND (created_at,id)<(?,?)"
-                args.extend(position)
-            candidates = c.execute(sql + " ORDER BY created_at DESC, id DESC LIMIT ?", (*args, scan_cap + 1)).fetchall()
-            rows: list[Any] = []
-            for r in candidates[:scan_cap]:
-                if r["channel"] != "slack" or visible(c, who, r):
-                    rows.append(r)
-                    if len(rows) > cap:
-                        break
-            tasks = approval_tasks(c, [r["approval_id"] for r in rows[:cap]])
-            items: list[dict[str, Any]] = []
-            spent = 0
-            for r in rows[:cap]:
-                item = public(c, r, tasks=tasks)
-                size = len(_dump(item))
-                if spent + size > LIST_BYTES:
-                    break
-                items.append(item)
-                spent += size
-            if len(items) < len(rows):
-                return {"items": items, "next_cursor": items[-1]["id"] if items else None}
-            if len(candidates) > scan_cap:
-                last = candidates[scan_cap - 1]
-                encoded: str = cursors.encode_cursor(last["created_at"], last["id"], cursor_key())
-                return {"items": items, "next_cursor": "scan:" + encoded}
-            return {"items": items, "next_cursor": None}
 
-    @app.get(
-        "/api/v2/outbound-actions/{oid}",
-        **api_v2(
-            "Outbound actions",
-            "getOutboundAction",
-            "One outbound action with its frozen payload, and the shown_hash its OK sends back",
-            OutboundActionDetail,
-        ),
+@router.post(
+    "/api/v2/outbound-actions",
+    **api_v2(
+        "Outbound actions",
+        "createOutboundAction",
+        "Queue an outbound action through the gate (a bot); the same occurrence_key answers the existing one",
+        OutboundActionResult,
+    ),
+)
+def create(request: Request, body: OutboundActionCreate, deps: Injected) -> Any:
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+    bot = who.role == "bot" and H.is_bot(who.actor)
+    if not (bot or who.actor == H.TICO_ACTOR):
+        raise Problem("forbidden", "A bot queues outbound actions; a person sends or approves them in Tico", 403)
+
+    def work(c: Any) -> Any:
+        if body.channel == "slack":
+            raise Problem("validation", "Use the Slack routes for Slack posts and a caller-owned occurrence key", 422)
+        task_id = None
+        if body.task_id:
+            task_id = cast(str, auth.resolve_task(c, who, body.task_id))  # pyright: ignore[reportUnknownMemberType]
+            auth.task(c, who, task_id)  # pyright: ignore[reportUnknownMemberType]
+        if body.connection_id:
+            vault: "Vault | None" = getattr(request.app.state, "vault", None)
+            if not _mod("api_tools").visible(c, who, body.connection_id, vault.admins if vault else (), auth):  # pyright: ignore[reportUnknownMemberType]
+                raise Problem("not_found", "No such connection", 404)
+        row, created = enqueue(
+            c,
+            auth.settings,  # pyright: ignore[reportUnknownMemberType]
+            actor=who.actor,
+            channel=body.channel,
+            operation=body.operation,
+            destination=body.destination,
+            occurrence_key=body.occurrence_key,
+            payload=dict(body.payload),
+            metadata=body.metadata,
+            connection_id=body.connection_id,
+            task_id=task_id,
+            send_after=body.send_after,
+        )
+        if row["actor"] != who.actor:
+            raise Problem("conflict", "This occurrence_key belongs to another action", 409)
+        return {"action": public(c, row), "created": created}
+
+    return mutate(request, body, work, durable=True)
+
+
+@router.get(
+    "/api/v2/outbound-actions",
+    **api_v2(
+        "Outbound actions",
+        "listOutboundActions",
+        "Outbound actions you queued (all of them for the owner or an admin), newest first, byte capped",
+        OutboundActionList,
+    ),
+)
+def listing(
+    request: Request, deps: Injected, state: str = "", channel: str = "", cursor: str = "", limit: int = 50
+) -> Any:
+    store = deps.store
+    auth = deps.auth
+    from . import file_library as _file_library
+    from . import visuals as _visuals
+
+    cursors: Any = _file_library
+    visuals: Any = _visuals
+
+    who = request.state.identity
+    auth.domain(who)  # pyright: ignore[reportUnknownMemberType]
+    if state and state not in STATES:
+        raise Problem("validation", f"state is one of {', '.join(STATES)}", 422)
+    cap = min(100, max(1, limit))
+    fields = ",".join(
+        (
+            *(f for f in LIST_FIELDS if f != "last_error"),
+            "substr(last_error,1,300) AS last_error",
+            "policy_decision",
+        )
     )
-    def detail(request: Request, oid: str) -> Any:
-        who = request.state.identity
-        auth.domain(who)
-        with store.read_transaction() as c:
-            row = one(c, who, oid)
-            waiting = row["state"] == "waiting_approval" and row["approval_id"]
-            if not waiting:
-                return {"action": public(c, row, full=True), "shown_hash": None}
-            if not task_asks.own_click(who):  # nothing to record: the hash alone
-                shown = task_asks.show(c, who.actor, row["approval_id"], content(row), own_click=False)
-                return {"action": public(c, row, full=True), "shown_hash": shown}
-        with store.transaction() as c:  # the person is shown what an OK binds: recorded (task_asks.show)
-            row = one(c, who, oid)
-            shown = None
-            if row["state"] == "waiting_approval" and row["approval_id"]:
-                shown = task_asks.show(
-                    c, who.actor, row["approval_id"], content(row), own_click=task_asks.own_click(who)
-                )
-            return {"action": public(c, row, full=True), "shown_hash": shown}
+    scan_cap = cap * 4
 
-    @app.post(
-        "/api/v2/outbound-actions/{oid}/approve",
-        **api_v2(
-            "Outbound actions",
-            "approveOutboundAction",
-            "OK exactly the action you were shown, by your own click (the person it is asked of)",
-            OutboundActionResult,
-        ),
-    )
-    def approve(request: Request, oid: str, body: OutboundApprove) -> Any:
-        who = request.state.identity
-        ctx = task_asks.Context(auth, auth.settings, who, app)
+    def cursor_key() -> bytes:
+        return b"outbound\0" + cast(bytes, visuals.key_for(request.app, store.settings))
 
-        def work(c: Any) -> Any:
-            row = c.execute(
-                "SELECT approval_id FROM outbound_actions WHERE id=? AND channel<>'email'", (oid,)
+    with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:
+        is_admin = _admin(auth, who)
+        index = (
+            " INDEXED BY outbound_actions_non_email_created"
+            if is_admin and not (state or channel)
+            else " INDEXED BY outbound_actions_non_email_state"
+            if is_admin and state and not channel
+            else ""
+        )
+        sql = (
+            f"SELECT {fields} FROM outbound_actions{index} WHERE channel<>'email' AND (channel<>'slack' OR EXISTS "
+            "(SELECT 1 FROM messages m WHERE m.id=outbound_actions.id AND m.deleted_at IS NULL))"
+        )
+        args: list[Any] = []
+        if not is_admin:
+            sql += " AND actor=?"
+            args.append(who.actor)
+        if state:
+            sql += " AND state=?"
+            args.append(state)
+        if channel:
+            sql += " AND channel=?"
+            args.append(channel)
+        position: tuple[str, str] | None = None
+        if cursor.startswith("scan:"):
+            position = cursors.decode_cursor(cursor.removeprefix("scan:"), cursor_key())
+        elif cursor:
+            at = c.execute(
+                f"SELECT {VISIBILITY_FIELDS},created_at FROM outbound_actions WHERE id=? AND channel<>'email'",
+                (cursor,),
             ).fetchone()
-            approval_id = row["approval_id"] if row else ""
-            task_id = approval_tasks(c, [approval_id]).get(approval_id)
-            if not task_id:
-                raise Problem("not_found", "No such outbound action waiting for an OK", 404)
-            auth.task(c, who, task_id)
-            task_asks.give_ok(c, who.actor, approval_id, body.shown_hash, own_click=task_asks.own_click(who), ctx=ctx)
-            return {"action": public(c, get(c, oid)), "created": False}
+            if at and (is_admin or at["actor"] == who.actor) and _visible(auth, c, who, at):
+                position = (at["created_at"], cursor)
+        if position:
+            sql += " AND (created_at,id)<(?,?)"
+            args.extend(position)
+        candidates = c.execute(sql + " ORDER BY created_at DESC, id DESC LIMIT ?", (*args, scan_cap + 1)).fetchall()
+        rows: list[Any] = []
+        for r in candidates[:scan_cap]:
+            if r["channel"] != "slack" or _visible(auth, c, who, r):
+                rows.append(r)
+                if len(rows) > cap:
+                    break
+        tasks = approval_tasks(c, [r["approval_id"] for r in rows[:cap]])
+        items: list[dict[str, Any]] = []
+        spent = 0
+        for r in rows[:cap]:
+            item = public(c, r, tasks=tasks)
+            size = len(_dump(item))
+            if spent + size > LIST_BYTES:
+                break
+            items.append(item)
+            spent += size
+        if len(items) < len(rows):
+            return {"items": items, "next_cursor": items[-1]["id"] if items else None}
+        if len(candidates) > scan_cap:
+            last = candidates[scan_cap - 1]
+            encoded: str = cursors.encode_cursor(last["created_at"], last["id"], cursor_key())
+            return {"items": items, "next_cursor": "scan:" + encoded}
+        return {"items": items, "next_cursor": None}
 
-        return mutate(request, body, work, durable=True)
 
-    @app.post(
-        "/api/v2/outbound-actions/{oid}/cancel",
-        **api_v2(
-            "Outbound actions",
-            "cancelOutboundAction",
-            "Cancel an action that has not gone: whoever queued it, the owner or an admin",
-            OutboundActionResult,
-        ),
-    )
-    def cancel(request: Request, oid: str) -> Any:
-        who = request.state.identity
+@router.get(
+    "/api/v2/outbound-actions/{oid}",
+    **api_v2(
+        "Outbound actions",
+        "getOutboundAction",
+        "One outbound action with its frozen payload, and the shown_hash its OK sends back",
+        OutboundActionDetail,
+    ),
+)
+def detail(request: Request, oid: str, deps: Injected) -> Any:
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    auth.domain(who)  # pyright: ignore[reportUnknownMemberType]
+    with cast("AbstractContextManager[sqlite3.Connection]", store.read_transaction()) as c:
+        row = _one(auth, c, who, oid)
+        waiting = row["state"] == "waiting_approval" and row["approval_id"]
+        if not waiting:
+            return {"action": public(c, row, full=True), "shown_hash": None}
+        if not task_asks.own_click(who):  # nothing to record: the hash alone
+            shown = task_asks.show(c, who.actor, row["approval_id"], content(row), own_click=False)
+            return {"action": public(c, row, full=True), "shown_hash": shown}
+    with cast(
+        "AbstractContextManager[sqlite3.Connection]", store.transaction()
+    ) as c:  # the person is shown what an OK binds: recorded (task_asks.show)
+        row = _one(auth, c, who, oid)
+        shown = None
+        if row["state"] == "waiting_approval" and row["approval_id"]:
+            shown = task_asks.show(c, who.actor, row["approval_id"], content(row), own_click=task_asks.own_click(who))
+        return {"action": public(c, row, full=True), "shown_hash": shown}
 
-        def work(c: Any) -> Any:
-            row = one(c, who, oid, own_or_admin=True)
-            if row["channel"] == outbound_slack.CHANNEL and outbound_slack.adopt_legacy(c, row):
-                row = get(c, oid)
-                assert row is not None
-            if row["state"] == "canceled":
-                return {"action": public(c, row), "created": False}
-            if row["state"] == "unknown":
-                raise Problem(
-                    "state",
-                    "It may have gone: confirm it went. Queue a new action (a new occurrence_key) only once the original "
-                    "attempt provably can no longer act; finding no record of it at the provider is not proof",
-                    409,
-                )
-            if row["state"] not in OPEN:
-                raise Problem("state", f"This action is {row['state']}: it can no longer be canceled", 409)
-            settle(c, row, "canceled", error=f"Canceled by {H.actor_name(c, who.actor)}")
-            H.event(c, who.actor, "outbound.canceled", oid, {"channel": row["channel"]})
-            return {"action": public(c, get(c, oid)), "created": False}
 
-        return mutate(request, Empty(), work, durable=True)
+@router.post(
+    "/api/v2/outbound-actions/{oid}/approve",
+    **api_v2(
+        "Outbound actions",
+        "approveOutboundAction",
+        "OK exactly the action you were shown, by your own click (the person it is asked of)",
+        OutboundActionResult,
+    ),
+)
+def approve(request: Request, oid: str, body: OutboundApprove, deps: Injected) -> Any:
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+    ctx = task_asks.Context(auth, auth.settings, who, request.app)  # pyright: ignore[reportUnknownMemberType]
 
-    @app.post(
-        "/api/v2/outbound-actions/{oid}/confirm-sent",
-        **api_v2(
-            "Outbound actions",
-            "confirmOutboundActionSent",
-            "A person confirms an action whose outcome is unknown went out: it is done",
-            OutboundActionResult,
-        ),
-    )
-    def confirm_sent(request: Request, oid: str, body: OutboundConfirm | None = None) -> Any:
-        who = request.state.identity
-        slack_ts = body.slack_ts if body else None
-        # A person as themselves (their own token too), never Agent Ops, the Assistant or a run acting for them.
-        if who.role not in ("owner", "human") or who.via or who.task_actor or getattr(who, "support", None):
-            raise Problem("forbidden", "Only a person, as themselves, confirms it went", 403)
+    def work(c: Any) -> Any:
+        row = c.execute("SELECT approval_id FROM outbound_actions WHERE id=? AND channel<>'email'", (oid,)).fetchone()
+        approval_id = row["approval_id"] if row else ""
+        task_id = approval_tasks(c, [approval_id]).get(approval_id)
+        if not task_id:
+            raise Problem("not_found", "No such outbound action waiting for an OK", 404)
+        auth.task(c, who, task_id)  # pyright: ignore[reportUnknownMemberType]
+        task_asks.give_ok(c, who.actor, approval_id, body.shown_hash, own_click=task_asks.own_click(who), ctx=ctx)
+        return {"action": public(c, get(c, oid)), "created": False}
 
-        def work(c: Any) -> Any:
-            row = one(c, who, oid)
-            if row["state"] != "unknown":
-                raise Problem("state", f"This action is {row['state']}, not unknown", 409)
-            if slack_ts is not None and row["channel"] != "slack":
-                raise Problem("validation", "A Slack message timestamp is only valid for a Slack action", 422)
-            receipt = {"confirmed_by": who.actor}
-            if slack_ts is not None:
-                receipt["ts"] = slack_ts
-            settle(c, row, "done", receipt=receipt)
-            H.event(c, who.actor, "outbound.confirmed_sent", oid, {})
-            return {"action": public(c, get(c, oid)), "created": False}
+    return mutate(request, body, work, durable=True)
 
-        return mutate(request, body if slack_ts else Empty(), work, durable=True)
+
+@router.post(
+    "/api/v2/outbound-actions/{oid}/cancel",
+    **api_v2(
+        "Outbound actions",
+        "cancelOutboundAction",
+        "Cancel an action that has not gone: whoever queued it, the owner or an admin",
+        OutboundActionResult,
+    ),
+)
+def cancel(request: Request, oid: str, deps: Injected) -> Any:
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+
+    def work(c: Any) -> Any:
+        row = _one(auth, c, who, oid, own_or_admin=True)
+        if row["channel"] == outbound_slack.CHANNEL and outbound_slack.adopt_legacy(c, row):
+            row = get(c, oid)
+            assert row is not None
+        if row["state"] == "canceled":
+            return {"action": public(c, row), "created": False}
+        if row["state"] == "unknown":
+            raise Problem(
+                "state",
+                "It may have gone: confirm it went. Queue a new action (a new occurrence_key) only once the original "
+                "attempt provably can no longer act; finding no record of it at the provider is not proof",
+                409,
+            )
+        if row["state"] not in OPEN:
+            raise Problem("state", f"This action is {row['state']}: it can no longer be canceled", 409)
+        settle(c, row, "canceled", error=f"Canceled by {H.actor_name(c, who.actor)}")
+        H.event(c, who.actor, "outbound.canceled", oid, {"channel": row["channel"]})
+        return {"action": public(c, get(c, oid)), "created": False}
+
+    return mutate(request, Empty(), work, durable=True)
+
+
+@router.post(
+    "/api/v2/outbound-actions/{oid}/confirm-sent",
+    **api_v2(
+        "Outbound actions",
+        "confirmOutboundActionSent",
+        "A person confirms an action whose outcome is unknown went out: it is done",
+        OutboundActionResult,
+    ),
+)
+def confirm_sent(request: Request, oid: str, deps: Injected, body: OutboundConfirm | None = None) -> Any:
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+    slack_ts = body.slack_ts if body else None
+    # A person as themselves (their own token too), never Agent Ops, the Assistant or a run acting for them.
+    if who.role not in ("owner", "human") or who.via or who.task_actor or getattr(who, "support", None):
+        raise Problem("forbidden", "Only a person, as themselves, confirms it went", 403)
+
+    def work(c: Any) -> Any:
+        row = _one(auth, c, who, oid)
+        if row["state"] != "unknown":
+            raise Problem("state", f"This action is {row['state']}, not unknown", 409)
+        if slack_ts is not None and row["channel"] != "slack":
+            raise Problem("validation", "A Slack message timestamp is only valid for a Slack action", 422)
+        receipt = {"confirmed_by": who.actor}
+        if slack_ts is not None:
+            receipt["ts"] = slack_ts
+        settle(c, row, "done", receipt=receipt)
+        H.event(c, who.actor, "outbound.confirmed_sent", oid, {})
+        return {"action": public(c, get(c, oid)), "created": False}
+
+    return mutate(request, body if slack_ts else Empty(), work, durable=True)
+
+
+class OutboundSupersede(Contract):
+    winner: Literal["tico", "external"]  # the side whose value the field takes
+
+
+@router.post(
+    "/api/v2/outbound-actions/{oid}/superseded",
+    **api_v2(
+        "Outbound actions",
+        "supersedeOutboundAction",
+        "A sync write whose outcome is unknown: its owner picks the side that wins. The row stays unknown, marked superseded; a new generation's write goes, or the issue's side is taken",
+        OutboundActionResult,
+    ),
+)
+def superseded(request: Request, oid: str, body: OutboundSupersede, deps: Injected) -> Any:
+    auth: Any = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+    if who.role not in ("owner", "human") or who.via or who.task_actor or getattr(who, "support", None):
+        raise Problem("forbidden", "Only a person, as themselves, picks the side that wins", 403)
+
+    def work(c: Any) -> Any:
+        found = get(c, oid)
+        if found and found["channel"] != outbound_email.CHANNEL and str(found["occurrence_key"]).startswith(SYNC):
+            # A sync write is Tico's own: whoever may work its task answers it (issue_sync.supersede checks that),
+            # though no ask names them.
+            row = found
+            _mod("issue_sync").may_supersede(c, who, row)
+        else:
+            row = _one(auth, c, who, oid)
+        if not str(row["occurrence_key"]).startswith(SYNC):
+            raise Problem("validation", "Only a sync write is superseded: confirm this one went instead", 422)
+        if row["state"] != "unknown":
+            raise Problem("state", f"This action is {row['state']}, not unknown", 409)
+        _mod("issue_sync").supersede(c, who, auth.settings, row, body.winner)
+        H.event(c, who.actor, "outbound.superseded", oid, {"winner": body.winner})
+        return {"action": public(c, get(c, oid)), "created": False}
+
+    return mutate(request, body, work, durable=True)
 
 
 # The channels that ship. Each module imports this one only inside its functions, so either may be imported first.
-from . import outbound_jira, outbound_sms, support_hq
+from . import outbound_jira, outbound_linear, outbound_sms
 
 register(
     Adapter(
@@ -1568,17 +1663,14 @@ register(
     )
 )
 
-outbound_sms.register_adapters()
 register(
     Adapter(
-        support_hq.CHANNEL,
-        support_hq.prepare,
-        support_hq.dispatch,
-        approval_prompt="May I post this reply to the customer's Help ticket?",
-        provider_name="Tico HQ",
-        policy_floor=support_hq.policy_floor,
-        on_sent=support_hq.on_sent,
+        outbound_linear.CHANNEL,
+        outbound_linear.prepare,
+        outbound_linear.dispatch,
+        outbound_linear.reconcile,
+        defaults=dict(outbound_linear.DEFAULTS),
     )
 )
-
+outbound_sms.register_adapters()
 register(Adapter(outbound_slack.CHANNEL, None, outbound_slack.dispatch, defaults=outbound_slack.DEFAULTS))

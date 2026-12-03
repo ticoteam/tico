@@ -323,3 +323,70 @@ def test_a_file_split_into_a_package_takes_its_suppressions_to_the_parts_it_now_
         "new suppression: BLE001 in clients/other.py (fix it, or get it reviewed as a baseline change)",
         "count grew: clients/other.py BLE001 0 -> 1 (fix the findings; a baseline may only shrink)",
     ]
+
+
+def test_a_file_split_into_siblings_it_imports_relatively_takes_its_suppressions_along(tmp_path, monkeypatch):
+    # backend/hubdb.py re-exports its split-out parts with `from .hubdb_audit import ...`: a relative import names the
+    # part's module as `hubdb_audit` at level 1, which must resolve to backend/hubdb_audit.py.
+    git(tmp_path, "init", "-q", "-b", "main")
+    write_text(tmp_path / "ruff.toml", '[lint]\nselect = ["B", "BLE", "S"]\n')
+    write_text(tmp_path / "backend/__init__.py", "")
+    write_text(tmp_path / "backend/hub.py", "def big():\n    pass\n")
+    monkeypatch.setattr(lint_baseline, "ROOT", tmp_path)
+    lint_baseline.write_counts({("backend/hub.py", "BLE001"): 3, ("backend/hub.py", "S110"): 1})
+    commit(tmp_path, "one file")
+    write_text(tmp_path / "backend/hub.py", "from .hub_audit import (\n    x as x,\n)\n")
+    write_text(tmp_path / "backend/hub_audit.py", "x = 1\n")
+    write_text(tmp_path / "backend/pkg/__init__.py", "")
+    write_text(tmp_path / "backend/pkg/deep.py", "from ..hub_audit import x\n")
+    lint_baseline.write_counts({("backend/hub_audit.py", "BLE001"): 3, ("backend/hub_audit.py", "S110"): 1})
+    assert lint_baseline.check_growth("HEAD") == []
+    assert lint_baseline.imports_from("backend/pkg/deep.py", "backend/hub_audit.py")
+    assert not lint_baseline.imports_from("backend/pkg/deep.py", "backend/pkg/hub_audit.py")
+    lint_baseline.write_counts({("backend/hub_audit.py", "BLE001"): 4, ("backend/hub_audit.py", "S110"): 1})
+    assert lint_baseline.check_growth("HEAD") == [
+        "count grew: BLE001 split out of backend/hub.py 3 -> 4 in backend/hub_audit.py "
+        "(fix the findings; a baseline may only shrink)"
+    ]
+
+
+def test_empty_baseline_at_base_still_blocks_new_findings(tmp_path, monkeypatch):
+    # Once ruff.toml exists at base, having zero baseline pieces means zero debt, not "skip the ratchet".
+    git(tmp_path, "init", "-q", "-b", "main")
+    write_text(tmp_path / "ruff.toml", '[lint]\nselect = ["B", "BLE"]\n')
+    commit(tmp_path, "adopted with zero debt")
+    monkeypatch.setattr(lint_baseline, "ROOT", tmp_path)
+    lint_baseline.write_counts({("backend/a.py", "BLE001"): 1})
+    problems = lint_baseline.check_growth("HEAD")
+    assert "new suppression: BLE001 in backend/a.py (fix it, or get it reviewed as a baseline change)" in problems
+    assert "count grew: backend/a.py BLE001 0 -> 1 (fix the findings; a baseline may only shrink)" in problems
+
+
+def test_unknown_base_ref_fails_closed(tmp_path, monkeypatch):
+    git(tmp_path, "init", "-q", "-b", "main")
+    write_text(tmp_path / "ruff.toml", '[lint]\nselect = ["B"]\n')
+    commit(tmp_path, "init")
+    monkeypatch.setattr(lint_baseline, "ROOT", tmp_path)
+    assert lint_baseline.check_growth("refs/heads/does-not-exist") == [
+        "lint: unknown git ref 'refs/heads/does-not-exist'"
+    ]
+
+
+def test_global_ignores_and_excludes_cannot_be_added_to_ruff_toml(tmp_path, monkeypatch):
+    git(tmp_path, "init", "-q", "-b", "main")
+    write_text(tmp_path / "ruff.toml", 'exclude = ["vendor"]\n[lint]\nselect = ["B", "BLE"]\nignore = ["B008"]\n')
+    commit(tmp_path, "baseline config")
+    monkeypatch.setattr(lint_baseline, "ROOT", tmp_path)
+    write_text(
+        tmp_path / "ruff.toml",
+        'exclude = ["vendor", "backend/legacy/**"]\n'
+        'extend-exclude = ["scripts/hack.py"]\n'
+        '[lint]\nselect = ["B", "BLE"]\nignore = ["B008", "BLE001"]\n'
+        'extend-ignore = ["B006"]\nexclude = ["clients/gen/**"]\n',
+    )
+    problems = lint_baseline.check_growth("HEAD")
+    assert "global ignore added to ruff.toml: B006" in problems
+    assert "global ignore added to ruff.toml: BLE001" in problems
+    assert "exclude added to ruff.toml: backend/legacy/**" in problems
+    assert "exclude added to ruff.toml: clients/gen/**" in problems
+    assert "exclude added to ruff.toml: scripts/hack.py" in problems

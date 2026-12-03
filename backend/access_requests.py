@@ -37,16 +37,22 @@ import contextvars
 import json
 import re
 import statistics
+import sqlite3
+from contextlib import AbstractContextManager
 
 from fastapi import Request
 from pydantic import Field
 
-from . import key_grants
-from typing import Any
+from . import api_routing, key_grants
+from typing import TYPE_CHECKING, Any, cast
 
+from .deps import Deps, Injected
 from .models import ID, Contract
 from .store import H as _H
 from .store import Problem as _Problem
+
+if TYPE_CHECKING:
+    from .credentials import Vault
 
 # The store and the modules used below are not strictly typed: they are used through Any here (as key_grants.py does).
 H: Any = _H
@@ -1134,53 +1140,67 @@ def sweep(store: Any) -> Any:
 
 
 # ---------------------------------------------------------------------------------------------------- routes
-def install(app: Any, store: Any, auth: Any, mutate: Any) -> Any:
+router = api_routing.router()
+
+
+def _vault(request: Request) -> "Vault":
+    return request.app.state.vault
+
+
+@router.post("/api/v2/access-requests")
+def access_request_create(request: Request, body: AccessRequestBody, deps: Injected):
+    """A bot asks for a level on a tool or a repository (a person or Agent Ops for a bot, `for_bot`): granted at once
+    when it can be, else one card to each person who can grant it. Repeats count on the open request."""
+    mutate = deps.mutate
+    who = request.state.identity
+    return mutate(request, body, lambda c: _create(request, deps, c, who, body))  # pyright: ignore[reportUnknownLambdaType]
+
+
+def _create(request: Request, deps: Deps, c: Any, who: Any, body: Any) -> Any:
     validate_identity = _mod("auth").validate_identity
+    auth = deps.auth
+    validate_identity(c, who)
+    if getattr(who, "support", None) or who.role not in ("owner", "human", "bot"):
+        raise Problem("forbidden", "A bot, or a person for a bot, asks for access", 403)
+    return ask(c, who, body, _vault(request), auth)
 
-    def vault() -> Any:
-        return app.state.vault
 
-    @app.post("/api/v2/access-requests")
-    def access_request_create(request: Request, body: AccessRequestBody):
-        """A bot asks for a level on a tool or a repository (a person or Agent Ops for a bot, `for_bot`): granted at once
-        when it can be, else one card to each person who can grant it. Repeats count on the open request."""
-        who = request.state.identity
-        return mutate(request, body, lambda c: create(c, who, body))  # pyright: ignore[reportUnknownLambdaType]
-
-    def create(c: Any, who: Any, body: Any) -> Any:
+def _tap(request: Request, deps: Deps, rid: Any, fn: Any) -> Any:
+    validate_identity = _mod("auth").validate_identity
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    with store.transaction() as c:
         validate_identity(c, who)
-        if getattr(who, "support", None) or who.role not in ("owner", "human", "bot"):
-            raise Problem("forbidden", "A bot, or a person for a bot, asks for access", 403)
-        return ask(c, who, body, vault(), auth)
+        return fn(c, who, rid, _vault(request), auth)
 
-    def tap(request: Any, rid: Any, fn: Any) -> Any:
-        who = request.state.identity
-        with store.transaction() as c:
-            validate_identity(c, who)
-            return fn(c, who, rid, vault(), auth)
 
-    @app.post("/api/v2/access-requests/{rid}/grant")
-    def access_request_grant(request: Request, rid: str, body: AccessGrantBody | None = None):
-        """Grant on the card: the access given as this person, every other copy of the card resolved. `level` "read" is
-        Read only on a request for Read and write."""
-        level = body.level if body else None
-        return tap(request, rid, lambda c, who, rid, vault, auth: grant(c, who, rid, vault, auth, level))  # pyright: ignore[reportUnknownLambdaType]
+@router.post("/api/v2/access-requests/{rid}/grant")
+def access_request_grant(request: Request, rid: str, deps: Injected, body: AccessGrantBody | None = None):
+    """Grant on the card: the access given as this person, every other copy of the card resolved. `level` "read" is
+    Read only on a request for Read and write."""
+    level = body.level if body else None
+    return _tap(request, deps, rid, lambda c, who, rid, vault, auth: grant(c, who, rid, vault, auth, level))  # pyright: ignore[reportUnknownLambdaType]
 
-    @app.post("/api/v2/access-requests/{rid}/decline")
-    def access_request_decline(request: Request, rid: str):
-        """Decline on the card: the request closes, and a task waiting on it is told."""
-        return tap(request, rid, decline)
 
-    @app.post("/api/v2/access-requests/{rid}/take-back")
-    def access_request_take_back(request: Request, rid: str):
-        """Take back on a granted request's card (the connector's notice after an auto-approval)."""
-        return tap(request, rid, take_back)
+@router.post("/api/v2/access-requests/{rid}/decline")
+def access_request_decline(request: Request, rid: str, deps: Injected):
+    """Decline on the card: the request closes, and a task waiting on it is told."""
+    return _tap(request, deps, rid, decline)
 
-    @app.get("/api/v2/access-requests/stats")
-    def access_request_stats(request: Request, days: int = 7):
-        """The last `days` of access requests in numbers: asked, reached people, approved at once, time to grant."""
-        who = request.state.identity
-        if getattr(who, "support", None) or who.role not in ("owner", "human", "bot"):
-            raise Problem("forbidden", "A teammate reads these numbers", 403)
-        with store.read() as c:
-            return stats(c, max(1, min(int(days), 90)))
+
+@router.post("/api/v2/access-requests/{rid}/take-back")
+def access_request_take_back(request: Request, rid: str, deps: Injected):
+    """Take back on a granted request's card (the connector's notice after an auto-approval)."""
+    return _tap(request, deps, rid, take_back)
+
+
+@router.get("/api/v2/access-requests/stats")
+def access_request_stats(request: Request, deps: Injected, days: int = 7):
+    """The last `days` of access requests in numbers: asked, reached people, approved at once, time to grant."""
+    store = deps.store
+    who = request.state.identity
+    if getattr(who, "support", None) or who.role not in ("owner", "human", "bot"):
+        raise Problem("forbidden", "A teammate reads these numbers", 403)
+    with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:
+        return stats(c, max(1, min(int(days), 90)))

@@ -23,6 +23,12 @@ owed line in one wake (`deliver`, or folded into the next wake H._wake sends it)
   (`auth_rejected` on a run, backend/execution.py; `_default` is the computer's own login, named apart from every
   profile); fixed when that computer reports that profile's login ready, or a run on that profile completes. A
   runtime-wide ready says nothing of a named profile, nor one profile's of another's.
+- `verify:<computer>:<runtime>:<profile>`: the provider wants a person to verify the account that login signs in with
+  (Antigravity's VALIDATION_REQUIRED, runner-rs hosts/antigravity.rs `verification`); the card carries the provider's
+  link. The computer still reports that login signed in, so no heartbeat fixes it: a run on that login that completes
+  does, a fallback's included. Until then the task's turn waits for a person to write on it (`verify_waits`,
+  execution.job_refusal). `verify:subscription:<id>`: the same for a company subscription the turn was handed, for its
+  owner; a turn on that subscription that completes fixes it.
 - `secret:<bot>:<ENV>`: a credential the task's bot asked for (Agent Ops may ask for another bot's: the card's `bot` is the
   one it is for, the task's `owner` is Agent Ops) (backend/credential_cards.py); fixed when that variable is stored for
   or granted to that bot (backend/credentials.py). Canceling its credential card ends the wait with a wake that
@@ -108,6 +114,21 @@ def line(c, bot, service, label, fix=None):
         return f"{name} needs {label} to go on."
     if service == "login":
         return f"{name} can't sign in to {label}."
+    if service == "verify":
+        link = (fix or {}).get("url") or ""
+        if (fix or {}).get("subscription"):
+            # Its refusal set the subscription to be reconnected (model_subscriptions.turn_rejected): a reply alone
+            # does not make it payable again, a new sign-in does.
+            where = f"Verify it at {link}" if link else "Open Antigravity signed in with that account to verify it"
+            return (
+                f"{name} can't go on until a person verifies the Google account for {label}. {where}, sign the "
+                "subscription in again in Settings > Providers, then reply here and it tries again."
+            )
+        where = f"Verify it at {link}" if link else "Open Antigravity on that computer to verify it"
+        return (
+            f"{name} can't go on until a person verifies the Google account for {label}. {where}, then reply here "
+            "and it tries again."
+        )
     if service == "access":
         return f"{name} asks for {label}."
     return f"{name} can't reach {label}."
@@ -416,6 +437,9 @@ def _said(c, wait):
         return f"{wait['label']} was declined."
     if wait["ended"] == "canceled":
         return f"{_H().actor_name(c, wait['person'])} canceled the card for {wait['label']}: it was not saved."
+    if wait["service"] == "verify":
+        # A turn on that login worked; Tico cannot tell which Google account it signed in with, so it says only that.
+        return f"A turn on {wait['label']} worked again."
     done = {"secret": "saved", "access": "granted"}.get(wait["service"], "reconnected")
     return f"{wait['label']} is {done}."
 
@@ -583,8 +607,8 @@ def hold(c, task_id):
     card = pending(c, task_id)
     if not card:
         return None
-    verb = {"secret": "save", "access": "grant"}.get(card["service"], "reconnect")
-    done = {"secret": "saved", "access": "granted"}.get(card["service"], "reconnected")
+    verb = {"secret": "save", "access": "grant", "verify": "verify"}.get(card["service"], "reconnect")
+    done = {"secret": "saved", "access": "granted", "verify": "verified"}.get(card["service"], "reconnected")
     return {"why": f"{card['label']} to be {done}", "on": card["person"], "what": f"{verb} {card['label']}"}
 
 
@@ -698,9 +722,14 @@ def login_key(runner_id, runtime, profile=""):
     return f"login:{runner_id}:{runtime}:{profile or DEFAULT_PROFILE}"
 
 
-def login_refused(c, settings, bot, runner_id, runtime, task_id, profile=""):
-    """A run on `task_id` ended because the provider refused the computer's sign-in or key for `runtime` on `profile`
-    ("" for the computer's own login)."""
+def verify_key(runner_id, runtime, profile="", subscription=""):
+    """A verify card's key: the company subscription the turn signed in with, else the computer's login."""
+    if subscription:
+        return f"verify:subscription:{subscription}"
+    return f"verify:{runner_id}:{runtime}:{profile or DEFAULT_PROFILE}"
+
+
+def _login_card(c, settings, bot, runner_id, runtime, task_id, profile, key, service, extra=None):
     if not task_id or not runtime:
         return None
     task = _H().task(c, task_id)
@@ -710,12 +739,159 @@ def login_refused(c, settings, bot, runner_id, runtime, task_id, profile=""):
         c,
         task_id,
         bot,
-        login_key(runner_id, runtime, profile),
-        "login",
+        key,
+        service,
         label,
         person_for(c, settings, bot, task) if task else None,
-        {"kind": "login", "runner": runner_id, "runtime": runtime, "machine": machine, "profile": profile or ""},
+        {
+            "kind": service,
+            "runner": runner_id,
+            "runtime": runtime,
+            "machine": machine,
+            "profile": profile or "",
+            **(extra or {}),
+        },
     )
+
+
+def login_refused(c, settings, bot, runner_id, runtime, task_id, profile=""):
+    """A run on `task_id` ended because the provider refused the computer's sign-in or key for `runtime` on `profile`
+    ("" for the computer's own login)."""
+    return _login_card(
+        c, settings, bot, runner_id, runtime, task_id, profile, login_key(runner_id, runtime, profile), "login"
+    )
+
+
+LINK_CHARS = 2048
+
+
+def google_link(link):
+    """Whether `link` is an https link on Google's own host (google.com or a subdomain), with no user part, port or
+    spaces: the only verification link a card passes on (runner-rs hosts/antigravity.rs `google_link`)."""
+    from urllib.parse import urlsplit
+
+    if (
+        not isinstance(link, str)
+        or not link
+        or len(link) > LINK_CHARS
+        or any(ch.isspace() or ord(ch) < 32 for ch in link)
+    ):
+        return False
+    import re
+
+    try:
+        parts = urlsplit(link)
+    except ValueError:  # an unmatched [ in the host
+        return False
+    # The whole authority is a plain host name: no user part, port, escape or backslash, which a browser may read as
+    # the end of the host (https://acme.example\\.google.com opens acme.example).
+    host = parts.netloc.lower()
+    return (
+        parts.scheme == "https"
+        and re.fullmatch(r"[a-z0-9.-]+", host) is not None
+        and (host == "google.com" or host.endswith(".google.com"))
+    )
+
+
+def _subscription_card(c, settings, bot, runtime, task_id, subscription, key, link):
+    """The verify card for a company subscription: for its owner when they can read the task (their Google account),
+    else for whoever fixes the bot's accounts."""
+    H = _H()
+    task = H.task(c, task_id) if task_id else None
+    if not task or not runtime:
+        return None
+    owner = subscription.get("owner_id") or ""
+    person = owner if owner.startswith("human:") and H.task_private_readable(c, owner, task) else None
+    label = f"the {runtime_name(runtime)} subscription {subscription.get('name') or ''}".rstrip()
+    return open(
+        c,
+        task_id,
+        bot,
+        key,
+        "verify",
+        label,
+        person or person_for(c, settings, bot, task),
+        {"kind": "verify", "runtime": runtime, "subscription": subscription["id"], "url": link},
+    )
+
+
+def verify_needed(c, settings, bot, runner_id, runtime, task_id, profile="", link="", subscription=None):
+    """A run on `task_id` ended because the provider wants a person to verify the account `runtime` signs in with: the
+    company `subscription` the turn was handed, else the computer's login on `profile`. A card with the provider's link
+    (none unless it is Google's own, `google_link`). Each such failure marks the card (`fix.failed_at`), and the task's
+    turn waits until a person writes on the task after it (`verify_waits`)."""
+    link = link if google_link(link) else ""
+    key = verify_key(runner_id, runtime, profile, subscription["id"] if subscription else "")
+    standing = c.execute(
+        "SELECT * FROM task_reconnects WHERE task_id=? AND key=? AND fixed_at IS NULL", (task_id, key)
+    ).fetchone()
+    if standing and link and json.loads(standing["fix"] or "{}").get("url") != link:
+        # A new link (the first refusal had none, or the old one lapsed): the person gets a card with this one.
+        _retire(c, dict(standing))
+    record = (
+        _subscription_card(c, settings, bot, runtime, task_id, subscription, key, link)
+        if subscription
+        else _login_card(c, settings, bot, runner_id, runtime, task_id, profile, key, "verify", {"url": link})
+    )
+    if record:
+        c.execute(
+            "UPDATE task_reconnects SET fix=json_set(fix,'$.failed_at',?) WHERE task_id=? AND key=? AND fixed_at IS NULL",
+            (_H().now(), task_id, key),
+        )
+    return record
+
+
+# A task's open verify card, if any (`verify_waits`): read once a snapshot, for every queued job at once (`prime_verify`).
+VERIFY_SQL = "SELECT task_id FROM task_reconnects WHERE task_id=? AND key LIKE 'verify:%' AND fixed_at IS NULL LIMIT 1"
+
+
+def prime_verify(c, task_ids):
+    """Read which of these tasks have an open verify card in one statement, so the claim's per-job `verify_waits`
+    reads none of them again (execution.prime_job_checks)."""
+    from .read_cache import prime
+
+    ids = sorted({t for t in task_ids if t})
+    if not ids or not _present(c):
+        return
+    found = {}
+    for part in _H().chunks(ids):
+        for row in c.execute(
+            "SELECT task_id FROM task_reconnects WHERE key LIKE 'verify:%%' AND fixed_at IS NULL AND task_id IN (%s)"
+            % ",".join("?" * len(part)),
+            part,
+        ):
+            found.setdefault(row["task_id"], row)
+    prime(c, VERIFY_SQL, {(t,): found.get(t) for t in ids})
+
+
+def verify_waits(c, task_id):
+    """Whether the task's turn waits for a person to verify an account (`verify_needed`): its card stands and nobody
+    has written on the task since the last turn the provider refused for it. Retrying before then is refused the same
+    way, so a person's message is the one sign the account may be verified."""
+    from .read_cache import one
+
+    if not task_id or not _present(c) or one(c, VERIFY_SQL, (task_id,)) is None:
+        return False
+    H = _H()
+    live, args = _live()
+    rows = c.execute(
+        f"SELECT json_extract(r.fix,'$.failed_at') AS failed_at FROM task_reconnects r "
+        f"WHERE r.task_id=? AND r.key LIKE 'verify:%' AND {live}",
+        (task_id, *args),
+    ).fetchall()
+    if not rows:
+        return False
+    since = max(r["failed_at"] or "" for r in rows)
+    task = H.task(c, task_id)
+    if not task or not task.get("conversation_id"):
+        return True
+    # Only a message about this task: assistant tasks can share a person's chat (hubdb MESSAGE_TASK_SQL).
+    wrote = c.execute(
+        "SELECT 1 FROM messages m JOIN conversations cv ON cv.id=m.conversation_id WHERE m.conversation_id=? "
+        f"AND m.created_at>? AND {H.typed_by_person_sql()} AND ({H.MESSAGE_TASK_SQL})=? LIMIT 1",
+        (task["conversation_id"], since, task_id),
+    ).fetchone()
+    return wrote is None
 
 
 def login_works(c, runner_id, logins):
@@ -726,6 +902,19 @@ def login_works(c, runner_id, logins):
     for runtime, profile in logins:
         woken += fixed(c, login_key(runner_id, runtime, profile), why="signed_in")
     return woken
+
+
+def turn_worked(c, runner_id, runtime, profile="", subscription=""):
+    """A turn on that login (or company `subscription`) completed, a fallback's included: its verify card ends. Only a
+    run says so: a heartbeat sees agy signed in either way (`login_report`)."""
+    return fixed(c, verify_key(runner_id, runtime, profile, subscription), why="worked") if _present(c) else []
+
+
+def run_works(c, runner_id, runtime, profile=""):
+    """A run on the computer's login completed: it is signed in (`login_works`), and its verify card ends."""
+    woken = login_works(c, runner_id, [(runtime, profile)])
+    woken += turn_worked(c, runner_id, runtime, profile)
+    return list(dict.fromkeys(woken))
 
 
 def _login_state(readiness, runtime, profile):
@@ -813,39 +1002,62 @@ def google_connected(c, account):
 
 
 def google_failing(c, accounts):
-    """The connector says these mailboxes' Google sign-in was refused: the message bot that reads each one stops on
-    the tasks it is working, or worked in the last RECENT_S."""
-    from . import routines
+    """The connector says these mailboxes' Google sign-in was refused: the bots that read each one stop on the tasks
+    they are working, or worked in the last RECENT_S. Those are the person's message bot, each bot holding a grant on the
+    mailbox (backend/modules/channels/mail/mailbox_access.py), and the Assistant on the tasks it works for that person
+    (their routines' turns are theirs: hubdb_tasks `routine_for`), since it reads mail as them. The card goes to the
+    mailbox's person, who alone connects it; a mailbox with no person has no card."""
+    from . import channel_hooks
 
     H = _H()
     accounts = set(_accounts(accounts))
     if not accounts:
         return []
+    mail = channel_hooks.mail()
+    readers = {}  # address -> {"person": person id, "bots": [bot id]}
+    for box in mail.person_mailboxes(c):
+        address = str(box["address"]).lower()
+        if address in accounts:
+            entry = readers.setdefault(address, {"person": box["person_id"], "bots": []})
+            if box["bot"]:
+                entry["bots"].append(box["bot"])
+    for bot, addresses in mail.bot_mailboxes(c).items():
+        for address in addresses:
+            if address in accounts:
+                row = mail.row(c, address)
+                entry = readers.setdefault(address, {"person": (row or {}).get("person_id"), "bots": []})
+                entry["bots"].append(bot)
+    assistant = H.assistant_actor(c)
     opened = []
     since = H.shift(H.now(), seconds=-RECENT_S)
-    for box in routines.message_bot_mailboxes(c):
-        address = str(box["address"]).lower()
-        if address not in accounts:
+    for address in sorted(readers):
+        person = readers[address]["person"]
+        if not person:
             continue
-        bot = box["bot"]
-        for (task_id,) in c.execute(
-            "SELECT DISTINCT u.task_id FROM attempts u JOIN tasks t ON t.id=u.task_id WHERE u.bot_id=? AND t.owner_id=? "
-            "AND u.created_at>? AND (u.settled_at IS NULL OR u.settled_at>?)",
-            (bot, H.bot_actor(bot), H.shift(since, hours=-6), since),
-        ).fetchall():
-            row = open(
-                c,
-                task_id,
-                bot,
-                "google:" + address,
-                "google",
-                f"Google ({address})",
-                H.human_actor(box["person_id"]),
-                {"kind": "google", "account": address},
-            )
-            if row:
-                opened.append(task_id)
-    return opened
+        work: list[tuple[str, str, str | None]] = [
+            (bot, H.bot_actor(bot), None) for bot in dict.fromkeys(readers[address]["bots"])
+        ]
+        work.append((H.actor_id(assistant), assistant, H.human_actor(person)))
+        for bot, owner, requester in work:
+            for (task_id,) in c.execute(
+                "SELECT DISTINCT u.task_id FROM attempts u JOIN tasks t ON t.id=u.task_id WHERE u.bot_id=? "
+                "AND t.owner_id=? AND (? IS NULL OR t.requester_id=?) "
+                "AND u.created_at>? AND (u.settled_at IS NULL OR u.settled_at>?)",
+                (bot, owner, requester, requester, H.shift(since, hours=-6), since),
+            ).fetchall():
+                row = open(
+                    c,
+                    task_id,
+                    bot,
+                    "google:" + address,
+                    "google",
+                    f"Google ({address})",
+                    H.human_actor(person),
+                    {"kind": "google", "account": address},
+                )
+                if row:
+                    opened.append(task_id)
+    return list(dict.fromkeys(opened))  # the Assistant as a person's message bot finds its tasks twice
 
 
 def secret_stored(c, bot, env):

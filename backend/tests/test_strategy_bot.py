@@ -36,14 +36,14 @@ LEAD_CARD = {
     "recommend_when": ["sells_to_businesses"],
 }
 HELPER_CARD = {
-    "template": "inbox-manager",
+    "template": "travel-helper",
     "slug": "inbox",
-    "name": "Inbox Manager",
+    "name": "Travel Helper",
     "required": False,
     "kind": "helper",
     "bootstrap": False,
-    "summary": "Runs one person's mailbox.",
-    "owns": ["a mailbox"],
+    "summary": "Books one person's travel.",
+    "owns": ["their trips"],
     "never": ["sends"],
     "reasoning_effort": "high",
     "recommend_when": ["always"],
@@ -56,7 +56,7 @@ TEAM = {
     "scribe": ("support-owner", ""),  # no manager at all
     "personal": ("support-owner", "human:morgan"),  # the owner's own bot, not a Head: stays under the owner
     "rileys": ("support-owner", "human:riley"),  # another person's bot
-    "inbox": ("inbox-manager", ""),  # a message bot: off the chart
+    "inbox": ("travel-helper", ""),  # a helper: off the chart
 }
 
 

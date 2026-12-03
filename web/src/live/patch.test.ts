@@ -5,7 +5,7 @@ import { queryClient } from '@/data/query-client';
 import { keys } from '@/data/keys';
 import { FakeEventSource, frame, message, messageFrame, opening, task, taskFrame, AT } from './fake-stream';
 import { flushFrame } from './frame';
-import { type TaskList, type Timeline, onRefetch, patchTaskList, removeMessage, taskMatches, upsertMessage } from './patch';
+import { HEAVY_GAP_MS, type TaskList, type Timeline, onRefetch, patchTaskList, removeMessage, resetPatchState, taskMatches, upsertMessage } from './patch';
 import { startLive, stopLive } from './stream';
 
 beforeEach(() => {
@@ -26,6 +26,34 @@ afterEach(() => {
 
 const open = ['tasks', 'list', { status: 'open', pipeline: 'p1' }];
 const done = ['tasks', 'list', { status: 'done', pipeline: 'p1' }];
+
+it('a shelf’s count reads again for any change on its pipeline but a status line, and for a move off another', () => {
+  const shelf = keys.tasks.shelfCount({ pipeline: 'p1', status: 'done', sort: 'finished', limit: 1 });
+  let seq = 900;
+  const reads = (kind: string, t: ReturnType<typeof task> | null, extra: Record<string, unknown> = {}) => {
+    resetPatchState();
+    queryClient.setQueryData(shelf, { tasks: [], counts: { total: 3 } });
+    seq++;
+    FakeEventSource.last.feed(frame(seq, 'tasks', { seq, actor: 'human:p1', at: AT, id: 't1', kind, kinds: [kind], ...(t && { task: t }), ...extra }));
+    flushFrame();
+    return !!queryClient.getQueryState(shelf)?.isInvalidated;
+  };
+  const on = (over: Record<string, unknown> = {}) => task('t1', { pipeline_id: 'p1', stage_id: 's1', ...over });
+  expect(reads('run', on()), 'its status line').toBe(false);
+  // a title may leave a search, a relation may make it wait on someone, a task shared with the reader has no `was`
+  expect(reads('update', on({ title: 'Renamed' })), 'a title').toBe(true);
+  expect(reads('relation', on()), 'a dependency').toBe(true);
+  expect(reads('update', on({ status: 'done' })), 'shared with the reader').toBe(true);
+  expect(reads('snooze', on()), 'snoozed or woken').toBe(true);
+  expect(reads('delete', null, { gone: true }), 'gone').toBe(true);
+  expect(reads('tags', on({ pipeline_id: 'p2' })), 'labelled on another pipeline').toBe(false);
+  expect(reads('update', on({ pipeline_id: 'p2' }), { was: { owner: 'bot:b1', status: 'done' } }), 'moved to another pipeline: its old one may be this').toBe(true);
+  // the server says where it was: a task that was and is on other pipelines leaves this one's counts alone
+  expect(reads('update', on({ pipeline_id: 'p2' }), { was: { owner: 'bot:b1', status: 'done', pipeline: 'p1' } }), 'moved off this one').toBe(true);
+  expect(reads('update', on({ pipeline_id: 'p3' }), { was: { owner: 'bot:b1', status: 'open', pipeline: 'p2' } }), 'moved between two others').toBe(false);
+  expect(reads('update', on({ pipeline_id: 'p2', status: 'done' }), { was: { owner: 'bot:b1', status: 'open', pipeline: 'p2' } }), 'finished on another').toBe(false);
+  resetPatchState();
+});
 
 it('reads an agent sidebar again when it changed, and the sidebars counting tasks when a task changed', () => {
   const held = (slug: string, template: string) => {
@@ -81,7 +109,9 @@ it("reads an agent's sidebar again after a read in flight when the sidebar chang
     // the pin moves while that read is out: its reply may predate the move, so the sidebar reads once more after it
     FakeEventSource.last.feed(frame(901, 'bots', { bot: 'b-ops', status: null, sidebar: 'ops' }));
     flushFrame();
-    await act(() => reads.splice(0).forEach((go) => go()));
+    await act(async () => {
+      reads.splice(0).forEach((go) => go());
+    });
     expect(reads).toHaveLength(1);
   } finally {
     stop();
@@ -100,7 +130,9 @@ it('reads a sidebar again after its first read when a task changes while that re
     vi.advanceTimersByTime(1000);
     FakeEventSource.last.feed(taskFrame(901, task('t1', { pipeline_id: 'p1', stage_id: 's2' })));
     flushFrame();
-    await act(() => reads.splice(0).forEach((go) => go()));
+    await act(async () => {
+      reads.splice(0).forEach((go) => go());
+    });
     expect(reads).toHaveLength(1); // its reply may predate the move: it reads once more
   } finally {
     stop();
@@ -145,7 +177,9 @@ describe('tasks', () => {
       FakeEventSource.last.feed(taskFrame(903, task('t2', { parent_id: 't1', status: 'done', version: 2 })));
       flushFrame();
       expect(reads).toHaveLength(2);
-      await act(() => reads.forEach((go) => go()));
+      await act(async () => {
+        reads.forEach((go) => go());
+      });
       expect(children()).toEqual([review('done')]);
       // Reopened, and done again: each lands in place.
       FakeEventSource.last.feed(taskFrame(904, task('t2', { parent_id: 't1', status: 'open', version: 3 })));
@@ -176,18 +210,24 @@ describe('tasks', () => {
       server = [shot];
       FakeEventSource.last.feed(taskFrame(901, task('t1', { version: 1 }), 'shots'));
       flushFrame();
-      await act(() => reads.splice(0).forEach((go) => go()));
+      await act(async () => {
+      reads.splice(0).forEach((go) => go());
+    });
       expect(waits()).toEqual([shot]);
       // another person now has the card: an ordinary update reads the shot's wait again, with who it waits on
       server = [{ ...shot, who: 'human:p2' }];
       FakeEventSource.last.feed(taskFrame(902, task('t1', { version: 2, owner_id: 'human:p2' })));
       flushFrame();
-      await act(() => reads.splice(0).forEach((go) => go()));
+      await act(async () => {
+      reads.splice(0).forEach((go) => go());
+    });
       expect(waits()).toEqual([{ ...shot, who: 'human:p2' }]);
       server = [];
       FakeEventSource.last.feed(taskFrame(903, task('t1', { version: 2 }), 'shots'));
       flushFrame();
-      await act(() => reads.splice(0).forEach((go) => go()));
+      await act(async () => {
+      reads.splice(0).forEach((go) => go());
+    });
       expect(waits()).toEqual([]);
     } finally {
       stop();
@@ -216,6 +256,35 @@ describe('tasks', () => {
     FakeEventSource.last.feed(frame(901, 'tasks', { seq: 901, actor: 'bot:qa', at: AT, id: 't1', kind: 'question', kinds: ['question'] }));
     flushFrame();
     expect(queryClient.getQueryState(detail)?.isInvalidated).toBe(true);
+  });
+
+  it('read a task’s sync pair again when the sync engine holds, pauses or settles it: the row leaves the pair out @live', () => {
+    const detail = ['tasks', 'detail', 't1'];
+    const sync = [...detail, 'sync'];
+    queryClient.setQueryData(detail, task('t1'));
+    queryClient.setQueryData(sync, { id: 'p1', state: 'active', fields: [] });
+    FakeEventSource.last.feed(taskFrame(901, task('t1'), 'sync'));
+    flushFrame();
+    expect(queryClient.getQueryState(sync)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(detail)?.isInvalidated).toBe(false);
+  });
+
+  it('a sync change during the pair’s first read reads it again once that read lands: it may predate a pause @live', async () => {
+    const sync = ['tasks', 'detail', 't1', 'sync'];
+    const reads: ((v: unknown) => void)[] = [];
+    const observer = new QueryObserver(queryClient, { queryKey: sync, queryFn: () => new Promise((go) => reads.push(go)) });
+    const stop = observer.subscribe(() => {});
+    try {
+      expect(reads.length).toBe(1);
+      FakeEventSource.last.feed(taskFrame(901, task('t1'), 'sync'));
+      flushFrame();
+      await act(async () => reads[0]?.({ id: 'p1', state: 'active' }));
+      expect(reads.length).toBe(2);
+      await act(async () => reads[1]?.({ id: 'p1', state: 'paused' }));
+      expect(queryClient.getQueryData<{ state: string }>(sync)?.state).toBe('paused');
+    } finally {
+      stop();
+    }
   });
 
   it('a ❓ event that carries the task’s row lands the row, and leaves the task owed its read: a closed task reopens fresh @live', () => {
@@ -259,7 +328,9 @@ describe('tasks', () => {
       flushFrame();
       expect(queryClient.getQueryData<{ children: unknown[] }>(parent)?.children).toEqual([review('done')]);
       expect(reads).toHaveLength(2);
-      await act(() => reads.forEach((go) => go()));
+      await act(async () => {
+        reads.forEach((go) => go());
+      });
       // the older read is dropped: the pill reads "Reviewed" (features/task reviewOf: no review open, one done)
       expect(queryClient.getQueryData<{ children: unknown[] }>(parent)?.children).toEqual([review('done')]);
     } finally {
@@ -428,6 +499,9 @@ describe('tasks', () => {
     expect(taskMatches(task('t1'), { status: 'open', owners: 'human:p1,bot:b1' })).toBe(true);
     expect(taskMatches(task('t1'), { status: 'open', owners: 'human:p1,human:p2' })).toBe(false);
     expect(taskMatches(task('t1'), { status: 'open', owners: 'b1' })).toBeNull();
+    // who a task is for: an agent's assignee list keeps it when its owner moves on, and drops it when it is for another
+    expect(taskMatches(task('t1', { owner_id: 'human:p1', assignee_id: 'bot:b1' }), { status: 'open', assignee: 'bot:b1' })).toBe(true);
+    expect(taskMatches(task('t1', { assignee_id: 'bot:b2' }), { status: 'open', assignee: 'bot:b1' })).toBe(false);
     const { list, unsure } = patchTaskList({ tasks: [], cursor: '900.x' }, [{ seq: 901, id: 't9', task: task('t9') }], { search: 'plan' });
     expect(list.tasks).toEqual([]);
     expect(unsure).toBe(true);
@@ -452,6 +526,216 @@ describe('tasks', () => {
     flushFrame();
     expect(queryClient.getQueryState(open)?.isInvalidated).toBe(true);
   });
+
+  it('invalidates instead of resetting paged lists on live insert so cached rows stay visible while refetching', () => {
+    const paged = ['tasks', 'list', { status: 'open', pipeline: 'p1', sort: 'newest' }];
+    const initial = { tasks: [task('t1'), task('t2')], cursor: '900.x', next_after: 'k' };
+    queryClient.setQueryData<TaskList>(paged, initial);
+    FakeEventSource.last.feed(taskFrame(901, task('t9', { status: 'open', pipeline_id: 'p1' }), 'create'));
+    flushFrame();
+    // Cached rows must remain (not cleared to undefined by resetQueries), and query must be invalidated
+    expect(queryClient.getQueryData<TaskList>(paged)?.tasks.map((t) => t.id)).toEqual(['t1', 't2']);
+    expect(queryClient.getQueryState(paged)?.isInvalidated).toBe(true);
+  });
+
+  it('invalidates task sub-queries when a files event is followed by another event for the same task in one batch', () => {
+    const detail = ['tasks', 'detail', 't1'];
+    const filesKey = ['tasks', 'detail', 't1', 'files'];
+    queryClient.setQueryData(detail, task('t1', { version: 1 }));
+    queryClient.setQueryData(filesKey, { files: [] });
+    FakeEventSource.last.feed(
+      taskFrame(901, task('t1', { version: 2 }), 'files') +
+      taskFrame(902, task('t1', { version: 3, title: 'Edited' }), 'update'),
+    );
+    flushFrame();
+    expect(queryClient.getQueryState(filesKey)?.isInvalidated).toBe(true);
+  });
+});
+
+/** A query on screen whose reads are counted; each read answers when `answer` is called (or at once, `auto`). */
+function onScreen(key: unknown[], auto = true) {
+  const waiting: (() => void)[] = [];
+  let reads = 0;
+  const seen = new QueryObserver(queryClient, {
+    queryKey: key,
+    queryFn: () => {
+      reads++;
+      return auto ? Promise.resolve({}) : new Promise((done) => waiting.push(() => done({})));
+    },
+    staleTime: Infinity,
+  });
+  const stop = seen.subscribe(() => {});
+  return { reads: () => reads, answer: () => waiting.shift()?.(), stop };
+}
+
+describe('a claimable list (Needs you All)', () => {
+  it('reads again for a task that may join it, not for every edit of a task it does not hold', () => {
+    const all = keys.tasks.flow({ claimable: true, status: 'open', limit: 100, brief: true });
+    let seq = 900;
+    const reads = (kind: string, over: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) => {
+      resetPatchState();
+      queryClient.setQueryData(all, { pages: [{ tasks: [task('held')], cursor: '900' }], pageParams: [null] });
+      seq++;
+      FakeEventSource.last.feed(frame(seq, 'tasks', { seq, actor: 'human:p1', at: AT, id: 't1', kind, kinds: [kind], task: task('t1', over), ...extra }));
+      flushFrame();
+      return !!queryClient.getQueryState(all)?.isInvalidated;
+    };
+    expect(reads('update', { title: 'Renamed' }), 'an edit elsewhere').toBe(false);
+    expect(reads('tags'), 'a label elsewhere').toBe(false);
+    expect(reads('insert'), 'a new task').toBe(true);
+    expect(reads('snooze'), 'snoozed or woken').toBe(true);
+    expect(reads('update', { owner_id: 'human:p2' }, { was: { owner: 'bot:b1', status: 'open', pipeline: 'p1' } }), 'given to someone').toBe(true);
+    expect(reads('update', { status: 'done' }, { was: { owner: 'bot:b1', status: 'open', pipeline: 'p1' } }), 'finished: not open').toBe(false);
+    resetPatchState();
+    // a task it holds always reads it again
+    queryClient.setQueryData(all, { pages: [{ tasks: [task('t1')], cursor: '900' }], pageParams: [null] });
+    FakeEventSource.last.feed(frame(990, 'tasks', { seq: 990, actor: 'human:p1', at: AT, id: 't1', kind: 'update', kinds: ['update'], task: task('t1', { title: 'Renamed' }) }));
+    flushFrame();
+    expect(queryClient.getQueryState(all)?.isInvalidated).toBe(true);
+    resetPatchState();
+  });
+});
+
+describe("a Flow shelf's status lines", () => {
+  it('take a run or status change to a row a loaded page holds in place, reading nothing again, and never go back', () => {
+    const all = keys.tasks.flow({ claimable: true, status: 'open', limit: 100, brief: true });
+    resetPatchState();
+    const first = { tasks: [task('t0')], cursor: '900' };
+    queryClient.setQueryData(all, { pages: [first, { tasks: [task('t1', { version: 2 }), task('t2')], cursor: '900' }], pageParams: [null, 'c2'] });
+    const status = (seq: number, version: number, focus: string) =>
+      FakeEventSource.last.feed(frame(seq, 'tasks', { seq, actor: 'human:p1', at: AT, id: 't1', kind: 'status', kinds: ['status'], task: task('t1', { version, focus }) }));
+    status(901, 3, 'Running the tests');
+    flushFrame();
+    const held = () => queryClient.getQueryData<{ pages: TaskList[] }>(all);
+    expect(queryClient.getQueryState(all)?.isInvalidated).toBe(false);
+    expect(held()?.pages[1]?.tasks.map((t) => [t.id, (t as { focus?: string }).focus])).toEqual([['t1', 'Running the tests'], ['t2', undefined]]);
+    expect(held()?.pages[0]).toEqual(first);
+    // an older status line than the row's is no change
+    status(902, 1, 'Queued');
+    flushFrame();
+    expect((held()?.pages[1]?.tasks[0] as { focus?: string }).focus).toBe('Running the tests');
+    expect(queryClient.getQueryState(all)?.isInvalidated).toBe(false);
+    resetPatchState();
+  });
+});
+
+describe('a hidden tab', () => {
+  let visibility: DocumentVisibilityState = 'visible';
+  const setVisible = (state: DocumentVisibilityState) => {
+    visibility = state;
+    document.dispatchEvent(new Event('visibilitychange'));
+  };
+  beforeEach(() => {
+    visibility = 'visible';
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => visibility });
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => visibility === 'hidden' });
+  });
+  afterEach(() => {
+    setVisible('visible');
+    Reflect.deleteProperty(document, 'visibilityState');
+    Reflect.deleteProperty(document, 'hidden');
+  });
+
+  it('marks what changed stale without reading it, and reads it once as it shows', async () => {
+    const letters = onScreen(['letters']);
+    try {
+      await vi.waitFor(() => expect(letters.reads()).toBe(1));
+      setVisible('hidden');
+      for (const seq of [901, 902]) {
+        FakeEventSource.last.feed(frame(seq, 'letters', { seq, actor: 'human:p1', at: AT }));
+        flushFrame();
+        await vi.advanceTimersByTimeAsync(2000);
+      }
+      expect(letters.reads()).toBe(1);
+      expect(queryClient.getQueryState(['letters'])?.isInvalidated).toBe(true);
+      setVisible('visible');
+      await vi.waitFor(() => expect(letters.reads()).toBe(2));
+      // shown again with nothing new: nothing read
+      setVisible('hidden');
+      setVisible('visible');
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(letters.reads()).toBe(2);
+    } finally {
+      letters.stop();
+    }
+  });
+
+  it('still reads a ringing call at once, so its desktop notice shows', async () => {
+    const ringing = onScreen(['calls', 'ringing']);
+    try {
+      await vi.waitFor(() => expect(queryClient.getQueryState(['calls', 'ringing'])?.status).toBe('success'));
+      setVisible('hidden');
+      FakeEventSource.last.feed(frame(901, 'threads', { seq: 901, actor: 'human:p2', at: AT, kind: 'call.ring', call_id: 'c1' }));
+      flushFrame();
+      await vi.waitFor(() => expect(ringing.reads()).toBe(2));
+    } finally {
+      ringing.stop();
+    }
+  });
+
+  it('defers a reset (read everything again) until it shows', async () => {
+    const letters = onScreen(['letters']);
+    try {
+      await vi.waitFor(() => expect(letters.reads()).toBe(1));
+      setVisible('hidden');
+      FakeEventSource.last.feed(frame(5000, 'reset', { seq: 5000 }));
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(letters.reads()).toBe(1);
+      setVisible('visible');
+      await vi.waitFor(() => expect(letters.reads()).toBe(2));
+    } finally {
+      letters.stop();
+    }
+  });
+});
+
+describe('slow reads', () => {
+  it("Needs you reads once the read out settles and a gap after it, never back to back", async () => {
+    const flow = onScreen(['flow'], false);
+    try {
+      await vi.waitFor(() => expect(flow.reads()).toBe(1));
+      // a change while the first read is out: it waits for that read, then the gap
+      FakeEventSource.last.feed(frame(901, 'needs', { seq: 901, actor: 'human:p1', at: AT }));
+      flushFrame();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(flow.reads()).toBe(1);
+      flow.answer();
+      await vi.advanceTimersByTimeAsync(HEAVY_GAP_MS - 100);
+      expect(flow.reads()).toBe(1);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(flow.reads()).toBe(2);
+      // more changes while that one is out: one read after it, its gap counted from when it answers
+      for (const seq of [902, 903]) {
+        FakeEventSource.last.feed(frame(seq, 'needs', { seq, actor: 'human:p1', at: AT }));
+        flushFrame();
+      }
+      await vi.advanceTimersByTimeAsync(HEAVY_GAP_MS * 2);
+      expect(flow.reads()).toBe(2);
+      flow.answer();
+      await vi.advanceTimersByTimeAsync(HEAVY_GAP_MS);
+      expect(flow.reads()).toBe(3);
+      flow.answer();
+      await vi.advanceTimersByTimeAsync(HEAVY_GAP_MS * 2);
+      expect(flow.reads()).toBe(3);
+    } finally {
+      flow.stop();
+    }
+  });
+
+  it('a Needs you change marks the snoozed asks stale without reading them, even when it lands during their read', async () => {
+    const snoozed = onScreen(['flow-snoozed'], false);
+    try {
+      await vi.waitFor(() => expect(snoozed.reads()).toBe(1));
+      FakeEventSource.last.feed(frame(901, 'needs', { seq: 901, actor: 'human:p1', at: AT }));
+      flushFrame();
+      snoozed.answer();
+      await vi.advanceTimersByTimeAsync(HEAVY_GAP_MS * 2);
+      expect(snoozed.reads()).toBe(1);
+      expect(queryClient.getQueryState(['flow-snoozed'])?.isInvalidated).toBe(true);
+    } finally {
+      snoozed.stop();
+    }
+  });
 });
 
 describe('read-again topics', () => {
@@ -461,6 +745,43 @@ describe('read-again topics', () => {
     FakeEventSource.last.feed(frame(901, 'setup', { seq: 901, actor: 'human:p1', at: AT, area: 'org' }));
     flushFrame();
     expect(rosters.map((key) => queryClient.getQueryState(key)?.isInvalidated)).toEqual([true, true, true, true]);
+  });
+
+  it("reads Flow's All lists again when who is available changes, and leaves a person's Mine lists alone", () => {
+    const all = keys.tasks.flow({ claimable: true, status: 'open', limit: 100, brief: true });
+    const mine = keys.tasks.flow({ owner: 'human:p1', exact: true, status: 'open', limit: 100, brief: true });
+    for (const key of [all, mine]) queryClient.setQueryData(key, { pages: [], pageParams: [] });
+    FakeEventSource.last.feed(frame(901, 'setup', { seq: 901, actor: 'human:p1', at: AT, area: 'availability' }));
+    flushFrame();
+    expect([all, mine].map((key) => queryClient.getQueryState(key)?.isInvalidated)).toEqual([true, false]);
+  });
+
+  it("reads the holds on screen again on a `needs` frame, so a held reply follows its hold's decision without polling", () => {
+    const held = ['rules', 'holds', 'one', 'h1'];
+    queryClient.setQueryData(held, { id: 'h1', state: 'held' });
+    FakeEventSource.last.feed(frame(901, 'needs', { seq: 901, actor: 'human:p1', at: AT, count: 0, changed: [], removed: [] }));
+    flushFrame();
+    expect(queryClient.getQueryState(held)?.isInvalidated).toBe(true);
+  });
+
+  it('reads Needs you again only when a `needs` frame names a version other than the one held', () => {
+    const list = (version: string, sorting = false) => queryClient.setQueryData(['flow'], { count: 1, items: [], version, sorting });
+    const needs = (seq: number, version: string) => {
+      FakeEventSource.last.feed(frame(seq, 'needs', { seq, actor: 'human:p1', at: AT, count: 1, version, base: version, changed: [], removed: [] }));
+      flushFrame();
+    };
+    const stale = (key: unknown[]) => queryClient.getQueryState(key)?.isInvalidated;
+    list('v1');
+    queryClient.setQueryData(['flow', 'count'], { count: 1, wakeAt: null });
+    needs(901, 'v1');
+    expect([stale(['flow']), stale(['flow', 'count'])]).toEqual([false, true]);
+    // Tico mid-sort: its end may leave the version as it was, and the list says it sorts until read again
+    list('v1', true);
+    needs(902, 'v1');
+    expect(stale(['flow'])).toBe(true);
+    list('v1');
+    needs(903, 'v2');
+    expect(stale(['flow'])).toBe(true);
   });
 
   it('keeps a read-after-the-one-in-flight ask that comes while a read already waits for its gap', async () => {
@@ -475,7 +796,7 @@ describe('read-again topics', () => {
       FakeEventSource.last.feed(frame(902, 'needs', { seq: 902, actor: 'human:p1', at: AT }));
       flushFrame();
       spy.mockClear();
-      await vi.advanceTimersByTimeAsync(1000);
+      await vi.advanceTimersByTimeAsync(HEAVY_GAP_MS); // Needs you is a slow read: its gap is the longer one
       // the waiting read is made the after-read way (each held query, exactly), not the plain one
       expect(spy.mock.calls.map(([f]) => f)).toContainEqual({ queryKey: ['needs'], exact: true });
       expect(spy.mock.calls.some(([f]) => (f as { refetchType?: string })?.refetchType === 'active')).toBe(false);
@@ -568,6 +889,30 @@ describe('read-again topics', () => {
       flushFrame();
       expect(stale()).toBe(false); // an unmarked thread's activity is patched in place, no read
     });
+
+    it("takes a DM read out of the menu's Dots at once, before Catch up's count is read again", () => {
+      queryClient.setQueryData(keys.threads.catchUp(), { count: 2, ids: ['k1', 'd2'], mentions: [], dms: [{ id: 'k1', with: 'human:p2' }, { id: 'd2', with: 'human:p3' }] });
+      send(901, { kind: 'read', last_read_seq: 9 });
+      flushFrame();
+      expect(queryClient.getQueryData<{ dms: unknown[] }>(keys.threads.catchUp())?.dms).toEqual([{ id: 'd2', with: 'human:p3' }]);
+    });
+
+    it('removes the thread view and marks catch-up stale on members gone, and marks the list stale on ranked', async () => {
+      queryClient.setQueryData(keys.threads.list(), list([{ ...brief, me: { unread: 1 } }]));
+      queryClient.setQueryData(keys.threads.view('k1'), { ...brief });
+      queryClient.setQueryData(keys.threads.catchUp(), { count: 1 });
+      FakeEventSource.last.feed(frame(901, 'threads', { seq: 901, actor: 'human:p1', at: AT, thread_id: 'k1', kind: 'members', gone: true }));
+      flushFrame();
+      expect(queryClient.getQueryData(keys.threads.view('k1'))).toBeUndefined();
+      expect(queryClient.getQueryState(keys.threads.catchUp())?.isInvalidated).toBe(true);
+      await vi.runAllTimersAsync();
+
+      queryClient.setQueryData(keys.threads.list(), list([{ ...brief, me: { unread: 0 } }]));
+      send(902, { kind: 'ranked' });
+      flushFrame();
+      expect(stale()).toBe(true);
+      await vi.runAllTimersAsync();
+    });
   });
 
   it('mark a call and the live and ringing lists stale on a call change in the threads topic', () => {
@@ -631,5 +976,26 @@ describe('messages', () => {
     );
     flushFrame();
     expect(queryClient.getQueryData<Timeline>(key)?.messages[0]?.deleted).toBe(true);
+  });
+
+  it('applies a delete tombstone to an edited message even when the delete event omits revision', () => {
+    queryClient.setQueryData<Timeline>(key, { messages: [{ ...message('m1', 'th1', 4400), revision: 2, body: 'Edited body' }] });
+    FakeEventSource.last.feed(
+      frame(901, 'messages', {
+        seq: 901,
+        actor: 'human:p1',
+        at: AT,
+        id: 'm1',
+        conversation_id: 'th1',
+        thread_id: 'th1',
+        root_id: 'th1',
+        message_seq: 4400,
+        deleted: true,
+      }),
+    );
+    flushFrame();
+    const row = queryClient.getQueryData<Timeline>(key)?.messages[0];
+    expect(row?.deleted).toBe(true);
+    expect(row?.body).toBeNull();
   });
 });

@@ -10,9 +10,10 @@ Three readers feed it, each one read in the run's snapshot:
 Lifecycle, per finding (its local key) and per signature (what it is, never where):
   - an urgent check files on the first run that finds it; a noisy check files on the second run (`pending` holds the first);
   - a setup finding files one Agent Ops task per signature. A repeat adds to the task's count (a comment once a day), a new
-    computer with the same problem comments once, and a problem that clears gets a "cleared" comment Agent Ops closes the task
-    on. A task Agent Ops has closed is opened again the next time the problem shows. A task a person was given since is not
-    Agent Ops's any more: nothing is written to it, and a new Agent Ops task opens when the problem shows;
+    computer with the same problem comments once, and a problem that clears closes its task as Tico, waking nobody (its open
+    questions clear with it). A task a person wrote on gets a "cleared" comment instead and stays open for them. A closed task
+    is not opened again: a new one opens the next time the problem shows. A task a person was given since is not Agent
+    Ops's any more: nothing is written to it, and a new Agent Ops task opens when the problem shows;
   - Agent Ops is woken once per run, not once per task: a new task, a back, or a cleared one adds to the run's wake, and the
     wake is one comment, on one of those tasks, that lists them (`_wake`). The gate `_wake_allowed` may refuse it, or
     only a task at its daily cap: refused tasks wait in the marker `health-wake:pending` for the next allowed run. Every other comment is quiet;
@@ -58,6 +59,7 @@ TAGS = {
     "worktree_fallback": "urgent",
     "cannot_fetch": "urgent",
     "event_stream": "urgent",
+    "worker_died": "urgent",  # a server's background worker is dead until a restart: nothing comes back on its own
     "readiness_403": "urgent",
     "local_busy": "urgent",
     "lease_overdue": "urgent",
@@ -113,6 +115,11 @@ FIX_PAGE = (
     "check or the page where they fix it."
 )
 FIX_RUN = "Agent Ops: nothing to do by hand; the check clears when the next run no longer finds it."
+# A production check whose fix is a person's, not the next run's: what Agent Ops does instead of FIX_RUN.
+FIX_PERSON = {
+    "worker_died": "Agent Ops: only a restart of the server starts the worker again, and the check clears then. One ❓ on "
+    "this task to the person who runs the server, naming the worker and the time.",
+}
 
 
 def tag_of(check_id):
@@ -165,6 +172,22 @@ def run(c, ctx):
         store, ctx["auth"], ctx["settings"], support, result["details"].get("reports_due", [])
     )
     return result
+
+
+def file_check_now(store, check_id):
+    """One production check read and filed now, outside the Maintenance run, for a check whose cause can stop that run
+    itself: a dead scheduler (`worker_died`, filed by backend/lifespan_workers.py when a worker dies). Every other
+    reader counts as unread, so nothing else is filed, pended or cleared. Returns the step result, or None on a rehearsal
+    or demo copy."""
+    settings = store.settings
+    if settings.rehearsal or settings.demo:
+        return None
+    check = invariants.BY_ID[check_id]
+    ctx = context(None, settings, store)
+    notes = {"unread": ["code", "busy", "page", "inv"]}
+    with store.transaction() as c:
+        _, found = _invariant_findings(c, _now(ctx), _at(ctx), notes, checks=[check])
+        return apply(c, ctx, 1, found, notes)
 
 
 def run_once(store, auth, settings):
@@ -238,11 +261,12 @@ def _busy_findings(c, now):
     return out
 
 
-def _invariant_findings(c, now, at, notes):
-    """Each production check's readers' hits. The check is one finding: its count and examples are in its detail."""
+def _invariant_findings(c, now, at, notes, checks=None):
+    """Each production check's readers' hits (`checks`, all of them by default). The check is one finding: its count and
+    examples are in its detail."""
     ictx = invariants.Ctx(now=now, at=at)
     out, read = [], 0
-    for check in invariants.CHECKS:
+    for check in invariants.CHECKS if checks is None else checks:
         read += 1
         try:
             hits = check.read(c, ictx)
@@ -260,7 +284,7 @@ def _invariant_findings(c, now, at, notes):
                     MH.SETUP,
                     f"Production check: {check.label}",
                     detail,
-                    f"{check.look} {FIX_RUN}",
+                    f"{check.look} {FIX_PERSON.get(check.id, FIX_RUN)}",
                     severity=MH.WARN,
                 )
             )
@@ -554,8 +578,10 @@ def _task_for(c, sig, rows, now, details, wakes, seen):
 
 
 def _cleared_comment(c, sig, now, wakes):
-    """A setup signature with no filed finding left: its open task gets a cleared comment, and Agent Ops is woken for it. A task
-    that is gone for Agent Ops (closed, or given to a person) is only marked cleared. The marker moves only with the comment."""
+    """A setup signature with no filed finding left: its open task closes as Tico with a cleared note, and nobody is woken.
+    A task a person wrote on is theirs to settle: it gets a cleared comment instead, stays open, and Agent Ops is woken
+    for it. A task that is gone for Agent Ops (closed, or given to a person) is only marked cleared. The marker moves only
+    with the close or the comment."""
     reg = _reg_get(c, _reg_key(sig))
     if not reg or reg.get("cleared"):
         return
@@ -564,12 +590,13 @@ def _cleared_comment(c, sig, now, wakes):
         reg["cleared"] = True
         _reg_set(c, _reg_key(sig), reg)
         return
-    if not _comment(
-        c,
-        task["id"],
-        f"Cleared at {now[:16]} UTC: the check passes now, so this problem is gone. Agent Ops: close this task.",
-        wake=False,
-    ):
+    said = f"Cleared at {now[:16]} UTC: {str(task['title']).removeprefix('Health: ')} passes now."
+    if not _person_wrote(c, task["id"]):
+        if _close(c, task["id"], said):
+            reg["cleared"] = True
+            _reg_set(c, _reg_key(sig), reg)
+        return
+    if not _comment(c, task["id"], said + " A person wrote here, so it stays open: close it with them.", wake=False):
         return
     wakes.append(task["id"])
     reg["cleared"] = True
@@ -605,7 +632,9 @@ def _task_body(sig, rows, total, now):
         f"{rows[0]['title']}\n\nSignature: {sig}\nSeen: {total} time(s) on {len(rows)} place(s), first at "
         f"{min(r['first_seen_at'] for r in rows)[:16]} UTC (opened {now[:16]} UTC).\n\n"
         + "\n\n".join(lines)
-        + "\n\nThis task stays open while the check finds it. It gets a cleared comment when the check passes: close it then."
+        + "\n\nGreen: the check no longer finds this, and Health shows it passing. This task stays open while the check "
+        "finds it and closes itself when the check passes, unless a person wrote here: then it gets a cleared comment and "
+        "stays open for them."
     )
 
 
@@ -622,6 +651,35 @@ def _task_create(c, title, body):
         c.execute("RELEASE check_health_task")
         log.warning("Check health: could not file the Agent Ops task for %s", title, exc_info=True)
         return None
+
+
+def _person_wrote(c, task_id):
+    """Whether a person has written on the task: then it is theirs to close, not the check's."""
+    return (
+        c.execute(
+            "SELECT 1 FROM messages WHERE json_extract(refs,'$.task')=? AND sender_id LIKE 'human:%' "
+            "AND deleted_at IS NULL LIMIT 1",
+            (task_id,),
+        ).fetchone()
+        is not None
+    )
+
+
+def _close(c, task_id, note):
+    """Close a cleared task as Tico, its note said on the task first (a close's reason is not a message); its open
+    questions clear with it. True when closed; otherwise neither is written, the marker stays as it was and the next
+    run tries again."""
+    try:
+        c.execute("SAVEPOINT check_health_close")
+        H.task_comment(c, H.TICO_ACTOR, task_id, note, wake=False)
+        H.task_close(c, H.TICO_ACTOR, task_id, note)
+        c.execute("RELEASE check_health_close")
+        return True
+    except Exception:  # noqa: BLE001 - a task that cannot be closed now waits for the next run
+        c.execute("ROLLBACK TO check_health_close")
+        c.execute("RELEASE check_health_close")
+        log.warning("Check health: could not close task %s", task_id, exc_info=True)
+        return False
 
 
 def _comment(c, task_id, text, wake):

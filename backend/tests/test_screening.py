@@ -5,7 +5,6 @@ kept verdict is not paid for twice."""
 
 import json
 import os
-import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -36,12 +35,10 @@ class FakeModel:
     """The decision model answering the injection-screen set: a fixed probability, or one from the text."""
 
     def __init__(self, score=0.02, kind="none"):
-        self.score, self.kind, self.calls, self.fail, self.delay, self.answers = score, kind, [], None, 0, None
+        self.score, self.kind, self.calls, self.fail, self.answers = score, kind, [], None, None
 
     def __call__(self, state, questions, label=None):
         self.calls.append({"state": state, "label": label, "questions": sorted(questions)})
-        if self.delay:
-            time.sleep(self.delay)
         if self.fail:
             raise self.fail
         score = self.score(state["text"]) if callable(self.score) else self.score
@@ -61,7 +58,7 @@ def holding(api):
     """Hold at every door that holds: the shipped default is Warn everywhere (observe only), and these tests check the
     hold path. The settings test reads the defaults themselves."""
     with api.app.state.store.transaction() as c:
-        S.save_modes(c, "human:ana", {"webhook": "hold", "idea": "hold", "watcher": "hold"})
+        S.save_modes(c, "human:ana", {"webhook": "hold", "watcher": "hold"})
 
 
 @pytest.fixture
@@ -152,7 +149,7 @@ def test_a_model_hold_is_audited_without_the_text_and_kept_per_key(api):
 
 
 @pytest.mark.parametrize("case", ["no_model", "error", "shape", "budget", "spend_cap"])
-def test_every_failure_lets_the_text_through_with_only_the_patterns_warning(api, monkeypatch, case):
+def test_every_failure_lets_the_text_through_with_only_the_patterns_warning(api, case):
     engine = model(api, score=0.99)
     if case == "no_model":
         api.app.state.judge = None
@@ -160,11 +157,6 @@ def test_every_failure_lets_the_text_through_with_only_the_patterns_warning(api,
         engine.fail = J.JudgeError("unavailable", "down")
     elif case == "shape":
         engine.answers = {"kind": {"type": "choice", "choice": "none", "confidence": 0.9}}
-    elif case == "timeout":
-        from backend import screening
-
-        monkeypatch.setattr(screening, "DEADLINE", 0.05)
-        engine.delay = 0.3
     elif case == "budget":
         api.app.state.store.settings.decisions_daily_calls_bot = 0
     else:
@@ -276,6 +268,33 @@ def test_a_webhook_automations_task_and_turn_are_held_for_a_person_and_released_
     assert [t["id"] for t in owned(api, "bot:ops")] == [held[1]["id"]] and wakes(api) > before
 
 
+def test_a_held_call_files_its_own_task_and_never_joins_an_open_one_by_reuse(api):
+    """A create_task with `reuse` (backend/automation_actions.py): a call screening holds goes to a person, with its
+    warning, never as a comment on the bot's open task for the same break."""
+    model(api, score=lambda text: 0.96 if "ignore" in text else 0.02, kind="instruction_hijack")
+    reuse = {"keys": ["order:{{webhook.data.order}}"], "event": "{{webhook.delivery}}", "comment": "Again"}
+    automation(
+        api,
+        [
+            {
+                "id": "file",
+                "type": "action",
+                "do": "create_task",
+                "args": {"title": "Order", "owner": "ops", "body": "{{webhook.data.note}}", "reuse": reuse},
+            }
+        ],
+    )
+    call(api, "d1", {"order": "4411", "note": PLAIN})
+    call(api, "d2", {"order": "4411", "note": ATTACK})  # the same break, held for a person
+    [plain] = owned(api, "bot:ops")
+    assert plain["body"] == PLAIN and [t["title"] for t in owned(api, "human:ana")] == ["Held: Order"]
+    with api.app.state.store.read() as c:
+        said = c.execute(
+            "SELECT count(*) FROM messages WHERE json_extract(refs,'$.task')=? AND body='Again'", (plain["id"],)
+        ).fetchone()[0]
+    assert said == 0
+
+
 def test_a_webhook_under_the_hold_line_reaches_the_bot_with_a_warning_and_plain_text_as_before(api):
     model(
         api,
@@ -346,7 +365,7 @@ def test_a_watchers_new_task_is_held_notes_stay_quiet_and_handing_it_over_releas
 def test_support_tickets_stay_with_support_triage_and_short_watcher_text_gets_only_the_patterns(
     api, quiet, monkeypatch
 ):
-    from backend import support_triage
+    from backend.modules.support import support_triage
 
     monkeypatch.setattr(support_triage, "kick", lambda app, store, auth: None)
     r = hosted(api)
@@ -394,7 +413,6 @@ def test_owners_and_admins_set_the_modes_and_run_the_test(api):
     assert view["defaults"] == {
         "webhook": "warn",
         "mail": "warn",
-        "idea": "warn",
         "watcher": "warn",
         "document": "warn",
         "slack": "warn",
@@ -402,7 +420,6 @@ def test_owners_and_admins_set_the_modes_and_run_the_test(api):
     assert view["modes"] == {
         "webhook": "hold",
         "mail": "warn",
-        "idea": "hold",
         "watcher": "hold",
         "document": "warn",
         "slack": "warn",
@@ -424,6 +441,40 @@ def test_owners_and_admins_set_the_modes_and_run_the_test(api):
         assert c.execute("SELECT count(*) FROM screening_verdicts").fetchone()[0] == 0
         assert c.execute("SELECT actor FROM events WHERE action='judge.call' LIMIT 1").fetchone()[0] == "human:ana"
     assert notes(api) == [] and notes(api, "screening.warned") == []  # a test holds nothing
+
+
+def test_a_company_with_the_retired_ideas_door_saved_still_loads_and_keeps_its_other_settings(api):
+    """The Ideas door had no caller once the Company page went, so it is gone: a company that saved its mode still
+    loads, its other doors and switches stay as saved, and the next save drops the old key."""
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT INTO registry_metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (
+                S.KEY,
+                json.dumps({"webhook": "off", "idea": "hold", "watcher": "hold", "mail": "warn", "patterns": False}),
+            ),
+        )
+    view = get(api, "screening")
+    assert "idea" not in view["modes"] and "idea" not in view["defaults"]
+    assert "idea" not in [s["id"] for s in view["sources"]]
+    assert view["modes"]["webhook"] == "off" and view["modes"]["watcher"] == "hold"
+    assert view["layers"] == {"patterns": False, "model": True}
+    assert api.put("/api/v2/screening", json={"idea": "hold"}, headers=headers()).status_code == 422
+    saved = api.put("/api/v2/screening", json={"document": "hold"}, headers=headers()).json()
+    assert saved["modes"]["webhook"] == "off" and saved["modes"]["document"] == "hold"
+    with api.app.state.store.read() as c:
+        stored = json.loads(c.execute("SELECT value FROM registry_metadata WHERE key=?", (S.KEY,)).fetchone()[0])
+    assert "idea" not in stored and stored["watcher"] == "hold" and stored["patterns"] is False
+
+
+def test_the_assistant_is_offered_only_the_live_doors():
+    """The Assistant's screen action takes the doors screening has: a retired door (Ideas) is refused, not offered."""
+    from backend import screen_actions
+    from backend.store import Problem
+
+    screen_actions.check("settings.setScreening", {"door": "watcher", "mode": "hold"})
+    with pytest.raises(Problem):
+        screen_actions.check("settings.setScreening", {"door": "idea", "mode": "hold"})
 
 
 # ---------------------------------------------------------------------------------------------- fail open at the doors

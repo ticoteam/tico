@@ -87,7 +87,7 @@ def test_an_org_rule_hold_asks_its_reviewer(c):
 
 
 def test_a_finance_notice_asks_the_person(c):
-    from backend.finance.store import tico
+    from backend.modules.finance.finance.store import tico
 
     task_id = tico.needs_you(c, ANA, "Add the missing receipt", "A card charge has no receipt.")
     assert task_id and len(asked(c, ANA, task_id)) == 1
@@ -102,7 +102,7 @@ def test_a_stopped_bot_asks_its_operator(c):
 
 
 def test_market_insights_ask_the_company_owner_on_the_curators_task(c):
-    from backend import market
+    from backend.modules.market import market
 
     made = market._file_owner_task(c, "bot:builder", ANA, "Decide these market insights.\n\n> one: a claim")
     assert made["owner_id"] == "bot:builder" and len(asked(c, ANA, made["id"], by="bot:builder")) == 1

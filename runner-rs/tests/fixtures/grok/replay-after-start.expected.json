@@ -1,0 +1,21 @@
+[
+ {
+  "kind": "delta",
+  "text": "New",
+  "delta_kind": "text"
+ },
+ {
+  "kind": "message",
+  "text": "New",
+  "final": true
+ },
+ {
+  "kind": "turn_completed",
+  "status": "completed",
+  "stop_reason": "end_turn"
+ },
+ {
+  "kind": "status",
+  "state": "idle"
+ }
+]

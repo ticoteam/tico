@@ -20,13 +20,18 @@ APPROVAL_FIELDS = {
     "spend_limit": (),
     # A bot's mail sending a person has not approved (backend/proposals.py `MailAlert`, raised by Check health).
     "mail_alert": ("bot",),
-    # A report to the Tico team (backend/support.py `file_approved`): the message, its hash, and whether
+    # A report to the Tico team (backend/modules/support/support.py `file_approved`): the message, its hash, and whether
     # the version and install ID go with it. Nothing else may: no email, no diagnostics bundle.
     "support": ("message", "content_sha256"),
 }
 
 
 SUPPORT_APPROVAL_KEYS = ("message", "content_sha256", "include_ids")
+# A report's text, as Core checks it before a card or an OK holds it (lint_support, backend/assistant.py) and Support
+# checks it again when it files (backend/modules/support/support.py clean_message): at most SUPPORT_MAX_MESSAGE
+# characters, and no control or direction-changing character (CONTROL_CHARS).
+SUPPORT_MAX_MESSAGE = 4000
+CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u2028\u2029\u202a-\u202e\u2066-\u2069]")
 
 
 # ----------------------------------------------------------------------------- lint (rule 7)
@@ -940,8 +945,6 @@ def url_authority(url):
 def lint_support(payload):
     """A support report is sent exactly as the person read it: the message already clean (support.clean_message would
     leave it unchanged), its SHA-256 matching, and nothing but the three keys."""
-    from .support import CONTROL, MAX_MESSAGE
-
     problems = []
     extra = sorted(set(payload) - set(SUPPORT_APPROVAL_KEYS))
     if extra:
@@ -953,9 +956,9 @@ def lint_support(payload):
         return problems
     if not isinstance(message, str):
         return problems + ["message must be a string"]
-    if len(message) > MAX_MESSAGE:
-        problems.append(f"message must be at most {MAX_MESSAGE} characters")
-    if "\r" in message or CONTROL.search(message) or message != message.strip():
+    if len(message) > SUPPORT_MAX_MESSAGE:
+        problems.append(f"message must be at most {SUPPORT_MAX_MESSAGE} characters")
+    if "\r" in message or CONTROL_CHARS.search(message) or message != message.strip():
         problems.append("message must be plain text with no control characters and no leading or trailing blank space")
     if digest not in (None, "") and not re.fullmatch(r"[0-9a-f]{64}", str(digest)):
         problems.append("content_sha256 must be 64 lower-case hex characters")

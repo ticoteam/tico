@@ -19,12 +19,18 @@ carries the same setup message to those bots too, so "Ping your bots" picks setu
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from fastapi import Request
+from pydantic import Field
+
+from . import api_routing
 from . import hubdb as H_
 from . import reach as R_
 from . import setup_gaps as G_
 from . import views as views_
 from .store import Problem
 from .api_contract import api_v2
+from .deps import Injected
+from .models import Contract
 
 Row = dict[str, Any]
 # Untyped helpers, as Any so this strict module checks its own code (as backend/flow_opinions.py does).
@@ -156,35 +162,34 @@ def on_setup(c: Any, person: str, bot: str) -> str:
     return f"- Last, follow Tico's `{SKILL}` once, for {name}, who set the company up: ask them, not your manager."
 
 
-def install(app: Any, store: Any, auth: Any, mutate: Any) -> None:
-    from fastapi import Request
-    from pydantic import Field
+class FlowPing(Contract):
+    scope: str = Field(default="reports", max_length=20)
+    id: str | None = Field(default=None, max_length=200)
 
-    from .models import Contract
 
-    class FlowPing(Contract):
-        scope: str = Field(default="reports", max_length=20)
-        id: str | None = Field(default=None, max_length=200)
+router = api_routing.router()
 
-    @app.post(
-        "/api/v2/flow/ping",
-        **api_v2(
-            "Needs you",
-            "pingFlowBots",
-            "Ask bots for the questions they have for you (people only): `scope` `reports` (default: the bots you manage), `bot` (`id`: one bot) or `group` (`id`: a team's bots, the teams under it included). Only bots you may read; never Agent Ops or the Assistant. Each gets one message from you pointing at the add-to-flow skill; its questions come back as tasks of its own, each with one ask to you, in your Needs you. `setup` (`id`: one area of `GET /api/v2/setup/gaps`, or none for every open one; the owner or an admin) pings the bot that fills each open setup area, Agent Ops included, which asks you one ❓ at a time and fills it in; `reports` pings those bots too. A bot you pinged in the last 10 minutes is listed in `recent` and not messaged again. Calls no model",
-            "FlowPinged",
-        ),
-    )
-    def flow_ping(request: Request, body: FlowPing) -> Row:  # pyright: ignore[reportUnusedFunction]
-        """Ask bots for their questions for the caller: their reports by default, one bot, or one team's bots."""
-        who = request.state.identity
-        views.human_only(who)
 
-        def work(c: Any) -> Row:
-            hidden = auth.unreadable_bots(c, who)
-            setup = setup_targets(c, auth, who, body.id) if body.scope == "setup" else ()
-            if body.scope == "reports":
-                setup = setup_targets(c, auth, who)
-            return ping(c, who.actor, hidden, body.scope, body.id, setup)
+@router.post(
+    "/api/v2/flow/ping",
+    **api_v2(
+        "Needs you",
+        "pingFlowBots",
+        "Ask bots for the questions they have for you (people only): `scope` `reports` (default: the bots you manage), `bot` (`id`: one bot) or `group` (`id`: a team's bots, the teams under it included). Only bots you may read; never Agent Ops or the Assistant. Each gets one message from you pointing at the add-to-flow skill; its questions come back as tasks of its own, each with one ask to you, in your Needs you. `setup` (`id`: one area of `GET /api/v2/setup/gaps`, or none for every open one; the owner or an admin) pings the bot that fills each open setup area, Agent Ops included, which asks you one ❓ at a time and fills it in; `reports` pings those bots too. A bot you pinged in the last 10 minutes is listed in `recent` and not messaged again. Calls no model",
+        "FlowPinged",
+    ),
+)
+def flow_ping(request: Request, body: FlowPing, deps: Injected) -> Row:
+    """Ask bots for their questions for the caller: their reports by default, one bot, or one team's bots."""
+    who = request.state.identity
+    views.human_only(who)
+    auth: Any = deps.auth
 
-        return mutate(request, body, work)
+    def work(c: Any) -> Row:
+        hidden = auth.unreadable_bots(c, who)
+        setup = setup_targets(c, auth, who, body.id) if body.scope == "setup" else ()
+        if body.scope == "reports":
+            setup = setup_targets(c, auth, who)
+        return ping(c, who.actor, hidden, body.scope, body.id, setup)
+
+    return deps.mutate(request, body, work)

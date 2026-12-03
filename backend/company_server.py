@@ -37,6 +37,7 @@ import threading
 import time
 import uuid
 from datetime import datetime
+from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 
 import httpx
@@ -46,12 +47,18 @@ from pydantic import ConfigDict, Field, ValidationError
 
 from clients.gateway import user_agent
 
+from . import api_routing
 from .census import hq_url
 from .replication import rehearsal_on
 from .inbound import connection_json
 from .credentials import drop_service, keep_service, kept_record, open_kept
+from .deps import Injected
 from .models import Contract
 from .store import H, Problem
+
+if TYPE_CHECKING:
+    from .credentials import Vault
+    from .inbound import Inbound
 
 KEY = "company-server"
 CONTEXT = "company-server:key"
@@ -534,46 +541,61 @@ def heartbeat_later(store):
     return thread
 
 
-def install(app, store, settings, auth):
-    def actor(who, tap=False):
-        return app.state.inbound.connection_actor(who, what="this server", code="company_connection", tap=tap)
+def _vault(request: Request) -> "Vault":
+    vault: Vault = request.app.state.vault
+    return vault
 
-    @app.get(PROOF_PATH)
-    async def company_connection_proof():
-        """HQ's check that it is talking to the server at this address. No sign-in: it answers only a digest, and only
-        while a connect is pending."""
-        digest = proof_digest()
-        if not digest:
-            raise Problem("not_found", "Not found", 404)
-        return JSONResponse({"proof_sha256": digest}, headers={"Cache-Control": "no-store"})
 
-    @app.post("/api/v2/company/server-connection")
-    async def company_server_connect(request: Request):
-        # Authenticate before parsing, as Inbox does: validation errors can reveal the code.
-        who = request.state.identity
-        proof = actor(who)
-        try:
-            if request.headers.get("content-type", "").split(";", 1)[0] != "application/json":
+def _actor(request: Request, who, tap=False):
+    inbound: Inbound = request.app.state.inbound
+    return inbound.connection_actor(who, what="this server", code="company_connection", tap=tap)
+
+
+router = api_routing.router()
+
+
+@router.get(PROOF_PATH)
+async def company_connection_proof():
+    """HQ's check that it is talking to the server at this address. No sign-in: it answers only a digest, and only
+    while a connect is pending."""
+    digest = proof_digest()
+    if not digest:
+        raise Problem("not_found", "Not found", 404)
+    return JSONResponse({"proof_sha256": digest}, headers={"Cache-Control": "no-store"})
+
+
+@router.post("/api/v2/company/server-connection")
+async def company_server_connect(request: Request, deps: Injected):
+    # Authenticate before parsing, as Inbox does: validation errors can reveal the code.
+    store = deps.store
+    settings = deps.settings
+    who = request.state.identity
+    proof = _actor(request, who)
+    try:
+        if request.headers.get("content-type", "").split(";", 1)[0] != "application/json":
+            raise ValueError()
+        raw = bytearray()
+        async for chunk in request.stream():
+            if len(raw) + len(chunk) > 2048:
                 raise ValueError()
-            raw = bytearray()
-            async for chunk in request.stream():
-                if len(raw) + len(chunk) > 2048:
-                    raise ValueError()
-                raw.extend(chunk)
-            body = ServerConnection.model_validate(connection_json(raw))
-        except (ValueError, TypeError, ValidationError, RecursionError):
-            raise Problem("invalid", ERRORS["invalid"][1], 422) from None
-        return await asyncio.to_thread(
-            connect, store, app.state.vault, settings, who, body, proof["reported_install_id"]
-        )
+            raw.extend(chunk)
+        body = ServerConnection.model_validate(connection_json(raw))
+    except (ValueError, TypeError, ValidationError, RecursionError):
+        raise Problem("invalid", ERRORS["invalid"][1], 422) from None
+    return await asyncio.to_thread(connect, store, _vault(request), settings, who, body, proof["reported_install_id"])
 
-    @app.get("/api/v2/company/server-connection")
-    def company_server_view(request: Request):
-        manager(auth, request.state.identity)
-        return status(store, app.state.vault)
 
-    @app.delete("/api/v2/company/server-connection")
-    def company_server_disconnect(request: Request):
-        who = request.state.identity
-        actor(who, tap=True)
-        return disconnect(store, app.state.vault, who)
+@router.get("/api/v2/company/server-connection")
+def company_server_view(request: Request, deps: Injected):
+    store = deps.store
+    auth = deps.auth
+    manager(auth, request.state.identity)
+    return status(store, _vault(request))
+
+
+@router.delete("/api/v2/company/server-connection")
+def company_server_disconnect(request: Request, deps: Injected):
+    store = deps.store
+    who = request.state.identity
+    _actor(request, who, tap=True)
+    return disconnect(store, _vault(request), who)

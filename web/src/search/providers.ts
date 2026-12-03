@@ -18,6 +18,8 @@ const far = import.meta.glob<Record<string, unknown>>('/src/features/*/search.ts
 export let providers: SearchProvider[] = collectProviders(near);
 
 let all: Promise<SearchProvider[]> | undefined;
+/** The features' providers are in `providers`: until then a search has not asked them (Tasks among them). */
+export let loaded = false;
 
 /** Every provider, the features' loaded once and kept. A feature that fails to load drops out quietly. */
 export function loadProviders(): Promise<SearchProvider[]> {
@@ -28,6 +30,10 @@ export function loadProviders(): Promise<SearchProvider[]> {
         () => [file, {}] as const,
       ),
     ),
-  ).then((mods) => (providers = collectProviders({ ...near, ...Object.fromEntries(mods) })));
+  ).then((mods) => {
+    providers = collectProviders({ ...near, ...Object.fromEntries(mods) });
+    loaded = true;
+    return providers;
+  });
   return all;
 }

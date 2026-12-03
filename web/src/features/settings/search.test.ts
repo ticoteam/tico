@@ -1,6 +1,11 @@
-import { describe, expect, it } from 'vitest';
-import { registry } from '@/actions';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { loadAllActions, registry } from '@/actions';
 import { settingsSearch } from './search';
+
+// every area's actions, as Search loads them on its first open
+beforeAll(async () => {
+  await loadAllActions();
+});
 
 const sig = () => new AbortController().signal;
 

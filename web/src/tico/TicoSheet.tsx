@@ -1,7 +1,11 @@
 import { useQuery } from '@tanstack/react-query';
 import { useLocation } from '@tanstack/react-router';
-import { Suspense, lazy, useEffect, useRef } from 'react';
-import { Conversation, MessageBones, ticoRoomQuery } from '@/conversation';
+import { Suspense, lazy, useEffect, useRef, useState } from 'react';
+// the folded parts alone: the chat's code (its messages, Markdown and composer) loads with TicoChat
+import { MessageBones } from '@/conversation/Bones';
+import { ticoRoomQuery } from '@/conversation/queries';
+import { TicoDot } from '@/conversation/TicoDot';
+import { meQuery } from '@/data';
 import { AssistantCall } from '@/features/calls/exports';
 import { useSetupOwed, useSetupTranscript, wentLive } from '@/features/start/routing';
 import { Button } from '@/kit/Button';
@@ -10,25 +14,29 @@ import { IconButton } from '@/kit/IconButton';
 import { passing, useReadFault } from '@/live';
 // the open/close state alone, not the dialog: Tico's sheet only opens it
 import { openSearch } from '@/search/state';
-import { Sheet, SheetHead, TICO_MARK, fromPage, pageAt } from '@/shell';
+import { Sheet, SheetHead, TICO_MARK, fromPage, pageAt, useSheet } from '@/shell';
 import { usePhoneCards } from '@/shell/phone';
 import { Dot } from '@/tico/dot';
-import { TicoChips } from './Chips';
-import { IntroPin } from './Intro';
-import { okCard } from './OkCard';
+import { useFeedLines } from './feed';
+import { useIntroLines } from './Intro';
 import { ticoPowerQuery, useTicoPower } from './power';
 import { TicoOff } from './TicoOff';
-import { Tracker } from './Tracker';
+import type * as TicoChatModuleNS from './TicoChat';
 
 const SetupChat = lazy(() => import('@/features/start/exports').then((m) => ({ default: m.SetupChat })));
+type TicoChatModule = typeof TicoChatModuleNS;
+let loadedChatModule: TicoChatModule | null = null;
 
 /* Tico's sheet (system/shell.js ticoPane): the head with the Dot and search (talking to Tico or searching: both start
-   here, on the phone's bar too), then Tico's own chat and its composer. The Dot follows
-   Tico's runs in the room (Conversation sets it). Tucked, the frame draws its edge with the Dot. While
+   here, on the phone's bar too), then Tico's own chat and its composer. The Dot follows Tico's runs in the room
+   (Conversation sets it; TicoDot until the chat first opens). Tucked, the frame draws its edge with the Dot. While
    Tico is off, the sheet shows that in place of the chat, and the Dot is grey and hollow. Over its box, what to ask
-   Tico about the open page (Chips). Over the chat, the tasks the person handed off (Tracker). Under a message that
+   Tico about the open page (Chips). In the head, an amber dot for each thing that waits on the person, one button that
+   opens their list (AskStrip). Among the messages, what the server says of each day (feed.ts): a line for each of the
+   first three tasks they asked for that finished, the rest in one group, the notices in another, a hold they can lift
+   with Fix; housekeeping never shows. Every message reaches Tico, so its box has no @ list. Under a message that
    links one OK waiting on the person, a card that opens it (OkCard). In the head, a call with Tico (AssistantCall). A
-   page's first-visit intro shows over the box (IntroPin).
+   page's first-visit intro is one more of Tico's messages (Intro.tsx useIntroLines).
    While the owner owes the first run, the sheet holds it in place of the chat (SetupChat: nothing runs before a plan is
    connected, so Tico's first lines are the app's own); once they finish, its lines stay above the chat for the page's
    life. */
@@ -41,8 +49,48 @@ export function TicoSheet() {
   const [path, search] = useLocation({ select: (l) => `${l.pathname}\n${l.searchStr}` }).split('\n');
   // On a phone the bar draws Tico's one Dot: the head has none of its own.
   const phone = usePhoneCards();
+  // Folded (its card down on a phone), the sheet stays mounted but draws nothing: its feed and its ask strip, each a
+  // slow read of their own (Tico's feed, Needs you's whole list), wait until it opens.
+  const sheet = useSheet();
+  const shown = phone ? phone.card === 'tico' : sheet.state === 'open';
+  // The chat itself (its timeline, a read of its own) waits for the first open too, and then stays: folded again, it
+  // keeps its place, and opens again at once. Until it lands, TicoDot keeps the Dot and the conversation's stream live,
+  // and a failed chunk load stays inside Tico's sheet with its own retry instead of taking down the shell.
+  const [opened, setOpened] = useState(shown);
+  if (shown && !opened) setOpened(true);
+  const [chatMod, setChatMod] = useState<TicoChatModule | null>(() => loadedChatModule);
+  const [chatFailed, setChatFailed] = useState(false);
+  const [chatTry, setChatTry] = useState(0);
   const owed = useSetupOwed();
   const setupLines = useSetupTranscript();
+  const me = useQuery(meQuery).data?.id;
+  const chatting = !owed && power?.available !== false && !!room.data;
+  useEffect(() => {
+    if (!opened || !chatting || chatMod) return;
+    let alive = true;
+    import('./TicoChat').then(
+      (mod) => {
+        loadedChatModule = mod;
+        if (alive) {
+          setChatFailed(false);
+          setChatMod(mod);
+        }
+      },
+      () => {
+        if (alive) setChatFailed(true);
+      },
+    );
+    return () => {
+      alive = false;
+    };
+  }, [opened, chatting, chatMod, chatTry]);
+  const retryChat = () => {
+    setChatFailed(false);
+    setChatTry((n) => n + 1);
+  };
+  const feed = useFeedLines(chatting && shown);
+  const intros = useIntroLines();
+  const extra = [...setupLines, ...feed.extra, ...intros];
   // A failed read (most often a release's restart) says why, and is read again (both halves of it) once the stream is
   // back; only while its fault is what the sheet shows.
   const faulted = !owed && power?.available !== false && !room.data && room.isError;
@@ -63,7 +111,16 @@ export function TicoSheet() {
   }, [owed, setupLines, tuck]);
   return (
     <Sheet kind="tico" label="Tico">
-      <SheetHead kind="tico" title="Tico" lead={phone ? undefined : <Dot size={TICO_MARK} />}>
+      <SheetHead
+        kind="tico"
+        title="Tico"
+        lead={phone ? undefined : <Dot size={TICO_MARK} />}
+        status={
+          chatting && me && shown && chatMod ? (
+            <chatMod.AskStrip me={me} room={room.data} />
+          ) : undefined
+        }
+      >
         {!owed && power?.available !== false && power?.bot && room.data && <AssistantCall thread={room.data} bot={power.bot} />}
         <IconButton icon="search" label="Search" onClick={() => openSearch()} />
       </SheetHead>
@@ -73,22 +130,30 @@ export function TicoSheet() {
         </Suspense>
       ) : power?.available === false ? (
         <TicoOff canTurnOn={power.can_turn_on} />
+      ) : room.data && !opened ? (
+        <TicoDot id={room.data} />
+      ) : room.data && chatMod ? (
+        // the chat's code loads as the sheet first opens, the bones in its place meanwhile; kept after, folded or not
+        <chatMod.TicoChat room={room.data} from={fromPage(pageAt(path ?? '/', search))} extra={extra.length ? extra : undefined} feed={feed.lines} />
+      ) : room.data && chatFailed ? (
+        <>
+          <TicoDot id={room.data} />
+          <div className="chat-body">
+            <div className="empty">
+              <span aria-hidden="true">
+                <Fault label="Could not load Tico" size={16} />
+              </span>
+              <p>Could not load Tico</p>
+              <div className="q-row">
+                <Button onClick={retryChat}>Try again</Button>
+              </div>
+            </div>
+          </div>
+        </>
       ) : room.data ? (
         <>
-          <Tracker />
-          <Conversation
-            id={room.data}
-            variant="tico"
-            from={fromPage(pageAt(path ?? '/', search))}
-            foot={
-              <>
-                <IntroPin />
-                <TicoChips room={room.data} />
-              </>
-            }
-            below={okCard}
-            extra={setupLines.length ? setupLines : undefined}
-          />
+          <TicoDot id={room.data} />
+          <MessageBones label="Loading Tico" />
         </>
       ) : fault ? (
         // The grey fault and why, then the one way out (the kit's empty-state row).

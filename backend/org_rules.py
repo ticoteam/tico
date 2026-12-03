@@ -53,6 +53,8 @@ from .entities import store as ES
 from .store import Problem
 from . import bot_settings as BS
 from .api_contract import api_v2
+from . import api_routing
+from .deps import Injected
 
 KINDS = ("internal", "external")
 SOURCE_KINDS = ("vendor", "customer", "government", "other")
@@ -69,7 +71,7 @@ LIST_BYTES = 200_000  # the serialized size one page of rules may reach; a page 
 SCOPE_MAX = 100  # the names one Who or With may hold, in all
 DUE_PER_RULE = 20  # the due dates a rule's view names; the rest are counted (`due_more`)
 SETTINGS_TASK_CAPS = 20  # the task limits a bot's settings name; the rest are counted
-SCOPE_KEYS = ("everyone", "all_bots", "outside_editions", "groups", "bots", "people", "names")
+SCOPE_KEYS = ("everyone", "all_bots", "groups", "bots", "people", "names")
 EXACT_KINDS = ("allow_list", "max_usd")
 EXACT_NAME_MAX = 200  # an action's or a field's name
 EXACT_VALUES_MAX = 100  # the values one allow list holds
@@ -106,7 +108,6 @@ def _has(scope):
     return bool(scope) and bool(
         scope.get("everyone")
         or scope.get("all_bots")
-        or scope.get("outside_editions")
         or scope.get("groups")
         or scope.get("bots")
         or scope.get("people")
@@ -444,8 +445,6 @@ def _scope_view(ctx, scope, *, flags=True):
     }
     if flags:
         out = {"everyone": bool(scope.get("everyone")), "all_bots": bool(scope.get("all_bots")), **out}
-        if scope.get("outside_editions"):
-            out["outside_editions"] = True
     return out
 
 
@@ -534,8 +533,8 @@ def scope_in(c, value, *, flags):
     unknown = sorted(set(raw) - set(SCOPE_KEYS))
     if unknown:
         raise Problem("validation", f"Unknown field {unknown[0]} in who or with", 422)
-    if not flags and (raw.get("everyone") or raw.get("all_bots") or raw.get("outside_editions")):
-        raise Problem("validation", "With names teammates: not everyone, all bots or outside editions", 422)
+    if not flags and (raw.get("everyone") or raw.get("all_bots")):
+        raise Problem("validation", "With names teammates: not everyone or all bots", 422)
     ctx = _ctx(c)
     out = {
         "everyone": bool(raw.get("everyone")) if flags else False,
@@ -558,8 +557,6 @@ def scope_in(c, value, *, flags):
         out["groups"], out["bots"], out["people"] = [], [], []
     for key in ("groups", "bots", "people"):
         out[key] = sorted(out[key])
-    if flags and raw.get("outside_editions"):
-        out["outside_editions"] = True  # only when set: a Who without it reads exactly as it always has
     if len(out["groups"]) + len(out["bots"]) + len(out["people"]) > SCOPE_MAX:
         raise Problem("validation", f"Keep one Who or With to {SCOPE_MAX} names", 422)
     return out
@@ -648,12 +645,6 @@ def matching(c, author, recipients=(), place=None):
     return out
 
 
-def outside_edition_rules(c):
-    """The active rules whose Who is Outside editions (backend/company_page/editions.py). No teammate's write matches
-    this Who (`_hits` never reads it): it reaches only what the Company page sends outside."""
-    return [row for row in _active(c) if row["who"].get("outside_editions")]
-
-
 def _names(rule, key):
     """Whether a rule's Who names a teammate, and whether its With does (an empty With names no one). The one check
     `applies_to` and `teammate_rules` both read, so the two cannot drift apart."""
@@ -664,6 +655,12 @@ def applies_to(c, bot, rules, ctx=None):
     """The rules a bot reads as its own: those whose Who names it, and those whose With names it."""
     key = who_key(c, "bot:" + bot, ctx)
     return [r for r in rules if any(_names(r, key))]
+
+
+def followed_by(c, bot, rules, ctx=None):
+    """Active rules this bot itself must follow (Who only — excludes rules where another actor targets this bot via With)."""
+    key = who_key(c, "bot:" + bot, ctx)
+    return [r for r in rules if _names(r, key)[0]]
 
 
 # ----------------------------------------------------------------------------- permissions
@@ -689,7 +686,7 @@ def may_manage(c, auth, who, scope, ctx=None):
         return False
     if auth.bot_admin(who):
         return True
-    if who.role != "human" or scope.get("everyone") or scope.get("outside_editions"):
+    if who.role != "human" or scope.get("everyone"):
         return False
     if set(scope.get("groups") or ()) & _led(ctx or _ctx(c), who.actor):
         return True
@@ -883,10 +880,12 @@ def settings_for(c, bot, ctx=None):
         text = f"Only {_join(names)} can message {name}" if names else f"Nobody can message {name}"
     out.append({"text": text, "source": "bot_access", "edit": {"page": "bot", "anchor": "access"}})
 
-    from .email_sending import effective
+    from . import channel_hooks
     from .google_workspace import permissions
 
-    mode = effective(c, bot=bot)["mode"] if permissions(c)["send_mail"] else "never"  # the company's Send mail too
+    mode = (
+        channel_hooks.mail().send_policy(c, bot=bot)["mode"] if permissions(c)["send_mail"] else "never"
+    )  # the company's Send mail too
     out.append(
         {
             "text": f"{name} "
@@ -939,7 +938,7 @@ def settings_for(c, bot, ctx=None):
                     }
                 )
 
-    config = c.execute(BS.ONE_SQL, (bot,)).fetchone()
+    config = BS.one(c, bot)
     declared = turn_budgets._declared(config["config"] if config else None)
     own = turn_budgets.own(declared)
     shared = turn_budgets.limits(c, declared)
@@ -1018,27 +1017,17 @@ def _scope_checked(c, auth, who, value):
         raise Problem("validation", "Say who follows it: everyone, all bots, a group, a bot or a person", 422)
     if scope["everyone"] and not auth.bot_admin(who):
         raise Problem("forbidden", "Only the owner and admins make a rule Everyone", 403)
-    if scope.get("outside_editions") and not auth.bot_admin(who):
-        raise Problem("forbidden", "Only the owner and admins make a rule for outside editions", 403)
     return scope
 
 
 NO_EXACT_WITH_TOWARD = "A rule checked in code by its toward scope takes no typed check"
-NO_EXACT_OUTSIDE = "A rule only for outside editions takes no typed check: no teammate's write meets it"
 
 
-def _exact_fits(who, toward, check):
-    """Refuse a typed check on a rule that never runs it: one checked in code (toward scope), or one whose final Who is
-    Outside editions alone. Checked on the Who and check a rule ends with, on add, edit and accept."""
+def _exact_fits(toward, check):
+    """Refuse a typed check on a rule that never runs it: one checked in code (toward scope). Checked on the check a
+    rule ends with, on add, edit and accept."""
     if check and toward:
         raise Problem("validation", NO_EXACT_WITH_TOWARD, 422)
-    if check and _outside_only(who):
-        raise Problem("validation", NO_EXACT_OUTSIDE, 422)
-
-
-def _outside_only(scope):
-    """Whether a Who names Outside editions and no teammate (`matching` never reaches such a rule)."""
-    return bool(scope.get("outside_editions")) and not _has({**scope, "outside_editions": False})
 
 
 def _exact_json(value):
@@ -1101,7 +1090,7 @@ def add_rule(c, auth, who, body):
     )
     where = _where_terms(c, body.get("where"))
     toward, applies = _structured_terms(body.get("toward_scope"), body.get("applies_when"))
-    _exact_fits(scope, toward, exact_check_in(body.get("exact_check")))
+    _exact_fits(toward, exact_check_in(body.get("exact_check")))
     # A bot's add is a suggestion, and so is a person's add they may not manage (the rule is theirs to suggest). Whoever may
     # manage the rule, Everyone included, makes it active at once.
     status = "active" if who.role != "bot" and may_manage(c, auth, who, scope, ctx) else "suggested"
@@ -1186,9 +1175,8 @@ def edit_rule(c, auth, who, rule_id, body):
         if row["kind"] != "external":
             raise Problem("validation", "Only an external rule has a From", 422)
         changes["source_entity_id"] = _source_named(c, body["source_id"])
-    final_who = json.loads(changes["who"]) if "who" in changes else row["who"]
     final_check = json.loads(changes["exact_check"] or "null") if "exact_check" in changes else row["exact_check"]
-    _exact_fits(final_who, row["toward_scope"], final_check)  # the Who and check the rule ends with, together
+    _exact_fits(row["toward_scope"], final_check)  # the check the rule ends with
     if not changes:
         return view(c, auth, who, row, ctx, quote=False)
     before = _core(row)
@@ -1222,7 +1210,7 @@ def decide_rule(c, auth, who, rule_id, body, action, by_ok=False):
             raise Problem("conflict", "Only a suggested rule is accepted", 409)
         scope = _scope_checked(c, auth, who, body["who"]) if body.get("who") is not None else row["who"]
         _check_manage(c, auth, who, scope, ctx)
-        _exact_fits(scope, row["toward_scope"], row["exact_check"])  # the Who it is accepted with, its check
+        _exact_fits(row["toward_scope"], row["exact_check"])  # the check it is accepted with
         _check_version(row, body.get("version"))
         before = _core(row)
         extra = {"decided_by": who.actor, "decided_at": H.now()}
@@ -1855,6 +1843,38 @@ def _replaced(c, old_id, by_id):
     _event(c, H.TICO_ACTOR, "replaced", old_id, {"by": by_id})
 
 
+def retire_for_tico(c, rule_id, why, who=None):
+    """Tico retires a rule that can no longer apply (a migration does, when what its Who named is gone), as a person's
+    Retire or Skip would: its history gains a version by Tico, an OK still waiting on it is withdrawn the normal way (its
+    task moves on if that was all it waited for), and an active rule's retirement reaches the webhooks. `who`, when
+    given, is the Who it is stored with from then on. A rule already retired is left as it is."""
+    old = _get(c, rule_id)
+    if old["status"] == "retired":
+        return
+    _withdraw_ok(c, rule_id, why)
+    extra = {"decided_by": H.TICO_ACTOR, "decided_at": H.now()}
+    if who is not None:
+        extra["who"] = _json(who)
+    _save(c, rule_id, status="retired", extra=extra)
+    stored = _get(c, rule_id)
+    _audit(c, H.TICO_ACTOR, rule_id, _core(old), _core(stored), SimpleNamespace(via="", actor=H.TICO_ACTOR))
+    _event(c, H.TICO_ACTOR, "retired" if old["status"] == "active" else "skipped", rule_id, {"why": why})
+    if old["status"] == "active":
+        H.hook(
+            c,
+            "org_rule.retired",
+            rule_id,
+            lambda: {
+                "id": rule_id,
+                "kind": stored["kind"],
+                "text": stored["text"],
+                "source_id": stored["source_id"],
+                "retired_by": H.TICO_ACTOR,
+            },
+            H.TICO_ACTOR,
+        )
+
+
 def ok_given(c, grant, ctx):
     """The person OK'd a suggestion from its preview (task_asks.ON_OK), in that transaction: it is accepted as them, with
     their own rights, only on the clerk task it is bound to and while it is still the version they were shown. The OK is
@@ -2136,7 +2156,6 @@ def counts(c, auth, who):
 class RuleScope(Contract):
     everyone: bool = False
     all_bots: bool = False
-    outside_editions: bool = False
     groups: list[str] = Field(default_factory=list, max_length=100)
     bots: list[str] = Field(default_factory=list, max_length=100)
     people: list[str] = Field(default_factory=list, max_length=100)
@@ -2263,346 +2282,452 @@ class RuleSourceCreate(Contract):
     kind: Literal["vendor", "customer", "government", "other"]
 
 
-def install(app, store, auth, mutate):
-    def fresh(who, rule_id):
-        """The rule as the caller reads it now: its cite is checked against the file's access on this request, even when the
-        write's response was replayed from the idempotency cache."""
-        with store.read() as c:
-            return view(c, auth, who, _get(c, rule_id), _ctx(c))
+def _fresh(store, auth, who, rule_id):
+    """The rule as the caller reads it now: its cite is checked against the file's access on this request, even when the
+    write's response was replayed from the idempotency cache."""
+    with store.read() as c:
+        return view(c, auth, who, _get(c, rule_id), _ctx(c))
 
-    def with_scopes(body, *keys):
-        data = body.model_dump(by_alias=True)
-        if "who" in keys:
-            data["who"] = None if body.who is None else body.who.model_dump()
-        if "with" in keys:
-            data["with"] = None if body.with_ is None else body.with_.model_dump()
-        return data
 
-    @app.get(
-        "/api/v2/rules/counts",
-        **api_v2(
-            "Rules", "getRulesCounts", "Internal and external rules in force, due dates open, suggestions waiting"
-        ),
-    )
-    def rules_counts(request: Request):
-        """The tab counts: internal and external rules in force, the due dates kept, the suggestions waiting, and the
-        constitution (a completed company's start makes it: onboarding.complete_company)."""
-        with store.read() as c:
-            return counts(c, auth, request.state.identity)
+def _with_scopes(body, *keys):
+    data = body.model_dump(by_alias=True)
+    if "who" in keys:
+        data["who"] = None if body.who is None else body.who.model_dump()
+    if "with" in keys:
+        data["with"] = None if body.with_ is None else body.with_.model_dump()
+    return data
 
-    @app.get(
-        "/api/v2/rules/due",
-        **api_v2(
-            "Rules", "listRuleDue", "Due dates of rules in force: overdue, then those falling due within next days"
-        ),
-    )
-    def rules_due(
-        request: Request, next: str = "90d", status: str | None = None, cursor: str | None = None, limit: int = 100
-    ):
-        """Due dates of rules in force. `next=90d` lists those falling due within 90 days (overdue ones always come);
-        `status` narrows to overdue, due_soon, upcoming or satisfied."""
-        args = {"next": next, "status": status, "cursor": cursor, "limit": limit}
-        with store.read() as c:
-            return due_list(c, auth, request.state.identity, args)
 
-    # Declared before /api/v2/rules/{rule_id}, which would otherwise take "by-teammate" for a rule id.
-    @app.get(
-        "/api/v2/rules/by-teammate",
-        **api_v2(
-            "Rules",
-            "listRulesByTeammate",
-            "The rules in force the caller may read, each with can_edit; and per bot and per person the caller may see, the ids of the rules whose Who (who) or With (with) names it, only those with one",
-            "RulesByTeammate",
-        ),
-    )
-    def rules_by_teammate(request: Request):
-        """The rules in force, and for each bot and person the caller may see, the ids of the rules whose Who or With names
-        it (only those with one). `can_edit` says whether the caller may change a rule."""
-        with store.read() as c:
-            return teammate_rules(c, auth, request.state.identity)
+router = api_routing.router()
 
-    @app.get(
-        "/api/v2/rules",
-        **api_v2(
-            "Rules", "listRules", "The org rules, newest first, paged; mine=true adds the bot's settings as sentences"
-        ),
-    )
-    def rules_list(
-        request: Request,
-        kind: str | None = None,
-        status: str | None = "active",
-        who: str | None = None,
-        with_: str | None = Query(default=None, alias="with"),
-        source: str | None = None,
-        bot: str | None = None,
-        mine: bool = False,
-        cursor: str | None = None,
-        limit: int = LIST_DEFAULT,
-    ):
-        """The rules, newest first, paged. `kind` internal|external; `status` suggested|active|retired|any (active by
-        default); `who` and `with` name a group, person or bot; `source` a From; `bot` the rules that apply to a bot;
-        `mine=true` the same for the caller's bot (or `bot`), plus its settings as sentences. Every teammate reads every
-        sentence and From; a quote shows only where its file is readable."""
-        args = {
-            "kind": kind,
-            "status": status,
-            "who": who,
-            "with": with_,
-            "source": source,
-            "bot": bot,
-            "mine": mine,
-            "cursor": cursor,
-            "limit": limit,
-        }
-        with store.read() as c:
-            return _list_rules(c, auth, request.state.identity, args)
 
-    @app.post(
-        "/api/v2/rules",
-        **api_v2("Rules", "addRule", "Add an org rule: a bot's is a suggestion; only owners and admins add Everyone"),
-    )
-    def rules_add(request: Request, body: RuleCreate):
-        """Add a rule: internal (Who, optionally With) or external (Who and From). A bot's add lands as suggested; a
-        person's lands active when they may manage the rule, and as a suggestion when they may not. Only the owner and
-        admins add an Everyone rule. A cite is checked first: a quote that is not in its file is not stored, and the
-        answer says `dropped` instead of a rule (the drop is counted in the events)."""
-        from . import counsel
+@router.get(
+    "/api/v2/rules/counts",
+    **api_v2(
+        "Rules",
+        "getRulesCounts",
+        "Internal and external rules in force, due dates open, suggestions waiting",
+        "RuleCounts",
+    ),
+)
+def rules_counts(request: Request, deps: Injected):
+    """The tab counts: internal and external rules in force, the due dates kept, the suggestions waiting, and the
+    constitution (a completed company's start makes it: onboarding.complete_company)."""
+    store = deps.store
+    auth = deps.auth
+    with store.read() as c:
+        return counts(c, auth, request.state.identity)
 
-        who = request.state.identity
-        data = with_scopes(body, "who", "with")
-        blobs = request.app.state.blobs
 
-        def work(c):
-            if data.get("cite"):
-                cite = counsel.check_cite(c, auth, who, blobs, data["cite"])
-                if cite is None:
-                    return {
-                        "rule": None,
-                        "dropped": {"reason": "quote_not_in_source", "file_id": data["cite"]["file_id"]},
-                    }
-                data["cite"] = cite
-            return {"rule": add_rule(c, auth, who, data), "dropped": None}
+@router.get(
+    "/api/v2/rules/due",
+    **api_v2(
+        "Rules",
+        "listRuleDue",
+        "Due dates of rules in force: overdue, then those falling due within next days",
+        "RuleDueList",
+    ),
+)
+def rules_due(
+    request: Request,
+    deps: Injected,
+    next: str = "90d",
+    status: str | None = None,
+    cursor: str | None = None,
+    limit: int = 100,
+):
+    """Due dates of rules in force. `next=90d` lists those falling due within 90 days (overdue ones always come);
+    `status` narrows to overdue, due_soon, upcoming or satisfied."""
+    store = deps.store
+    auth = deps.auth
+    args = {"next": next, "status": status, "cursor": cursor, "limit": limit}
+    with store.read() as c:
+        return due_list(c, auth, request.state.identity, args)
 
-        result = mutate(request, body, work)
-        if result["dropped"] is not None:
-            return result
-        return fresh(who, result["rule"]["id"])
 
-    @app.get(
-        "/api/v2/rule-due/{due_id}",
-        **api_v2(
-            "Rules",
-            "getRuleDue",
-            "One due date in full: its status, open occurrences, and its chain of edits (ended and removed rows included)",
-        ),
-    )
-    def rule_due_show(request: Request, due_id: str):
-        """One due date in full: its first date, repeat, zone, owner and routine, its status today, the occurrences still
-        open, and its chain of edits. An edit ends a row and starts the next, which points back at it (`replaces`); ended
-        and removed rows stay in the chain, so their satisfied occurrences stay in reach."""
-        with store.read() as c:
-            return due_show(c, auth, request.state.identity, due_id)
+# Declared before /api/v2/rules/{rule_id}, which would otherwise take "by-teammate" for a rule id.
+@router.get(
+    "/api/v2/rules/by-teammate",
+    **api_v2(
+        "Rules",
+        "listRulesByTeammate",
+        "The rules in force the caller may read, each with can_edit; and per bot and per person the caller may see, the ids of the rules whose Who (who) or With (with) names it, only those with one",
+        "RulesByTeammate",
+    ),
+)
+def rules_by_teammate(request: Request, deps: Injected):
+    """The rules in force, and for each bot and person the caller may see, the ids of the rules whose Who or With names
+    it (only those with one). `can_edit` says whether the caller may change a rule."""
+    store = deps.store
+    auth = deps.auth
+    with store.read() as c:
+        return teammate_rules(c, auth, request.state.identity)
 
-    @app.get(
-        "/api/v2/rules/{rule_id}",
-        **api_v2("Rules", "getRule", "One rule, its due dates, and the quote it cites where its file is readable"),
-    )
-    def rules_show(request: Request, rule_id: str):
-        """One rule, with its due dates and, where its file is readable, the quote it cites."""
-        who = request.state.identity
-        with store.read() as c:
-            auth.domain(who)
-            return view(c, auth, who, _get(c, rule_id), _ctx(c))
 
-    @app.post(
-        "/api/v2/rules/{rule_id}", **api_v2("Rules", "updateRule", "Edit a rule against its version; a bot cannot edit")
-    )
-    def rules_edit(request: Request, rule_id: str, body: RuleEdit):
-        """Edit a rule: only the fields sent. `version` is the rule's as read; another answers 409. A bot cannot edit;
-        a party named in With cannot edit."""
-        who = request.state.identity
-        data = with_scopes(body, "who", "with")
+@router.get(
+    "/api/v2/rules",
+    **api_v2(
+        "Rules",
+        "listRules",
+        "The org rules, newest first, paged; mine=true adds the bot's settings as sentences",
+        "RuleList",
+    ),
+)
+def rules_list(
+    request: Request,
+    deps: Injected,
+    kind: str | None = None,
+    status: str | None = "active",
+    who: str | None = None,
+    with_: str | None = Query(default=None, alias="with"),
+    source: str | None = None,
+    bot: str | None = None,
+    mine: bool = False,
+    cursor: str | None = None,
+    limit: int = LIST_DEFAULT,
+):
+    """The rules, newest first, paged. `kind` internal|external; `status` suggested|active|retired|any (active by
+    default); `who` and `with` name a group, person or bot; `source` a From; `bot` the rules that apply to a bot;
+    `mine=true` the same for the caller's bot (or `bot`), plus its settings as sentences. Every teammate reads every
+    sentence and From; a quote shows only where its file is readable."""
+    store = deps.store
+    auth = deps.auth
+    args = {
+        "kind": kind,
+        "status": status,
+        "who": who,
+        "with": with_,
+        "source": source,
+        "bot": bot,
+        "mine": mine,
+        "cursor": cursor,
+        "limit": limit,
+    }
+    with store.read() as c:
+        return _list_rules(c, auth, request.state.identity, args)
 
-        def work(c):
-            return edit_rule(c, auth, who, rule_id, data)
 
-        mutate(request, body, work)
-        return fresh(who, rule_id)
+@router.post(
+    "/api/v2/rules",
+    **api_v2(
+        "Rules",
+        "addRule",
+        "Add an org rule: a bot's is a suggestion; only owners and admins add Everyone",
+        "RuleAdded",
+    ),
+)
+def rules_add(request: Request, body: RuleCreate, deps: Injected):
+    """Add a rule: internal (Who, optionally With) or external (Who and From). A bot's add lands as suggested; a
+    person's lands active when they may manage the rule, and as a suggestion when they may not. Only the owner and
+    admins add an Everyone rule. A cite is checked first: a quote that is not in its file is not stored, and the
+    answer says `dropped` instead of a rule (the drop is counted in the events)."""
+    store = deps.store
+    auth = deps.auth
+    mutate = deps.mutate
+    from . import counsel
 
-    @app.get(
-        "/api/v2/rules/{rule_id}/history",
-        **api_v2(
-            "Rules",
-            "getRuleHistory",
-            "One rule's versions, newest first, and the holds of it from its last 30 days you may read, each paged",
-        ),
-    )
-    def rules_history(
-        request: Request, rule_id: str, versions_cursor: str | None = None, holds_cursor: str | None = None
-    ):
-        """The rule's versions (from the audit log, newest first) and the holds of it from its last 30 days you may
-        read, as summaries. Each is a page: pass `versions_next` as `versions_cursor`, `holds_next` as `holds_cursor`."""
-        with store.read() as c:
-            return history(c, auth, request.state.identity, rule_id, versions_cursor, holds_cursor)
+    who = request.state.identity
+    data = _with_scopes(body, "who", "with")
+    blobs = request.app.state.blobs
 
-    @app.post(
-        "/api/v2/rules/{rule_id}/ok",
-        **api_v2(
-            "Rules",
-            "askRuleOk",
-            "Ask a person to OK your suggestion exactly as it is, on its task; their OK adds it as them",
-        ),
-    )
-    def rules_ask_ok(request: Request, rule_id: str, body: RuleOk):
-        """Whoever suggested a rule asks one person to OK it, on the task it was made for: the task's requester, else
-        the owner or an Admin. Their OK, from its preview, adds exactly the version they were shown, with their rights."""
-        who = request.state.identity
-        return mutate(request, body, lambda c: ask_ok(c, auth, who, rule_id, body.task_id))
+    def work(c):
+        if data.get("cite"):
+            cite = counsel.check_cite(c, auth, who, blobs, data["cite"])
+            if cite is None:
+                return {
+                    "rule": None,
+                    "dropped": {"reason": "quote_not_in_source", "file_id": data["cite"]["file_id"]},
+                }
+            data["cite"] = cite
+        return {"rule": add_rule(c, auth, who, data), "dropped": None}
 
-    @app.post(
-        "/api/v2/rules/{rule_id}/accept",
-        **api_v2("Rules", "acceptRule", "Accept a suggestion, optionally changing its Who; a person only"),
-    )
-    def rules_accept(request: Request, rule_id: str, body: RuleDecide):
-        """Accept a suggestion, optionally changing its Who first. Bots never accept."""
-        who = request.state.identity
-        data = {"version": body.version, "who": None if body.who is None else body.who.model_dump()}
+    result = mutate(request, body, work)
+    if result["dropped"] is not None:
+        return result
+    return _fresh(store, auth, who, result["rule"]["id"])
 
-        def work(c):
-            return decide_rule(c, auth, who, rule_id, data, "accept")
 
-        result = mutate(request, body, work)
-        return {"rule": fresh(who, rule_id), "due": result["due"]}
+@router.get(
+    "/api/v2/rule-due/{due_id}",
+    **api_v2(
+        "Rules",
+        "getRuleDue",
+        "One due date in full: its status, open occurrences, and its chain of edits (ended and removed rows included)",
+        "RuleDue",
+    ),
+)
+def rule_due_show(request: Request, due_id: str, deps: Injected):
+    """One due date in full: its first date, repeat, zone, owner and routine, its status today, the occurrences still
+    open, and its chain of edits. An edit ends a row and starts the next, which points back at it (`replaces`); ended
+    and removed rows stay in the chain, so their satisfied occurrences stay in reach."""
+    store = deps.store
+    auth = deps.auth
+    with store.read() as c:
+        return due_show(c, auth, request.state.identity, due_id)
 
-    @app.post("/api/v2/rules/{rule_id}/skip", **api_v2("Rules", "skipRule", "Set a suggestion aside"))
-    def rules_skip(request: Request, rule_id: str, body: RuleDecide):
-        """Skip a suggestion: it is set aside, not in force."""
-        who = request.state.identity
 
-        def work(c):
-            return decide_rule(c, auth, who, rule_id, {"version": body.version}, "skip")
+@router.get(
+    "/api/v2/rules/{rule_id}",
+    **api_v2("Rules", "getRule", "One rule, its due dates, and the quote it cites where its file is readable"),
+)
+def rules_show(request: Request, rule_id: str, deps: Injected):
+    """One rule, with its due dates and, where its file is readable, the quote it cites."""
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    with store.read() as c:
+        auth.domain(who)
+        return view(c, auth, who, _get(c, rule_id), _ctx(c))
 
-        result = mutate(request, body, work)
-        return {"rule": fresh(who, rule_id), "due": result["due"]}
 
-    @app.post(
-        "/api/v2/rules/{rule_id}/retire",
-        **api_v2("Rules", "retireRule", "Retire a rule in force; its due dates come back"),
-    )
-    def rules_retire(request: Request, rule_id: str, body: RuleDecide):
-        """Retire a rule. Its due dates come back, so the caller can ask whether to remove them too."""
-        who = request.state.identity
+@router.post(
+    "/api/v2/rules/{rule_id}",
+    **api_v2("Rules", "updateRule", "Edit a rule against its version; a bot cannot edit", "RuleView"),
+)
+def rules_edit(request: Request, rule_id: str, body: RuleEdit, deps: Injected):
+    """Edit a rule: only the fields sent. `version` is the rule's as read; another answers 409. A bot cannot edit;
+    a party named in With cannot edit."""
+    store = deps.store
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+    data = _with_scopes(body, "who", "with")
 
-        def work(c):
-            return decide_rule(c, auth, who, rule_id, {"version": body.version}, "retire")
+    def work(c):
+        return edit_rule(c, auth, who, rule_id, data)
 
-        result = mutate(request, body, work)
-        return {"rule": fresh(who, rule_id), "due": result["due"]}
+    mutate(request, body, work)
+    return _fresh(store, auth, who, rule_id)
 
-    @app.post(
-        "/api/v2/rules/{rule_id}/due",
-        **api_v2("Rules", "addRuleDue", "Add a due date to a rule: first day, repeat, owner, routine lead time"),
-    )
-    def rules_due_add(request: Request, rule_id: str, body: DueAdd):
-        """Add a due date to a rule: a first day, a repeat, an owner (a bot or a person), and the routine's lead time."""
-        who = request.state.identity
 
-        def work(c):
-            return add_due(c, auth, who, rule_id, body.model_dump())
+@router.get(
+    "/api/v2/rules/{rule_id}/history",
+    **api_v2(
+        "Rules",
+        "getRuleHistory",
+        "One rule's versions, newest first, and the holds of it from its last 30 days you may read, each paged",
+        "RuleHistory",
+    ),
+)
+def rules_history(
+    request: Request, rule_id: str, deps: Injected, versions_cursor: str | None = None, holds_cursor: str | None = None
+):
+    """The rule's versions (from the audit log, newest first) and the holds of it from its last 30 days you may
+    read, as summaries. Each is a page: pass `versions_next` as `versions_cursor`, `holds_next` as `holds_cursor`."""
+    store = deps.store
+    auth = deps.auth
+    with store.read() as c:
+        return history(c, auth, request.state.identity, rule_id, versions_cursor, holds_cursor)
 
-        return mutate(request, body, work)
 
-    @app.post(
-        "/api/v2/rule-due/{due_id}",
-        **api_v2("Rules", "updateRuleDue", "Edit a due date; a change to first day or repeat starts a new row"),
-    )
-    def rules_due_edit(request: Request, due_id: str, body: DueEdit):
-        """Edit a due date. A change to first_due or repeats ends this row and starts a new one, so its history stays."""
-        who = request.state.identity
+@router.post(
+    "/api/v2/rules/{rule_id}/ok",
+    **api_v2(
+        "Rules",
+        "askRuleOk",
+        "Ask a person to OK your suggestion exactly as it is, on its task; their OK adds it as them",
+    ),
+)
+def rules_ask_ok(request: Request, rule_id: str, body: RuleOk, deps: Injected):
+    """Whoever suggested a rule asks one person to OK it, on the task it was made for: the task's requester, else
+    the owner or an Admin. Their OK, from its preview, adds exactly the version they were shown, with their rights."""
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+    return mutate(request, body, lambda c: ask_ok(c, auth, who, rule_id, body.task_id))
 
-        def work(c):
-            return edit_due(c, auth, who, due_id, body.model_dump(exclude_unset=True))
 
-        return mutate(request, body, work)
+@router.post(
+    "/api/v2/rules/{rule_id}/accept",
+    **api_v2("Rules", "acceptRule", "Accept a suggestion, optionally changing its Who; a person only", "RuleDecided"),
+)
+def rules_accept(request: Request, rule_id: str, body: RuleDecide, deps: Injected):
+    """Accept a suggestion, optionally changing its Who first. Bots never accept."""
+    store = deps.store
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+    data = {"version": body.version, "who": None if body.who is None else body.who.model_dump()}
 
-    @app.post(
-        "/api/v2/rule-due/{due_id}/remove", **api_v2("Rules", "removeRuleDue", "Remove a due date; its history is kept")
-    )
-    def rules_due_remove(request: Request, due_id: str, body: DueRemove):
-        """Remove a due date. Its history is kept."""
-        who = request.state.identity
+    def work(c):
+        return decide_rule(c, auth, who, rule_id, data, "accept")
 
-        def work(c):
-            return remove_due(c, auth, who, due_id)
+    result = mutate(request, body, work)
+    return {"rule": _fresh(store, auth, who, rule_id), "due": result["due"]}
 
-        return mutate(request, body, work)
 
-    @app.post(
-        "/api/v2/rule-due/{due_id}/satisfied",
-        **api_v2(
-            "Rules",
-            "markRuleDueSatisfied",
-            "Mark an occurrence met (with proof), waived or missed; due_on when two are open",
-        ),
-    )
-    def rules_due_satisfied(request: Request, due_id: str, body: DueSatisfied):
-        """Mark an occurrence Satisfied. With more than one open occurrence, `due_on` says which one. `due_id` may be the
-        rule's id when it has exactly one due date. `proof` is a file you can read, a sent email or an https link;
-        `outcome` waived (a person, with a `note`) or missed. A day marked already takes proof, a waiver or a miss only
-        while its mark has no proof."""
-        who = request.state.identity
-        proof = body.proof.model_dump() if body.proof else None
+@router.post("/api/v2/rules/{rule_id}/skip", **api_v2("Rules", "skipRule", "Set a suggestion aside", "RuleDecided"))
+def rules_skip(request: Request, rule_id: str, body: RuleDecide, deps: Injected):
+    """Skip a suggestion: it is set aside, not in force."""
+    store = deps.store
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
 
-        def work(c):
-            return satisfy_due(c, auth, who, due_id, body.due_on, body.outcome, proof, body.note)
+    def work(c):
+        return decide_rule(c, auth, who, rule_id, {"version": body.version}, "skip")
 
-        return mutate(request, body, work)
+    result = mutate(request, body, work)
+    return {"rule": _fresh(store, auth, who, rule_id), "due": result["due"]}
 
-    @app.get(
-        "/api/v2/rule-sources", **api_v2("Rules", "listRuleSources", "Where external rules come from (From), by name")
-    )
-    def rule_sources_list(request: Request, cursor: str | None = None, limit: int = LIST_DEFAULT):
-        """Where external rules come from (From), by name."""
-        auth.domain(request.state.identity)
-        with store.read() as c:
-            rows = ES.rule_sources(c)
-        page, nxt = _page(rows, cursor, _limit(limit))
-        return {"sources": page, "next_cursor": nxt}
 
-    @app.post(
-        "/api/v2/rule-sources", **api_v2("Rules", "addRuleSource", "Add a From; one that exists by name is returned")
-    )
-    def rule_sources_add(request: Request, body: RuleSourceCreate):
-        """Add a From (a vendor, customer, government or other). Adding one that exists by name returns it."""
-        who = request.state.identity
+@router.post(
+    "/api/v2/rules/{rule_id}/retire",
+    **api_v2("Rules", "retireRule", "Retire a rule in force; its due dates come back", "RuleDecided"),
+)
+def rules_retire(request: Request, rule_id: str, body: RuleDecide, deps: Injected):
+    """Retire a rule. Its due dates come back, so the caller can ask whether to remove them too."""
+    store = deps.store
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
 
-        def work(c):
-            return {"source": add_source(c, who, body.model_dump())}
+    def work(c):
+        return decide_rule(c, auth, who, rule_id, {"version": body.version}, "retire")
 
-        return mutate(request, body, work)
+    result = mutate(request, body, work)
+    return {"rule": _fresh(store, auth, who, rule_id), "due": result["due"]}
 
-    @app.get(
-        "/api/v2/bots/{bot}/rules",
-        **api_v2(
-            "Rules",
-            "getBotRules",
-            "A bot's Rules tab: its settings as sentences, then internal and external rules, each paged by its own cursor",
-        ),
-    )
-    def bot_rules_show(
-        request: Request,
-        bot: str,
-        internal_cursor: str | None = None,
-        external_cursor: str | None = None,
-        limit: int = BOT_LIST_MAX,
-    ):
-        """A bot's Rules tab: its settings as sentences (each with the place it is changed), then its internal and its
-        external rules, each paged: pass that kind's `next_cursor` as its cursor for the rest."""
-        who = request.state.identity
-        cursors = {"internal": internal_cursor, "external": external_cursor}
-        with store.read() as c:
-            bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
-            return bot_rules(c, auth, who, bot, cursors, _limit(limit, BOT_LIST_MAX, BOT_LIST_MAX))
+
+@router.post(
+    "/api/v2/rules/{rule_id}/due",
+    **api_v2(
+        "Rules",
+        "addRuleDue",
+        "Add a due date to a rule: first day, repeat, owner, routine lead time",
+        "RuleDueSaved",
+    ),
+)
+def rules_due_add(request: Request, rule_id: str, body: DueAdd, deps: Injected):
+    """Add a due date to a rule: a first day, a repeat, an owner (a bot or a person), and the routine's lead time."""
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+
+    def work(c):
+        return add_due(c, auth, who, rule_id, body.model_dump())
+
+    return mutate(request, body, work)
+
+
+@router.post(
+    "/api/v2/rule-due/{due_id}",
+    **api_v2(
+        "Rules",
+        "updateRuleDue",
+        "Edit a due date; a change to first day or repeat starts a new row",
+        "RuleDueSaved",
+    ),
+)
+def rules_due_edit(request: Request, due_id: str, body: DueEdit, deps: Injected):
+    """Edit a due date. A change to first_due or repeats ends this row and starts a new one, so its history stays."""
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+
+    def work(c):
+        return edit_due(c, auth, who, due_id, body.model_dump(exclude_unset=True))
+
+    return mutate(request, body, work)
+
+
+@router.post(
+    "/api/v2/rule-due/{due_id}/remove",
+    **api_v2("Rules", "removeRuleDue", "Remove a due date; its history is kept", "RuleDueRemoved"),
+)
+def rules_due_remove(request: Request, due_id: str, body: DueRemove, deps: Injected):
+    """Remove a due date. Its history is kept."""
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+
+    def work(c):
+        return remove_due(c, auth, who, due_id)
+
+    return mutate(request, body, work)
+
+
+@router.post(
+    "/api/v2/rule-due/{due_id}/satisfied",
+    **api_v2(
+        "Rules",
+        "markRuleDueSatisfied",
+        "Mark an occurrence met (with proof), waived or missed; due_on when two are open",
+        "RuleDueSatisfied",
+    ),
+)
+def rules_due_satisfied(request: Request, due_id: str, body: DueSatisfied, deps: Injected):
+    """Mark an occurrence Satisfied. With more than one open occurrence, `due_on` says which one. `due_id` may be the
+    rule's id when it has exactly one due date. `proof` is a file you can read, a sent email or an https link;
+    `outcome` waived (a person, with a `note`) or missed. A day marked already takes proof, a waiver or a miss only
+    while its mark has no proof."""
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+    proof = body.proof.model_dump() if body.proof else None
+
+    def work(c):
+        return satisfy_due(c, auth, who, due_id, body.due_on, body.outcome, proof, body.note)
+
+    return mutate(request, body, work)
+
+
+@router.get(
+    "/api/v2/rule-sources",
+    **api_v2("Rules", "listRuleSources", "Where external rules come from (From), by name", "RuleSources"),
+)
+def rule_sources_list(request: Request, deps: Injected, cursor: str | None = None, limit: int = LIST_DEFAULT):
+    """Where external rules come from (From), by name."""
+    store = deps.store
+    auth = deps.auth
+    auth.domain(request.state.identity)
+    with store.read() as c:
+        rows = ES.rule_sources(c)
+    page, nxt = _page(rows, cursor, _limit(limit))
+    return {"sources": page, "next_cursor": nxt}
+
+
+@router.post(
+    "/api/v2/rule-sources",
+    **api_v2("Rules", "addRuleSource", "Add a From; one that exists by name is returned", "RuleSourceSaved"),
+)
+def rule_sources_add(request: Request, body: RuleSourceCreate, deps: Injected):
+    """Add a From (a vendor, customer, government or other). Adding one that exists by name returns it."""
+    mutate = deps.mutate
+    who = request.state.identity
+
+    def work(c):
+        return {"source": add_source(c, who, body.model_dump())}
+
+    return mutate(request, body, work)
+
+
+@router.get(
+    "/api/v2/bots/{bot}/rules",
+    **api_v2(
+        "Rules",
+        "getBotRules",
+        "A bot's Rules tab: its settings as sentences, then internal and external rules, each paged by its own cursor",
+        "BotRules",
+    ),
+)
+def bot_rules_show(
+    request: Request,
+    bot: str,
+    deps: Injected,
+    internal_cursor: str | None = None,
+    external_cursor: str | None = None,
+    limit: int = BOT_LIST_MAX,
+):
+    """A bot's Rules tab: its settings as sentences (each with the place it is changed), then its internal and its
+    external rules, each paged: pass that kind's `next_cursor` as its cursor for the rest."""
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    cursors = {"internal": internal_cursor, "external": external_cursor}
+    with store.read() as c:
+        bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
+        return bot_rules(c, auth, who, bot, cursors, _limit(limit, BOT_LIST_MAX, BOT_LIST_MAX))
 
 
 __all__ = [
@@ -2612,7 +2737,6 @@ __all__ = [
     "scope_in",
     "settings_for",
     "view",
-    "install",
     "counts",
     "redact_audit",
     "due_show",

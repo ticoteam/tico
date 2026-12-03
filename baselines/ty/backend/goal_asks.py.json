@@ -1,0 +1,25 @@
+{
+  "version": 0,
+  "files": {
+    "backend/goal_asks.py": [
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 44,
+        "endColumn": 49,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 44,
+        "endColumn": 49,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 44,
+        "endColumn": 49,
+        "lineCount": 1
+      }
+    ]
+  }
+}

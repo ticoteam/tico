@@ -1,4 +1,4 @@
-"""Receipt matching (backend/finance/receipts.py, store/receipts.py): a Library file with the amount, date and vendor read
+"""Receipt matching (backend/modules/finance/finance/receipts.py, store/receipts.py): a Library file with the amount, date and vendor read
 from its indexed text (no model), suggested on the card or bank row it matches, attached by accept, undone, refused for
 good, or read by a bot that looked at a file with no text. Covers the parser (a table of realistic receipts), the match
 rules (one good candidate is a suggestion, two equal ones are not, a row that syncs later is matched, nothing attaches
@@ -11,13 +11,13 @@ import json
 import pytest
 
 from backend import file_library as FL
-from backend.finance import reads as FR
-from backend.finance import receipts as RCP
-from backend.finance.context import load
-from backend.finance.core.errors import FinanceError
-from backend.finance.store import ap as SAP
-from backend.finance.store import ledger as SL
-from backend.finance.store import receipts as RS
+from backend.modules.finance.finance import reads as FR
+from backend.modules.finance.finance import receipts as RCP
+from backend.modules.finance.finance.context import load
+from backend.modules.finance.finance.core.errors import FinanceError
+from backend.modules.finance.finance.store import ap as SAP
+from backend.modules.finance.finance.store import ledger as SL
+from backend.modules.finance.finance.store import receipts as RS
 from backend.tests.helpers.finance_fixtures import AT, OWNER, account, act, books, finance_template, store  # noqa: F401
 
 NOV = "2026-11-08T12:00:00.000000Z"  # the briefing is read on this day: Canva Nov 1 and Later Nov 3 are a week back
@@ -388,3 +388,100 @@ def test_receipts_do_not_move_money_into_the_books_outbox(books):  # noqa: F811
         assert act(c, OWNER, "receipt_match", {"receipt_id": rid, "decision": "accept"}).status == "committed"
         assert act(c, OWNER, "receipt_match_undo", {"receipt_id": rid}).status == "committed"
         assert c.execute("SELECT COUNT(*) FROM fin_outbox").fetchone()[0] == before
+
+
+# ------------------------------------------------------------------------------------------------ matching cost
+def test_open_receipts_near_a_day_are_a_date_range_seek(books):  # noqa: F811
+    with books.transaction() as c:
+        plans = [
+            str(p[3])
+            for p in c.execute(
+                "EXPLAIN QUERY PLAN SELECT * FROM fin_receipts WHERE book_id=? AND status IN (?,?,?) "
+                "AND read_date BETWEEN ? AND ?",
+                ("b", *RS.OPEN, "2026-10-01", "2026-10-28"),
+            )
+        ]
+        assert any("fin_receipts_read" in p and "read_date>?" in p and "read_date<?" in p for p in plans), plans
+
+
+def test_one_match_pass_reads_each_candidate_window_once(books, monkeypatch):  # noqa: F811
+    with books.transaction() as c:
+        program = _account(c, "card_program", "Card program")
+        _card(c, "card_canva", BOT, program)
+        first = _charge(c, program, "2026-10-14", 1200, "Canva", "card_canva")
+        for fid in ("file-canva-1", "file-canva-2", "file-canva-3"):
+            _library_file(c, fid, CANVA)
+            _upload(c, fid)
+        windows: list[tuple[str, str]] = []
+        real = RS.candidates
+
+        def counted(c, book_id, start, end):  # noqa: ANN001, ANN202 - a spy on the store read
+            windows.append((start, end))
+            return real(c, book_id, start, end)
+
+        monkeypatch.setattr(RS, "candidates", counted)
+        RCP.feed_changed(load(c, AT), first)
+        # three receipts read on one day share one window: scored once for the closure and the pick together
+        assert len(windows) == 1
+
+
+def _greedy_reference(rows, scored):
+    """The pick as it was first written: rebuild every receipt's untaken list for each pick."""
+    lists = {str(r["id"]): [x for x in scored[str(r["id"])] if x[1] not in set(RS.rejected(r))] for r in rows}
+    taken: set[str] = set()
+    picks: dict[str, tuple[str, float]] = {}
+    while True:
+        best = None
+        for rid in sorted(lists):
+            if rid in picks:
+                continue
+            q = RCP._qualify([x for x in lists[rid] if x[1] not in taken])
+            if q is not None and (best is None or q[0] > best[0] or (q[0] == best[0] and rid < best[1])):
+                best = (q[0], rid, q[1])
+        if best is None:
+            return picks
+        picks[best[1]] = (best[2], best[0])
+        taken.add(best[2])
+
+
+def test_the_incremental_pick_matches_the_full_greedy_pick():
+    import random
+
+    class Scores:
+        def __init__(self, table):
+            self.table = table
+
+        def of(self, row):
+            return self.table[str(row["id"])]
+
+    rnd = random.Random(7)
+    for _ in range(300):
+        feeds = [f"f{i}" for i in range(rnd.randint(1, 6))]
+        rows, table = [], {}
+        for n in range(rnd.randint(1, 7)):
+            rid = f"r{n}"
+            got = sorted(
+                {
+                    (rnd.choice([0.5, 0.6, 0.7, 0.8, 0.9, 1.0]), f)
+                    for f in rnd.sample(feeds, rnd.randint(0, len(feeds)))
+                },
+                key=lambda x: (-x[0], x[1]),
+            )
+            table[rid] = got
+            refused = [f for f in feeds if rnd.random() < 0.15]
+            rows.append({"id": rid, "rejected_feed_ids": json.dumps(refused)})
+        assert RCP._pick(rows, Scores(table)) == _greedy_reference(rows, table)
+
+
+def test_the_missing_receipt_and_category_lists_read_no_provider_body(books):  # noqa: F811
+    with books.transaction() as c:
+        program = _account(c, "card_program", "Card program")
+        _card(c, "card_canva", BOT, program)
+        charge = _charge(c, program, "2026-10-14", 1200, "Canva", "card_canva")
+        c.execute("UPDATE fin_feed_txns SET raw='{\"big\": 1}' WHERE id=?", (charge,))
+        missing = SAP.card_rows_without_receipt(c, [program], [], "2026-10-01", 10)
+        c.execute("UPDATE fin_feed_txns SET status='new' WHERE id=?", (charge,))
+        waiting = SAP.uncategorized(c, [program], [], [], "2026-10-01", "2026-10-31", 10)
+        for rows in (missing, waiting):
+            assert [r["id"] for r in rows] == [charge]
+            assert "raw" not in rows[0].keys() and rows[0]["provider_id"] == "txn-" + charge[:8]

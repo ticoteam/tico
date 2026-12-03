@@ -522,3 +522,32 @@ def test_the_real_clean_up_step_runs_and_prunes_old_maintenance_history(api):
     assert out["status"] == "ran", out
     with store.read() as c:
         assert not c.execute("SELECT 1 FROM maintenance_runs WHERE id='old'").fetchone()
+
+
+def test_clean_up_commits_each_retention_class_on_its_own(api, monkeypatch):
+    """Each retention class is its own short write: a later class that fails leaves the earlier ones' deletes done, as
+    they would be had it run alone, and no one write holds the lock for every class at once."""
+    import pytest
+
+    from backend import presence
+    from backend.maintenance_steps import clean_up
+
+    store, _ = stores(api)
+    now = H.now()
+    old = H.shift(now, days=-(clean_up.RUN_HISTORY_DAYS + 1))
+    with store.transaction() as c:
+        c.execute(
+            "INSERT INTO maintenance_runs(id,occurrence_key,trigger,step,started_at,heartbeat_at,finished_at,result) "
+            "VALUES('old','schedule:old','schedule',NULL,?,?,?,'ran')",
+            (old, old, old),
+        )
+
+    def broken(c, now=None, limit=1000):
+        raise RuntimeError("presence store unavailable")
+
+    monkeypatch.setattr(presence, "sweep", broken)
+    with pytest.raises(RuntimeError):
+        with store.read() as c:
+            clean_up.run(c, {"store": store, "now": now})
+    with store.read() as c:
+        assert not c.execute("SELECT 1 FROM maintenance_runs WHERE id='old'").fetchone()

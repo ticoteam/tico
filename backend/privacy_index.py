@@ -17,6 +17,7 @@ from .live_privacy import ROOM_PREFIX, Sources as MeetingSources
 
 TASK_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 TASK_IDS = re.compile("(?=(" + TASK_ID.pattern + "))")
+TAG_KEYED = 256  # distinct tags read by key before one query reads the whole tag history instead (ReadIndex.tag_links)
 
 
 _ROOM_INDEX: list = [None]
@@ -61,6 +62,7 @@ class ReadIndex:
 
             self.denied.update(counsel.denied_page_copies(c, who))
         self._attempts = self._attachments = self._tags = self._intervals = None
+        self._tag_keyed = {}
         # Each instance belongs to one consistent read transaction.
         self.message_sources = lru_cache(maxsize=4096)(self._message_sources)
         self.target_message = lru_cache(maxsize=4096)(lambda mid: H.message(c, mid, include_deleted=True))
@@ -489,7 +491,16 @@ class ReadIndex:
         tid = H._task_ref(self.conversation_tasks.get(cid))
         return self.conversation(cid) and (not tid or (self.known_task(tid) and tid not in self.denied))
 
+    def _attached(self, detail):
+        data = H._json(detail, {}) or {}
+        # Tag history contains explicit task references, not arbitrary prose.
+        return (
+            v for v in privacy.reference_strings(data.get("task_id") or data.get("task") or "") if self.known_task(v)
+        )
+
     def tags(self):
+        """{tag id: every task it is or was attached to}, the whole history at once: for a query that asks about many
+        tags (`tag_links` switches to it past TAG_KEYED of them)."""
         if self._tags is None:
             rows = defaultdict(set)
             for tag, tid in self.c.execute("SELECT tag_id,task_id FROM task_tags"):
@@ -497,18 +508,31 @@ class ReadIndex:
             for target, detail in self.c.execute(
                 "SELECT target,detail FROM events INDEXED BY events_tag_attach WHERE action='tag.attach'"
             ):
-                data = H._json(detail, {}) or {}
-                # Tag history contains explicit task references, not arbitrary prose.
-                rows[target].update(
-                    v
-                    for v in privacy.reference_strings(data.get("task_id") or data.get("task") or "")
-                    if self.known_task(v)
-                )
+                rows[target].update(self._attached(detail))
             self._tags = rows
         return self._tags
 
+    def tag_links(self, tid):
+        """The tasks tag `tid` is or was attached to (`tags`' entry), read by key while few tags are asked about: an
+        event check asks about every event's target, most of them no tag, and one keyed read each beats the whole
+        history for a single-row query."""
+        if self._tags is not None:
+            return self._tags.get(tid, set())
+        if tid in self._tag_keyed:
+            return self._tag_keyed[tid]
+        if len(self._tag_keyed) >= TAG_KEYED:
+            self._tag_keyed.clear()
+            return self.tags().get(tid, set())
+        linked = {row[0] for row in self.c.execute("SELECT task_id FROM task_tags WHERE tag_id=?", (tid,))}
+        for (detail,) in self.c.execute(
+            "SELECT detail FROM events INDEXED BY events_tag_attach WHERE target=? AND action='tag.attach'", (tid,)
+        ):
+            linked.update(self._attached(detail))
+        self._tag_keyed[tid] = linked
+        return linked
+
     def tag(self, tid, template):
-        linked = self.tags().get(tid, set())
+        linked = self.tag_links(tid)
         return not linked or bool(template) or bool(linked - self.denied)
 
     def event(self, target, actor, ts, detail):
@@ -519,7 +543,7 @@ class ReadIndex:
         # An event about a bound OK reads only to the OK's parties (task_asks.party), whoever reads its task.
         if task_asks.event_hidden(self.c, self.principals, target):
             return False
-        if target in self.tags() and not self.tag(target, False):
+        if not self.tag(target, False):
             return False
         msg = self.target_message(target)
         try:

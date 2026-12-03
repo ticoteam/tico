@@ -1,5 +1,5 @@
 import type { QueryClient } from '@tanstack/react-query';
-import { ROUTINE_STATES, RULE_TABS, RUNS_RANGE } from './actions';
+import { ROUTINE_STATES, RULE_TABS, RUNS_RANGE } from './addresses';
 import type { ListeningSearch } from './ListeningPage';
 import { allRunsQuery, dueQuery, holdsQuery, hooksQuery, matchesQuery, orgRulesQuery, reachQuery, routinesQuery, ruleGroupsQuery, RUN_RANGES, RUN_STATUSES, sourcesQuery, stageRulesQuery, teamsQuery, watchesQuery, watchQuery } from './queries';
 import type { RoutinesSearch } from './RoutinesPage';
@@ -102,5 +102,5 @@ export function loadListening(qc: QueryClient, search: ListeningSearch): Promise
     void qc.prefetchQuery(sourcesQuery(search.watch));
     return watch;
   }
-  return Promise.all([watch, qc.prefetchQuery(matchesQuery(search.watch))]);
+  return Promise.all([watch, qc.prefetchInfiniteQuery(matchesQuery(search.watch))]);
 }

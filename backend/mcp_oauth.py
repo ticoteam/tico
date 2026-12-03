@@ -25,7 +25,8 @@ from fastapi.responses import JSONResponse, RedirectResponse
 
 from clients import urlparts
 
-from . import personal_tokens
+from . import api_routing, personal_tokens
+from .deps import Injected
 from .store import H, Problem, digest
 
 PREFIX = "/api/v2/oauth"
@@ -220,8 +221,12 @@ def decide(c, auth, settings, who, grant_id, allow):
 
 
 def _may_hold(c, auth, human):
-    """Whether this person may still hold a personal token (the owner's rule may have changed since they said yes)."""
-    who = auth.identity_for_actor(c, "human:" + human)
+    """Whether this person may still hold a personal token (the owner's rule or their standing may have changed)."""
+    auth.sync_access(c)
+    try:
+        who = auth.identity_for_actor(c, "human:" + human)
+    except Problem:
+        return False
     return bool(who) and personal_tokens.can_create(c, auth, who)
 
 
@@ -287,6 +292,8 @@ def exchange(c, auth, form):
         made = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
         if not VERIFIER.fullmatch(verifier) or not secrets.compare_digest(made, grant["code_challenge"]):
             raise OAuthError("invalid_grant", "The PKCE code_verifier does not match")
+        if not _may_hold(c, auth, grant["human"]):
+            raise OAuthError("invalid_grant", "Your team now lets only the owner and admins connect agents")
         return _tokens(c, grant, client, rotate=False)
     if kind == "refresh_token":
         grant = c.execute(
@@ -365,87 +372,113 @@ async def _form(request):
         raise OAuthError("invalid_request", "Too many fields") from None
 
 
-def register(app, auth, store):
-    """The routes. Writes go straight to a transaction, without the API's Idempotency-Key rule: an OAuth client has
-    never heard of it, and each step here is single-use by itself."""
+def _mutate_free(store, fn):
+    with store.transaction() as c:
+        return fn(c)
+
+
+def _doc(body):
+    return _answer(body)
+
+
+def _protected_resource_doc(deps: Injected):
+    settings = deps.auth.settings
+    return _doc(protected_resource(settings))
+
+
+def _server_metadata_doc(deps: Injected):
+    settings = deps.auth.settings
+    return _doc(server_metadata(settings))
+
+
+# The routes. Writes go straight to a transaction, without the API's Idempotency-Key rule: an OAuth client has never
+# heard of it, and each step here is single-use by itself.
+router = api_routing.router()
+
+for path in (
+    RESOURCE_METADATA_PATH,
+    "/.well-known/oauth-protected-resource",
+    "/.well-known/oauth-protected-resource/api/v2/mcp",
+):
+    router.add_api_route(path, _protected_resource_doc, methods=["GET"], include_in_schema=False, name="<lambda>")
+for path in (
+    PREFIX + "/.well-known/oauth-authorization-server",
+    PREFIX + "/.well-known/openid-configuration",
+    "/.well-known/oauth-authorization-server/api/v2/oauth",
+    "/.well-known/openid-configuration/api/v2/oauth",
+):
+    router.add_api_route(path, _server_metadata_doc, methods=["GET"], include_in_schema=False, name="<lambda>")
+
+
+@router.post(PREFIX + "/register", include_in_schema=False)
+async def oauth_register(request: Request, deps: Injected):
+    store = deps.store
+    try:
+        body = json.loads(await _body(request) or b"{}")
+        if not isinstance(body, dict):
+            raise ValueError
+    except OAuthError as exc:
+        return _error(exc)
+    except ValueError:
+        return _error(OAuthError("invalid_client_metadata", "Send a JSON object"))
+    try:
+        return _answer(_mutate_free(store, lambda c: register_client(c, body)), 201)
+    except OAuthError as exc:
+        return _error(exc)
+
+
+@router.post(PREFIX + "/token", include_in_schema=False)
+async def oauth_token(request: Request, deps: Injected):
+    store = deps.store
+    auth = deps.auth
+    try:
+        form = await _form(request)
+        issued = _mutate_free(store, lambda c: exchange(c, auth, form))
+    except OAuthError as exc:
+        return _error(exc)
+    return _error(issued) if isinstance(issued, OAuthError) else _answer(issued)
+
+
+@router.post(PREFIX + "/revoke", include_in_schema=False)
+async def oauth_revoke(request: Request, deps: Injected):
+    store = deps.store
+    try:
+        form = await _form(request)
+    except OAuthError as exc:
+        return _error(exc)
+    _mutate_free(store, lambda c: revoke(c, form))
+    return _answer({})
+
+
+@router.get(AUTHORIZE_PATH, include_in_schema=False)
+def oauth_authorize(request: Request, deps: Injected):
+    store = deps.store
+    settings = deps.auth.settings
+    who, query = request.state.identity, dict(request.query_params)
+    try:
+        grant, name, host = _mutate_free(store, lambda c: begin(c, settings, who, query))
+    except OAuthError as exc:
+        # Shown here, not sent back: anyone can register a client, and an error redirect sent before the person
+        # saw anything would make this address a way to bounce them to any site (RFC 9700 §4.11.2).
+        from .oidc import _page
+
+        return _page(settings, 400, "This sign-in link is not valid", html.escape(exc.description))
+    return consent_page(settings, who, name, grant, host)
+
+
+@router.post(AUTHORIZE_PATH, include_in_schema=False)
+async def oauth_decide(request: Request, deps: Injected):
+    store = deps.store
+    auth = deps.auth
     settings = auth.settings
-
-    def mutate_free(fn):
-        with store.transaction() as c:
-            return fn(c)
-
-    def doc(body):
-        return _answer(body)
-
-    for path in (
-        RESOURCE_METADATA_PATH,
-        "/.well-known/oauth-protected-resource",
-        "/.well-known/oauth-protected-resource/api/v2/mcp",
-    ):
-        app.add_api_route(path, lambda: doc(protected_resource(settings)), methods=["GET"], include_in_schema=False)
-    for path in (
-        PREFIX + "/.well-known/oauth-authorization-server",
-        PREFIX + "/.well-known/openid-configuration",
-        "/.well-known/oauth-authorization-server/api/v2/oauth",
-        "/.well-known/openid-configuration/api/v2/oauth",
-    ):
-        app.add_api_route(path, lambda: doc(server_metadata(settings)), methods=["GET"], include_in_schema=False)
-
-    @app.post(PREFIX + "/register", include_in_schema=False)
-    async def oauth_register(request: Request):
-        try:
-            body = json.loads(await _body(request) or b"{}")
-            if not isinstance(body, dict):
-                raise ValueError
-        except OAuthError as exc:
-            return _error(exc)
-        except ValueError:
-            return _error(OAuthError("invalid_client_metadata", "Send a JSON object"))
-        try:
-            return _answer(mutate_free(lambda c: register_client(c, body)), 201)
-        except OAuthError as exc:
-            return _error(exc)
-
-    @app.post(PREFIX + "/token", include_in_schema=False)
-    async def oauth_token(request: Request):
-        try:
-            form = await _form(request)
-            issued = mutate_free(lambda c: exchange(c, auth, form))
-        except OAuthError as exc:
-            return _error(exc)
-        return _error(issued) if isinstance(issued, OAuthError) else _answer(issued)
-
-    @app.post(PREFIX + "/revoke", include_in_schema=False)
-    async def oauth_revoke(request: Request):
-        try:
-            form = await _form(request)
-        except OAuthError as exc:
-            return _error(exc)
-        mutate_free(lambda c: revoke(c, form))
-        return _answer({})
-
-    @app.get(AUTHORIZE_PATH, include_in_schema=False)
-    def oauth_authorize(request: Request):
-        who, query = request.state.identity, dict(request.query_params)
-        try:
-            grant, name, host = mutate_free(lambda c: begin(c, settings, who, query))
-        except OAuthError as exc:
-            # Shown here, not sent back: anyone can register a client, and an error redirect sent before the person
-            # saw anything would make this address a way to bounce them to any site (RFC 9700 §4.11.2).
-            from .oidc import _page
-
-            return _page(settings, 400, "This sign-in link is not valid", html.escape(exc.description))
-        return consent_page(settings, who, name, grant, host)
-
-    @app.post(AUTHORIZE_PATH, include_in_schema=False)
-    async def oauth_decide(request: Request):
-        try:
-            form = await _form(request)
-        except OAuthError as exc:
-            raise Problem("oauth_request", exc.description, exc.status) from None
-        target = mutate_free(
-            lambda c: decide(
-                c, auth, settings, request.state.identity, form.get("grant", ""), form.get("decision") == "allow"
-            )
-        )
-        return RedirectResponse(target, 303)
+    try:
+        form = await _form(request)
+    except OAuthError as exc:
+        raise Problem("oauth_request", exc.description, exc.status) from None
+    target = _mutate_free(
+        store,
+        lambda c: decide(
+            c, auth, settings, request.state.identity, form.get("grant", ""), form.get("decision") == "allow"
+        ),
+    )
+    return RedirectResponse(target, 303)

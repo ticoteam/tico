@@ -1,6 +1,6 @@
 // The one way the app talks to the server: same-origin cookie, JSON in and out, an Idempotency-Key on every write,
 // retries through a restart, and refusals as typed errors. Only src/api, src/data, src/live and features' queries.ts may call it (lint).
-import type { Problem } from '@/api/schema';
+import type { ApiOperations, Problem } from '@/api/schema';
 import { newId } from '@/lib/ids';
 
 /** A refusal or failure. `code` is the server's Problem code, `network` when nothing answered, `http_<status>` otherwise. */
@@ -32,6 +32,47 @@ export interface RequestOptions {
   idempotencyKey?: string;
   /** Send it once, retries or not: the caller has its own (the live stream's probe). */
   once?: boolean;
+  /** Let the send outlive the page (fetch's keepalive): a beacon sent as the tab hides or closes. */
+  keepalive?: boolean;
+}
+
+// The server tags a few reads every open page repeats (backend/json_response.py TAGGED) by their bytes. Their last
+// answer is kept here by URL; asked again with its tag and unchanged, the server answers 304 with no body and the kept
+// text is parsed again, so each caller still gets its own object. A 304 may carry a newer tag for the same answer (a
+// task list's first part moves with any change elsewhere, backend/task_list_routes.py): that tag is kept, so the next
+// read is the server's cheap 304. Bounded by count and bytes, oldest dropped first; one answer as big as a full task
+// board is kept. Forgotten on a sign-out or any 401 (forgetTagged), so one person's answers never answer another's: an
+// answer that lands after that is not kept.
+const TAGGED_MAX = 64;
+const TAGGED_MAX_BYTES = 12_000_000;
+const TAGGED_ONE_MAX_BYTES = 3_000_000;
+const tagged = new Map<string, { etag: string; text: string }>();
+let taggedBytes = 0;
+let taggedGeneration = 0;
+
+function untag(url: string): void {
+  const held = tagged.get(url);
+  if (!held) return;
+  taggedBytes -= held.text.length;
+  tagged.delete(url);
+}
+
+function keepTagged(url: string, etag: string, text: string): void {
+  untag(url);
+  if (text.length > TAGGED_ONE_MAX_BYTES) return;
+  tagged.set(url, { etag, text });
+  taggedBytes += text.length;
+  for (const [oldest] of tagged) {
+    if (tagged.size <= TAGGED_MAX && taggedBytes <= TAGGED_MAX_BYTES) break;
+    untag(oldest);
+  }
+}
+
+/** Drop every kept tagged answer: a sign-out, or the session gone (data/held.ts). */
+export function forgetTagged(): void {
+  tagged.clear();
+  taggedBytes = 0;
+  taggedGeneration += 1;
 }
 
 // A restart (an update, a deploy) answers 503 "Tico is starting" from the proxy for about 30 s, and a dropped
@@ -56,21 +97,45 @@ async function request<T>(method: Method, path: ApiPath, body?: unknown, opts: R
   if (method !== 'GET') headers.set('Idempotency-Key', opts.idempotencyKey ?? newId());
   const resend = !opts.once && (method === 'GET' || opts.idempotencyKey !== undefined);
   const until = Date.now() + RETRY_FOR_MS;
+  const kept = method === 'GET' ? tagged.get(path) : undefined;
+  if (kept) headers.set('If-None-Match', kept.etag);
+  const generation = taggedGeneration;
 
   for (let wait = RETRY_FIRST_MS; ; wait = Math.min(wait * 2, RETRY_MAX_MS)) {
     // Null when nothing answered (a drop, the server down with no proxy holding it).
     let res: Response | null;
     try {
-      res = await fetch(path, { method, headers, body: payload ?? null, credentials: 'same-origin', signal: opts.signal ?? null });
+      // no-store: the browser keeps no copy of its own, so a 304 for the tag sent above reaches this code as one
+      res = await fetch(path, {
+        method,
+        headers,
+        body: payload ?? null,
+        credentials: 'same-origin',
+        signal: opts.signal ?? null,
+        cache: 'no-store',
+        ...(opts.keepalive && { keepalive: true }),
+      });
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') throw err;
       res = null;
     }
+    if (res?.status === 304 && kept) {
+      // kept again as the newest, so a read every page repeats is the last to be dropped
+      if (generation === taggedGeneration) keepTagged(path, res.headers.get('ETag') ?? kept.etag, kept.text);
+      return JSON.parse(kept.text) as T;
+    }
     if (res?.ok) {
       if (res.status === 204) return undefined as T;
       const type = res.headers.get('Content-Type') ?? '';
-      return (type.includes('json') ? await res.json() : await res.text()) as T;
+      if (!type.includes('json')) return (await res.text()) as T;
+      const etag = method === 'GET' ? res.headers.get('ETag') : null;
+      if (!etag) return (await res.json()) as T;
+      const text = await res.text();
+      const value = JSON.parse(text) as T;
+      if (generation === taggedGeneration) keepTagged(path, etag, text);
+      return value;
     }
+    if (res?.status === 401) forgetTagged();
     const failed = res === null ? new ApiError(0, 'network', 'The server did not answer', true) : await toError(res);
     // Offline by the browser's word: the write's own holding (data/held.ts) takes over at once.
     // A missing file needs storage to be restored. Let the viewer show the failure while other reads keep retrying through a restart.
@@ -151,3 +216,64 @@ export const api = {
   /** `body` only for the few routes that take one on DELETE (the server answers 422 without it). */
   delete: <T>(path: ApiPath, opts?: RequestOptions, body?: unknown) => request<T>('DELETE', path, body, opts),
 };
+
+/* Typed operations. `operation('PATCH /api/v2/groups/{gid}', { path: { gid }, body: { lead } }, { idempotencyKey })`
+   is `api.patch` with the OpenAPI v2 spec's types checked by tsc: a path or method the API does not have, a missing or
+   wrong path or query parameter, a body field it does not take, or a use of a field its answer does not have fails
+   `npm run typecheck`. A path part is encoded, so pass it raw. One call names one operation (a union of names is
+   refused). Only routes that carry JSON (or a form) are in ApiOperations: a stream, file bytes, an image, CSV or HTML
+   keep their own reads.
+   The types are ApiOperations in schema.d.ts (scripts/gen_ui_types.py, from backend/openapi_v2.py). The call goes
+   through `request`, so the caller still owns its Idempotency-Key, its abort signal and `once`, and retries are the
+   same; caching, optimistic writes and the live stream's invalidation stay with src/data (`write`, query keys).
+   New calls use it, and a feature moves to it when it is next touched (the Team chart's groups were first:
+   features/company/queries.ts). `api.get<T>` stays for a route outside the spec. */
+
+export type OperationName = keyof ApiOperations;
+type Empty = Record<never, never>;
+type PathInput<O extends ApiOperations[OperationName]> = [O['path']] extends [never] ? { path?: never } : { path: O['path'] };
+type QueryInput<O extends ApiOperations[OperationName]> = [O['query']] extends [never]
+  ? { query?: never }
+  : Empty extends O['query']
+    ? { query?: O['query'] }
+    : { query: O['query'] };
+type BodyInput<O extends ApiOperations[OperationName]> = [O['body']] extends [never]
+  ? { body?: never }
+  : O['bodyRequired'] extends true
+    ? { body: O['body'] }
+    : { body?: O['body'] };
+/** What one operation takes: its path parameters, its query and its body, each only where the spec has one. */
+export type OperationInput<K extends OperationName> = PathInput<ApiOperations[K]> & QueryInput<ApiOperations[K]> & BodyInput<ApiOperations[K]>;
+/** What one operation answers (`void` for an empty answer, `string` for a stream or file). */
+export type OperationAnswer<K extends OperationName> = ApiOperations[K]['response'];
+/** True for a union of names: its input types would mix, so one call could send one operation's input to another. */
+type Several<K, All = K> = K extends unknown ? ([All] extends [K] ? false : true) : never;
+type OperationArgs<K extends OperationName> = [Several<K>] extends [false]
+  ? Empty extends OperationInput<K>
+    ? [input?: OperationInput<K>, opts?: RequestOptions]
+    : [input: OperationInput<K>, opts?: RequestOptions]
+  : [one_operation_per_call: never];
+
+/** The URL for one call: each `{name}` from `path`, encoded, then the query's set values in the order given (a list
+    as the key repeated; undefined and null left out). */
+function operationUrl(template: string, path: Record<string, string | number> = {}, query: Record<string, unknown> = {}): ApiPath {
+  const filled = template.replace(/\{([^}]+)\}/g, (_, name: string) => {
+    const value = path[name];
+    if (value === undefined) throw new Error(`${template} needs ${name}`);
+    return encodeURIComponent(String(value));
+  });
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(query)) {
+    for (const one of Array.isArray(value) ? value : [value]) if (one !== undefined && one !== null) search.append(key, String(one));
+  }
+  const text = search.toString();
+  return (text ? `${filled}?${text}` : filled) as ApiPath;
+}
+
+/** One typed call by its "METHOD /path" in the OpenAPI v2 spec. */
+export function operation<K extends OperationName>(name: K, ...[input, opts]: OperationArgs<K>): Promise<OperationAnswer<K>> {
+  const space = name.indexOf(' ');
+  const method = name.slice(0, space) as Method;
+  const given = (input ?? {}) as { path?: Record<string, string | number>; query?: Record<string, unknown>; body?: unknown };
+  return request<OperationAnswer<K>>(method, operationUrl(name.slice(space + 1), given.path, given.query), given.body, opts);
+}

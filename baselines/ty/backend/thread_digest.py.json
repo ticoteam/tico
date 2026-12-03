@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "backend/thread_digest.py": [
+      {
+        "rule": "unsupported-operator",
+        "startColumn": 71,
+        "endColumn": 100,
+        "lineCount": 1
+      }
+    ]
+  }
+}

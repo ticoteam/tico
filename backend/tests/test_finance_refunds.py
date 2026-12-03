@@ -1,10 +1,10 @@
-"""Refunds bank-side (backend/finance/refunds.py): money in from a merchant the books paid, from the same account, reverses
+"""Refunds bank-side (backend/modules/finance/finance/refunds.py): money in from a merchant the books paid, from the same account, reverses
 that money-out row's own lines in proportion and with their tags, and links to it. A refund that cannot be told apart
 from others stays new and is asked, with the candidates named. A refund of a charge in a closed month posts in the open
 period and keeps the charge's date in its memo."""
 
-from backend.finance import reads as FR
-from backend.finance.store import banking as SK
+from backend.modules.finance.finance import reads as FR
+from backend.modules.finance.finance.store import banking as SK
 from backend.tests.helpers.finance_fixtures import (
     AT,
     MERCURY,

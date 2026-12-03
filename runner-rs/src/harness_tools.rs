@@ -32,18 +32,8 @@ const METHODS: &[&str] = &["npm", "pip", "script", "binary"];
 const POLICIES: &[&str] = &["latest", "pinned"];
 const AUTH_METHODS: &[&str] = &["device-code", "subscription", "api-key"];
 const ACTIONS: &[&str] = &["update", "pin", "unpin"];
-/// The adapters hosts/mod.rs has (a manifest's `host` must name one).
-const HOSTS: &[&str] = &[
-    "antigravity",
-    "claude",
-    "codex",
-    "cursor",
-    "gemini",
-    "grok",
-    "musecode",
-    "pi",
-    "fake",
-];
+/// The adapters hosts/mod.rs has (a manifest's `host` must name one, unless it runs on the generic ACP host).
+const HOSTS: &[&str] = &["antigravity", "claude", "codex", "musecode", "pi", "fake"];
 const VERSION_TIMEOUT_S: u64 = 60;
 pub const CHECK_EVERY_S: f64 = 24.0 * 3600.0;
 const RETRY_AFTER_S: f64 = 30.0 * 60.0;
@@ -61,6 +51,7 @@ const BUILT_IN: &[(&str, &str)] = &[
         include_str!("../harnesses/claude-code.toml"),
     ),
     ("codex.toml", include_str!("../harnesses/codex.toml")),
+    ("copilot.toml", include_str!("../harnesses/copilot.toml")),
     (
         "cursor-agent.toml",
         include_str!("../harnesses/cursor-agent.toml"),
@@ -244,6 +235,8 @@ pub struct Manifest {
     /// Variables every command the runner runs with this harness sets (version probes, logins), e.g. an
     /// auto-updater's off switch. Sorted by name.
     pub env: Vec<(String, String)>,
+    /// `protocol = "acp"`: the CLI runs on the generic ACP host (hosts/acp_host.rs) as its `[acp]` table says.
+    pub acp: Option<crate::hosts::acp_host::AcpSpec>,
 }
 
 impl Manifest {
@@ -260,6 +253,15 @@ impl Manifest {
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string()
+    }
+
+    /// Whether the runner makes each copy it installs read-only (`install.read_only`): a CLI that would replace itself
+    /// with a release the runner never checked cannot, and only the runner's own next install changes what runs.
+    pub fn read_only(&self) -> bool {
+        self.install
+            .get("read_only")
+            .and_then(toml::Value::as_bool)
+            .unwrap_or(false)
     }
 
     /// Where the executable sits inside one install directory.
@@ -356,6 +358,8 @@ pub fn parse(data: &toml::Table, source: &str) -> Result<Manifest, String> {
         "env",
         "runtime",
         "capabilities",
+        "protocol",
+        "acp",
     ];
     let mut extra: Vec<&String> = data
         .keys()
@@ -393,10 +397,22 @@ pub fn parse(data: &toml::Table, source: &str) -> Result<Manifest, String> {
     let Some(name) = name else {
         return Err(format!("{at}: name is required"));
     };
-    let host = data.get("host").and_then(|v| v.as_str()).unwrap_or("");
-    if !name_re.is_match(host) || !HOSTS.contains(&host) {
+    let acp = match data.get("protocol") {
+        None => false,
+        Some(toml::Value::String(p)) if p == "acp" => true,
+        Some(toml::Value::String(p)) if p == "native" => false,
+        Some(_) => return Err(format!("{at}: protocol is native or acp")),
+    };
+    if acp != data.contains_key("acp") {
         return Err(format!(
-            "{at}: host '{host}' is not an adapter in runner-rs/src/hosts/"
+            "{at}: protocol = \"acp\" and an [acp] table go together"
+        ));
+    }
+    let host = data.get("host").and_then(|v| v.as_str()).unwrap_or("");
+    // An ACP CLI needs no adapter of its own: its host is the name the runner knows it by.
+    if !name_re.is_match(host) || !(acp || HOSTS.contains(&host)) {
+        return Err(format!(
+            "{at}: host '{host}' is not an adapter in runner-rs/src/hosts/ (an ACP CLI says protocol = \"acp\")"
         ));
     }
     let executable = data
@@ -426,6 +442,9 @@ pub fn parse(data: &toml::Table, source: &str) -> Result<Manifest, String> {
             "{at}: install.method must be one of {}",
             METHODS.join(", ")
         ));
+    }
+    if install.get("read_only").is_some_and(|v| !v.is_bool()) {
+        return Err(format!("{at}: install.read_only is true or false"));
     }
     let https = |k: &str| s(k).is_some_and(|u| u.starts_with("https://"));
     match method {
@@ -671,7 +690,37 @@ pub fn parse(data: &toml::Table, source: &str) -> Result<Manifest, String> {
             ))
         }
     };
+    // The runner finds an executable, login and [env] by host and capabilities by runtime: one name for both.
+    if acp && runtime != host {
+        return Err(format!(
+            "{at}: an ACP harness's runtime is its host ({host})"
+        ));
+    }
+    let acp = match data.get("acp") {
+        Some(raw) if acp => {
+            let mut spec = crate::hosts::acp_host::AcpSpec::parse(raw, executable, &at)?;
+            // Which `authenticate` method a session asks for depends on whether an API key signs the turn in.
+            spec.api_key_env = keys.clone();
+            // `load_minimum` reads the version as the manifest says the CLI tells it.
+            spec.version_args = version_args.clone();
+            spec.version_pattern = pattern.clone();
+            Some(spec)
+        }
+        _ => None,
+    };
     let capabilities = parse_capabilities(data.get("capabilities"), &at)?;
+    // An ACP agent takes a message mid-turn only through a method of its own: steering without one cannot work.
+    if capabilities.steer && acp.as_ref().is_some_and(|a| a.steer_method.is_empty()) {
+        return Err(format!(
+            "{at}: capabilities.steer on an ACP harness needs acp.steer_method"
+        ));
+    }
+    // The generic ACP host starts its agent as the bot user, not a leased per-turn user: it cannot keep that promise.
+    if acp.is_some() && capabilities.isolated_user {
+        return Err(format!(
+            "{at}: an ACP harness runs as the bot user; capabilities.isolated_user is not supported"
+        ));
+    }
     Ok(Manifest {
         id: ident.into(),
         name: name.into(),
@@ -692,6 +741,7 @@ pub fn parse(data: &toml::Table, source: &str) -> Result<Manifest, String> {
         runtime,
         capabilities,
         env,
+        acp,
     })
 }
 
@@ -939,6 +989,19 @@ pub fn login_command(runtime: &str) -> Option<Login> {
 
 fn manifest_for(runtime: &str) -> Option<&'static Manifest> {
     manifests().values().find(|m| m.runtime == runtime)
+}
+
+/// The oldest supported and the known-broken releases of `runtime`'s CLI (`[version]`), none for a runtime with no
+/// manifest.
+pub fn compat_for(runtime: &str) -> crate::cli_compat::Compat {
+    manifest_for(runtime)
+        .map(|m| m.compat.clone())
+        .unwrap_or_default()
+}
+
+/// How the generic ACP host runs `runtime`, when its manifest says `protocol = "acp"`.
+pub fn acp_spec(runtime: &str) -> Option<crate::hosts::acp_host::AcpSpec> {
+    manifest_for(runtime).and_then(|m| m.acp.clone())
 }
 
 /// The capabilities of `runtime`'s manifest, else every fallback (a runtime with no manifest).
@@ -1327,16 +1390,7 @@ impl Harnesses {
         if let Some(v) = self.versions.get(&key) {
             return v.clone();
         }
-        let version = run(path.as_os_str(), &m.version_args, &m.env, timeout_s)
-            .ok()
-            .filter(|(code, _)| *code == 0)
-            .and_then(|(_, out)| {
-                Regex::new(&m.version_pattern)
-                    .ok()?
-                    .captures(&out)
-                    .map(|c| c[1].to_string())
-            })
-            .unwrap_or_default();
+        let version = version_of(m, path, timeout_s);
         if !version.is_empty() {
             self.versions.insert(key, version.clone());
         }
@@ -1502,7 +1556,7 @@ impl Harnesses {
             if daily(&self.staged[&id]) && self.policy(&m).0 != "latest" {
                 let job = self.staged.remove(&id).unwrap();
                 if let Some((dir, version)) = &job.staged {
-                    let _ = std::fs::remove_dir_all(dir);
+                    remove_install(dir);
                     log(&format!(
                         "Tico runner: dropped the {} {version} update; it is pinned on this computer",
                         m.name
@@ -1523,7 +1577,7 @@ impl Harnesses {
             let job = self.staged.remove(&id).unwrap();
             if self.turned_off(&id) {
                 if let Some((dir, _)) = &job.staged {
-                    let _ = std::fs::remove_dir_all(dir);
+                    remove_install(dir);
                 }
                 if !job.request.is_empty() {
                     self.results.push((
@@ -1537,24 +1591,19 @@ impl Harnesses {
             self.commit(&m, job, why.unwrap_or_default());
         }
         for (id, m) in self.manifests.clone() {
-            // Once per process, at a moment nothing is staged or installing for it and no turn uses it.
-            if !self.pruned.contains(&id)
-                && !self.staged.contains_key(&id)
-                && self.job.as_ref().is_none_or(|(j, _)| j.harness != id)
-                && !busy().contains(&m.host)
+            let off = self.turned_off(&id);
+            if (!off && self.pruned.contains(&id))
+                || self.staged.contains_key(&id)
+                || self.job.as_ref().is_some_and(|(j, _)| j.harness == id)
+                || busy().contains(&m.host)
             {
-                self.pruned.insert(id.clone());
-                self.prune(&m);
+                continue;
             }
-        }
-        for (id, m) in self.manifests.clone() {
-            // Turned off: removed at a moment no turn uses it and nothing is being installed for it.
-            if self.turned_off(&id)
-                && !busy().contains(&m.host)
-                && !self.staged.contains_key(&id)
-                && self.job.as_ref().is_none_or(|(j, _)| j.harness != id)
-            {
+            if off {
                 self.remove(&m);
+            } else {
+                self.prune(&m);
+                self.pruned.insert(id);
             }
         }
         if self.job.is_none() {
@@ -1751,7 +1800,7 @@ impl Harnesses {
         if link {
             let _ = std::fs::remove_file(&entry);
         }
-        let _ = std::fs::remove_dir_all(&root);
+        remove_install(&root);
         self.versions.clear();
         for key in ["checked", "latest", "failed", "cold_wait"] {
             self.section(key).remove(&m.id);
@@ -1766,25 +1815,47 @@ impl Harnesses {
 
     /// Remove copies of `m` other than the one in use. A staged copy lives only in this process's memory, so one left
     /// by a runner that stopped before switching it in (or mid-install) is never switched in or removed otherwise.
-    fn prune(&mut self, m: &Manifest) {
+    fn prune(&self, m: &Manifest) {
+        use std::io::ErrorKind::NotFound;
+
         let root = self.tools.join(&m.id);
-        // No `current` at all: no copy is in use (a first install stopped midway). Any other doubt keeps everything.
+        if !std::fs::symlink_metadata(&root).is_ok_and(|md| md.is_dir()) {
+            return;
+        }
         let current = match std::fs::read_link(root.join("current")) {
-            Ok(target) => match target.file_name() {
-                Some(name) => Some(name.to_owned()),
-                None => return,
-            },
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(_) => return,
+            Ok(target)
+                if target.parent() == Some(Path::new(""))
+                    && std::fs::symlink_metadata(root.join(&target))
+                        .is_ok_and(|md| md.is_dir())
+                    && root.join(&target).join(m.bin_relative()).is_file() =>
+            {
+                Some(target.into_os_string())
+            }
+            // An interrupted first install has no current copy or runnable entry.
+            Err(e)
+                if e.kind() == NotFound
+                    && matches!(self.bin_dir().join(&m.executable).try_exists(), Ok(false)) =>
+            {
+                None
+            }
+            // If a switch left a broken pointer, keep the old copies for recovery.
+            _ => return,
         };
         let mut gone = 0;
         for old in std::fs::read_dir(&root).into_iter().flatten().flatten() {
-            let p = old.path();
-            let dir = std::fs::symlink_metadata(&p).is_ok_and(|md| md.file_type().is_dir());
-            if dir
-                && current.as_deref() != Some(old.file_name().as_os_str())
-                && std::fs::remove_dir_all(&p).is_ok()
+            let name = old.file_name();
+            // The installer names each managed copy with the first ten digits of a UUID (stage).
+            if !name
+                .to_str()
+                .is_some_and(|s| s.len() == 10 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                || current.as_ref() == Some(&name)
+                || !old.file_type().is_ok_and(|kind| kind.is_dir())
             {
+                continue;
+            }
+            let path = old.path();
+            remove_install(&path);
+            if matches!(path.try_exists(), Ok(false)) {
                 gone += 1;
             }
         }
@@ -1802,6 +1873,9 @@ impl Harnesses {
         let (dest, version) = job.staged.clone().unwrap();
         let bin = self.bin_dir();
         let switched = (|| -> std::io::Result<()> {
+            if m.read_only() {
+                seal(&dest)?;
+            }
             let link = root.join(".current.new");
             let _ = std::fs::remove_file(&link);
             std::os::unix::fs::symlink(dest.file_name().unwrap(), &link)?;
@@ -1824,7 +1898,7 @@ impl Harnesses {
                     .map(|md| md.file_type().is_symlink())
                     .unwrap_or(true);
                 if p.is_dir() && !link && p != dest {
-                    let _ = std::fs::remove_dir_all(&p);
+                    remove_install(&p);
                 }
             }
             Ok(())
@@ -1835,7 +1909,7 @@ impl Harnesses {
                 &job,
                 &format!("could not switch to the new version ({:?})", e.kind()),
             );
-            let _ = std::fs::remove_dir_all(&dest);
+            remove_install(&dest);
             return;
         }
         self.versions.clear();
@@ -2149,16 +2223,7 @@ fn stage(m: &Manifest, version: &str, tools: &Path) -> Result<Value, String> {
         if !path.exists() {
             return Err(format!("the install did not produce {}", m.bin_relative()));
         }
-        let found = run(path.as_os_str(), &m.version_args, &[], VERSION_TIMEOUT_S)
-            .ok()
-            .filter(|(c, _)| *c == 0)
-            .and_then(|(_, out)| {
-                Regex::new(&m.version_pattern)
-                    .ok()?
-                    .captures(&out)
-                    .map(|c| c[1].to_string())
-            })
-            .unwrap_or_default();
+        let found = version_of(m, &path, VERSION_TIMEOUT_S);
         if found.is_empty() {
             return Err(format!(
                 "{} does not answer {}",
@@ -2169,9 +2234,65 @@ fn stage(m: &Manifest, version: &str, tools: &Path) -> Result<Value, String> {
         Ok(json!({"dir": dest.display().to_string(), "version": found}))
     })();
     if result.is_err() {
-        let _ = std::fs::remove_dir_all(&dest);
+        remove_install(&dest);
     }
     result
+}
+
+/// The version the copy at `path` answers, asked with the harness's own `[env]` (agy's no-self-update setting among
+/// them): a new copy's first start comes before it is made read-only, and must not update it. Every check of an
+/// installed copy asks the same way. Empty when it does not answer.
+fn version_of(m: &Manifest, path: &Path, timeout_s: u64) -> String {
+    run(path.as_os_str(), &m.version_args, &m.env, timeout_s)
+        .ok()
+        .filter(|(c, _)| *c == 0)
+        .and_then(|(_, out)| {
+            Regex::new(&m.version_pattern)
+                .ok()?
+                .captures(&out)
+                .map(|c| c[1].to_string())
+        })
+        .unwrap_or_default()
+}
+
+/// Make the copy at `dir` read-only (`install.read_only`): no write bit on any of its folders or files. Symbolic links
+/// are left as they are, never followed.
+fn seal(dir: &Path) -> std::io::Result<()> {
+    let md = std::fs::symlink_metadata(dir)?;
+    if md.file_type().is_symlink() {
+        return Ok(());
+    }
+    if md.is_dir() {
+        for entry in std::fs::read_dir(dir)? {
+            seal(&entry?.path())?;
+        }
+    }
+    std::fs::set_permissions(
+        dir,
+        std::fs::Permissions::from_mode(md.permissions().mode() & !0o222),
+    )
+}
+
+/// Remove an installed copy, read-only or not: its folders are made the runner's to change again first, as
+/// `remove_dir_all` cannot empty a folder without its write bit.
+fn remove_install(dir: &Path) {
+    fn open(dir: &Path) {
+        let Ok(md) = std::fs::symlink_metadata(dir) else {
+            return;
+        };
+        if !md.is_dir() {
+            return;
+        }
+        let _ = std::fs::set_permissions(
+            dir,
+            std::fs::Permissions::from_mode(md.permissions().mode() | 0o700),
+        );
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            open(&entry.path());
+        }
+    }
+    open(dir);
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 fn install(m: &Manifest, version: &str, dest: &Path) -> Result<(), String> {
@@ -2448,7 +2569,16 @@ pub fn turn_done(aid: &str) {
         .lock()
         .unwrap()
         .remove(aid);
-    turn_seen(&hosts.unwrap_or_else(|| HOSTS.iter().map(|h| h.to_string()).collect()));
+    turn_seen(&hosts.unwrap_or_else(every_host));
+}
+
+/// Every host a turn can run on: the adapters and each manifest's (the generic ACP host's CLIs among them).
+fn every_host() -> Vec<String> {
+    let mut all: Vec<String> = HOSTS.iter().map(|h| h.to_string()).collect();
+    all.extend(manifests().values().map(|m| m.host.clone()));
+    all.sort();
+    all.dedup();
+    all
 }
 
 /// Host names running turns use; with turns active but none registered, every host (never switch mid-turn).
@@ -2458,7 +2588,7 @@ pub fn busy(active: &HashSet<String>) -> HashSet<String> {
     for aid in active {
         match turns.get(aid) {
             Some(r) => busy.extend(r.iter().cloned()),
-            None => busy.extend(HOSTS.iter().map(|h| h.to_string())),
+            None => busy.extend(every_host()),
         }
     }
     busy
@@ -2599,10 +2729,132 @@ mod tests {
         .unwrap()
     }
 
+    /// A manifest for a CLI that speaks ACP and has no Rust host: the whole registration.
+    const ACP_CLI: &str = r#"id = "acme-agent"
+name = "Acme Agent"
+host = "acme"
+executable = "acme"
+providers = ["acme"]
+protocol = "acp"
+
+[auth]
+methods = ["api-key"]
+api_key_env = ["ACME_API_KEY"]
+
+[acp]
+args = ["--acp", "--model", "{model}"]
+default_model = "acme-1"
+"#;
+
+    fn acp_manifest(text: &str) -> Result<Manifest, String> {
+        parse(&toml::from_str(text).unwrap(), "acme-agent.toml")
+    }
+
+    #[test]
+    fn an_acp_cli_is_registered_by_its_manifest_alone() {
+        let m = acp_manifest(ACP_CLI).unwrap();
+        assert_eq!((m.host.as_str(), m.runtime.as_str()), ("acme", "acme"));
+        let spec = m.acp.expect("protocol = \"acp\" carries its [acp] table");
+        assert_eq!(
+            spec.argv("acme", None, None),
+            ["acme", "--acp", "--model", "acme-1"]
+        );
+        assert_eq!(spec.label, "acme");
+        // GitHub Copilot, Grok Build, the Gemini CLI and Cursor's agent are four: their manifests, not Rust hosts, say how they run.
+        let all = built_in();
+        let acp: Vec<&str> = all
+            .iter()
+            .filter(|(_, m)| m.acp.is_some())
+            .map(|(id, _)| id.as_str())
+            .collect();
+        assert_eq!(acp, ["copilot", "cursor-agent", "gemini-cli", "grok"]);
+        assert_eq!(acp_spec("copilot"), all["copilot"].acp);
+        assert_eq!(executable_for("copilot"), "copilot");
+        assert_eq!(acp_spec("grok"), all["grok"].acp);
+        assert_eq!(acp_spec("gemini"), all["gemini-cli"].acp);
+        assert_eq!(acp_spec("cursor"), all["cursor-agent"].acp);
+        assert_eq!(
+            acp_spec("pi"),
+            None,
+            "pi keeps its own host until its ACP adapter is turned on"
+        );
+        assert_eq!(executable_for("grok"), "grok");
+
+        let cases = [
+            (ACP_CLI.replace("protocol = \"acp\"\n", ""), "protocol = \"acp\" and an [acp] table go together"),
+            (
+                ACP_CLI.replace("[acp]\nargs = [\"--acp\", \"--model\", \"{model}\"]\ndefault_model = \"acme-1\"\n", ""),
+                "protocol = \"acp\" and an [acp] table go together",
+            ),
+            (ACP_CLI.replace("protocol = \"acp\"", "protocol = \"mcp\""), "protocol is native or acp"),
+            (ACP_CLI.replace("protocol = \"acp\"", "protocol = \"native\""), "protocol = \"acp\" and an [acp] table go together"),
+            (ACP_CLI.replace("host = \"acme\"", "host = \"acme\"\nruntime = \"acme-cli\""), "an ACP harness's runtime is its host (acme)"),
+            (ACP_CLI.replace("default_model = \"acme-1\"\n", ""), "acp.default_model is needed"),
+            (ACP_CLI.replace("host = \"acme\"", "host = \"Acme\""), "host 'Acme' is not an adapter"),
+            (
+                format!("{ACP_CLI}\n[capabilities]\nisolated_user = true\n"),
+                "an ACP harness runs as the bot user; capabilities.isolated_user is not supported",
+            ),
+        ];
+        for (text, error) in cases {
+            let got = acp_manifest(&text).unwrap_err();
+            assert!(got.contains(error), "{got}");
+        }
+        // Without protocol = "acp" a host must be a Rust adapter, and Grok no longer has one.
+        let native = ACP_CLI.replace("protocol = \"acp\"\n", "").replace(
+            "[acp]\nargs = [\"--acp\", \"--model\", \"{model}\"]\ndefault_model = \"acme-1\"\n",
+            "",
+        );
+        assert!(acp_manifest(&native)
+            .unwrap_err()
+            .contains("host 'acme' is not an adapter"));
+        // Nor do the Gemini CLI and Cursor's agent since they moved onto the generic host.
+        for (file, host) in [
+            ("grok.toml", "grok"),
+            ("gemini-cli.toml", "gemini"),
+            ("cursor-agent.toml", "cursor"),
+        ] {
+            let text = BUILT_IN.iter().find(|(n, _)| *n == file).unwrap().1;
+            let mut native: toml::Table = toml::from_str(text).unwrap();
+            assert!(native.remove("protocol").is_some() && native.remove("acp").is_some());
+            let got = parse(&native, file).unwrap_err();
+            assert!(
+                got.contains(&format!("host '{host}' is not an adapter")),
+                "{got}"
+            );
+        }
+        // Two ACP CLIs are two hosts: each claims its own name.
+        let other = ACP_CLI
+            .replace("acme-agent", "beta-agent")
+            .replace("\"acme\"", "\"beta\"");
+        let both = load_from(&[
+            ("acme-agent.toml".into(), ACP_CLI.into()),
+            ("beta-agent.toml".into(), other),
+        ])
+        .unwrap();
+        assert_eq!(both.len(), 2);
+    }
+
+    #[test]
+    fn a_turn_not_yet_registered_holds_back_every_hosts_update_acp_clis_included() {
+        let aid = format!("unregistered-{}", uuid::Uuid::new_v4().simple());
+        let held = busy(&HashSet::from([aid]));
+        for host in ["claude", "codex", "gemini", "cursor", "grok"] {
+            assert!(
+                held.contains(host),
+                "{host} could update under a running turn: {held:?}"
+            );
+        }
+        assert!(
+            busy(&HashSet::new()).is_empty(),
+            "no turn holds nothing back"
+        );
+    }
+
     #[test]
     fn shipped_manifests_parse_and_claim_once() {
         let all = built_in();
-        assert_eq!(all.len(), 8);
+        assert_eq!(all.len(), 9);
         let claude = &all["claude-code"];
         assert_eq!(
             (
@@ -2643,13 +2895,17 @@ mod tests {
                 && all["codex"].capabilities.goal_runs_across_turns
                 && all["codex"].capabilities.persistent_session
         );
-        // Steering is declared, never inferred from a name: only Claude Code, Codex and pi take input mid-turn.
+        // Steering is declared, never inferred from a name: only Antigravity, Claude Code, Codex, Grok Build and pi take
+        // input mid-turn.
         let steers: Vec<&str> = all
             .iter()
             .filter(|(_, m)| m.capabilities.steer)
             .map(|(id, _)| id.as_str())
             .collect();
-        assert_eq!(steers, vec!["claude-code", "codex", "pi"]);
+        assert_eq!(
+            steers,
+            vec!["antigravity", "claude-code", "codex", "grok", "pi"]
+        );
         assert!(all["pi"].capabilities.persistent_session && all["pi"].capabilities.compaction);
         // Antigravity is a runtime of its own, kept between turns, installed by its script from Google's updater.
         let agy = &all["antigravity"];
@@ -2681,7 +2937,12 @@ mod tests {
         assert_eq!(login.connect_file, crate::model_subscriptions::AGY_TOKEN);
         assert_eq!(
             env_for("antigravity"),
-            [("AGY_CLI_DISABLE_AUTO_UPDATE".to_string(), "1".to_string())]
+            [
+                crate::model_subscriptions::FILE_STORAGE,
+                ("AGY_CLI_DISABLE_AUTO_UPDATE", "true"),
+                crate::model_subscriptions::OVER_SSH,
+            ]
+            .map(|(k, v)| (k.to_string(), v.to_string()))
         );
         let variants = BUILT_IN[0].1.to_string() + "\n[variants.other]\nhost = \"claude\"\n";
         assert!(
@@ -2957,6 +3218,120 @@ mod tests {
         assert!(m.h.next().is_none());
     }
 
+    /// The modes of a copy's folders and executable: none may be written once it is read-only.
+    fn writable_parts(copy: &Path, exe: &Path) -> Vec<String> {
+        let mut parts: Vec<&Path> = exe
+            .ancestors()
+            .take_while(|p| p.starts_with(copy))
+            .collect();
+        parts.push(copy);
+        parts
+            .into_iter()
+            .filter(|p| std::fs::symlink_metadata(p).unwrap().permissions().mode() & 0o222 != 0)
+            .map(|p| p.display().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn a_read_only_harness_cannot_replace_itself_and_its_old_copy_still_goes() {
+        let mut m = Machine::new(true);
+        m.h.check_every = f64::INFINITY; // no `step` here starts a real check
+        let id = "claude-code".to_string();
+        let mut manifest = m.h.manifests[&id].clone();
+        manifest
+            .install
+            .insert("read_only".into(), toml::Value::Boolean(true));
+        m.h.manifests.insert(id.clone(), manifest);
+        m.stage("2.1.300");
+        m.h.step(HashSet::new);
+        assert_eq!(m.turn_runs(), m.managed());
+        let first = m.h.tools.join("claude-code").join("2.1.300");
+        let exe = first.join("node_modules/.bin/claude");
+        assert!(
+            writable_parts(&first, &exe).is_empty(),
+            "{:?}",
+            writable_parts(&first, &exe)
+        );
+        // What a self-updating CLI does to itself: write over its executable, or put a new one beside it to move in.
+        if unsafe { libc::geteuid() } != 0 {
+            assert!(std::fs::OpenOptions::new().write(true).open(&exe).is_err());
+            assert!(std::fs::write(exe.with_extension("new"), b"#!/bin/sh\n").is_err());
+        }
+        // It still runs as installed.
+        let (code, out) = run(
+            exe.as_os_str(),
+            &["--version".into()],
+            &[],
+            VERSION_TIMEOUT_S,
+        )
+        .unwrap();
+        assert_eq!((code, out.trim()), (0, "2.1.300"));
+        // Tico's own next version goes in, and the read-only copy it replaces is removed.
+        m.stage("2.1.316");
+        m.h.step(HashSet::new);
+        let second = m.h.tools.join("claude-code").join("2.1.316");
+        assert!(!first.exists());
+        assert!(writable_parts(&second, &second.join("node_modules/.bin/claude")).is_empty());
+        // Turned off: the read-only copy goes too.
+        m.h.remove(&m.h.manifests[&id].clone());
+        assert!(!m.h.tools.join("claude-code").exists());
+    }
+
+    #[test]
+    fn a_new_copys_version_check_runs_with_the_harness_env() {
+        let dir = std::env::temp_dir().join(format!(
+            "tico-version-env-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let exe = dir.join("bin/agy");
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        // An agy that would update itself on this start unless told not to.
+        let seen = dir.join("tmpdir");
+        // ...and says which temp folder it was given.
+        let script = format!(
+            "#!/bin/sh\necho \"$TMPDIR\" > {}\n[ \"$AGY_CLI_DISABLE_AUTO_UPDATE\" = true ] && echo 1.5.16 || echo updating\n",
+            seen.display()
+        );
+        place_download(&exe, script.as_bytes()).unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let agy = built_in()["antigravity"].clone();
+        let mut h = Harnesses::new(dir.join("tools"), dir.join("harnesses.json"), built_in());
+        // A new copy's check before it is sealed, and the check of the installed copy the report and updates make.
+        for found in [
+            version_of(&agy, &exe, VERSION_TIMEOUT_S),
+            h.detect(&agy, &exe, VERSION_TIMEOUT_S),
+        ] {
+            assert_eq!(found, "1.5.16");
+            // The computer's own temp folder, as T3 Code's agy keeps (no folder of the runner's own).
+            assert_eq!(
+                std::fs::read_to_string(&seen).unwrap().trim(),
+                std::env::var("TMPDIR").unwrap_or_default()
+            );
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn only_antigravity_is_installed_read_only() {
+        let all = built_in();
+        let sealed: Vec<&str> = all
+            .values()
+            .filter(|m| m.read_only())
+            .map(|m| m.id.as_str())
+            .collect();
+        assert_eq!(sealed, ["antigravity"]);
+        let typo = BUILT_IN
+            .iter()
+            .find(|(n, _)| *n == "antigravity.toml")
+            .unwrap()
+            .1
+            .replace("read_only = true", "read_only = \"yes\"");
+        let data: toml::Table = toml::from_str(&typo).unwrap();
+        assert!(parse(&data, "antigravity.toml")
+            .unwrap_err()
+            .contains("install.read_only"));
+    }
+
     #[test]
     fn the_managed_copy_takes_over_between_turns_and_is_then_kept_current() {
         let mut m = Machine::new(true);
@@ -3075,7 +3450,7 @@ mod tests {
         // Shipped manifests: every entry parses, and a bad one is refused naming the file.
         let all = built_in();
         assert_eq!(all["claude-code"].compat.minimum, "2.1.74");
-        assert_eq!(all["codex"].compat.minimum, "0.136.0");
+        assert_eq!(all["codex"].compat.minimum, "0.140.0");
         let bad = BUILT_IN[0]
             .1
             .replace("broken = []", "broken = [\"~2.1.0\"]");
@@ -3187,17 +3562,20 @@ mod tests {
         assert!(m.managed().exists());
         // What runners that stopped before switching an update in (or mid-install) left behind.
         let root = m.h.tools.join("claude-code");
-        for left in ["2.1.301", "a1b2c3d4e5"] {
+        for left in ["abcdef0123", "a1b2c3d4e5", "local-notes"] {
             fake_cli(&root.join(left).join("node_modules/.bin/claude"), left);
         }
+        seal(&root.join("a1b2c3d4e5")).unwrap();
         m.h.pruned.clear(); // a new runner process
         m.h.step(|| HashSet::from(["claude".to_string()]));
         assert!(
-            root.join("2.1.301").exists(),
+            root.join("abcdef0123").exists(),
             "a turn uses the harness: nothing goes"
         );
         m.h.step(HashSet::new);
-        assert!(!root.join("2.1.301").exists() && !root.join("a1b2c3d4e5").exists());
+        assert!(!root.join("abcdef0123").exists());
+        assert!(!root.join("a1b2c3d4e5").exists());
+        assert!(root.join("local-notes").exists());
         assert!(root.join("2.1.300").exists());
         assert_eq!(m.turn_runs(), m.managed());
         assert_eq!(
@@ -3212,6 +3590,15 @@ mod tests {
         fresh.h.wanted.clear(); // no install job starts in its place
         fresh.h.step(HashSet::new);
         assert!(!half.exists());
+
+        // A failed switch can leave a broken pointer and a previous copy that may still work.
+        let prior = root.join("abcdef0123");
+        fake_cli(&prior.join("node_modules/.bin/claude"), "2.1.299");
+        std::fs::remove_file(root.join("current")).unwrap();
+        std::os::unix::fs::symlink("0123456789", root.join("current")).unwrap();
+        m.h.pruned.clear();
+        m.h.step(HashSet::new);
+        assert!(prior.exists());
     }
 
     #[test]

@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "backend/assistant_routines.py": [
+      {
+        "rule": "not-subscriptable",
+        "startColumn": 58,
+        "endColumn": 69,
+        "lineCount": 1
+      }
+    ]
+  }
+}

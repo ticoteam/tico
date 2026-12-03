@@ -6,7 +6,7 @@ from datetime import timedelta
 import pytest
 import time_machine
 
-from backend import demo
+from backend.modules.demo import demo
 from backend.tests.helpers.demo import NOW, signed_in
 
 WEEK_AGO = NOW - timedelta(days=7)
@@ -29,9 +29,9 @@ PAGES = {
     "library": page("docs", "docs"),
     "files": page("files", "files"),
     "pages": page("pages", "pages"),
-    # Library › Skills (ui/app/skills.ts): the directory, its usage and proposals (backend/demo_sections/skills.py).
+    # Library › Skills (ui/app/skills.ts): the directory, its usage and proposals (backend/modules/demo/demo_sections/skills.py).
     "skills": page("skills", "skills"),
-    # Library › Contacts (ui/app/directory.ts): the people the demo's company works with (backend/demo_sections/directory.py).
+    # Library › Contacts (ui/app/directory.ts): the people the demo's company works with (backend/modules/demo/demo_sections/directory.py).
     "contacts": page("entities/find/person", "rows"),
     "tools": page("tools", "integrations"),
     # The Tools page's one list (backend/api_tools.py); the old Connections row maps here until the nav drops it.
@@ -42,17 +42,17 @@ PAGES = {
     # The sidebar's Inbox header opens the Threads page on its Inbox view: the same threads.
     "inbox": page("threads", "threads"),
     "strategy": page("strategy", "bets"),
-    # Company › Products (ui/app/products.ts): what Acme Lights sells (backend/demo_sections/products.py).
+    # Company › Products (ui/app/products.ts): what Acme Lights sells (backend/modules/demo/demo_sections/products.py).
     "products": page("products", "products"),
-    # The Growth page is one read (backend/growth_core.py): its channels, and its retention grid from the demo's
-    # customers (backend/demo_sections/growth.py).
+    # The Growth page is one read (backend/modules/growth/growth_core.py): its channels, and its retention grid from
+    # the demo's customers (backend/modules/demo/demo_sections/growth.py).
     "growth": page("growth/read", "channels"),
     "growth-retention": page("growth/read", "retention", detail="retention"),
     "finance": page("finance/transactions", "rows"),
-    # Company › Risk (ui/app/risk.ts): its risks, and the open disputes under them (backend/demo_sections/risk.py).
+    # Company › Risk (ui/app/risk.ts): its risks, and the open disputes under them (backend/modules/demo/demo_sections/risk.py).
     "risk": page("risks", "risks"),
     "risk-disputes": page("matters", "matters", kind="dispute", open="true"),
-    # Risk › Obligations: the dates under the risks' standing rules (backend/demo_sections/risk.py DATES).
+    # Risk › Obligations: the dates under the risks' standing rules (backend/modules/demo/demo_sections/risk.py DATES).
     "risk-obligations": page("risk/obligations", "obligations"),
     "rules": page("rules", "rules"),
     # The Rules section's tabs, one row each under Rules (ui/app/org-rules.ts reads).

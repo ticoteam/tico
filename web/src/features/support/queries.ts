@@ -3,10 +3,11 @@ import { ApiError, api } from '@/api/client';
 import { meQuery, queryClient, quietRoot, write } from '@/data';
 import { browserFailures } from './failures';
 
-/* Tico support (backend/support.py): the person's tickets, drawn as one conversation. A message goes to the newest
+/* Tico support (backend/modules/support/support.py): the person's tickets, drawn as one conversation. A message goes to the newest
    ticket still open, or starts a new one; the person never sees a ticket. Replies come from Tico support's own server,
    which only a refresh asks, so nothing on the stream carries them: the chat asks while it is open (refreshQuery). */
 quietRoot('support');
+// These routes are outside the v2 contract (no api_v2 mark in backend/modules/support/support.py or backend/account_routes.py): they stay on `api`.
 
 const enc = encodeURIComponent;
 

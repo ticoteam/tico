@@ -338,3 +338,32 @@ def test_stalled_tasks_still_warn_and_a_measure_with_no_reading_says_so(company,
         unread = GL.score(c, GL.goal(c, waiting["id"]))
     assert later[20]["status"] == "yellow" and later[40]["status"] == "red", later
     assert unread["status"] == "gray" and not unread["reason"].startswith("No measure yet"), unread
+
+
+def test_goal_and_kpi_writes_go_through_the_services_the_handler_was_given(api):
+    """A goals write uses the request's injected services end to end, not a second read of the app's own: an override
+    of them (a test's recording writer) sees the write, archive and restore included."""
+    import dataclasses
+
+    from backend import deps as D
+
+    real = api.app.state.deps
+    writes = []
+
+    def recording(*args, **kwargs):
+        writes.append(args)
+        return real.mutate(*args, **kwargs)
+
+    async def given():
+        return dataclasses.replace(real, mutate=recording)
+
+    api.app.dependency_overrides[D.get_deps] = given
+    try:
+        company_goal(api)
+        assert len(writes) == 1
+        kid = post(api, "kpis", {"name": "Weekly teams", "unit": "teams", "cadence": "weekly"})["kpi"]["id"]
+        post(api, f"kpis/{kid}/archive", {})
+        post(api, f"kpis/{kid}/restore", {})
+        assert len(writes) == 4
+    finally:
+        api.app.dependency_overrides.pop(D.get_deps, None)

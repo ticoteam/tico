@@ -2,7 +2,7 @@
 export { queryClient } from './query-client';
 export { keys } from './keys';
 export { meQuery } from './session';
-export { configQuery, readConfigOnce, useInitialReleaseRefresh, type ReleaseOffer } from './config';
+export { configQuery, modulesOff, pageShown, readConfigOnce, useInitialReleaseRefresh, type ReleaseOffer } from './config';
 export { recordVisit } from './visits';
 export {
   RECENT_VIEWS,
@@ -10,11 +10,14 @@ export {
   forgetTask,
   faultedPage,
   forgetView,
+  isGoneView,
+  isOffView,
   nameOpenTask,
   noteView,
   pageFaulted,
   pageKey,
   recentViewsNow,
+  recentWho,
   setRecentHere,
   useFaultedPage,
   useOpenTask,
@@ -22,10 +25,12 @@ export {
   viewKey,
   type RecentView,
 } from './recentViews';
+export { invalidateOnScreen } from './onScreen';
 export { write, NeedsConnection, isNetworkError, quietRoot, isQuiet, QUIET_STALE_MS, type Write } from './optimistic';
-export { heldCount, useHeldCount, type HeldCount } from './held';
-export { directoryQuery, useActor, useActors, useDirectory, withStatus, type Actor, type Directory, type StatusLine, type Team } from './directory';
+export { clearHeld, heldCount, onConnectionStatus, sessionEpoch, useHeldCount, type ConnectionStatus, type HeldCount } from './held';
+export { directoryQuery, useActor, useActors, useDirectory, useDirectoryShape, useWorking, withStatus, type Actor, type Directory, type DirectoryShape, type StatusLine, type Team } from './directory';
 export { asksGone, needsYouItems, needsYouRead } from './needs';
+export { openingStarts, openingTook, readJustNow, readLanded, readStarts, taskMoved } from './taskReads';
 export { pageOwnersQuery, type PageOwnerRow, type PageOwners } from './pageOwners';
 export { rangeBytes, rangeText, rangeTextQuery, textOf, transient, zipList, zipListQuery, ZIP_NAMES, type Bytes, type Text, type ZipList } from './range';
 export { APP_FRAMES, APP_SANDBOX, bridge, useActSheet, useAppBridge, useAppSlot, type ActLine, type ActSheet, type AppPage } from './pageApp';

@@ -16,6 +16,12 @@ export interface SearchHit {
   name?: string;
   /** The right column: a stage, a time, a team. */
   meta?: string;
+  /** A task that is finished: listed after the open ones, under a divider and muted (done with a ✓). */
+  ended?: 'done' | 'closed';
+  /** A task's number: shown beside the title only when it is what was searched for. */
+  number?: number;
+  /** Where it lives (a task's pipeline): shown after the title only when another row has the same title. */
+  aside?: string;
   lead?: Lead;
   /** The action choosing it runs. */
   run: { id: string; input: unknown };

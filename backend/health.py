@@ -8,26 +8,29 @@ counts plus which computers are up and the day's failed runs, so it can check th
 """
 
 import json
-import os
-import shlex
+import os as os  # read by the moved checks (health_server) through health
+import shlex as shlex  # read by the moved checks (health_fleet, health_github) through health
 import sqlite3
 from datetime import datetime, timezone
 
+from fastapi import Request
+
 from . import (
     access,
+    api_routing,
     billing_check,
-    blob_s3,
+    blob_s3 as blob_s3,
     gateway_connection,
     hook_relay,
     hosted_updates,
     inbox_isolation,
     login_holds,
-    model_login,
+    model_login as model_login,
     models_preset,
     providers,
     read_cache,
     releases,
-    replication,
+    replication as replication,
     runner_versions,
     runs,
     setup_stuck,
@@ -35,8 +38,8 @@ from . import (
     usage_limits,
     watchers,
 )
-from .batch_work import report, storage_error
-from .getting_started import _person, _wanted_runtimes, own_bots
+from .batch_work import report as report, storage_error as storage_error
+from .getting_started import _person, _wanted_runtimes, own_bots as own_bots
 from . import runner_online
 
 
@@ -47,10 +50,98 @@ def _harness_name(runtime):
     return HARNESS_NAMES.get(runtime) or str(runtime).title()
 
 
-from .store import H, Problem, readiness_document
+from .store import H, Problem
 from .views import roster
 from . import bot_settings as BS
 from .api_contract import api_v2, error as answer_error
+from .deps import Injected
+from . import models as M
+from . import wait_reasons
+from .wait_reasons import BILLING as BILLING, BOT_SETTINGS, COMPUTERS, RUNS
+from .health_fleet import (
+    _login_dependencies as _login_dependencies,
+    _gateway_covered as _gateway_covered,
+    _login_problem as _login_problem,
+    runner_route_latency as runner_route_latency,
+    SESSION_WORKTREES_MAX as SESSION_WORKTREES_MAX,
+    SESSION_WORKTREES_DISK_SHARE as SESSION_WORKTREES_DISK_SHARE,
+    _session_worktrees as _session_worktrees,
+    _disk_row as _disk_row,
+    _computers as _computers,
+    _hosted_warnings as _hosted_warnings,
+    _reported as _reported,
+    _rejected as _rejected,
+    _needs_sign_in as _needs_sign_in,
+    _plans_held as _plans_held,
+    _subscription_runtimes as _subscription_runtimes,
+    _has_working_subscription as _has_working_subscription,
+    _rejected_summary as _rejected_summary,
+    _computer_login_fixes as _computer_login_fixes,
+    _rejected_fixes as _rejected_fixes,
+    SILENT_MINUTES as SILENT_MINUTES,
+    silent_computers as silent_computers,
+    quiet_minutes as quiet_minutes,
+    _bot_computers as _bot_computers,
+    _queue_items as _queue_items,
+    _queue_words as _queue_words,
+    _silent_words as _silent_words,
+    _fenced_queue_reason as _fenced_queue_reason,
+    _claimable as _claimable,
+    queue_counts as queue_counts,
+    _waiting as _waiting,
+    _limit as _limit,
+    refused_queues as refused_queues,
+    _movable as _movable,
+    runtime_choice as runtime_choice,
+    TURNS_ON_PURPOSE as TURNS_ON_PURPOSE,
+    turns_late as turns_late,
+    _stuck as _stuck,
+    holding_turns as holding_turns,
+    visible_turns as visible_turns,
+    _turn_words as _turn_words,
+    OUTSIDE_WAIT as OUTSIDE_WAIT,
+    updating_words as updating_words,
+    _can as _can,
+)
+from .health_github import (
+    PUBLISH_WARNING as PUBLISH_WARNING,
+    _unpublished as _unpublished,
+    _withheld as _withheld,
+    _history_check as _history_check,
+    missing_repositories as missing_repositories,
+    failed_repository_copies as failed_repository_copies,
+    repository_fix as repository_fix,
+    GITHUB_HEALTH as GITHUB_HEALTH,
+    token_failure as token_failure,
+    _github as _github,
+    _github_repo_create as _github_repo_create,
+    _github_workflows as _github_workflows,
+    _app_lacks as _app_lacks,
+    _github_release_cut as _github_release_cut,
+    _github_merge_ok as _github_merge_ok,
+    _github_workflow_edits as _github_workflow_edits,
+    note_github_token as note_github_token,
+    DENIES_WARNING as DENIES_WARNING,
+    GITHUB_WRITES as GITHUB_WRITES,
+    WRITE_VERBS as WRITE_VERBS,
+    harness_denies as harness_denies,
+    _harness_denies_check as _harness_denies_check,
+)
+from .health_server import (
+    BACKUP_UNSENT_FILES as BACKUP_UNSENT_FILES,
+    PROXIES as PROXIES,
+    _age_status as _age_status,
+    _unsent_limit as _unsent_limit,
+    _backups as _backups,
+    _key_files_words as _key_files_words,
+    SEALED_FIX as SEALED_FIX,
+    _sealed_secrets as _sealed_secrets,
+    KEY_LOST as KEY_LOST,
+    _signin as _signin,
+    _server_settings as _server_settings,
+    storage_settings as storage_settings,
+    storage_view as storage_view,
+)
 
 QUEUE_MINUTES = 15  # work that has waited this long on a computer that is up is stuck
 PERSON_QUEUE_MINUTES = 2  # a person's own message, sooner: someone is sitting there waiting for the reply
@@ -63,9 +154,11 @@ QUEUE_WAITS = (
     "lane_held",
     "cooling_off",
     "task_wait",
+    "verify_wait",
     "task_turn_out",
     "draft_wait",
     "draft_needs_plan",
+    "needs_plan",
     "handed_back",
     "claim_held",
     "scoped",
@@ -77,21 +170,9 @@ QUEUE_WAITS = (
 # Keep the stuck threshold compatible with older runners' twenty-minute claim window and fourteen-minute stop.
 # New runners hand unstarted work back immediately and cap active turns at five minutes by default.
 RESTART_STUCK_MINUTES = 34
-SILENT_MINUTES = 10  # a computer this quiet while work is queued for it has stopped, not blinked
 NEEDS_YOU_MINUTES = 30  # this quiet, its owner is asked to bring it back
-# A backup location that stays behind the database is warned about and then marked bad (replication.behind_warn_seconds,
-# replication.BEHIND_BAD_MIN_S). More local files than _unsent_limit() in Litestream's level-0 folder means uploads are not
-# getting through. The floor is for the default one-minute sync; a longer interval holds more files between uploads.
-BACKUP_UNSENT_FILES = 1000
 RECENT_HOURS = 24
 FAILED_RUNS = "#/settings/history?view=runs&failed=1"
-GITHUB_HEALTH = "github:token"
-PROXIES = {
-    "cloudflare": "Cloudflare Access",
-    "aws-alb": "an AWS load balancer",
-    "oidc": "OpenID Connect",
-    "owner-link": "the owner sign-in link Tico sends",
-}
 
 
 def _fix(label, href="", tab="", click=""):
@@ -131,70 +212,6 @@ def _diagnostic_summary(summary, items):
     return summary + (" " + lines if lines else "") + (f"; and {len(items) - 5} more." if len(items) > 5 else "")
 
 
-def _queue_items(rows, full, bot_reader):
-    items = []
-    for row in rows[:DIAGNOSTIC_LIMIT]:
-        if bot_reader and row['reason'] == 'no_slot':
-            continue  # Capacity is an explained queue, never a "no more slots" alert to a bot.
-        oldest = row.get("oldest_queued", row["oldest"])
-        minutes = max(0, quiet_minutes(oldest))
-        command = "tico run list " + shlex.quote(row["slug"])
-        fixes = [row["fix"]] if full and row.get("fix") else []
-        if bot_reader:
-            fixes = [_fix(command, "#/bot/" + row["bot"])]
-        # Check summaries enter support reports; private refusal context stays on the bot's display row.
-        why = (
-            "Quarantined: queued work waits for the quarantine to clear."
-            if row["reason"] == "quarantined"
-            else row["why"]
-        )
-        items.append(
-            {
-                "bot": row["bot"],
-                "name": row["name"],
-                "queued": row["queued"],
-                "dead": row.get("dead", 0),
-                "quarantine_held": row.get("quarantine_held", 0),
-                "held": row.get("held", 0),
-                "oldest": oldest,
-                "oldest_minutes": minutes,
-                "reason": row["reason"],
-                "text": f"{row['name'][:120]} ({row['slug']}): {_queue_words(row, minutes)}; {why}",
-                "fixes": fixes,
-                "fix": command if bot_reader else (row.get("fix") or {}).get("label", ""),
-            }
-        )
-    return items
-
-
-def _queue_words(row, minutes):
-    """A bot's queue in one phrase, split as Pipeline splits it: jobs that can start, jobs an interrupted run fences,
-    jobs held on purpose, and refusal-count holds. The age is the oldest job named first."""
-    words = []
-    if row["queued"]:
-        words.append(f"{_plural(row['queued'], 'job')} queued, oldest {minutes} min")
-    if row.get("dead"):
-        age = "" if row["queued"] else f", oldest {minutes} min"
-        words.append(f"{_plural(row['dead'], 'job')} behind an interrupted run awaiting review{age}")
-    if row.get("held"):
-        words.append(f"{row['held']} held on purpose")
-    if row.get("quarantine_held"):
-        words.append(f"{_plural(row['quarantine_held'], 'job')} held after repeated refusals; resumes after cooldown")
-    return "; ".join(words) or "nothing queued"
-
-
-def _silent_words(computer):
-    """The work waiting behind a silent computer, split as Pipeline splits it."""
-    words = [f"{_plural(computer['queued'], 'job')} queued"] if computer["queued"] else []
-    if computer["dead"]:
-        words.append(f"{_plural(computer['dead'], 'job')} behind an interrupted run awaiting review")
-    if computer.get("quarantine_held"):
-        words.append(
-            f"{_plural(computer['quarantine_held'], 'job')} held after repeated refusals; resumes after cooldown"
-        )
-    return " and ".join(words)
-
-
 def _plural(n, one, many=None):
     return f"{n} {one if n == 1 else many or one + 's'}"
 
@@ -206,377 +223,50 @@ ACTIVE_CONFIGS_SQL = (
 )
 
 
-def _login_dependencies(c, settings):
-    """Active bots by computer and runtime for the tools that use a computer login."""
-    from .harnesses import harness_caps, normalize_fallback, resolve_harness
-    from .shared_bots import follow
-
-    record, found = providers.load(c, settings), {}
-    paid = {(row["bot"], row["runtime"]) for row in read_cache.rows(c, "SELECT bot,runtime FROM agent_subscriptions")}
-    for row in read_cache.rows(c, ACTIVE_CONFIGS_SQL):
-        config = providers.fill(record, follow(c, row['bot'], H._json(row['config'], {}) or {}))
-        fallback = normalize_fallback(config.get('fallback')) or {}
-        for choice in (config, fallback):
-            runtime = choice.get('runtime')
-            caps = harness_caps(resolve_harness(choice, runtime), runtime)
-            if (
-                runtime
-                and (row["bot"], runtime) not in paid
-                and not gateway_connection.is_tico(choice.get('model'))
-                and caps.get('readiness') is not False
-                and caps.get('api_keys') != 'bot'
-            ):
-                found.setdefault(row['runner_id'], {}).setdefault(runtime, set()).add(row['bot'])
-    return found
+RUNNER_READINESS_SQL = "SELECT readiness FROM runners_with_state WHERE id=?"
 
 
-def _gateway_covered(c, settings, documents):
-    """{runner_id: {runtime}}: the runtimes whose active bots' turns the Tico AI Gateway runs on each computer while its
-    subscription is not signed in there. `documents` is each computer's readiness document; the rule is
-    models_preset.gateway_line's, the claim's own."""
-    from .shared_bots import follow
-
-    record, covered = providers.load(c, settings), {}
-    for row in read_cache.rows(c, ACTIVE_CONFIGS_SQL):
-        config = providers.fill(record, follow(c, row['bot'], H._json(row['config'], {}) or {}))
-        if models_preset.gateway_line(c, row['bot'], documents.get(row['runner_id'], {}), settings, config=config):
-            covered.setdefault(row['runner_id'], set()).add(config.get('runtime'))
-    return covered
-
-
-def _login_problem(state):
-    # A missing/rejected login's detail still needs the sign-in action; failed can mean a folder problem.
-    return str(
-        state.get("data_problem") or (state.get("detail") if state.get("authenticated") == "failed" else "") or ""
-    )[:200]
-
-
-def runner_route_latency(c, now=None):
-    """Merge the last fifteen minutes' histograms; averaging minute percentiles hides stalls."""
-    import time
-    from .flight import _merge, quantile
-
-    if not c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='flight_requests'").fetchone():
-        return None
-    routes = {f"POST /api/v2/attempts/{{aid}}/{name}": {} for name in ("inputs", "renew", "events")}
-    for row in c.execute(
-        "SELECT route,hist FROM flight_requests WHERE created_at>=? AND span=60 AND route IN (?,?,?)",
-        (int(now or time.time()) - 15 * 60, *routes),
-    ):
-        _merge(routes[row[0]], json.loads(row[1] or "{}"))
-    slow = {
-        route.rsplit("/", 1)[-1]: quantile(hist, 0.95) for route, hist in routes.items() if quantile(hist, 0.95) > 1000
-    }
-    if slow:
-        return _check(
-            "runner_route_latency",
-            "Runner request latency",
-            "warn",
-            "Runner requests exceed 1 s at p95 over the last 15 minutes: "
-            + ", ".join(f"{name} {ms / 1000:.2f} s" for name, ms in slow.items()),
-        )
-    return None
+def prime_runner_documents(c, runner_ids):
+    """Read each uncached computer's readiness in one batched query into the snapshot's cache so Health stays O(1)
+    statements across any number of computers."""
+    values = read_cache.cache(c)
+    if values is None:
+        return
+    wanted = [
+        rid
+        for rid in dict.fromkeys(str(r) for r in runner_ids if r)
+        if ("one", RUNNER_READINESS_SQL, (rid,)) not in values
+    ]
+    if not wanted:
+        return
+    found = {(rid,): None for rid in wanted}
+    for start in range(0, len(wanted), 500):
+        part = wanted[start : start + 500]
+        marks = ",".join("?" for _ in part)
+        for row in c.execute(f"SELECT id,readiness FROM runners_with_state WHERE id IN ({marks})", part):
+            found[(str(row["id"]),)] = row
+    read_cache.prime(c, RUNNER_READINESS_SQL, found)
 
 
-def _disk_row(fresh, document):
-    """A computer's disk for Health: its newest one-minute sample (`fresh`) when there is one, else its readiness disk,
-    with the last clean-up the computer ran by itself (readiness `disk_cleanup`) on it."""
-    disk = {k: fresh[k] for k in ("total_bytes", "free_bytes")} if fresh else document.get("disk")
-    if isinstance(disk, dict) and isinstance(document.get("disk_cleanup"), dict):
-        disk = {**disk, "cleanup": document["disk_cleanup"]}
-    return disk
-
-
-def _computers(c, runners_online, settings, limits=None):
-    from .readiness import computer_login, login_warning, SIGNED_OUT
-
-    since = {r["id"] for r in runners_online}
-    rows, fleet = [], runner_versions.load(c)
-    _, assigned = providers.runtimes_needed(c, settings)
-    run_on = _login_dependencies(c, settings)
-    # The one default a computer installs for its first sign-in (providers.default_runtime), not every provider's
-    # runtime while the company has no default model: the runner installs only that one.
-    default = providers.default_runtime(providers.load(c, settings))
-    wanted = {default} - {""}
-    from .cloud_machines import resting as resting_machines
-    from .performance import latest_disks
-
-    resting = resting_machines(c)
-    found = c.execute(
-        "SELECT r.id,r.label,r.last_seen_at,r.platform,r.readiness,r.capabilities,"
-        "coalesce(nullif(h.name,''),r.owner_id) AS owner_id FROM runners_with_state r "
-        "LEFT JOIN humans h ON h.id=r.owner_id WHERE r.revoked_at IS NULL ORDER BY r.label"
-    ).fetchall()
-    # The disk as of its last minute's sample: readiness sends the disk again only when something else changed.
-    disks = latest_disks(c, [r["id"] for r in found])
-    # Runtimes whose bots the Gateway runs meanwhile, since their subscription is not signed in (models_preset).
-    covered = _gateway_covered(c, settings, {r["id"]: read_cache.readiness(c, r["id"], r["readiness"]) for r in found})
-    for r in found:
-        document = read_cache.readiness(c, r["id"], r["readiness"])
-        runtimes = document.get("runtimes") or {}
-        rows.append(
-            {
-                "id": r["id"],
-                "label": r["label"],
-                "online": r["id"] in since,
-                "last_seen_at": r["last_seen_at"],
-                "resting": r["id"] in resting and r["id"] not in since,
-                "platform": r["platform"] or "",
-                "update": runner_versions.view(fleet.get(r["id"])),
-                # The disk as of its last minute's sample, else its readiness. The last clean-up the computer
-                # ran by itself rides on its disk row (runner-rs/src/disk_clean.rs).
-                "disk": _disk_row(disks.get(r["id"]), document),
-                "owner_id": r["owner_id"],
-                "container_exec": document.get("container_exec"),
-                "github_auth": document.get("github_auth"),
-                "browser_launch": document.get("browser_launch"),
-                "engine": document.get("engine"),
-                # Only what the company or an assigned bot uses, or what is installed anyway: the
-                # other harnesses are not this computer's business, so they are not listed.
-                "runtimes": [
-                    {
-                        "name": n,
-                        "installed": bool(v.get("installed")),
-                        "needed": n in wanted or n in assigned.get(r["id"], ()),
-                        "ready": bool(v.get("installed")) and (v.get("authenticated") == "ready"),
-                        "rejected": v.get("authenticated") == "rejected",
-                        "plan": "",
-                        "rejected_at": v.get("rejected_at") or "" if v.get("authenticated") == "rejected" else "",
-                        "rejected_reason": v.get("rejected_reason") or ""
-                        if v.get("authenticated") == "rejected"
-                        else "",
-                        "credential_source": v.get("credential_source") or "",
-                        "login_warning": login_warning(document, n) if n in run_on.get(r["id"], ()) else "",
-                        "login_unavailable": (
-                            n in run_on.get(r["id"], ())
-                            and n not in covered.get(r["id"], ())
-                            and computer_login(document, n).get("authenticated") in SIGNED_OUT
-                        ),
-                        "gateway_covered": n in covered.get(r["id"], ()),
-                        "plan_held": None,
-                        "login_problem": _login_problem(computer_login(document, n)),
-                        "signable": bool(v.get("installed"))
-                        and v.get("authenticated") != "ready"
-                        and n in model_login.RUNTIMES,
-                        # Ask for local sign-in on a primary tool that needs it, or the default on an empty computer.
-                        "sign_in": bool(v.get("installed"))
-                        and v.get("authenticated") == "missing"
-                        and n in model_login.RUNTIMES
-                        and n in assigned.get(r["id"], {default})
-                        and (r["id"] not in assigned or n in run_on.get(r["id"], ())),
-                    }
-                    for n, v in sorted(runtimes.items())
-                    if v.get("installed")
-                    or n in wanted
-                    or n in assigned.get(r["id"], ())
-                    or n in run_on.get(r["id"], ())
-                ],
-            }
-        )
-    from . import org_turns
-    from .start_places import summaries, describe
-
-    # Below warning, Health's stuck and queue checks already say why a bot is not starting: the Turns line skips
-    # claim_refusal per queued bot. At warning it names quota and readiness waits again.
-    classify = org_turns.admission(c)['at_warning']
-    counts = summaries(
-        c, [row["id"] for row in rows], settings, limits, classify=classify
-    )  # one pass, not per computer
-    for row in rows:
-        row["turn_counts"] = counts[row["id"]]
-        row["turn_summary"] = describe(row["turn_counts"])
-    return rows
+def runner_document(c, runner_id):
+    """Computer `runner_id`'s readiness document, read and parsed once a snapshot and shared, so the caller must not
+    change it ({} for no such computer). Health asks for it per assigned bot: selecting the document beside each
+    assignment copied one computer's whole document once per bot it hosts."""
+    row = read_cache.one(c, RUNNER_READINESS_SQL, (runner_id,))
+    return read_cache.readiness(c, runner_id, row["readiness"]) if row else {}
 
 
 def _mail_key_exposed(c):
     """Labels of the computers that report holding the mail key where their bots can read it."""
     return [
         r["label"]
-        for r in c.execute("SELECT label,readiness FROM runners_with_state WHERE revoked_at IS NULL ORDER BY label")
-        if readiness_document(r["readiness"]).get("mail_key") == "exposed"
+        for r in c.execute("SELECT id,label,readiness FROM runners_with_state WHERE revoked_at IS NULL ORDER BY label")
+        if read_cache.readiness(c, r["id"], r["readiness"]).get("mail_key") == "exposed"
     ]
 
 
-PUBLISH_WARNING = "GitHub history not published: "  # runner-rs/src/readiness_extra.rs
 DENIED_WARNING = "Claude Code denies what AGENTS.md asks for: "  # runner-rs/src/readiness_extra.rs
 OLD_DENIED_WARNING = "Claude Code denies what AGENT.md asks for: "  # a computer on a runner from before AGENTS.md
-DENIES_WARNING = "Claude Code settings deny: "  # runner-rs/src/readiness_extra.rs
-# GitHub writes a bot's access may allow: the command, and the `can` verbs (backend/bot_tools.py) that allow it.
-# Only a push: write access to a repository is given for pushing, and says nothing about whether the bot's work opens,
-# edits or comments on pull requests or issues. A Release Owner given write to push fixes in Merge denies `gh pr create`
-# on purpose, because Tico queues and merges the pull request itself. Whether a bot needs a `gh` command is what its
-# AGENTS.md asks for, which the computer compares with the same denies (Health "Claude Code permissions").
-GITHUB_WRITES = (("git push", ("write",)),)
-WRITE_VERBS = {"write", "pull_requests", "issues"}
-
-
-def _unpublished(c, withheld=()):
-    """Bots whose local history the runner could not give a GitHub repository (runner-rs/src/execute.rs `publish`),
-    leaving out those whose repository Tico does not use (`withheld`): a computer may still report its last failure."""
-    return [(bot, why) for bot, why in _reported(c, PUBLISH_WARNING) if bot not in withheld]
-
-
-def _withheld(c, settings):
-    """{bot: why} for each bot whose history Tico does not back up to GitHub (repositories.home): the App is installed
-    on chosen repositories and not the bot's, or another company made a repository with the bot's name."""
-    from .execution import _github_app, _repository_of
-    from .repositories import Homes
-
-    configs = {
-        r["bot"]: r
-        for r in c.execute(f"SELECT bot,{BS.CONFIG} AS config,repo FROM bot_config bc {BS.JOIN}")  # read once
-    }
-    bots = [r["id"] for r in c.execute("SELECT id FROM bots WHERE state<>'archived' ORDER BY id")]
-    app, homes, out = (_github_app(c),), Homes(c), {}
-    for bot in bots:
-        repository, owner = _repository_of(c, settings, bot, configs.get, app)
-        why = homes.why(owner, repository) if repository else ""
-        if why:
-            out[bot] = why
-    return out
-
-
-def _history_check(c, withheld):
-    """One plain line for every bot whose history is kept on its computer only: never a line per bot, never an item
-    for a person. Bots work as usual; only the backup is off."""
-    from .repositories import CHOSEN_ONLY, HOME_WORDS
-
-    said = [HOME_WORDS[CHOSEN_ONLY]] if CHOSEN_ONLY in withheld.values() else []
-    taken = sorted(_bot_name(c, bot) for bot, why in withheld.items() if why != CHOSEN_ONLY)
-    if taken:
-        said.append(
-            "Bot history is not backed up to GitHub for "
-            + ", ".join(taken[:3])
-            + (f" and {len(taken) - 3} more" if len(taken) > 3 else "")
-            + ": a repository with the bot's name was already there, made by someone else, so Tico leaves it alone"
-        )
-    # The line is the owner's and admins' (`full`): Claim says those repositories are this company's after all, as a
-    # bot moved from another server's are (POST /api/v2/repositories/claim, `tico repo claim`).
-    claim = [{**_fix("Claim"), "claim": True}] if taken else []
-    return _check("bot_history", "Bot history", "info", ". ".join(said) + ".", claim)
-
-
-def _hosted_warnings(c):
-    """(bot, warning) for each readiness warning a computer reports for a bot it hosts, read once a snapshot: Health
-    asks for four kinds of them, and each ask read both tables and parsed every computer's readiness again."""
-
-    def build():
-        hosting = {
-            (a["bot"], a["runner_id"])
-            for a in c.execute(
-                "SELECT a.bot,a.runner_id FROM assignments a JOIN bots b ON b.id=a.bot WHERE b.state<>'archived'"
-            )
-        }
-        found = []
-        for r in c.execute("SELECT id,readiness FROM runners_with_state WHERE revoked_at IS NULL"):
-            for bot, row in ((read_cache.readiness(c, r["id"], r["readiness"]).get("bots")) or {}).items():
-                if (bot, r["id"]) not in hosting:
-                    continue  # a computer that no longer hosts the bot has nothing to publish for it
-                found += [(bot, str(warning)) for warning in (row or {}).get("warnings") or []]
-        return tuple(found)
-
-    return read_cache.value(c, ("health_hosted_warnings",), build, shared=True)
-
-
-def _reported(c, prefix, limit=200):
-    """(bot, the rest of the line) for each readiness warning starting with `prefix` from the computer hosting the bot."""
-    return sorted(
-        {(bot, warning[len(prefix) :][:limit]) for bot, warning in _hosted_warnings(c) if warning.startswith(prefix)}
-    )
-
-
-def harness_denies(c, settings):
-    """(bot, command, repositories) for each GitHub write in GITHUB_WRITES (a push) a bot's access allows on a
-    repository other than its own but its Claude Code settings deny. Its own repository is left out, so a bot that
-    only reads keeps its denies."""
-    from .bot_tools import listing, prime_state
-    from .github_app import repo_of
-    from .repositories import Reads
-
-    reported = _reported(c, DENIES_WARNING, limit=500)
-    bots = sorted({bot for bot, _ in reported})
-    # Every bot's configuration, computer, pending requests and tool access, read once for all of them. A failure
-    # here falls back to the per-bot path, where each bot's own failure is skipped as it was before.
-    try:
-        prime_state(c, bots)
-        reads = Reads(c, bots)
-    except Exception:
-        reads = None
-    configs = {}
-    for part in H.chunks(bots):
-        configs.update(
-            (r["bot"], r)
-            for r in c.execute(
-                f"SELECT bot,repo,{BS.CONFIG} AS config FROM bot_config bc {BS.JOIN} WHERE bot IN ({','.join('?' * len(part))})",
-                part,
-            )
-        )
-    out = []
-    for bot, rest in reported:
-        prefixes = [p.strip() for p in rest.split(",") if p.strip()]
-        try:
-            tools = listing(c, settings, bot, reads=reads)["tools"]
-        except Exception:
-            continue
-        row = configs.get(bot)
-        own = (
-            str(repo_of((row["repo"] if row else "") or "bot-" + (H.bot(c, bot) or {}).get("slug", bot), "owner") or "")
-            .split("/")[-1]
-            .lower()
-        )
-        mode = H._json(row["config"] if row else None, {}).get("repo_access_mode", "own")
-        github = [
-            t
-            for t in tools
-            if str(t.get("service") or "").lower() in ("github", "github-app")
-            and t.get("id") != "repo"
-            and "own repository" not in str(t.get("detail") or "")
-            and str((t.get("scope") or {}).get("repo") or t.get("identity") or "").split("/")[-1].lower() != own
-        ]
-        declared = [t for t in github if not str(t.get("id") or "").startswith("github-extra-")]
-        reads_only = not any(WRITE_VERBS & set(t.get("can") or []) for t in declared)
-        # Write on every repository ('all', write by default) says nothing about this bot; a repository a person
-        # chose for it with write does. A bot.yaml declaring no GitHub write means its denies are intended.
-        granted = [t for t in github if t in declared or mode == "chosen" or not reads_only]
-        for command, verbs in GITHUB_WRITES:
-            if not any(command == p or command.startswith(p + " ") for p in prefixes):
-                continue
-            repos = sorted(
-                {
-                    str((t.get("scope") or {}).get("repo") or t.get("identity") or "")
-                    for t in granted
-                    if set(verbs) & set(t.get("can") or [])
-                }
-                - {""}
-            )
-            if repos:
-                out.append((bot, command, repos))
-    return out
-
-
-def _harness_denies_check(c, settings):
-    rows = harness_denies(c, settings)
-    if not rows:
-        return None
-    by_bot = {}
-    for bot, command, repos in rows:
-        by_bot.setdefault(bot, ([], set()))[0].append(command)
-        by_bot[bot][1].update(repos)
-    lines = [
-        f"{_bot_name(c, bot)} may write to {', '.join(sorted(repos)[:2])}{' and more' if len(repos) > 2 else ''}, "
-        f"but its Claude Code settings deny {', '.join(commands)}"
-        for bot, (commands, repos) in sorted(by_bot.items())
-    ]
-    return _check(
-        "harness_denies",
-        "Harness permissions",
-        "warn",
-        "; ".join(lines[:3])
-        + ("" if len(lines) <= 3 else f"; and {len(lines) - 3} more")
-        + ". Its work stops there. Remove the deny from .claude/settings.json in its repository, "
-        "or take away the access.",
-        [_fix("Open bots", "#/settings", "bots")],
-    )
 
 
 def _missing_tool_credentials(c, online_ids):
@@ -588,14 +278,15 @@ def _missing_tool_credentials(c, online_ids):
     online = [
         row
         for row in c.execute(
-            "SELECT a.bot,r.id,r.label,r.readiness FROM assignments a JOIN runners_with_state r ON r.id=a.runner_id "
+            "SELECT a.bot,r.id,r.label FROM assignments a JOIN runners_with_state r ON r.id=a.runner_id "
             "JOIN bots b ON b.id=a.bot WHERE b.state<>'archived' AND r.revoked_at IS NULL"
         )
         if row["id"] in online_ids
     ]
     prime_granted(c, ["bot:" + row["bot"] for row in online])  # every bot's grants in one read, not one each
+    prime_runner_documents(c, (row["id"] for row in online))
     for row in online:
-        report = (read_cache.readiness(c, row["id"], row["readiness"]).get("bots") or {}).get(row["bot"]) or {}
+        report = (runner_document(c, row["id"]).get("bots") or {}).get(row["bot"]) or {}
         for tool in granted(c, row["bot"], report.get("tools") or []):
             if tool.get("credential") == "missing":
                 out.add((service_name(tool.get("service")), row["label"]))
@@ -629,39 +320,6 @@ def reserved_credentials(c, who=None, admins=(), auth=None):
     return out
 
 
-def missing_repositories(c, online_ids):
-    """(bot, computer, why) for the active bots whose online computer says it has no repository for them.
-    `why` is the runner's own sentence naming the cause (not on GitHub, GitHub refused, a clone failed)."""
-    out = []
-    for r in c.execute(
-        "SELECT a.bot,r.id,r.label,r.readiness FROM assignments a JOIN runners_with_state r ON r.id=a.runner_id "
-        "JOIN bots b ON b.id=a.bot WHERE b.state='active' AND r.revoked_at IS NULL ORDER BY a.bot"
-    ):
-        report = (read_cache.readiness(c, r["id"], r["readiness"]).get("bots") or {}).get(r["bot"])
-        if r["id"] in online_ids and isinstance(report, dict) and report.get("repository_present") is False:
-            why = next((p for p in report.get("problems") or [] if "repositor" in p.lower()), "Missing bot repository")
-            out.append((r["bot"], r["label"], why))
-    return out
-
-
-def failed_repository_copies(c, online_ids):
-    """(computer, repository, why) for the repositories an online computer could not copy to its workspace: the
-    runner's own words, git's reason included, so nobody has to guess between access, network and disk."""
-    from .repositories import computer_repositories
-
-    # One registry scan for every computer, shared with the computer cards in this snapshot.
-    by_repos = computer_repositories(c)
-    out = []
-    for r in c.execute("SELECT id,label FROM runners WHERE revoked_at IS NULL ORDER BY label"):
-        if r["id"] not in online_ids:
-            continue
-        rows = by_repos.get(r["id"])
-        for row in rows if isinstance(rows, list) else ():
-            if isinstance(row, dict) and row.get("state") == "failed" and row.get("full_name"):
-                out.append((r["label"], str(row["full_name"]), str(row.get("error") or "the copy failed")[:500]))
-    return out
-
-
 def _listening(c, settings):
     """A listening that is on with a source whose last read was blocked, limited or failed, or with posts waiting
     unscored (decisions are off, or a spend cap is reached). Nothing listening, or all of it well: no check."""
@@ -681,534 +339,6 @@ def _listening(c, settings):
     if len(lines) > 5:
         summary += f"; and {len(lines) - 5} more"
     return _check("listening", "Listening", "warn", summary, [_fix("Listening", "#/listening")])
-
-
-def repository_fix(c, bot, label, github_owner="", why=""):
-    """The original repository and the clone command on the computer that is missing it. When the runner's `why`
-    says a checkout is there without its instructions file, a clone into it would fail: the fix says the runner
-    clones it again by itself (runner-rs fetchrepo.heal_or_replace) and, for an older runner, to set the folder
-    aside first."""
-    from .shared_bots import declared, follow
-    from .store import repo_url
-
-    config = follow(c, bot, declared(c, bot))
-    source = config.get("shared_from") or bot
-    row = c.execute("SELECT repo FROM bot_config WHERE bot=?", (source,)).fetchone()
-    repo = str(
-        (row["repo"] if row else "")
-        or config.get("repo")
-        or "emp-" + ((config.get("name") if source == bot else (H.bot(c, source) or {}).get("slug")) or source)
-    )
-    app = c.execute("SELECT org FROM github_app WHERE id='app'").fetchone()
-    address = repo_url(repo, (app["org"] if app else "") or github_owner) or config.get("repo_url") or repo
-    repository = str(address).rstrip("/").removesuffix(".git").removeprefix("https://github.com/")
-    row = c.execute(
-        "SELECT r.readiness FROM assignments a JOIN runners_with_state r ON r.id=a.runner_id WHERE a.bot=?", (bot,)
-    ).fetchone()
-    report = ((readiness_document(row[0]).get("bots") or {}).get(bot) or {}) if row else {}
-    path = report.get("repository") or "<projects>/" + repo.rstrip("/").split("/")[-1].removesuffix(".git")
-    command = f"gh repo clone {shlex.quote(repository)} {shlex.quote(path)}"
-    if "has task worktrees" in why:
-        return repository, (
-            f"The runner on {label} replaces it once the task worktrees named above are finished or removed; "
-            f"moving the folder by hand would cut those tasks off from their work"
-        )
-    if "is checked out here but has no" in why:
-        aside = f"mv {shlex.quote(path)} {shlex.quote(path + '.set-aside')}"
-        return repository, (
-            f"An up-to-date runner clones it again by itself at its next check and keeps the old copy beside it; "
-            f"if this stays, update the runner on {label}, or run `{aside}` then `{command}` there (nothing is deleted)"
-        )
-    return repository, f"Run `{command}` on {label}, or ask Agent Ops"
-
-
-def _rejected(computers):
-    """Online computers whose wanted harness refused its key or login."""
-    return [
-        (x["label"], r["name"], r["rejected_at"], r["rejected_reason"], r["credential_source"], x["id"])
-        for x in computers
-        if x["online"]
-        for r in x["runtimes"]
-        if r["rejected"] and r["needed"]
-    ]
-
-
-def _needs_sign_in(computers):
-    """(label, runtime, runner) for online computers that have to be signed in to a model they run, by hand or Agent Ops.
-    A model whose bots the Tico AI Gateway runs meanwhile (`gateway_covered`) is not one of them."""
-    return [
-        (x["label"], r["name"], x["id"])
-        for x in computers
-        if x["online"]
-        for r in x["runtimes"]
-        if r["sign_in"] and not r["gateway_covered"]
-    ]
-
-
-def _plans_held(computers):
-    """(problem, fix) for each online computer whose turns on a model wait because every plan it is given
-    for it is at its usage limit (`plan_held`, model_subscriptions.plan_hold)."""
-    from .model_subscriptions import hold_words
-
-    out = []
-    for x in computers:
-        for r in x["runtimes"] if x["online"] else ():
-            if held := r.get("plan_held"):
-                problem, fix = hold_words(held, x["label"], r["name"], manages=True)
-                out.append((problem[0].upper() + problem[1:], fix))
-    return out
-
-
-def _rejected_summary(rows):
-    """What to do about it; the reason is the harness's own sanitized words, never the key."""
-    first = ", ".join(sorted({f"{name} on {label}" for label, name, *_ in rows}))
-    when, why = rows[0][2], rows[0][3]
-    sources = {row[4] for row in rows}
-    fixes = []
-    if "credentials" in sources or "" in sources:
-        fixes.append("For a key stored in Tools > Keys, replace it there")
-    if "computer" in sources or "" in sources:
-        fixes.append("Update the computer-local key or sign in again on an agent's Computer tab")
-    if "" in sources:
-        fixes.append("Ask an owner or admin to check saved plans and keys in Settings > Providers")
-    return (
-        f"Sign-in rejected for {first}"
-        + (f" at {_clock(when)}" if when else "")
-        + (f": {why}" if why else ".")
-        + (" " + ". ".join(fixes) + "." if fixes else "")
-        + " It takes no work that needs it until then."
-    )
-
-
-def _computer_login_fixes(c, settings, rows):
-    from urllib.parse import quote
-
-    logins = _login_dependencies(c, settings)
-    fixes = {}
-    for label, runtime, runner in rows:
-        if runner not in fixes and len(fixes) == 5:
-            continue
-        agents = logins.get(runner, {}).get(runtime, ())
-        if agents:
-            fixes[runner] = _fix(f"Open Computer on {label}", f"#/bot/{quote(min(agents), safe='')}/computer")
-        else:
-            fixes.setdefault(runner, _fix(f"Open {label}", f"#/computers/{quote(runner, safe='')}"))
-    return list(fixes.values())
-
-
-def _rejected_fixes(c, settings, rows):
-    sources = {row[4] for row in rows}
-    fixes = []
-    if "credentials" in sources or "" in sources:
-        fixes.append(_fix("Open Keys", "#/tools/keys?show=credentials"))
-    if "computer" in sources or "" in sources:
-        fixes += _computer_login_fixes(
-            c,
-            settings,
-            ((label, runtime, runner) for label, runtime, _, _, source, runner in rows if source in ("", "computer")),
-        )
-    if "" in sources:
-        fixes.append(_fix("Open Providers", "#/settings/providers"))
-    return fixes
-
-
-def silent_computers(c, minutes=SILENT_MINUTES):
-    """Computers that have not checked in for `minutes` while work is queued for their active bots, longest silence
-    first: [{id, label, operator, last_seen, minutes, queued, dead, quarantine_held, bots}]. `queued` can start,
-    `dead` waits behind an interrupted run nobody reviewed, and `quarantine_held` waits for refusal cooldown, as
-    Pipeline splits them. A computer that never checked in is setup, not this. A
-    cloud machine stopped when idle is not silent: it starts when its work can run (cloud_machines.resting)."""
-    from .cloud_machines import resting as resting_machines
-    from .execution import queued_task_sql, unfenced_sql
-    from .task_quarantine import free_sql
-
-    resting = resting_machines(c)
-    quarantine_free = free_sql(queued_task_sql())
-    rows = c.execute(
-        f"SELECT r.id, r.label, r.owner_id, r.last_seen_at, "
-        f"sum(CASE WHEN ({quarantine_free}) AND NOT ({unfenced_sql()}) THEN 1 ELSE 0 END) dead, "
-        f"sum(CASE WHEN NOT ({quarantine_free}) THEN 1 ELSE 0 END) quarantine_held, "
-        "count(j.id) n, group_concat(DISTINCT a.bot) bots "
-        "FROM runners_with_state r JOIN assignments a ON a.runner_id=r.id JOIN bots b ON b.id=a.bot AND b.state='active' "
-        "JOIN jobs j ON j.bot_id=a.bot AND j.state='queued' AND j.held=0 "
-        "LEFT JOIN messages m ON m.id=j.message_id LEFT JOIN conversations cv ON cv.id=m.conversation_id "
-        "WHERE r.revoked_at IS NULL AND r.last_seen_at < ? GROUP BY r.id ORDER BY r.last_seen_at",
-        (H.shift(H.now(), minutes=-minutes),),
-    ).fetchall()
-    return [
-        {
-            "id": r["id"],
-            "label": r["label"],
-            "owner_id": r["owner_id"],
-            "last_seen_at": r["last_seen_at"],
-            "minutes": quiet_minutes(r["last_seen_at"]),
-            "queued": r["n"] - r["dead"] - r["quarantine_held"],
-            "dead": r["dead"],
-            "quarantine_held": r["quarantine_held"],
-            "bots": sorted(r["bots"].split(",")),
-        }
-        for r in rows
-        if r["id"] not in resting
-    ]
-
-
-def quiet_minutes(last_seen):
-    """Whole minutes since `last_seen_at`; 0 when it cannot be read."""
-    seen = H.parse_ts(last_seen)
-    return int((datetime.now(timezone.utc) - seen).total_seconds() // 60) if seen else 0
-
-
-def _fenced_queue_reason(row, refused, first, person):
-    """Name the interrupted-run fence when it is the only reason this queue cannot start."""
-    if not row["queued"] and row["dead"] and refused in (None, 'lane_held'):
-        return "uncertain", None, False
-    return refused, first, person
-
-
-def _claimable(c, settings, runner_id, slug, limits, **kw):
-    """execution.bot_claimable, or None when a check of the claim raised. The claim passes such a bot over or holds the
-    job, and Health names it (bot_stops.claim_holds, the held job's item), so the bot is not explained here and
-    the page still renders. A storage error still fails the read."""
-    from .execution import bot_claimable
-
-    try:
-        return bot_claimable(c, settings, runner_id, slug, limits, **kw)
-    except Exception as exc:
-        if storage_error(exc):
-            raise
-        report("health claim check", slug, exc, logger="tico.health")
-        return None
-
-
-def queue_counts(c, bots, now=None):
-    """Each bot's queue split over every job (backend/bot_rows.py `job_queues` for a reader), with the oldest queued,
-    dead and quarantine-held job's time, so the queued count Health shows a bot is the one its page shows an operator
-    who may read all of that bot's jobs."""
-    from .bot_rows import queue_job_rows, tally_queues
-
-    return tally_queues(bots, queue_job_rows(c, bots), now, None)
-
-
-def _waiting(c, online_ids, settings=None, limits=None, loads=None, skip=frozenset()):
-    """Active bots whose computer is offline (or that have none while work is queued), with the
-    work stuck behind them, and bots whose queued work is old even though their computer is up.
-    The third list is every bot with queued work that is not starting, with the computer's own
-    reason (`_stuck`). An idle bot's reason is the claim's own (execution.bot_refusal); only work the
-    claim has no reason to hold is "slow", a Tico bug, and only once the job the claim would take is old: an old held job
-    beside a young free one is neither. Work assigned to a computer in `skip` (Check health's stuck updates) is left out."""
-    from .execution import prime_claimables, queued_reasons
-
-    cutoff = H.shift(H.now(), minutes=-QUEUE_MINUTES)
-    person_cutoff = H.shift(H.now(), minutes=-PERSON_QUEUE_MINUTES)
-    # Each bot's queue is split as its page splits it (queue_counts), so the counts match the bot's page:
-    # `queued` can start, `dead` waits behind an interrupted run nobody reviewed, `quarantine_held` waits for refusal
-    # cooldown, and `held` waits on purpose
-    # (backend/wake_presets.py). Which bots are looked at is every job the claim reads, held ones never: a held job
-    # behind an interrupted run counts as dead, and work held on purpose is not stuck.
-    split = queue_counts(c, [r["id"] for r in c.execute("SELECT id FROM bots")])
-    queued = {
-        r["bot_id"]: (r["n"], r["oldest"])
-        for r in c.execute(
-            "SELECT bot_id, count(*) n, min(created_at) oldest FROM jobs WHERE state='queued' AND held=0 GROUP BY bot_id"
-        )
-    }
-    asked = {
-        r["bot_id"]: r["oldest"]
-        for r in c.execute(
-            "SELECT j.bot_id, min(j.created_at) oldest FROM jobs j JOIN messages m ON m.id=j.message_id "
-            f"WHERE j.state='queued' AND {H.in_person_name_sql()} GROUP BY j.bot_id"
-        )
-    }
-    assigned = {
-        r["bot"]: (r["runner_id"], r["label"], r["readiness"])
-        for r in c.execute(
-            "SELECT a.bot, a.runner_id, r.label, r.readiness FROM assignments a JOIN runners_with_state r ON r.id=a.runner_id "
-            "WHERE r.revoked_at IS NULL"
-        )
-    }
-    if skip:
-        queued = {bot: v for bot, v in queued.items() if assigned.get(bot, ("",))[0] not in skip}
-    # A starter bot still waiting for its first setup holds its work on purpose: not slow (`unfinished_setup` warns
-    # once the hold is old).
-    parked = {r["bot"] for r in c.execute("SELECT bot FROM bot_config WHERE onboarding_state='needs_setup'")}
-    # A bot in the middle of a turn has its next message waiting behind it: busy, not stuck (partial index).
-    from . import org_turns
-
-    # Admission is enough for the company-stop gate: a full snapshot classifies every queued bot and held the
-    # writer for seconds on a live install. Detailed wait counts stay on the company-turns check below.
-    company_stopped = settings and org_turns.admission(c)['at_stop']
-    busy, running, turns = set(), {}, {}
-    for r in c.execute(
-        "SELECT id,bot_id,runner_id,coalesce(started_at,created_at) since FROM attempts "
-        "WHERE state IN ('leased','running') ORDER BY since"
-    ):
-        busy.add(r["bot_id"])
-        running[r["runner_id"]] = running.get(r["runner_id"], 0) + 1
-        turns.setdefault(r["runner_id"], []).append(r)
-    # A computer whose places are all in use, or that holds as many claimed turns as it may lease, holds the rest back on
-    # purpose: queued, not stuck.
-    from . import start_places
-
-    held_now, live_now = start_places.held_totals(c), start_places.live_totals(c)
-    full = {
-        r["id"]
-        for r in c.execute("SELECT * FROM runners_with_state WHERE revoked_at IS NULL")
-        if held_now.get(r["id"], 0) >= start_places.turn_limit(r)
-        or live_now.get(r["id"], 0) >= start_places.live_limit(r)
-    }
-    # A computer due an update keeps claiming for a while, then claims nothing until its running turns end and it
-    # updates (runner-rs follow.rs blocks_claims): its queued work waits on that, not on a Tico bug.
-    updating = {
-        r["runner_id"]: r["update_target"]
-        for r in c.execute(
-            "SELECT runner_id,update_target FROM runner_versions WHERE update_state IN ('waiting','updating')"
-        )
-    }
-    # A requested Restart holds new work while running turns finish or reach the drain cap; older runners first
-    # keep claiming for a while. Every heartbeat names the restart until it happens.
-    restarting = {
-        r["id"]
-        for r in c.execute("SELECT id FROM runners_with_state WHERE restart_since IS NOT NULL AND revoked_at IS NULL")
-    }
-    documents = {}  # one parse per computer, and only for bots with queued work: Health is polled by every tab
-
-    def report_for(slug, where):
-        if not where:
-            return {}
-        if where[0] not in documents:
-            documents[where[0]] = readiness_document(where[2])
-        document = documents[where[0]]
-        report = (document.get("bots") or {}).get(slug)
-        if not isinstance(report, dict):
-            return {}
-        # A sign-in the Tico AI Gateway covers does not hold the turn (the claim's rule, models_preset.waiting): the
-        # report reads ready, so an old queue is named with the claim's own reason below, not "login required".
-        return models_preset.as_served(c, slug, document, report, settings) if report.get("ready") is False else report
-
-    holding = {}
-
-    def held(runner_id):  # one read per computer, however many of its bots wait on its update
-        if runner_id not in holding:
-            holding[runner_id] = holding_turns(c, turns.get(runner_id, []))
-        return holding[runner_id]
-
-    waiting, slow, stuck = [], [], []
-    # The whole queue, not the next three jobs: queued_reasons reads every queued message. Only the bots the loop below
-    # asks the claim about: one on a computer, not waiting for setup, whose oldest queued job is old (or a person's
-    # message has waited). A young queue is asked nothing, so its messages are not read.
-    aged_bots = [
-        slug
-        for slug, (_, oldest) in queued.items()
-        if slug in assigned
-        and slug not in parked
-        and ((oldest and oldest < cutoff) or (asked.get(slug) and asked[slug] < person_cutoff))
-    ]
-    prime_claimables(c, aged_bots, first=None, loads=loads)
-    # Bots on a cloud machine (backend/cloud_machines.py): one stopped for want of work is not offline.
-    from .cloud_machines import GOING, STALE, homes, problem_words
-
-    on_cloud = homes(c)
-
-    def queue_reasons(runner_id, slug, ignore_refusals=()):
-        groups, worktree_waits = {}, {}
-        for job, why in queued_reasons(
-            c,
-            settings,
-            runner_id,
-            slug,
-            limits,
-            loads=loads,
-            ignore_refusals=ignore_refusals,
-            worktree_waits=worktree_waits,
-        ):
-            key = why or "slow"
-            group = groups.setdefault(key, {"reason": key, "queued": 0, "oldest": job["created_at"]})
-            group["queued"] += 1
-            group["oldest"] = min(group["oldest"], job["created_at"])
-            if homes := worktree_waits.get(job["id"] if "id" in job.keys() else None):
-                known = group.setdefault("worktree_homes", [])
-                known.extend(sorted(homes.difference(known)))
-        return list(groups.values())
-
-    for bot in c.execute(
-        "SELECT id,slug,display_name,state FROM bots WHERE state IN ('active','paused','quarantined') ORDER BY slug"
-    ):
-        slug = bot["id"]
-        count, oldest = queued.get(slug, (0, None))
-        where = assigned.get(slug)
-        if where and where[0] in skip:
-            continue
-        shown = split.get(slug, {})
-        row = {
-            "bot": slug,
-            "slug": bot["slug"],
-            "name": bot["display_name"] or bot["slug"],
-            "queued": shown.get("queued", 0),
-            "dead": shown.get("dead", 0),
-            "held": shown.get("held", 0),
-            "quarantine_held": shown.get("quarantine_held", 0),
-            "oldest": shown.get("oldest_queued_at") or shown.get("oldest_dead_at") or shown.get("oldest_quarantine_at"),
-            "computer": where[1] if where else "",
-        }
-        if bot["state"] != "active":
-            if count:
-                stuck.append({**row, "reason": bot["state"], "runner_id": where[0] if where else "", "runtime": ""})
-            continue
-        report = report_for(slug, where) if count else {}
-        cloud = on_cloud.get(slug)
-        if cloud and (not where or where[0] not in online_ids or cloud["state"] in GOING):
-            if count and cloud["problem"]:
-                stuck.append(
-                    {
-                        **row,
-                        "reason": "cloud_machine",
-                        "runner_id": where[0] if where else "",
-                        "runtime": "",
-                        "problem": problem_words(cloud["problem"]),
-                    }
-                )
-            elif count and oldest and oldest < cutoff and slug not in parked:
-                # An onboarding bot's queue waits on purpose (unfinished_setup says so), not on the machine.
-                if where and cloud["state"] in GOING:
-                    claimable = (
-                        ('company_limit', None, False)
-                        if company_stopped
-                        else _claimable(c, settings, where[0], slug, limits, loads=loads, ignore_refusals=STALE)
-                    )
-                    if claimable is None:
-                        continue
-                    refused, first, person = _fenced_queue_reason(row, *claimable)
-                    if refused:
-                        row["queue_reasons"] = queue_reasons(where[0], slug, ignore_refusals=STALE)
-                        # Ready jobs ("slow") and intentional waits must not hide a refusal that needs a fix.
-                        refused = next(
-                            (
-                                group["reason"]
-                                for group in row["queue_reasons"]
-                                if group["reason"] not in ("slow", *QUEUE_WAITS)
-                            ),
-                            refused,
-                        )
-                        held_row = {**row, "reason": refused, "runner_id": where[0], "runtime": ""}
-                        if refused in QUEUE_WAITS:
-                            slow.append({**held_row, "resting": True})
-                        else:
-                            stuck.append(held_row)
-                        continue
-                    if not (first and first < (person_cutoff if person else cutoff)):
-                        continue  # the next claimable job is young; older held jobs do not age its wake
-                    row["oldest_queued"], row["oldest"] = row["oldest"], first
-                problem = (
-                    "Starting"
-                    if cloud["state"] == "starting"
-                    else f"Not started after {QUEUE_MINUTES} min"
-                    if cloud["state"] in GOING
-                    else f"Not connected after {QUEUE_MINUTES} min"
-                )
-                stuck.append(
-                    {
-                        **row,
-                        "reason": "cloud_machine",
-                        "runner_id": where[0] if where else "",
-                        "runtime": "",
-                        "problem": problem,
-                    }
-                )
-            continue
-        if where and where[0] not in online_ids:
-            waiting.append({**row, "reason": "computer_offline", "runner_id": where[0]})
-            if count:
-                stuck.append(
-                    {**row, "reason": "computer_offline", "runner_id": where[0], "runtime": report.get("runtime") or ""}
-                )
-        elif not where and count and (not online_ids or (oldest and oldest < cutoff and slug not in parked)):
-            if not online_ids:
-                waiting.append({**row, "reason": "no_computer"})
-            stuck.append({**row, "reason": "no_computer", "runner_id": "", "runtime": ""})
-        elif where and count and report.get("ready") is False and slug not in parked:
-            # The computer says this bot cannot start (no sign-in, no repository, ...): stuck now, not in 15 minutes.
-            stuck.append(
-                {
-                    **row,
-                    "reason": "not_ready",
-                    "runner_id": where[0],
-                    "runtime": report.get("runtime") or "",
-                    "problem": str((report.get("problems") or ["Not ready"])[0])[:200],
-                }
-            )
-            if oldest and oldest < cutoff:
-                slow.append({**row, "reason": "slow"})
-        elif (
-            where
-            and count
-            and slug not in parked
-            and ((oldest and oldest < cutoff) or (asked.get(slug) and asked[slug] < person_cutoff))
-        ):
-            # A bot the claim holds on purpose (a spend limit, a usage-limit cooldown, a lapsed lease whose worker still
-            # runs, interrupted work awaiting review, ...) is said with that reason, not "slow".
-            claimable = (
-                ('company_limit', None, False)
-                if company_stopped
-                else _claimable(c, settings, where[0], slug, limits, loads=loads)
-            )
-            if claimable is None:
-                continue  # the claim's check for this bot raised: Health names that check instead
-            refused, first, person = claimable[:3]
-            if slug in busy and refused in (None, 'lane_held'):
-                # Keep claim priority for age checks; only use oldest-job diagnostics when
-                # that free-lane job is actually refused.
-                diagnostic = _claimable(c, settings, where[0], slug, limits, oldest=True, loads=loads)
-                if diagnostic and diagnostic[0] and diagnostic[0] != "lane_held":
-                    refused, first, person = diagnostic[:3]
-            # Only fenced work is left: the interrupted run holds it, not the running turn, so that is the reason.
-            refused, first, person = _fenced_queue_reason(row, refused, first, person)
-            # A running turn only explains this queue when it holds the queued lane. Free task
-            # lanes still get the claim's actual refusal, even while another lane runs.
-            idle = where[0] not in full and not (refused == 'lane_held' and slug in busy)
-            if idle and not refused:
-                if not (first and first < (person_cutoff if person else cutoff)):
-                    continue  # the job the claim would take is young: the older ones wait behind it or are held
-                row["oldest_queued"], row["oldest"] = row["oldest"], first
-            # Counts belong to the individual job's task, not the representative oldest job.
-            row["queue_reasons"] = queue_reasons(where[0], slug)
-            reason = (
-                "limit"
-                if refused == "limit"
-                else "updating"
-                if where[0] in updating
-                else "restarting"
-                if where[0] in restarting
-                else refused or "slow"
-            )
-            # A job its task's snooze holds waits on purpose: it starts when the snooze ends (Run now and Wake end it).
-            # It is Work queueing, as on a sleeping cloud machine, never a stuck bot. So is one a setup draft holds
-            # until its person's Send (backend/setup_drafts.py).
-            resting = idle and reason in ("task_wait", "draft_wait")
-            slow.append(
-                {**row, "reason": reason if idle else "busy", "wait_reason": "no_slot" if where[0] in full else "busy"}
-                | ({"resting": True, "runner_id": where[0], "runtime": report.get("runtime") or ""} if resting else {})
-            )
-            if idle and not resting:
-                stuck.append(
-                    {**row, "reason": reason, "runner_id": where[0], "runtime": report.get("runtime") or ""}
-                    | (
-                        {
-                            "target": updating[where[0]],
-                            "running": running.get(where[0], 0),
-                            "turns": held(where[0]),
-                            "drain_progress": runner_versions.drain_progress(c, where[0]),
-                        }
-                        if reason == "updating"
-                        else {}
-                    )
-                )
-    return waiting, slow, stuck
-
-
-def refused_queues(c, settings, loads=None):
-    from .queue_refusals import aged
-
-    return list(aged(c, settings, loads))
 
 
 WELCOME = "#/welcome"
@@ -1260,432 +390,14 @@ def unfinished_setup(c):
     return out
 
 
-def _movable(c, who, online_ids):
-    """(id, label) of the online computers `who` may move a bot to: any for the owner, their own for a Bot administrator."""
-    me = H.actor_id(who.actor)
-    return [
-        (r["id"], r["label"])
-        for r in c.execute("SELECT id,label,owner_id FROM runners WHERE revoked_at IS NULL ORDER BY label")
-        if r["id"] in online_ids and (who.role == "owner" or r["owner_id"] == me)
-    ]
-
-
-def runtime_choice(c, bot, runtime, who, computers, harness="", model="", *, manages=False, loads=None):
-    """What Settings and Health show for running `runtime` on this bot's computer, from the one rule
-    (backend/readiness.py `can_run`): the answer, a short label, and at most one way out: sign in there (a computer's
-    shared sign-in for a runtime that signs in from the browser) or a computer `who` may move it to that can run it."""
-    from .readiness import can_run
-
-    answer = can_run(c, bot, runtime, harness=harness, model=model, manages=manages, loads=loads)
-    view = {key: answer.get(key) for key in ("can_run", "problem", "fix", "link")}
-    if answer.get("warning"):
-        view["warning"] = answer["warning"]
-    view["computer"] = answer.get("computer")
-    if answer.get("can_run") is not False:
-        return view
-    problem = str(answer.get("problem") or "")
-    here = answer.get("computer") or {}
-    if here.get("label") and here["label"] not in problem and answer.get("link") != "#/tools/keys?show=credentials":
-        view["problem"] = f"{problem} on {here['label']}"  # the runner's own words name no computer
-    view["short"] = (
-        "not installed"
-        if "not installed" in problem
-        else "no key"
-        if answer.get("link") == "#/tools/keys?show=credentials"
-        else "provider unavailable"
-        if answer.get("link") == "#/settings/providers"
-        else "not on this computer"
-        if "Tico Gateway work" in problem
-        else "sign in"
-    )
-    if runtime in model_login.RUNTIMES and str(answer.get("fix") or "").startswith(f"Sign in {runtime} "):
-        view["sign_in"] = {"runner_id": here.get("id"), "runtime": runtime, "computer": here.get("label")}
-    view["move"] = next(
-        (
-            {"id": rid, "label": label}
-            for rid, label in computers
-            if rid != here.get("id")
-            and can_run(c, bot, runtime, runner=rid, harness=harness, model=model, loads=loads)["can_run"] is True
-        ),
-        None,
-    )
-    return view
-
-
 # Why the claim holds an idle bot's queued work on purpose (execution.claim_refusal, job_refusal): what Health says, and
-# where the fix is. A reason not here is "Not started": a Tico bug (Health Monitor queue_idle).
-RUNS, COMPUTERS, BOT_SETTINGS = (
-    ("Open Runs", "#/settings", "runs"),
-    ("Open Computers", "#/settings", "devices"),
-    ("Open bot settings", "#/settings", "bots"),
-)
-BILLING = ("Open Billing", "#/settings", "billing")
-HELD = {
-    # A Tico Cloud company's access (backend/cloud_access.py): out of credit, or locked behind Pay to continue.
-    "out_of_credit": ("Out of credit: its Tico model turns start once credit is added", BILLING),
-    "cloud_locked": ("Pay to continue: bots run again once the plan is paid", BILLING),
-    "company_limit": ("Your company is at its limit; Tico is fixing what's stuck.", RUNS),
-    "task_wait": ("Its task is snoozed: its work starts when the snooze ends", RUNS),
-    # A task made from a draft an agent wrote in setup (backend/setup_drafts.py).
-    "draft_wait": ("Its draft from setup waits for your Send", RUNS),
-    "draft_needs_plan": ("Its draft from setup runs on your connected plan, never on Gateway credit", RUNS),
-    # The task was given to this bot while another bot's turn on it was out (execution.turn_moved_on).
-    "task_turn_out": ("Its task was handed to it mid-turn: it starts when the earlier owner's turn ends", RUNS),
-    "paused": ("Paused: its owner or Agent Ops must resume it", BOT_SETTINGS),
-    "company_paused": ("All bots on Tico Team are paused: its work starts when someone resumes", BOT_SETTINGS),
-    "no_slot": ("No slot on {computer}: queued behind running turns", RUNS),
-    "busy": ("Queued behind this bot's running turn", RUNS),
-    "draining": ("Paused, or held while Tico updates: its work starts when it is resumed", BOT_SETTINGS),
-    "moving": ("Moving to its own cloud machine: its next turn starts there once its running turns end", COMPUTERS),
-    "restarting": ("{computer} is restarting: it starts new work once its running turns end", COMPUTERS),
-    "maintaining": ("{computer} is tidying this bot's task worktrees: its work starts when that finishes", COMPUTERS),
-    "lane_held": (
-        "{computer} still runs an earlier turn of this bot whose lease lapsed: the next starts when it ends",
-        RUNS,
-    ),
-    "handed_back": ("{computer} handed its last try back before starting it: it tries again in a moment", RUNS),
-    # Its claim raised while preparing it (bot_stops.hold_job): Health names the error in its own finding.
-    "claim_held": ("Tico couldn't start it: an error happened while preparing it. It tries again by itself", RUNS),
-    "uncertain": ("An interrupted run on the same task or chat waits for review in Runs", RUNS),
-    "task_quarantine": ("Held after repeated refusals; resumes after cooldown or quarantine clear", RUNS),
-    # A person limited the bot's claims to one task (execution.scoped_sql): the rest waits for the scope's release.
-    "scoped": ("Limited to one task: its other work starts when the limit is lifted", BOT_SETTINGS),
-    "cooling_off": ("Waiting out a usage limit, or a Tico AI Gateway outage, before it tries again", RUNS),
-    "payer_wait": ("Waiting for the agent's Paid by", BOT_SETTINGS),
-    "payer_update": ("Update {computer}", COMPUTERS),
-    "readiness_unknown": ("{computer} has not said whether it can run this bot", COMPUTERS),
-    "sign_in_rejected": ("Its model sign-in was rejected on {computer}", COMPUTERS),
-    # The computer read a plan's sign-in as ready, and no plan signs it in now (execution.signed_in_by_lapsed_plan).
-    "sign_in_missing": ("Its model is not signed in on {computer}", COMPUTERS),
-    "gateway_disconnected": ("Reconnect the Tico AI Gateway to start relationship turns", COMPUTERS),
-    "model_key_missing": ("Grant the relationship worker an API key for its model in Credentials", COMPUTERS),
-    "login_upgrade": (
-        "Update {computer} to use one login per AI tool; its bots wait without changing accounts",
-        COMPUTERS,
-    ),
-    # A Tico model runs only where bots run as their own user (execution.claim_refusal): the bot waits, it never fails.
-    "not_isolated": (
-        "{computer} can't run Tico Gateway work (it needs Tico's Docker runner): it waits for another "
-        "model or computer",
-        BOT_SETTINGS,
-    ),
-    "isolation_unknown": (
-        "{computer} hasn't said it can run Tico Gateway work: it waits until its runner is updated",
-        COMPUTERS,
-    ),
-    "profile": ("Its subscription profile is not signed in or not reported on {computer}", COMPUTERS),
-    "config": ("Its settings cannot be read", BOT_SETTINGS),
-    "check_model": ("Its check model does not run on {computer}, or is on hold", BOT_SETTINGS),
-    "unreadable": ("Its queued message is one it may not read", RUNS),
-    "continuation_home": ("This turn can only continue on the computer that saved its session", COMPUTERS),
-    # Tico stopped the bot (backend/bot_stops.py): a person releases it. A back-off is a short pause after a failed run.
-    "run_hold": (
-        "Tico stopped it after five failed runs in a row and tries one run on its own now and then: check its last runs, or release it now",
-        BOT_SETTINGS,
-    ),
-    "budget": (
-        "Tico stopped it for too many runs in a short time: check its last runs, then release it or raise its budget",
-        BOT_SETTINGS,
-    ),
-    "backoff": ("Pausing after a failed run: it tries again in a moment", RUNS),
-    # The owner's "Turns at once" for the bot is full across every computer: its queued work starts when one ends.
-    "bot_limit": ("At its turn limit: it starts when one of its running turns ends", BOT_SETTINGS),
-}
+# where the fix is, from the one list in backend/wait_reasons.py. A reason not there shows its code and logs an error.
+HELD = {code: (reason.words, reason.fix) for code, reason in wait_reasons.REASONS.items()}
 
 
-def _stuck(c, rows, online_ids, who, full, auth=None, loads=None):
-    """Each stuck bot with a reason in plain words and one fix: sign in, move to a computer that can run it,
-    or the settings page that can. Only administrators get fixes; a Bot administrator moves only to their own computers.
-    A bot stuck in onboarding is the exception: whoever may manage it gets "Finish with defaults"."""
-    from . import readiness
-    from .readiness import own_harness
+from .start_places import LATE_MINUTES
 
-    if not rows:
-        return []
-    from .read_cache import one
-
-    def worktree_wait(group):
-        names = []
-        for rid in sorted(group.get("worktree_homes", ()))[:3]:
-            if home := one(c, "SELECT label,owner_id FROM runners WHERE id=?", (rid,)):
-                owner = f" ({H.person_name(c, home['owner_id'])})" if home["owner_id"] else ""
-                names.append(home["label"] + owner)
-        if group["reason"] == "worktree_conflict":
-            where = f" across {', '.join(names)}" if names else " across multiple computers"
-            return (
-                f"Task worktrees are split{where}. "
-                "Their owners can keep the required worktrees on one computer, or retire a computer that is gone."
-            )
-        return (
-            f"Task worktree on {', '.join(names) or 'another computer'}. Its owner can bring it online, or retire it if it is gone. "
-            "A bot administrator can assign the bot there."
-        )
-
-    computers = _movable(c, who, online_ids) if full else []
-    # Each stuck bot's runtime as its config declares it (filled below with the config it reads).
-    configured = {}
-    # Each offline computer's last check-in, read once for every bot waiting on one (not one read per bot).
-    offline = sorted({row["runner_id"] for row in rows if row["reason"] == "computer_offline"})
-    seen_at = (
-        {
-            r["id"]: r["last_seen_at"]
-            for r in c.execute(
-                f"SELECT id,last_seen_at FROM runners_with_state WHERE id IN ({','.join('?' * len(offline))})", offline
-            )
-        }
-        if offline
-        else {}
-    )
-    # Each online computer's row and each not-ready bot's computer, read together for the can_run checks below
-    # (readiness.prime_runners, prime_placed), not one read per bot per computer.
-    readiness.prime_runners(c, online_ids)
-    readiness.prime_placed(c, [row["bot"] for row in rows if row["reason"] == "not_ready"])
-    # Every quarantined bot's hold, read together for its explanation (hubdb.quarantine_words).
-    from . import holds
-
-    holds.prime(c, holds.QUARANTINE, "bot", [row["bot"] for row in rows if row["reason"] == "quarantined"])
-    # Every stuck bot's configuration and operator, read together for its harness check and quarantine
-    # explanation (readiness._config and auth.operator read them per bot otherwise).
-    from .read_cache import prime
-    from .auth import OPERATOR_SQL
-
-    for part in H.chunks(sorted({row["bot"] for row in rows})):
-        marks = ",".join("?" * len(part))
-        found = {
-            r["bot"]: r
-            for r in c.execute(
-                f"SELECT bot,{BS.CONFIG} AS config,owner_id FROM bot_config bc {BS.JOIN} WHERE bot IN ({marks})", part
-            )
-        }
-        prime(c, readiness.CONFIG_SQL, {(s,): found.get(s) for s in part})
-        prime(c, OPERATOR_SQL, {(s,): found.get(s) for s in part})
-        configured.update({bot: (H._json(r["config"], {}) or {}).get("runtime") or "" for bot, r in found.items()})
-    out = []
-    for row in rows:
-        label, reason = row["computer"], row["reason"]
-        if reason == "setup":
-            manages = auth is not None and auth.bot_manager(c, who, row["bot"])
-            out.append(
-                {key: row[key] for key in ("bot", "name", "queued", "oldest", "computer", "reason", "since")}
-                | {
-                    "why": f"Stuck in onboarding for {setup_stuck.held_for(row['since'])}",
-                    "fix": {**_fix("Finish with defaults"), "finish": {"bot": row["bot"]}} if manages else None,
-                }
-            )
-            continue
-        runtime = row["runtime"] or configured.get(row["bot"], "")
-        harness = own_harness(c, row["bot"], runtime)  # an Antigravity bot is not judged as Gemini CLI
-        fix, move = None, None
-        if reason == "no_computer":
-            text = "No computer"
-            fix = _fix("Choose a computer", "#/settings", "bots")
-        elif reason == "computer_offline":
-            quiet = quiet_minutes(seen_at.get(row["runner_id"]))
-            text = (
-                f"{label} has not checked in for {quiet} minutes" if quiet >= SILENT_MINUTES else f"{label} is offline"
-            )
-            fix = _fix("Open Computers", "#/settings", "devices")
-            if full and runtime:
-                move = next(
-                    (
-                        {"id": rid, "label": name}
-                        for rid, name in computers
-                        if rid != row["runner_id"] and _can(c, row["bot"], runtime, rid, harness, loads=loads)
-                    ),
-                    None,
-                )
-        elif reason == "not_ready":
-            choice = (
-                runtime_choice(
-                    c,
-                    row["bot"],
-                    runtime,
-                    who,
-                    computers,
-                    harness=harness,
-                    manages=full and not who.support,
-                    loads=loads,
-                )
-                if runtime
-                else {}
-            )
-            problem = row.get("problem") or "Not ready"
-            problem = str(choice.get("problem") or problem) if choice.get("can_run") is False else problem
-            text = problem if label and label in problem else f"{problem} on {label}"
-            if choice.get("can_run") is False:
-                # Signing in where it is beats moving it; otherwise a computer that can run it, else where the fix is.
-                if choice.get("sign_in"):
-                    login = choice["sign_in"]
-                    fix = {
-                        **_fix("Sign in"),
-                        "login": {"runner_id": login["runner_id"], "runtime": runtime, "computer": label},
-                    }
-                else:
-                    move = choice.get("move")
-                    link = choice.get("link")
-                    if link == "#/tools/keys?show=credentials":
-                        fix = _fix("Open Keys", link)
-                    elif link == "#/settings/providers":
-                        fix = _fix("Open Providers", link)
-                    else:
-                        fix = _fix("Open Computers", "#/settings", "devices")
-            else:
-                fix = _fix("Open bot settings", "#/settings", "bots")
-        elif reason == "cloud_machine":
-            text = "Cloud machine: " + (row.get("problem") or "Starting")
-            fix = _fix(*(BILLING if row.get("problem") == "Out of credit" else BOT_SETTINGS))
-        elif reason == "limit":
-            text = "Over its spending limit"
-            fix = _fix("Raise limit", "#/usage")
-        elif reason == "updating":
-            text = updating_words({**row, "turns": visible_turns(c, row.get("turns") or [], who, auth)})
-            fix = _fix("Open Computers", "#/settings", "devices")
-        elif reason == "quarantined":
-            manages = auth is not None and (auth.operator(c, who, row["bot"]) or auth.bot_manager(c, who, row["bot"]))
-            text = H.quarantine_words(c, row["bot"], manages)
-            fix = _fix(*BOT_SETTINGS)
-        elif reason in ("worktree_home", "worktree_conflict"):
-            group = next((g for g in row.get("queue_reasons") or () if g["reason"] == reason), {"reason": reason})
-            text = worktree_wait(group)
-            fix = _fix(*COMPUTERS)
-        elif reason in HELD:
-            words, where = HELD[reason]
-            text = words.format(computer=label or "its computer")
-            fix = _fix(*where)
-        else:
-            text = f"Not started after {QUEUE_MINUTES} min"
-            fix = _fix("Open Runs", "#/settings", "runs")
-        queue_reasons = row.get("queue_reasons") or []
-        if len(queue_reasons) > 1 and reason not in ("no_slot", "busy", "updating", "restarting"):
-            # Keep one bot row, but never describe all its jobs with the oldest job's hold.
-            words = {
-                "task_wait": "waiting for a snooze to end",
-                "slow": "ready to start",
-            }
-            text = "; ".join(
-                _plural(item["queued"], "job")
-                + ": "
-                + str(
-                    worktree_wait(item)
-                    if item.get("worktree_homes")
-                    else words.get(
-                        item["reason"],
-                        HELD.get(item["reason"], ("not started",))[0].format(computer=label or "its computer"),
-                    )
-                )
-                for item in queue_reasons
-            )
-        if move:
-            fix = {
-                **_fix(f"Move to {move['label']}"),
-                "move": {"bot": row["bot"], "runner_id": move["id"], "computer": move["label"]},
-            }
-        out.append(
-            {key: row[key] for key in ("bot", "slug", "name", "queued", "oldest", "computer", "reason")}
-            | {
-                "dead": row.get("dead", 0),
-                "held": row.get("held", 0),
-                "quarantine_held": row.get("quarantine_held", 0),
-                "why": text if reason == "quarantined" else text[:320],
-                "fix": fix if full else None,
-                **({"queue_reasons": queue_reasons} if queue_reasons else {}),
-                **({"oldest_queued": row["oldest_queued"]} if "oldest_queued" in row else {}),
-            }
-        )
-    return out
-
-
-def holding_turns(c, attempts):
-    """The running turns a computer due an update waits for, oldest first: which bot, since when and, unless private,
-    which task, so a person can tell a real job from a turn that only waits on something elsewhere (TK-SHNKOY4E)."""
-    from .task_privacy import attempt_tasks
-
-    names = {r["id"]: r["display_name"] or r["slug"] for r in c.execute("SELECT id,slug,display_name FROM bots")}
-    out = []
-    for a in attempts:
-        own = c.execute("SELECT task_id FROM attempts WHERE id=? AND task_id IS NOT NULL", (a["id"],)).fetchone()
-        ids = sorted(attempt_tasks(c, a["id"]) | ({own[0]} if own else set()))  # the run's own task, then what it read
-        task = (
-            c.execute(
-                f"SELECT id,title FROM tasks WHERE id IN ({','.join('?' * len(ids))}) AND NOT private "
-                "ORDER BY updated_at DESC LIMIT 1",
-                ids,
-            ).fetchone()
-            if ids
-            else None
-        )
-        out.append(
-            {
-                "run": a["id"],
-                "bot": a["bot_id"],
-                "name": names.get(a["bot_id"], a["bot_id"]),
-                "since": a["since"],
-                "task": task["id"] if task else "",
-                "task_title": task["title"] if task else "",
-            }
-        )
-    return out
-
-
-def visible_turns(c, turns, who, auth):
-    """`turns` as this caller may see them: a bot whose activity they may not read is "another bot", and a task they
-    may not read (private, or hidden by a bot's activity controls: auth.task_sql) is not named. Without `auth`,
-    neither is named."""
-    hidden = auth.unreadable_bots(c, who) if auth is not None else None
-    out = []
-    for turn in turns:
-        named = hidden is not None and turn["bot"] not in hidden
-        readable = bool(
-            named
-            and turn["task"]
-            and c.execute(f"SELECT 1 FROM tasks WHERE id=? AND ({auth.task_sql(c, who)})", (turn["task"],)).fetchone()
-        )
-        out.append(
-            {**turn, "name": turn["name"] if named else "", **({} if readable else {"task": "", "task_title": ""})}
-        )
-    return out
-
-
-def _turn_words(turn, titled=True):
-    title = turn["task_title"] if titled else ""
-    on = f" on \u201c{title[:47] + '...' if len(title) > 50 else title}\u201d" if title else ""
-    whose = f"{turn['name']}'s turn" if turn["name"] else "another bot's turn"
-    return f"{whose}{on} (running since {(turn['since'] or '')[11:16]} UTC)"
-
-
-# A turn that only watches something elsewhere holds this computer's update for nothing. Stopping it stays a person's
-# choice (Runs): Tico never stops it for them.
-OUTSIDE_WAIT = "A turn only waiting on something elsewhere can note the wait and end, and pick it up next run."
-
-
-def updating_words(row, advise=True):
-    """Why work waits on a computer that is updating: the update, and the running turns it waits for, by bot, task
-    and start. `advise` adds what a turn that only watches something elsewhere should do."""
-    to = f" to Tico {row['target']}" if row.get("target") else ""
-    if row.get("drain_progress"):
-        return f"{row['computer']} is holding new work to update{to}: {row['drain_progress']}"
-    if row.get("running"):
-        held = row.get("turns") or []
-        if len(held) == 1:
-            turns = _turn_words(held[0]) + " ends"
-        elif held:
-            more = f" and {len(held) - 2} more" if len(held) > 2 else ""
-            turns = (
-                f"{len(held)} running turns end: " + "; ".join(_turn_words(t, titled=False) for t in held[:2]) + more
-            )
-        else:
-            turns = "running turn finishes" if row["running"] == 1 else f"{row['running']} running turns finish"
-            turns = "its " + turns
-        return f"{row['computer']} is holding new work to update{to}: it starts once {turns}" + (
-            f". {OUTSIDE_WAIT}" if advise else ""
-        )
-    return f"{row['computer']} is updating{to}"
-
-
-def _can(c, bot, runtime, runner, harness="", *, loads=None):
-    from .readiness import can_run
-
-    return can_run(c, bot, runtime, runner=runner, harness=harness, loads=loads)["can_run"] is True
+TURNS_WAIT_MINUTES = LATE_MINUTES  # one number for both
 
 
 TOKEN_CACHE_SECONDS = 300
@@ -1760,309 +472,11 @@ def _tokens_words(n):
     return f"{n / 1e9:.1f}B" if n >= 1e9 else f"{n / 1e6:.0f}M" if n >= 1e6 else f"{n:,}"
 
 
-def token_failure(c):
-    """{"message", "action"} when the GitHub App itself failed to issue a token in the last day and has not
-    succeeded since, else None. A row without an action predates App-only recording (0.2.21 also wrote a bot's
-    own missing repository here), so it is not this."""
-    health = c.execute(
-        "SELECT last_succeeded_at,last_error,detail FROM service_health WHERE service=?", (GITHUB_HEALTH,)
-    ).fetchone()
-    if not (health and health["last_error"]):
-        return None
-    try:
-        detail = json.loads(health["detail"] or "{}")
-    except ValueError:
-        return None
-    # last_error holds the message; when it failed is detail's failed_at (a row without one predates it).
-    failed_at = str(detail.get("failed_at") or "")
-    if not (failed_at > H.shift(H.now(), hours=-RECENT_HOURS) and failed_at > (health["last_succeeded_at"] or "")):
-        return None
-    return (
-        {"message": str(detail.get("message") or ""), "action": str(detail["action"])} if detail.get("action") else None
-    )
-
-
-def _github(c, github, settings):
-    """Not connected is "info" while the team has no bot of its own (getting_started.own_bots) at work, and "warn" once
-    it has one: the built-in bots come with every install, so the warning waits for a bot someone made, and a planned
-    one (a new company's live seats, until Agent Ops sets them up) keeps nothing yet."""
-    from . import stage_inputs
-    from .github_app import account_word
-    from .item_sources import github as GS
-
-    row = github.row(c) if github else None
-    failure = token_failure(c) if row else None
-    fix = _fix("Open GitHub", "#/tools/github")
-    if not row:
-        planned = {row[0] for row in c.execute("SELECT id FROM bots WHERE state='planned'")}
-        bots = [bot for bot in own_bots(c, settings) if bot not in planned]
-        return _check(
-            "github",
-            "GitHub",
-            "warn" if bots else "info",
-            "Not connected. Bots' files and memory are only on their computers, with no backup.",
-            [_fix("Connect GitHub", "#/tools/github")],
-        )
-    if not row["installation_id"]:
-        return _check(
-            "github", "GitHub", "warn", f"The app is created but not installed on your {account_word(row)}.", [fix]
-        )
-    if failure is not None:
-        return _check(
-            "github",
-            "GitHub",
-            "bad",
-            "GitHub would not give a bot a token in the last day"
-            + (": " + failure["message"] if failure["message"] else "."),
-            [fix],
-        )
-    if not GS.in_use(c) and stage_inputs.builds_code(c):
-        # Nov 22: an "All repositories" install puts none In use, so a Builder had nowhere to write. Filed for Agent Ops
-        # (check_health); no task pauses on it for a person (item_sources.github.CHOOSE).
-        return _check(
-            "github",
-            "GitHub",
-            "warn",
-            f"Connected to {row['org']}, but no repository is in use, so the Builder has nowhere to write.",
-            [_fix(GS.CHOOSE, GS.CHOOSE_AT)],
-        )
-    return _check("github", "GitHub", "ok", f"Connected to {row['org']}.")
-
-
-def _github_repo_create(c, github):
-    """An App without Administration (write) cannot create bot repositories, so every new bot stops for a person. A personal
-    account also needs the owner's authorization for the empty repositories Tico creates there. The stored flag follows the
-    installation's live permission whenever Tico asks GitHub, so this reads no network."""
-    from urllib.parse import urlencode
-
-    from .github_app import PERSONAL, account_kind, links
-
-    row = github.row(c) if github else None
-    if not row:
-        return None
-    if account_kind(row) == PERSONAL and row["administration"] and not github.user_authorized(c):
-        return _check(
-            "github_repo_create",
-            "GitHub can't create bot repositories",
-            "warn",
-            f"Tico can't create bot repositories on {row['org']} until you authorize it.",
-            [_fix("Authorize Tico", "#/tools/github")],
-        )
-    if row["administration"]:
-        return None
-
-    word = "account" if account_kind(row) == PERSONAL else "organisation"
-    summary = (
-        "Bots Agent Ops builds cannot get a GitHub repository: the GitHub App lacks Administration (write). "
-        f"Let Agent Ops create repositories (turn on Administration for the app, then accept it for the {word}), "
-        "or create each bot's repository yourself as an empty private repository."
-    )
-    create_url = "https://github.com/new?" + urlencode({"owner": row["org"], "visibility": "private"})
-    return _check(
-        "github_repo_create",
-        "GitHub can't create bot repositories",
-        "warn",
-        summary,
-        [
-            _fix("Let Agent Ops create repositories", links(row)["permissions_url"]),
-            _fix("Create a repository", create_url),
-            _fix("Open GitHub settings", "#/tools/github"),
-        ],
-    )
-
-
-def _github_workflows(c, github):
-    """A write grant an Owner or admin let run workflows gets a token with Actions: write only once the installation
-    has accepted it. The token request records what the installation last said, so this reads no network."""
-    from .github_app import links
-    from .repositories import workflows_refused, workflows_waiting
-
-    connected = bool(github and github.row(c))
-    if waiting := workflows_waiting(c) if connected else []:
-        return _check(
-            "github_workflows",
-            "Bots can't run workflows yet",
-            "warn",
-            "These bots may run workflows but get only the ordinary write token: the GitHub App's Actions "
-            "permission is not Read and write on the installation. Set it in the App's permissions, then "
-            "accept it for the organisation. Waiting: "
-            + ", ".join(waiting[:3])
-            + ("." if len(waiting) <= 3 else f"; and {len(waiting) - 3} more."),
-            [
-                _fix("Change the App's permissions", links(github.row(c))["permissions_url"]),
-                _fix("Open GitHub settings", "#/tools/github"),
-            ],
-        )
-    if refused := workflows_refused(c) if connected else []:
-        # The installation reports Actions: Read and write, so the setting is not the cause and is not offered.
-        return _check(
-            "github_workflows",
-            "GitHub refused workflow tokens",
-            "warn",
-            "These bots may run workflows but get only the ordinary write token: GitHub refused a token "
-            "with Actions: write although the installation reports it. Tico asks again after a minute; "
-            "if this stays, check the installation's repository access and the organisation's Actions "
-            "policy on GitHub. Refused: "
-            + ", ".join(refused[:3])
-            + ("." if len(refused) <= 3 else f"; and {len(refused) - 3} more."),
-            [_fix("Open GitHub settings", "#/tools/github")],
-        )
-    return None
-
-
-def _app_lacks(c, permission, refused_since=None):
-    """Whether the GitHub App's installation lacks `permission` at write: what GitHub last reported
-    (github_app.PERMISSIONS_SEEN), unless GitHub refused for want of it (at `refused_since`) after that report, or there
-    is none yet. Reads no network."""
-    from .github_app import PERMISSIONS_SEEN, permission_seen
-    from .repositories import metadata
-
-    seen = permission_seen(c, permission)
-    seen_at = str(metadata(c, PERMISSIONS_SEEN).get("at") or "")
-    if refused_since and (seen is None or seen_at <= refused_since):
-        return True
-    return seen is not None and seen != "write"
-
-
-def _github_release_cut(c, github):
-    """Tico cuts a release when the Release Owner asks (item_sources/github_release.py), with a token naming Actions:
-    write (a release workflow) or Contents: write (a tag). Only a person can grant that permission, so say so plainly,
-    while it is true and matters: a pipeline's In a release is set to a way that needs a permission the installation
-    lacks (as GitHub last reported it, or as it last refused an ask of that way), and a task waits in that stage now.
-    It clears once the permission is there, the setting is cleared or changed, or no task waits any more (its release
-    came). Reads what Tico recorded, no network."""
-    from .github_app import links
-    from .item_sources import github_release as GR
-
-    row = github.row(c) if github else None
-    if not row:
-        return None
-    needs = {"workflow": ("actions", GR.MISSING_ACTIONS), "tag": ("contents", GR.MISSING_CONTENTS)}
-    waiting = {}  # kind -> {stage name: tasks waiting there}
-    for settings, stage_id, stage in c.execute(
-        "SELECT r.settings, s.id, s.name FROM requirements r JOIN stages s ON s.id = r.stage_id "
-        "JOIN pipelines p ON p.id = s.pipeline_id WHERE r.withdrawn_at IS NULL AND r.kind='item' AND r.source=? "
-        "AND r.condition='in_release' AND s.retired_at IS NULL AND p.retired_at IS NULL",
-        (GR.SOURCE,),
-    ).fetchall():
-        try:
-            how = GR.way(json.loads(settings or "{}") or {})
-        except (TypeError, ValueError, AttributeError):
-            how = None
-        if how is None:
-            continue
-        count = c.execute(
-            "SELECT count(*) FROM tasks t JOIN visits v ON v.task_id = t.id AND v.left_at IS NULL "
-            "WHERE v.stage_id=? AND t.status='open'",
-            (stage_id,),
-        ).fetchone()[0]
-        if count:
-            places = waiting.setdefault(how[0], {})
-            places[stage] = places.get(stage, 0) + count
-    lines = []
-    for kind, places in sorted(waiting.items()):
-        permission, missing = needs[kind]
-        refused = c.execute(
-            "SELECT updated_at, last_error FROM effects WHERE source=? AND action=? AND kind='act' "
-            "AND state IN ('done', 'failed') AND pinned LIKE ? ORDER BY updated_at DESC, rowid DESC LIMIT 1",
-            (GR.SOURCE, GR.RELEASE, kind + ":%"),
-        ).fetchone()
-        since = str(refused[0]) if refused and str(refused[1] or "").startswith(GR.MISSING) else None
-        if not _app_lacks(c, permission, since):
-            continue
-        total = sum(places.values())
-        where = " and ".join(sorted(places))
-        lines.append(
-            f"{missing}. Until then {total} {'task' if total == 1 else 'tasks'} in {where} "
-            f"{'waits' if total == 1 else 'wait'} for a release Tico can't cut"
-        )
-    if not lines:
-        return None
-    return _check(
-        "github_release_cut",
-        "Tico can't cut releases",
-        "warn",
-        ". ".join(lines) + ".",
-        [
-            _fix("Change the App's permissions", links(row)["permissions_url"]),
-            _fix("Open GitHub settings", "#/tools/github"),
-        ],
-    )
-
-
-def _github_merge_ok(c, github):
-    """Tico's Merge stage posts its `tico/merge-ok` check run on each pull request it queues, and on each merge queue
-    group (item_sources/github.py), with the server's own Checks: write token. Without it nothing is posted, so a
-    ruleset that requires the check refuses the merge. One line, while a pipeline queues pull requests and the
-    installation, as GitHub last reported it, lacks Checks: write. Reads no network."""
-    from .github_app import links
-
-    row = github.row(c) if github else None
-    if not row:
-        return None
-    queues = c.execute(
-        "SELECT 1 FROM stages s JOIN pipelines p ON p.id = s.pipeline_id WHERE s.retired_at IS NULL "
-        "AND p.retired_at IS NULL AND json_valid(s.on_enter) AND json_extract(s.on_enter, '$.act') = 'github.queue' "
-        "LIMIT 1"
-    ).fetchone()
-    if not queues or not _app_lacks(c, "checks"):
-        return None
-    return _check(
-        "github_merge_ok",
-        "Tico can't post its merge check",
-        "warn",
-        "Tico's GitHub App lacks Checks: write, so Tico posts no tico/merge-ok check on the pull requests it queues, "
-        "and a ruleset that requires that check refuses their merge. A person sets Checks to Read and write in the "
-        "App's permissions on GitHub and accepts the change for the installation.",
-        [
-            _fix("Change the App's permissions", links(row)["permissions_url"]),
-            _fix("Open GitHub settings", "#/tools/github"),
-        ],
-    )
-
-
-def _github_workflow_edits(c, github):
-    """`_github_workflows` for write grants an Owner or admin let edit workflow files: their token carries Workflows:
-    write only once the installation has accepted it."""
-    from .github_app import links
-    from .repositories import workflows_refused, workflows_waiting
-
-    connected = bool(github and github.row(c))
-    if waiting := workflows_waiting(c, 'edit_workflows') if connected else []:
-        return _check(
-            "github_workflow_edits",
-            "Bots can't edit workflow files yet",
-            "warn",
-            "These bots may edit workflow files but get only the ordinary write token: the GitHub App's "
-            "Workflows permission is not Read and write on the installation. Set it in the App's "
-            "permissions, then accept it for the organisation. Waiting: "
-            + ", ".join(waiting[:3])
-            + ("." if len(waiting) <= 3 else f"; and {len(waiting) - 3} more."),
-            [
-                _fix("Change the App's permissions", links(github.row(c))["permissions_url"]),
-                _fix("Open GitHub settings", "#/tools/github"),
-            ],
-        )
-    if refused := workflows_refused(c, 'edit_workflows') if connected else []:
-        return _check(
-            "github_workflow_edits",
-            "GitHub refused workflow-editing tokens",
-            "warn",
-            "These bots may edit workflow files but get only the ordinary write token: GitHub refused a "
-            "token with Workflows: write although the installation reports it. Tico asks again after a "
-            "minute; if this stays, check the installation's repository access on GitHub. Refused: "
-            + ", ".join(refused[:3])
-            + ("." if len(refused) <= 3 else f"; and {len(refused) - 3} more."),
-            [_fix("Open GitHub settings", "#/tools/github")],
-        )
-    return None
-
-
 def _slack(c):
-    """Only once the owner has pasted tokens: the gateway reports its own state (backend/slack_app.py)."""
-    from . import slack_app
+    """Only once the owner has pasted tokens: the gateway reports its own state (backend/modules/channels/slack/slack_app.py)."""
+    from . import channel_hooks
 
-    state = slack_app.status(c)
+    state = channel_hooks.slack().status(c)
     if not state["configured"]:
         return None
     fix = _fix("Open Slack settings", "#/settings", "cloud")
@@ -2079,319 +493,6 @@ def _slack(c):
     return _check(
         "slack", "Slack", "bad", "Slack is disconnected" + (": " + state["message"] if state["message"] else "."), [fix]
     )
-
-
-def _age_status(stamp):
-    """ok, warn or bad by how old a status-file time is: `behind_since` (how long the backup location has been behind the
-    database) or `checked_at` (when the loop last read it). A missing time is ok. The warning waits for ten sync intervals
-    (replication.behind_warn_seconds); bad past an hour, or past that warning time when it is later. It is judged from the
-    time itself, never from the age of the last copy: a quiet database writes nothing new and is not behind."""
-    if not stamp:
-        return "ok"
-    at = H.parse_ts(stamp)
-    if at is None:
-        return "warn"
-    age = (H.parse_ts(H.now()) - at).total_seconds()
-    warn_after = replication.behind_warn_seconds()
-    if age > max(replication.BEHIND_BAD_MIN_S, warn_after):
-        return "bad"
-    return "warn" if age > warn_after else "ok"
-
-
-def _unsent_limit():
-    """How many local level-0 files count as a pile-up. Litestream writes one local file a second on a busy database and
-    uploads once per sync interval, so two sync intervals' worth of files is normal; the floor is the one-minute default."""
-    return max(BACKUP_UNSENT_FILES, 2 * replication.sync_interval_seconds())
-
-
-def _backups(config, settings):
-    backup = config.get("backup")
-    fix = _fix("Backup settings", "https://github.com/ticoteam/tico/blob/main/docs/install.md#backups-and-restore")
-    if not isinstance(backup, dict) or not backup.get("mode"):
-        return _check("backups", "Backups", "unknown", "This server does not report its backup state.")
-    mode = str(backup["mode"]).replace("_", "-")
-    last = backup.get("last_replicated_at") or ""
-    since = backup.get("behind_since") or ""
-    target = str(backup.get("target_kind") or "")
-    key = backup.get("credential_key") if isinstance(backup.get("credential_key"), dict) else {}
-    key_here = bool(key.get("present"))  # a local credential key (/data/credential.key) is in use
-    key_copied = bool(key.get("current"))
-    files = backup.get("key_files") if isinstance(backup.get("key_files"), dict) else {}
-    # github-app.key (backend/replication.py): present ones that the backup does not hold as they are now
-    uncopied = sorted(
-        name
-        for name, state in files.items()
-        if isinstance(state, dict) and state.get("present") and not state.get("current")
-    )
-    if mode == "off":
-        return _check("backups", "Backups", "bad", "Backups are off." + (KEY_LOST if key_here else ""), [fix])
-    # The loop writes checked_at every round, even when the listing fails; an old one means it has stopped or cannot reach
-    # the backup location, so nothing it last reported (copies, lag) can be trusted.
-    checked = _age_status(backup.get("checked_at"))
-    if checked != "ok":
-        return _check(
-            "backups",
-            "Backups",
-            checked,
-            f"Backup status not checked since {_clock(backup.get('checked_at'))}; the backup location may be unreachable.",
-            [fix],
-        )
-    behind = _age_status(since) if mode == "remote" else "ok"
-    unsent = backup.get("unsent_files") if isinstance(backup.get("unsent_files"), int) else 0
-    if unsent > _unsent_limit():
-        return _check(
-            "backups",
-            "Backups",
-            "bad" if behind == "bad" else "warn",
-            f"Backups are stuck: Litestream has {unsent:,} unsent files. Restart the server; if it continues, "
-            "see the backup docs.",
-            [fix],
-        )
-    if mode in ("local-only", "local"):
-        note = (
-            " The credential key, which opens every saved credential, is only in this server's volumes too."
-            if key_here
-            else ""
-        )
-        if key_here and not key_copied:
-            note += " It has not been copied to the backup volume yet."
-        if uncopied:
-            note += " " + _key_files_words(uncopied) + " not been copied to the backup volume yet."
-        if settings.loopback:
-            return _check(
-                "backups",
-                "Backups",
-                "warn" if (key_here and not key_copied) or uncopied else "info",
-                "Copies stay on this computer. Set a backup bucket in .env to keep copies elsewhere." + note,
-                [fix],
-            )
-        return _check(
-            "backups", "Backups", "warn", "Copies stay on this server only. A lost disk loses everything." + note, [fix]
-        )
-    if not last:  # `reason` says why there is no copy at all (replication.NO_RECENT_COPY)
-        return _check(
-            "backups",
-            "Backups",
-            "bad" if behind == "bad" else "warn",
-            backup.get("reason") or "Set up, but nothing has been copied yet.",
-            [fix],
-        )
-    if behind != "ok":
-        return _check(
-            "backups",
-            "Backups",
-            behind,
-            f"Copies to {target or 'the remote'} have been behind the database since {_clock(since)}. The newest copy is "
-            f"from {_clock(last)}.",
-            [fix],
-        )
-    if key_here and not key_copied:
-        return _check(
-            "backups",
-            "Backups",
-            "warn",
-            f"The database is copied to {target or 'a remote'}, but the credential key has not been. A database restored "
-            "without it cannot open any saved credential. Check the server log for the backup warning.",
-            [fix],
-        )
-    if uncopied:
-        return _check(
-            "backups",
-            "Backups",
-            "warn",
-            f"The database is copied to {target or 'a remote'}, but {_key_files_words(uncopied)} not been. A "
-            "database restored without them cannot open the GitHub App, directory sync or Slack secrets. Check "
-            "the server log for the backup warning.",
-            [fix],
-        )
-    return _check("backups", "Backups", "ok", f"Copied to {target or 'a remote'}.")
-
-
-def _key_files_words(names):
-    return " and ".join(names) + (" has" if len(names) == 1 else " have")
-
-
-SEALED_FIX = (
-    "Copy {file} from the backup location (credential-key/{file}) into the data volume beside hub.sqlite, mode "
-    "0600, and restart the server: `docker compose run --rm server restore --force` does it with the database. "
-    "If no backup has it, {redo}."
-)
-
-
-def _sealed_secrets(c, settings, github):
-    """Secrets sealed with a key file beside the database (the GitHub App and directory sync credentials with
-    github-app.key, every credential with credential.key) that this server cannot
-    open: a restore or a move that left a key file behind. Read only: nothing here creates a key."""
-    import hashlib
-    import hmac
-
-    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-
-    from . import credentials, directory
-
-    still_needs = {}  # {key file: rows only it opens}, under KMS
-
-    def opens(key, row, aad, legacy=None):
-        # Under KMS a row sealed before TICO_CREDENTIAL_KMS_KEY was set still opens with its key file (`legacy`),
-        # and the next read re-seals it with the vault key (credentials.open_or_reseal). Health only looks, and counts
-        # such rows so nobody deletes the file while it is still needed.
-        for candidate in (key, credentials.legacy_key(legacy) if legacy else None):
-            try:
-                AESGCM(candidate).decrypt(row["nonce"], row["ciphertext"], aad)
-            except Exception:
-                continue
-            if candidate is not key:
-                still_needs[legacy.name] = still_needs.get(legacy.name, 0) + 1
-            return True
-        return False
-
-    def table(name):
-        return c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone()
-
-    problems, fixes = [], []
-    try:
-        app = github.row(c) if github else None
-        sources = (
-            list(c.execute("SELECT * FROM directory_credentials")) if github and table("directory_credentials") else []
-        )
-        kms = bool(settings.credential_kms_key and github and github.vault is not None)
-        vault = c.execute("SELECT kms_key,wrapped_key FROM credential_keys WHERE id='v1'").fetchone()
-        if kms and not vault:
-            return None  # the first save makes the vault's key; a Health read must not ask KMS for one
-        if app or sources:
-            key = github.secret_key(c, create=False)
-            lost = []
-            legacy = github.key_file() if kms else None
-            if app and not (key and opens(key, app, b"tico-github-app:v1", legacy)):
-                lost.append("The GitHub App's private key and webhook secret")
-            if sources and not (
-                key and all([opens(key, r, directory.AAD + r["source"].encode(), legacy) for r in sources])
-            ):
-                lost.append("the directory sync credentials" if lost else "The directory sync credentials")
-            if lost:
-                problems.append(
-                    " and ".join(lost)
-                    + " cannot be decrypted: "
-                    + (
-                        "github-app.key is missing."
-                        if key is None
-                        else "they were sealed with another key (github-app.key from before TICO_CREDENTIAL_KMS_KEY was set, "
-                        "which is no longer on the data volume?)."
-                        if kms
-                        else "github-app.key does not open them."
-                    )
-                )
-                fixes.append(
-                    SEALED_FIX.format(
-                        file="github-app.key",
-                        redo="disconnect GitHub and connect it again, or save "
-                        "the directory sync credentials again, and confirm replacing the lost key: "
-                        "Tico drops the GitHub App and every directory source's credentials sealed "
-                        "with it, and you enter them again"
-                        if key is None
-                        else "disconnect GitHub and connect it again, and save the directory sync credentials again",
-                    )
-                )
-        if vault and vault["kms_key"] == credentials.LOCAL and not settings.credential_kms_key:
-            path = settings.db_path.parent / credentials.KEY_FILE
-            data = path.read_bytes() if path.is_file() else None
-            if data is None or not hmac.compare_digest(
-                hmac.new(data, credentials.KEY_CHECK, hashlib.sha256).digest(), bytes(vault["wrapped_key"])
-            ):
-                problems.append(
-                    "Saved credentials cannot be decrypted: credential.key "
-                    + ("is missing." if data is None else "does not belong to this database.")
-                )
-                fixes.append(SEALED_FIX.format(file="credential.key", redo="add each credential again (Credentials)"))
-    except Problem:
-        return None  # a KMS key that cannot be reached is the credential_kms check's to report
-    fix = [
-        _fix("Restore the key files", "https://github.com/ticoteam/tico/blob/main/docs/install.md#backups-and-restore")
-    ]
-    needed = ""
-    if still_needs:
-        counts = []
-        for name, n in sorted(still_needs.items()):  # "2 secrets still need github-app.key"
-            noun = ("secret " if n == 1 else "secrets ") if not counts else ""
-            counts.append(f"{n} {noun}still {'needs' if n == 1 else 'need'} {name}")
-        needed = (
-            " and ".join(counts) + ": sealed before TICO_CREDENTIAL_KMS_KEY was set, each is re-sealed with the KMS "
-            "key the first time it is used. Keep " + (" and ".join(sorted(still_needs))) + " (and the backup's copy) "
-            "until this clears."
-        )
-    if not problems:
-        return _check("sealed_secrets", "Stored secrets", "info", needed, fix) if needed else None
-    return _check(
-        "sealed_secrets", "Stored secrets", "warn", " ".join(problems + fixes + ([needed] if needed else [])), fix
-    )
-
-
-KEY_LOST = " The credential key, which opens every saved credential, is on this server's disk only."
-
-
-def _signin(settings):
-    kind = settings.proxy_kind
-    if kind:
-        return _check("signin", "Sign-in", "ok", "People sign in through " + PROXIES.get(kind, kind) + ".")
-    if settings.loopback or settings.local_signin:
-        return _check("signin", "Sign-in", "ok", "Local sign-in on this computer.")
-    return _check(
-        "signin",
-        "Sign-in",
-        "warn",
-        "No identity proxy is configured for this address, so people cannot sign in safely.",
-        [_fix("Sign-in settings", "https://github.com/ticoteam/tico/blob/main/docs/install.md#sign-in")],
-    )
-
-
-def _server_settings(c, settings):
-    checks = []
-    if settings.block_external_invites or os.environ.get("TICO_BLOCK_EXTERNAL_INVITES") == "1":
-        active = settings.block_external_invites
-        checks.append(
-            _check(
-                "external_invites",
-                "Outside calendar invites",
-                "ok" if active else "warn",
-                "Blocked for bots through the calendar Tool."
-                if active
-                else "TICO_BLOCK_EXTERNAL_INVITES=1 was requested but is not active. Recreate the server with the "
-                "release's compose.yaml and check its environment.",
-                []
-                if active
-                else [_fix("Calendar settings", "https://github.com/ticoteam/tico/blob/main/docs/mail.md")],
-            )
-        )
-    key = settings.credential_kms_key.strip() or os.environ.get("TICO_CREDENTIAL_KMS_KEY", "").strip()
-    row = c.execute("SELECT kms_key FROM credential_keys WHERE id='v1'").fetchone()
-    stored = row["kms_key"] if row else ""
-    if key or (stored and stored != "local"):
-        active = bool(key and key == settings.credential_kms_key and stored == key)
-        summary = (
-            "The credential key is wrapped with the configured AWS KMS key."
-            if active
-            else "TICO_CREDENTIAL_KMS_KEY was requested but is not active. Recreate the server with the release's "
-            "compose.yaml and check its environment."
-            if key and not settings.credential_kms_key.strip()
-            else "AWS KMS was requested but no credential key has been wrapped yet. Saving a credential will wrap it; "
-            "check the server's AWS credentials, region and KMS permissions if saving fails."
-            if key and not stored
-            else "AWS KMS was requested but credentials still use the local key. The next credential save or read will "
-            "wrap that same key; check the server's AWS credentials, region and KMS permissions if it fails."
-            if key and stored == "local"
-            else "Credentials use a different AWS KMS key than the server configuration. Restore the original "
-            "TICO_CREDENTIAL_KMS_KEY in .env and recreate the server."
-        )
-        checks.append(
-            _check(
-                "credential_kms",
-                "Credential encryption",
-                "ok" if active else "warn",
-                summary,
-                [_fix("Credential settings", "https://github.com/ticoteam/tico/blob/main/docs/credential-vault.md")],
-            )
-        )
-    return checks
 
 
 def _failed(c):
@@ -2590,54 +691,10 @@ def _fallback_lines(c, settings, on, carrying):
     return _named_lines([row["line"] for row in on])
 
 
-def _bot_computers(computers):
-    """A bot checking the team's health sees which computers are up, their release and disk, never who operates
-    them or their sign-in, container and browser errors."""
-    keep = ("id", "label", "online", "resting", "last_seen_at", "platform", "disk", "turn_counts", "turn_summary")
-    return [
-        {**{k: x.get(k) for k in keep}, "update": {k: x["update"].get(k) for k in ("release", "state", "label")}}
-        for x in computers
-    ]
-
-
 def _v(version):
     """A release as people write it, `v0.2.3`, whichever way the source spelled it."""
     version = str(version or "")
     return "v" + version if version[:1].isdigit() else version
-
-
-def storage_settings(c, settings):
-    """The storage files go to: Tico file hosting while it is on (backend/tico_storage.py), else the company's own
-    bucket when the owner set one (backend/company_storage.py)."""
-    from .blobs import Location
-    from .company_storage import active_location
-    from .tico_storage import active_location as hosting
-
-    place = hosting(c) or active_location(c)
-    return Location(settings, place["bucket"], place["prefix"], place["region"], keys=True) if place else settings
-
-
-def storage_view(c, settings):
-    settings = storage_settings(c, settings)
-    usage = c.execute(
-        "SELECT COUNT(*) AS files,COALESCE(SUM(size),0) AS bytes FROM "
-        "(SELECT digest,MAX(size) AS size FROM blobs GROUP BY digest)"
-    ).fetchone()
-    row = c.execute("SELECT detail FROM service_health WHERE service='blob-copy'").fetchone()
-    detail = json.loads(row["detail"] or "{}") if row else {}
-    row = c.execute("SELECT detail FROM service_health WHERE service='blob-s3'").fetchone()
-    write_detail = json.loads(row["detail"] or "{}") if row else {}
-    location = settings.blob_bucket + ("/" + settings.blob_prefix if settings.blob_prefix else "")
-    credentials = write_detail.get("credentials") if write_detail.get("location") == location else None
-    return {
-        "mode": "s3" if settings.blob_bucket else "local",
-        "bucket": settings.blob_bucket,
-        **({"credentials": credentials} if credentials in ("keys", "backup", "role", "company") else {}),
-        "region": blob_s3.region(settings) or "",
-        "files": usage["files"],
-        "bytes": usage["bytes"],
-        "copy": {key: detail.get(key, 0) for key in ("done", "total", "failed")},
-    }
 
 
 def _aged_pr_checks(c, who, auth, full, kind):
@@ -2717,45 +774,35 @@ def _unreviewed_runs(c, who, auth):
     from . import task_privacy as privacy
     from .execution import HELD_UNREVIEWED
 
-    slugs = [
-        row[0]
-        for row in c.execute(
-            "SELECT DISTINCT j.bot_id FROM jobs j LEFT JOIN attempts a ON a.id=j.attempt_id WHERE j.state='uncertain' "
-            "AND coalesce(a.finished_at,j.created_at)<=? ORDER BY j.bot_id",
-            (H.shift(H.now(), seconds=-HELD_UNREVIEWED),),
-        )
-    ]
-    readable = auth.bot_accesses(c, who, slugs) if slugs else {}
+    # One narrow read of every held run (ids and times, never the messages' text), kept only for the bots `who` may
+    # read; then the same per-run visibility check unreviewed does for one bot, primed once for them all.
+    held = {}
+    for row in c.execute(
+        "SELECT j.bot_id,j.message_id,j.attempt_id,coalesce(a.finished_at,j.created_at) AS since FROM jobs j "
+        "JOIN messages m ON m.id=j.message_id LEFT JOIN attempts a ON a.id=j.attempt_id "
+        "WHERE j.state='uncertain' AND coalesce(a.finished_at,j.created_at)<=? "
+        "AND NOT EXISTS(SELECT 1 FROM job_recovery r WHERE r.job_id=j.id AND r.attempt_id=j.attempt_id) "
+        "ORDER BY since",
+        (H.shift(H.now(), seconds=-HELD_UNREVIEWED),),
+    ):
+        held.setdefault(row["bot_id"], []).append(row)
+    readable = auth.bot_accesses(c, who, sorted(held)) if held else {}
+    slugs = [slug for slug in sorted(held) if readable.get(slug, auth.FULL)["read"]]
+    rows = [row for slug in slugs for row in held[slug]]
+    reader = privacy.actor(who)
+    shown = {m["id"] for m in privacy.readable_messages(c, reader, [{"id": row["message_id"]} for row in rows])}
+    privacy.prime_attempts(c, [row["attempt_id"] for row in rows if row["message_id"] in shown and row["attempt_id"]])
     names = _bot_names(c, slugs) if slugs else {}
     items = []
-    # One read of every held run, then the same per-run visibility check unreviewed does for one bot.
-    held = {}
-    if slugs:
-        cutoff = H.shift(H.now(), seconds=-HELD_UNREVIEWED)
-        marks = ",".join("?" * len(slugs))
-        for row in c.execute(
-            "SELECT m.*,j.bot_id,j.attempt_id,coalesce(a.finished_at,j.created_at) AS since FROM jobs j "
-            "JOIN messages m ON m.id=j.message_id LEFT JOIN attempts a ON a.id=j.attempt_id "
-            f"WHERE j.bot_id IN ({marks}) AND j.state='uncertain' AND coalesce(a.finished_at,j.created_at)<=? "
-            "AND NOT EXISTS(SELECT 1 FROM job_recovery r WHERE r.job_id=j.id AND r.attempt_id=j.attempt_id) "
-            "ORDER BY since",
-            (*slugs, cutoff),
-        ):
-            held.setdefault(row["bot_id"], []).append(row)
-        privacy.prime_messages(c, [row for rows in held.values() for row in rows])
-        privacy.prime_attempts(c, [row["attempt_id"] for rows in held.values() for row in rows])
     for slug in slugs:
-        if not readable.get(slug, auth.FULL)["read"]:
-            continue
         count, oldest, seen = 0, None, set()
-        for row in held.get(slug, []):
-            if not (
-                privacy.message_readable(c, privacy.actor(who), row)
-                and (not row["attempt_id"] or privacy.attempt_readable(c, privacy.actor(who), row["attempt_id"]))
+        for row in held[slug]:
+            if row["message_id"] not in shown or (
+                row["attempt_id"] and not privacy.attempt_readable(c, reader, row["attempt_id"])
             ):
                 continue
             # Per stopped run: requests folded into one run share its attempt.
-            key = row["attempt_id"] or row["id"]
+            key = row["attempt_id"] or row["message_id"]
             if key in seen:
                 continue
             seen.add(key)
@@ -2921,15 +968,22 @@ def _never_stuck_check(c, visible_sql=None):
     return check
 
 
+# How many reports to Tico support are OK'd and not sent, and how many OK'd this week could not be sent: (waiting,
+# refused), counted by Support (backend/modules/support/registration.py). Without Support nothing waits.
+CLAIMED_REPORTS = []  # one counter, fn(c) -> (waiting, refused)
+
+
+def register_claimed_reports(count):
+    """Support's counter of its OK'd reports (backend/modules/support/registration.py); a second call replaces it."""
+    CLAIMED_REPORTS[:] = [count]
+
+
 def _claimed_oks_check(c):
     """How many reports to Tico support a person's OK click claimed (support.ok_given) and Maintenance has not
     delivered yet (support.claimed): a number only, for the owner and Admins. Finance actions commit in the click's own
     transaction, so none of them ever waits here."""
-    from . import support
-
     try:
-        waiting = len(support.claimed(c))
-        refused = support.refused_lately(c)
+        waiting, refused = CLAIMED_REPORTS[0](c) if CLAIMED_REPORTS else (0, 0)
     except sqlite3.OperationalError:  # an install that never made the tables: nothing was claimed
         waiting = refused = 0
     said = []
@@ -3050,6 +1104,12 @@ def _lost_payers(c, who, auth):
     return None
 
 
+def agent_ops(who):
+    """Agent Ops on its own run: it fixes what Health finds, so it reads the page as an admin does (versions, models,
+    every computer). Never a secret: those reads stay refused to every bot (backend/app_view.py API_READS_REFUSED)."""
+    return who.role == "bot" and who.actor == H.bot_actor(H.FLEET_MAINTAINER)
+
+
 def view(c, who, settings, auth, github, config, filing=False, updates_stuck=frozenset()):
     # `filing` is Check health's read (maintenance_steps/check_health.py `_page_findings`). Its two offline checks, computers and
     # waiting, then describe only the computers no silent-computer finding reports: computer_silent files the silent ones.
@@ -3058,7 +1118,7 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
     # others (a full disk, say) still see them.
     if who.role != "bot":
         _person(who)
-    kind = "owner" if who.role == "owner" else "admin" if auth.bot_admin(who) else who.role
+    kind = "owner" if who.role == "owner" else "admin" if auth.bot_admin(who) or agent_ops(who) else who.role
     full = kind in ("owner", "admin")
     online = runner_online.online_rows(c)
     online_ids = {r["id"] for r in online}
@@ -3101,7 +1161,8 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
     found = {}
     for part in H.chunks(sorted({row['job'] for row in queued})):
         for job in c.execute(
-            "SELECT j.id AS job_id, j.bot_id AS job_bot, m.* FROM jobs j JOIN messages m ON m.id=j.message_id "
+            # The message's id alone: readable_messages checks each stored message by it, not the copy given.
+            "SELECT j.id AS job_id, j.bot_id AS job_bot, m.id FROM jobs j JOIN messages m ON m.id=j.message_id "
             f"WHERE j.id IN ({','.join('?' * len(part))}) AND j.state='queued' AND j.held=0",
             part,
         ):
@@ -3407,6 +1468,8 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
             usage[bot] = usage.get(bot, 0) + (0 if row['state'] == 'retired' else detail.get('size_mb', 0))
             if not finished_and_retired(row) and (error := current_error(row['state'], detail)):
                 failing.append((bot, error))
+            elif row['state'] == 'present' and detail.get('backup_error'):
+                failing.append((bot, str(detail['backup_error'])))  # still usable, but only on this disk
         names = _bot_names(c, [bot for bot, _ in failing])  # one read for the bots named, not one a worktree
         errors = [names[bot] + ': ' + error for bot, error in failing]
         if usage:
@@ -3617,13 +1680,21 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
     rows = hold_rows(c, [computer["id"] for computer in computers])  # and their runner rows, once
     for computer in computers:
         if full or kind == "bot":
+            # A wait over TURNS_WAIT_MINUTES is a look, not Fine (#3967), with its oldest wait's own fix.
+            late = turns_late(computer["turn_counts"])
+            where = wait_reasons.say(late["code"])[1] if late and late.get("code") else COMPUTERS
+            if late and late.get("home") and late.get("code") in wait_reasons.HOME_CODES:
+                # One computer holds the checkouts or saved sessions: the fix opens it.
+                found = c.execute("SELECT label FROM runners WHERE id=?", (late["home"],)).fetchone()
+                where = wait_reasons.open_computer(late["home"], found["label"]) if found else where
             checks.append(
                 _check(
                     "turns:" + computer["id"],
                     "Turns",
-                    "ok",
+                    "warn" if late else "ok",
                     computer["label"] + ": " + computer["turn_summary"],
-                    [_fix("Open Computers", "#/settings", "devices")] if full else [],
+                    # An agent reading its own Health gets the same fix as an administrator (AC-9).
+                    [_fix(*where)],
                 )
             )
         # Its last boot's load cannot hold a machine that is asleep on purpose.
@@ -3685,6 +1756,24 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
                 # A cloud machine's own reading since it last started; none when it rests or has not read since.
                 disk = {**disk, **cloud["disk"]} if cloud["disk"] and computer["id"] not in resting_ids else {}
             total, free = disk.get("total_bytes"), disk.get("free_bytes")
+            sessions = (computer.get("disk") or {}).get("session_worktrees") or []
+            for row in sessions:
+                share = row["bytes"] / total if isinstance(total, int) and total > 0 else 0
+                if row["count"] <= SESSION_WORKTREES_MAX and share <= SESSION_WORKTREES_DISK_SHARE:
+                    continue
+                of_disk = f", {100 * share:.0f}% of its disk" if share else ""
+                checks.append(
+                    _check(
+                        f"session_worktrees:{computer['id']}:{row['bot']}",
+                        "Session worktrees",
+                        "warn",
+                        f"{computer['label']}: {row['name']} has {row['count']} session worktrees taking "
+                        f"{row['bytes'] / 1024**3:.1f} GB{of_disk}. A bot is meant to hold at most "
+                        f"{SESSION_WORKTREES_MAX}; each is a full checkout of its repository. Finished tasks' worktrees "
+                        "go by themselves; if the count keeps growing, the bot's open tasks are piling up there.",
+                        [_fix("Open Computers", "#/settings", "devices")],
+                    )
+                )
             if isinstance(total, int) and total > 0 and isinstance(free, int) and 1 - free / total > 0.85:
                 cleanup = disk.get("cleanup") or {}
                 done = (
@@ -3693,6 +1782,11 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
                     if cleanup.get("still_low")
                     else ""
                 )
+                if sessions:
+                    top = sessions[0]
+                    done += (
+                        f" {top['name']}'s {top['count']} session worktrees take {top['bytes'] / 1024**3:.1f} GB of it."
+                    )
                 advice = (cloud or {}).get("advice") or (
                     "Free space on this computer; for Docker, run `docker image prune -a` to remove unused images. "
                     "The update retries when space frees."
@@ -3782,6 +1876,9 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
             (r["name"] for x in computers if x["online"] for r in x["runtimes"] if r["gateway_covered"]),
             "",
         )
+        # Covered by agent subscriptions: every active bot that would need a computer login for a wanted
+        # runtime has an agent_subscriptions row instead, and the runtime is installed on an online computer.
+        sub_ok = _subscription_runtimes(c, computers, wanted, settings) if not signed else ""
         rejected = _rejected(computers)
         if not wanted:
             checks.append(
@@ -3790,6 +1887,25 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
                     "Models",
                     "warn",
                     "No AI provider is chosen yet.",
+                    [_fix("Open Providers", "#/settings/providers")],
+                )
+            )
+        elif online and not signed and sub_ok and _has_working_subscription(c, sub_ok):
+            checks.append(
+                _check(
+                    "models",
+                    "Models",
+                    "ok",
+                    f"{_harness_name(sub_ok)} runs on your AI subscriptions.",
+                )
+            )
+        elif online and not signed and sub_ok:
+            checks.append(
+                _check(
+                    "models",
+                    "Models",
+                    "bad",
+                    f"Your {_harness_name(sub_ok)} subscription needs to be reconnected.",
                     [_fix("Open Providers", "#/settings/providers")],
                 )
             )
@@ -3935,7 +2051,12 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
         )
     # The Tico AI Gateway's word on the company's key, for the owner who manages the connection: 80% of the month's cap
     # used, the cap reached, or the key revoked (backend/gateway_connection.py).
-    if kind == "owner" and (gateway := gateway_connection.health(c, settings)):
+    from .queue_refusals import gateway_credit_hold
+    from clients.gateway import PAUSED_MESSAGE
+
+    if kind == "owner" and gateway_credit_hold(c):
+        checks.append(_check("gateway", "Tico AI Gateway", "bad", PAUSED_MESSAGE, _credit_fixes(c, kind)))
+    elif kind == "owner" and (gateway := gateway_connection.health(c, settings)):
         checks.append(
             _check(
                 "gateway",
@@ -4273,40 +2394,6 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
     }
 
 
-def note_github_token(store, error=None, action=""):
-    """Called around minting a GitHub token so the page can say the last attempt failed. Only a failure of the
-    App itself belongs here (its key, installation or permissions), with what to do about it; a bot whose
-    repository is not on GitHub yet is that bot's readiness problem."""
-    now = H.now()
-    detail = json.dumps({"message": error, "action": action, "failed_at": now}) if error else None
-    with store.read() as c:
-        current = c.execute("SELECT last_error,detail FROM service_health WHERE service=?", (GITHUB_HEALTH,)).fetchone()
-        if error and current and current["last_error"] == error:
-            try:
-                seen = json.loads(current["detail"] or "{}")
-            except ValueError:
-                seen = {}
-            # The same failure is rewritten at most hourly, so one that keeps happening stays recent.
-            if seen.get("action") == action and str(seen.get("failed_at") or "") > H.shift(now, hours=-1):
-                return
-        elif not error and (not current or not current["last_error"] and (current["detail"] or "{}") in ("{}", "")):
-            return
-    with store.transaction() as c:
-        if error:
-            c.execute(
-                "INSERT INTO service_health(service,last_succeeded_at,last_error,detail) VALUES(?,NULL,?,?) "
-                "ON CONFLICT(service) DO UPDATE SET last_error=excluded.last_error,detail=excluded.detail",
-                (GITHUB_HEALTH, error, detail),
-            )
-        else:  # only a recovery is written, so a healthy turn costs no extra write
-            # The failure's message goes too, so nothing reads an old failure after a recovery.
-            c.execute(
-                "UPDATE service_health SET last_succeeded_at=?,last_error=NULL,detail='{}' WHERE service=? "
-                "AND (last_error IS NOT NULL OR detail<>'{}')",
-                (now, GITHUB_HEALTH),
-            )
-
-
 def _instant(value):
     """A stored or asked-for ISO time as an aware UTC datetime, or None when it is not one. A time without a zone is UTC."""
     try:
@@ -4341,54 +2428,56 @@ def release_history(c, since=None):
     return [{"version": str(r.get("version") or ""), "since": _whole_second(r.get("since"))} for r in stored]
 
 
-def install(app, store, auth, settings):
-    from fastapi import Request
+router = api_routing.router()
 
-    from . import models as M
-    from . import replication
 
-    @app.post("/api/v2/health/bot-access/dismiss")
-    def dismiss_bot_access(request: Request, body: M.Empty):
-        """The owner has read the note about the retired private/routing lists."""
-        who = request.state.identity
+@router.post("/api/v2/health/bot-access/dismiss")
+def dismiss_bot_access(request: Request, body: M.Empty, deps: Injected):
+    """The owner has read the note about the retired private/routing lists."""
+    store = deps.store
+    who = request.state.identity
 
-        def work(c):
-            if who.role != "owner":
-                raise Problem("forbidden", "Only the owner reads this note", 403)
-            access.clear_bot_access_notice(c)
-            return {"dismissed": True}
+    def work(c):
+        if who.role != "owner":
+            raise Problem("forbidden", "Only the owner reads this note", 403)
+        access.clear_bot_access_notice(c)
+        return {"dismissed": True}
 
-        result = store.mutate(who, request.url.path, request.headers.get("idempotency-key"), body.model_dump(), work)
-        return result
+    result = store.mutate(who, request.url.path, request.headers.get("idempotency-key"), body.model_dump(), work)
+    return result
 
-    @app.get(
-        "/api/v2/health",
-        **api_v2(
-            "Health",
-            "getHealth",
-            "Checks, computers and failures (bots see counts, computers and failed runs)",
-            "Health",
-            parameters={
-                "since": "An ISO time (2026-11-17T00:00:00Z; no zone means UTC): update.history keeps only the "
-                "releases this server started on at or after it. A malformed one is refused with a 400"
-            },
-            responses={"400": answer_error("invalid_since: since is not an ISO time")},
-        ),
-    )
-    def read(request: Request, since: str | None = None):
-        who = request.state.identity
-        if who.role != "bot":
-            _person(who)
-        github = getattr(request.app.state, "github_app", None)
-        with store.read_transaction() as c:
-            # The release history is checked first, so a malformed `since` costs no health read.
-            ran = release_history(c, since)
-            # Health reads only these two parts of the config; building all of it cost a changelog parse per poll.
-            return view(
-                c,
-                who,
-                settings,
-                auth,
-                github,
-                {"update": {**hosted_updates.notice(c, settings), "history": ran}, "backup": replication.status()},
-            )
+
+@router.get(
+    "/api/v2/health",
+    **api_v2(
+        "Health",
+        "getHealth",
+        "Checks, computers and failures (Agent Ops sees all of it; other bots see counts, computers and failed runs)",
+        "Health",
+        parameters={
+            "since": "An ISO time (2026-11-17T00:00:00Z; no zone means UTC): update.history keeps only the "
+            "releases this server started on at or after it. A malformed one is refused with a 400"
+        },
+        responses={"400": answer_error("invalid_since: since is not an ISO time")},
+    ),
+)
+def read(request: Request, deps: Injected, since: str | None = None):
+    store = deps.store
+    auth = deps.auth
+    settings = deps.settings
+    who = request.state.identity
+    if who.role != "bot":
+        _person(who)
+    github = getattr(request.app.state, "github_app", None)
+    with store.read_transaction() as c:
+        # The release history is checked first, so a malformed `since` costs no health read.
+        ran = release_history(c, since)
+        # Health reads only these two parts of the config; building all of it cost a changelog parse per poll.
+        return view(
+            c,
+            who,
+            settings,
+            auth,
+            github,
+            {"update": {**hosted_updates.notice(c, settings), "history": ran}, "backup": replication.status()},
+        )

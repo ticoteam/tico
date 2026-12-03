@@ -8,6 +8,7 @@ import { running } from './model';
 import { endsOnLeave, Face, hangUp, inCall, press, useCards, useMe, useNameOf, useNow } from './parts';
 import { callQuery } from './queries';
 import { isActive, useCall, type CallState } from './session';
+import './threadCall.css';
 import './calls.css';
 
 /**

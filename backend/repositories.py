@@ -7,18 +7,26 @@ import threading
 import logging
 import sqlite3
 import uuid
+from contextlib import AbstractContextManager
 from datetime import datetime, timezone
-from typing import Literal
+from typing import TYPE_CHECKING, Literal, cast
 
 from fastapi import Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from . import api_routing
 from . import hubdb as H
 from . import read_cache
 from .auth import validate_identity
 from .store import Problem
 from . import bot_settings as BS
-from .api_contract import KEYLESS, api_v2
+from .api_contract import KEYLESS, api_v2, error
+from .deps import Injected
+
+if TYPE_CHECKING:
+    from .auth import Auth
+    from .execution import Execution
+    from .github_app import GitHubApp
 
 SETTINGS = 'repos_new_bot_default'
 # What New agents get gives a new bot: their own repo, or All repos in use with read or with write.
@@ -693,7 +701,7 @@ def set_access(c, bot, body, org, actor, legacy=False, team_list=False, own_clic
             if not flags[bot]:
                 flags.pop(bot)
             save_metadata(c, stored, flags)
-    config = json.loads(c.execute(BS.ONE_SQL, (bot,)).fetchone()[0] or '{}')
+    config = json.loads(BS.one(c, bot)[0] or '{}')
     config.update(repo_access_mode=body.mode, repo_all_access=all_access)
     BS.write(c, bot, config)
     if body.chosen is not None:
@@ -1533,307 +1541,373 @@ class RepoClaim(Contract):
     bots: list[str] | None = Field(default=None, max_length=500)
 
 
-def install(app, store, service):
-    def human(request, change=False):
-        who = request.state.identity
-        with store.read() as c:
-            validate_identity(c, who)
-        if who.role not in ('human', 'owner') or (change and who.role != 'owner' and not app.state.auth.bot_admin(who)):
-            raise Problem(
-                'forbidden',
-                'Only the owner or an admin changes repository access'
-                if change
-                else 'A teammate may read repositories',
-                403,
-            )
-        return who
-
-    def listing():
-        with store.read() as c:
-            repos = [
-                dict(r)
-                for r in c.execute(
-                    'SELECT full_name,enabled,bot_repo,default_branch,setup_command,setup_source,reachable,last_seen_at FROM repositories ORDER BY full_name'
-                )
-            ]
-            archived = metadata(c, 'repositories-archived')
-            for r in repos:
-                r['archived'] = archived.get(r['full_name'].lower())
-                for key in ('enabled', 'bot_repo', 'reachable'):
-                    r[key] = bool(r[key])
-            github_row = service.row(c)
-            return {
-                'repositories': repos,
-                'new_bot_default': new_bot_default(c),
-                'github_connected': bool(github_row),
-                # An App that was created but never installed cannot reach any repository.
-                'github_installed': bool(github_row and github_row['installation_id']),
-            }
-
-    @app.get(
-        '/api/v2/repositories', **api_v2("Repositories", "listRepositories", "Team repositories", "RepositoryList")
-    )
-    def repo_list(request: Request):
-        human(request)
-        return listing()
-
-    @app.post(
-        '/api/v2/repositories/refresh',
-        **api_v2("Repositories", "refreshRepositories", "Refresh from GitHub", "RepositoryList"),
-    )
-    def refresh(request: Request):
-        human(request, True)
-        sync(service)
-        return listing()
-
-    @app.post(
-        '/api/v2/repositories/claim',
-        **api_v2(
-            "Repositories",
-            "claimBotRepositories",
-            "Claim bot repositories made elsewhere",
-            "RepositoryClaim",
-            description="The Owner or an admin says the bot repositories Tico leaves alone as made by someone else "
-            "(Health's Bot history line) are this company's: each is used from now on, as pointing the bot at it in "
-            "Settings > Bots would. `bots` limits it to those bots. A repository two bots have as their own is left "
-            "(`why: shared`).",
-            idempotency=KEYLESS,
-        ),
-    )
-    def claim_repositories(request: Request, body: RepoClaim):
-        who = human(request, True)
-        with store.transaction() as c:
-            row = service.row(c)
-            wanted = None
-            if body.bots is not None:
-                wanted = set()
-                for ref in body.bots:
-                    found = H.resolve_bot(c, ref)
-                    if not found:
-                        raise Problem('not_found', f'No bot {ref}', 404)
-                    wanted.add(found['id'])
-            return claim(c, row['org'] if row else store.settings.github_owner, who.actor, wanted)
-
-    @app.put(
-        '/api/v2/repositories/settings',
-        **api_v2("Repositories", "setRepositoryDefaults", "New bot repository default", idempotency=KEYLESS),
-    )
-    def settings(request: Request, body: RepoSettings):
-        who = human(request, True)
-        with store.transaction() as c:
-            before = metadata(c, SETTINGS)
-            save_metadata(c, SETTINGS, body.model_dump())
-            H.event(c, who.actor, 'repositories.changed', 'settings', {'before': before, 'after': body.model_dump()})
-        return body.model_dump()
-
-    @app.put(
-        '/api/v2/repositories/{owner}/{repo}',
-        **api_v2("Repositories", "updateRepository", "Tick or edit a repository", idempotency=KEYLESS),
-    )
-    def update(request: Request, owner: str, repo: str, body: RepoUpdate):
-        who = human(request, True)
-        name = owner + '/' + repo
-        with store.transaction() as c:
-            before = c.execute('SELECT * FROM repositories WHERE full_name=?', (name,)).fetchone()
-            if not before:
-                raise Problem('not_found', 'No such repository; refresh the list', 404)
-            if body.enabled is not None:
-                c.execute('UPDATE repositories SET enabled=? WHERE full_name=?', (int(body.enabled), name))
-            if 'setup_command' in body.model_fields_set:
-                # A cleared command hands the row back to the repository's tico.json / conductor.json on the next sync.
-                command = (body.setup_command or '').strip() or None
-                c.execute(
-                    'UPDATE repositories SET setup_command=?,setup_source=? WHERE full_name=?',
-                    (command, 'settings' if command else None, name),
-                )
-            c.execute('UPDATE repositories SET updated_at=? WHERE full_name=?', (H.now(), name))
-            after = dict(c.execute('SELECT * FROM repositories WHERE full_name=?', (name,)).fetchone())
-            H.event(c, who.actor, 'repositories.changed', name, {'before': dict(before), 'after': after})
-            if body.enabled:  # bots on All ticked repos reach it now
-                from . import access_requests
-
-                access_requests.settled(c, who, resource_type='repository', resource_id=after['full_name'])
-        return after
-
-    def agent_ops(request, bot):
-        """Agent Ops in its own run manages every bot's repositories (`Auth.agent_ops_manages`); None for anyone else."""
-        who = request.state.identity
-        with store.read() as c:
-            validate_identity(c, who)
-            return who if app.state.auth.agent_ops_manages(c, who, bot) else None
-
-    def itself(request, bot):
-        """A bot reading its own repository access (`tico bot repos <itself>`): which repositories it can use."""
-        who = request.state.identity
-        with store.read() as c:
-            validate_identity(c, who)
-        return who if who.role == 'bot' and who.actor == 'bot:' + bot else None
-
-    def may_change(request, bot):
-        """(who, may change `bot`'s repositories, why not): Agent Ops in its own run, the owner, or an admin, and a
-        built-in agent's only by the Owner. The PUT and the read's `can_change` both ask this."""
-        by_agent_ops = agent_ops(request, bot)
-        who = by_agent_ops or itself(request, bot) or human(request)
-        if app.state.auth.system_bot(bot) and who.role != 'owner':
-            return who, False, 'Only the Owner changes Built-in bots'
-        ok = (
-            by_agent_ops is not None
-            or who.role == 'owner'
-            or (who.role == 'human' and bool(app.state.auth.bot_admin(who)))
+def _human(request, store, change=False):
+    auth: Auth = request.app.state.auth
+    who = request.state.identity
+    with store.read() as c:
+        validate_identity(c, who)
+    if who.role not in ('human', 'owner') or (change and who.role != 'owner' and not auth.bot_admin(who)):
+        raise Problem(
+            'forbidden',
+            'Only the owner or an admin changes repository access' if change else 'A teammate may read repositories',
+            403,
         )
-        return who, ok, 'Only the owner or an admin changes repository access'
+    return who
 
-    @app.get(
-        '/api/v2/bots/{bot}/repositories',
-        **api_v2("Repositories", "getBotRepositories", "Bot repository access", "BotRepositories"),
-    )
-    def bot_get(request: Request, bot: str):
-        with store.read() as c:
-            bot = (H.resolve_bot(c, bot) or {}).get('id', bot)
-        who, can_change, _why = may_change(request, bot)
-        with store.read() as c:
-            if who.role != 'bot' and not app.state.auth.bot_access(c, who, bot)['see']:
-                raise Problem('forbidden', 'This bot is not visible to you', 403)
-            row = service.row(c)
-            found = access(c, bot, row['org'] if row else store.settings.github_owner)
-        found['can_change'] = can_change
-        return found
 
-    @app.put(
-        '/api/v2/bots/{bot}/repositories',
-        **api_v2(
-            "Repositories", "setBotRepositories", "Set bot repository access", "BotRepositories", idempotency=KEYLESS
-        ),
-    )
-    def bot_set(request: Request, bot: str, body: RepoAccessUpdate):
-        with store.read() as c:
-            bot = (H.resolve_bot(c, bot) or {}).get('id', bot)
-        who, ok, why = may_change(request, bot)
-        if not ok:
-            raise Problem('forbidden', why, 403)
-        with store.transaction() as c:
-            row = service.row(c)
-            org = row['org'] if row else store.settings.github_owner
-            if not who.task_actor or who.task_actor == 'bot:' + bot:
-                return set_access(
-                    c,
-                    bot,
-                    body,
-                    org,
-                    who.actor,
-                    team_list=True,
-                    own_click=not who.task_actor,
-                    owner=who.role == 'owner',
-                )
-            # A bot's turn acting for a person (Agent Ops, the Assistant) may give another bot access with their rights, but
-            # taking any away is the person's own call: Agent Ops once set two bots to own, and their product repositories
-            # stopped applying with nobody asked. Letting a bot run workflows or edit workflow files, or turning Create
-            # product repositories back on, is the person's own click too: Agent Ops puts it on a Confirm card, which runs
-            # as their own session.
-            # The change is tried as that click would make it first, so what their click could not do (no write
-            # access, an admin turning product repositories on) is refused now rather than put on a card.
-            before = access(c, bot, org)
-            c.execute('SAVEPOINT repo_narrowing')
-            try:
-                result = {
-                    **set_access(c, bot, body, org, who.actor, team_list=True, owner=who.role == 'owner'),
-                    **started(before, access(c, bot, org)),
-                }
-            except Problem:
-                c.execute('ROLLBACK TO repo_narrowing')
-                c.execute('RELEASE repo_narrowing')
-                raise
-            gains = (
-                result.get('workflows_started')
-                or result.get('workflow_edits_started')
-                or result.get('product_creation_started')
+def _listing(store, service):
+    with store.read() as c:
+        repos = [
+            dict(r)
+            for r in c.execute(
+                'SELECT full_name,enabled,bot_repo,default_branch,setup_command,setup_source,reachable,last_seen_at FROM repositories ORDER BY full_name'
             )
-            if not needs_card(result):
-                c.execute('RELEASE repo_narrowing')
-                return result
+        ]
+        archived = metadata(c, 'repositories-archived')
+        for r in repos:
+            r['archived'] = archived.get(r['full_name'].lower())
+            for key in ('enabled', 'bot_repo', 'reachable'):
+                r[key] = bool(r[key])
+        github_row = service.row(c)
+        return {
+            'repositories': repos,
+            'new_bot_default': new_bot_default(c),
+            'github_connected': bool(github_row),
+            # An App that was created but never installed cannot reach any repository.
+            'github_installed': bool(github_row and github_row['installation_id']),
+        }
+
+
+router = api_routing.router()
+
+
+@router.get(
+    '/api/v2/repositories',
+    **api_v2(
+        "Repositories",
+        "listRepositories",
+        "Team repositories",
+        "RepositoryList",
+        responses={
+            "403": error("forbidden: only people read repositories"),
+        },
+    ),
+)
+def repo_list(request: Request, deps: Injected):
+    store = deps.store
+    service: GitHubApp = request.app.state.github_app
+    _human(request, store)
+    return _listing(store, service)
+
+
+@router.post(
+    '/api/v2/repositories/refresh',
+    **api_v2(
+        "Repositories",
+        "refreshRepositories",
+        "Refresh from GitHub",
+        "RepositoryList",
+        responses={
+            "403": error("forbidden: only the owner and admins refresh repositories"),
+            "502": error("github_repositories: GitHub could not list repositories; retry Refresh"),
+        },
+    ),
+)
+def refresh(request: Request, deps: Injected):
+    store = deps.store
+    service: GitHubApp = request.app.state.github_app
+    _human(request, store, True)
+    sync(service)
+    return _listing(store, service)
+
+
+@router.post(
+    '/api/v2/repositories/claim',
+    **api_v2(
+        "Repositories",
+        "claimBotRepositories",
+        "Claim bot repositories made elsewhere",
+        "RepositoryClaim",
+        description="The Owner or an admin says the bot repositories Tico leaves alone as made by someone else "
+        "(Health's Bot history line) are this company's: each is used from now on, as pointing the bot at it in "
+        "Settings > Bots would. `bots` limits it to those bots. A repository two bots have as their own is left "
+        "(`why: shared`).",
+        idempotency=KEYLESS,
+    ),
+)
+def claim_repositories(request: Request, body: RepoClaim, deps: Injected):
+    store = deps.store
+    service: GitHubApp = request.app.state.github_app
+    who = _human(request, store, True)
+    with store.transaction() as c:
+        row = service.row(c)
+        wanted = None
+        if body.bots is not None:
+            wanted = set()
+            for ref in body.bots:
+                found = H.resolve_bot(c, ref)
+                if not found:
+                    raise Problem('not_found', f'No bot {ref}', 404)
+                wanted.add(found['id'])
+        return claim(c, row['org'] if row else store.settings.github_owner, who.actor, wanted)
+
+
+@router.put(
+    '/api/v2/repositories/settings',
+    **api_v2(
+        "Repositories",
+        "setRepositoryDefaults",
+        "New bot repository default",
+        "RepositoryDefaults",
+        idempotency=KEYLESS,
+        responses={
+            "403": error("forbidden: only the owner and admins set the default"),
+        },
+    ),
+)
+def settings(request: Request, body: RepoSettings, deps: Injected):
+    store = deps.store
+    who = _human(request, store, True)
+    with store.transaction() as c:
+        before = metadata(c, SETTINGS)
+        save_metadata(c, SETTINGS, body.model_dump())
+        H.event(c, who.actor, 'repositories.changed', 'settings', {'before': before, 'after': body.model_dump()})
+    return body.model_dump()
+
+
+@router.put(
+    '/api/v2/repositories/{owner}/{repo}',
+    **api_v2(
+        "Repositories",
+        "updateRepository",
+        "Tick or edit a repository",
+        "RepositoryRow",
+        idempotency=KEYLESS,
+        responses={
+            "403": error("forbidden: only the owner or an admin changes repository access"),
+            "404": error("not_found: no such repository; refresh the list"),
+        },
+    ),
+)
+def update(request: Request, owner: str, repo: str, body: RepoUpdate, deps: Injected):
+    store = deps.store
+    who = _human(request, store, True)
+    name = owner + '/' + repo
+    with cast('AbstractContextManager[sqlite3.Connection]', store.transaction()) as c:
+        before = c.execute('SELECT * FROM repositories WHERE full_name=?', (name,)).fetchone()
+        if not before:
+            raise Problem('not_found', 'No such repository; refresh the list', 404)
+        if body.enabled is not None:
+            c.execute('UPDATE repositories SET enabled=? WHERE full_name=?', (int(body.enabled), name))
+        if 'setup_command' in body.model_fields_set:
+            # A cleared command hands the row back to the repository's tico.json / conductor.json on the next sync.
+            command = (body.setup_command or '').strip() or None
+            c.execute(
+                'UPDATE repositories SET setup_command=?,setup_source=? WHERE full_name=?',
+                (command, 'settings' if command else None, name),
+            )
+        c.execute('UPDATE repositories SET updated_at=? WHERE full_name=?', (H.now(), name))
+        after = dict(c.execute('SELECT * FROM repositories WHERE full_name=?', (name,)).fetchone())
+        H.event(c, who.actor, 'repositories.changed', name, {'before': dict(before), 'after': after})
+        if body.enabled:  # bots on All ticked repos reach it now
+            from . import access_requests
+
+            access_requests.settled(c, who, resource_type='repository', resource_id=after['full_name'])
+    return after
+
+
+def _by_agent_ops(request, store, bot):
+    """Agent Ops in its own run manages every bot's repositories (`Auth.agent_ops_manages`); None for anyone else."""
+    auth: Auth = request.app.state.auth
+    who = request.state.identity
+    with store.read() as c:
+        validate_identity(c, who)
+        return who if auth.agent_ops_manages(c, who, bot) else None
+
+
+def _itself(request, store, bot):
+    """A bot reading its own repository access (`tico bot repos <itself>`): which repositories it can use."""
+    who = request.state.identity
+    with store.read() as c:
+        validate_identity(c, who)
+    return who if who.role == 'bot' and who.actor == 'bot:' + bot else None
+
+
+def _may_change(request, store, bot):
+    """(who, may change `bot`'s repositories, why not): Agent Ops in its own run, the owner, or an admin, and a
+    built-in agent's only by the Owner. The PUT and the read's `can_change` both ask this."""
+    auth: Auth = request.app.state.auth
+    by_agent_ops = _by_agent_ops(request, store, bot)
+    who = by_agent_ops or _itself(request, store, bot) or _human(request, store)
+    if auth.system_bot(bot) and who.role != 'owner':
+        return who, False, 'Only the Owner changes Built-in bots'
+    ok = by_agent_ops is not None or who.role == 'owner' or (who.role == 'human' and bool(auth.bot_admin(who)))
+    return who, ok, 'Only the owner or an admin changes repository access'
+
+
+@router.get(
+    '/api/v2/bots/{bot}/repositories',
+    **api_v2("Repositories", "getBotRepositories", "Bot repository access", "BotRepositories"),
+)
+def bot_get(request: Request, bot: str, deps: Injected):
+    store = deps.store
+    service: GitHubApp = request.app.state.github_app
+    auth: Auth = request.app.state.auth
+    with store.read() as c:
+        bot = (H.resolve_bot(c, bot) or {}).get('id', bot)
+    who, can_change, _why = _may_change(request, store, bot)
+    with store.read() as c:
+        if who.role != 'bot' and not auth.bot_access(c, who, bot)['see']:
+            raise Problem('forbidden', 'This bot is not visible to you', 403)
+        row = service.row(c)
+        found = access(c, bot, row['org'] if row else store.settings.github_owner)
+    found['can_change'] = can_change
+    return found
+
+
+@router.put(
+    '/api/v2/bots/{bot}/repositories',
+    **api_v2("Repositories", "setBotRepositories", "Set bot repository access", "BotRepositories", idempotency=KEYLESS),
+)
+def bot_set(request: Request, bot: str, body: RepoAccessUpdate, deps: Injected):
+    store = deps.store
+    service: GitHubApp = request.app.state.github_app
+    with store.read() as c:
+        bot = (H.resolve_bot(c, bot) or {}).get('id', bot)
+    who, ok, why = _may_change(request, store, bot)
+    if not ok:
+        raise Problem('forbidden', why, 403)
+    with cast('AbstractContextManager[sqlite3.Connection]', store.transaction()) as c:
+        row = service.row(c)
+        org = row['org'] if row else store.settings.github_owner
+        if not who.task_actor or who.task_actor == 'bot:' + bot:
+            return set_access(
+                c,
+                bot,
+                body,
+                org,
+                who.actor,
+                team_list=True,
+                own_click=not who.task_actor,
+                owner=who.role == 'owner',
+            )
+        # A bot's turn acting for a person (Agent Ops, the Assistant) may give another bot access with their rights, but
+        # taking any away is the person's own call: Agent Ops once set two bots to own, and their product repositories
+        # stopped applying with nobody asked. Letting a bot run workflows or edit workflow files, or turning Create
+        # product repositories back on, is the person's own click too: Agent Ops puts it on a Confirm card, which runs
+        # as their own session.
+        # The change is tried as that click would make it first, so what their click could not do (no write
+        # access, an admin turning product repositories on) is refused now rather than put on a card.
+        before = access(c, bot, org)
+        c.execute('SAVEPOINT repo_narrowing')
+        try:
+            result = {
+                **set_access(c, bot, body, org, who.actor, team_list=True, owner=who.role == 'owner'),
+                **started(before, access(c, bot, org)),
+            }
+        except Problem:
             c.execute('ROLLBACK TO repo_narrowing')
             c.execute('RELEASE repo_narrowing')
-            found = H.bot(c, bot) or {}
-            name = found.get('display_name') or found.get('slug') or bot
-            propose = getattr(app.state, 'agent_ops_propose', None)
-            if who.via == 'botops' and propose:
-                plain = plain_change(name, before, result)
-                return propose(
-                    c,
-                    who,
-                    'PUT',
-                    '/api/v2/bots/' + bot + '/repositories',
-                    body.model_dump(exclude_none=True),
-                    plain[:300],
-                    what=plain,
-                )
-            if gains and who.via == 'assistant':
-                # The person's Assistant cannot make this change on its words: it is their card in Settings, or one
-                # proposed (`tico assistant propose`) for them to confirm.
-                raise Problem(
-                    'confirm_required',
-                    'That lets a bot run workflows, edit workflow files or create product '
-                    'repositories: the person confirms it in Settings > General › Repositories',
-                    403,
-                )
-            if gains:
-                raise Problem(
-                    'forbidden',
-                    'Only an Owner or admin lets a bot run workflows, edit workflow files or '
-                    'create product repositories, themselves in Settings > General › Repositories',
-                    403,
-                )
+            raise
+        gains = (
+            result.get('workflows_started')
+            or result.get('workflow_edits_started')
+            or result.get('product_creation_started')
+        )
+        if not needs_card(result):
+            c.execute('RELEASE repo_narrowing')
+            return result
+        c.execute('ROLLBACK TO repo_narrowing')
+        c.execute('RELEASE repo_narrowing')
+        found = H.bot(c, bot) or {}
+        name = found.get('display_name') or found.get('slug') or bot
+        propose = getattr(request.app.state, 'agent_ops_propose', None)
+        if who.via == 'botops' and propose:
+            plain = plain_change(name, before, result)
+            return propose(
+                c,
+                who,
+                'PUT',
+                '/api/v2/bots/' + bot + '/repositories',
+                body.model_dump(exclude_none=True),
+                plain[:300],
+                what=plain,
+            )
+        if gains and who.via == 'assistant':
+            # The person's Assistant cannot make this change on its words: it is their card in Settings, or one
+            # proposed (`tico assistant propose`) for them to confirm.
             raise Problem(
-                'forbidden',
-                'This takes ' + describe_stopped(result) + ' away from ' + name + '; a person '
-                'who manages it makes that change in Settings > General › Repositories',
+                'confirm_required',
+                'That lets a bot run workflows, edit workflow files or create product '
+                'repositories: the person confirms it in Settings > General › Repositories',
                 403,
             )
+        if gains:
+            raise Problem(
+                'forbidden',
+                'Only an Owner or admin lets a bot run workflows, edit workflow files or '
+                'create product repositories, themselves in Settings > General › Repositories',
+                403,
+            )
+        raise Problem(
+            'forbidden',
+            'This takes ' + describe_stopped(result) + ' away from ' + name + '; a person '
+            'who manages it makes that change in Settings > General › Repositories',
+            403,
+        )
 
-    def computer(request):
-        who = request.state.identity
-        with store.read() as c:
-            validate_identity(c, who)
-            if not app.state.execution.runner(c, who):
-                raise Problem("forbidden", "This computer is no longer registered", 403)
-            row = service.row(c)
-            return {**runner_repos(c, who.runner_id, row['org'] if row else ''), 'configured': bool(row)}
 
-    @app.get('/api/v2/runners/me/repositories')
-    def computer_get(request: Request):
-        who = request.state.identity
-        # A bot's turn acting for a person (Agent Ops, the Assistant) is still that bot's turn: its own repositories.
-        actor = who.actor if who.role == 'bot' else who.task_actor if str(who.task_actor).startswith('bot:') else ''
-        if not actor:
-            return computer(request)
-        with store.read() as c:
-            validate_identity(c, who)
-            row = service.row(c)
-            bot = H.actor_id(actor)
-            grants = access(c, bot, row['org'] if row else store.settings.github_owner)['effective']
-            result = []
-            for grant in grants:
-                repo = c.execute(
-                    'SELECT full_name,default_branch,setup_command FROM repositories WHERE full_name=?',
-                    (grant['full_name'],),
-                ).fetchone()
-                result.append(
-                    {
-                        **(
-                            dict(repo)
-                            if repo
-                            else {'full_name': grant['full_name'], 'default_branch': None, 'setup_command': None}
-                        ),
-                        'access': grant['access'],
-                    }
-                )
-            return {'repositories': result, 'configured': bool(row)}
+def _computer(request, store, service):
+    execution: Execution = request.app.state.execution
+    who = request.state.identity
+    with store.read() as c:
+        validate_identity(c, who)
+        if not execution.runner(c, who):
+            raise Problem("forbidden", "This computer is no longer registered", 403)
+        row = service.row(c)
+        return {**runner_repos(c, who.runner_id, row['org'] if row else ''), 'configured': bool(row)}
 
-    @app.post('/api/v2/runners/me/repositories/token')
-    def computer_token(request: Request):
-        names = [r['full_name'] for r in computer(request)['repositories']]
-        if not names:
-            return {'token': None, 'expires_at': None, 'repositories': []}
-        token, expires, names = service.mint_reachable(names, {'contents': 'read', 'metadata': 'read'})
-        repository_health(service)
-        return {'token': token, 'expires_at': expires, 'repositories': names}
+
+@router.get('/api/v2/runners/me/repositories')
+def computer_get(request: Request, deps: Injected):
+    store = deps.store
+    service: GitHubApp = request.app.state.github_app
+    who = request.state.identity
+    # A bot's turn acting for a person (Agent Ops, the Assistant) is still that bot's turn: its own repositories.
+    actor = who.actor if who.role == 'bot' else who.task_actor if str(who.task_actor).startswith('bot:') else ''
+    if not actor:
+        return _computer(request, store, service)
+    with store.read() as c:
+        validate_identity(c, who)
+        row = service.row(c)
+        bot = H.actor_id(actor)
+        grants = access(c, bot, row['org'] if row else store.settings.github_owner)['effective']
+        result = []
+        for grant in grants:
+            repo = c.execute(
+                'SELECT full_name,default_branch,setup_command FROM repositories WHERE full_name=?',
+                (grant['full_name'],),
+            ).fetchone()
+            result.append(
+                {
+                    **(
+                        dict(repo)
+                        if repo
+                        else {'full_name': grant['full_name'], 'default_branch': None, 'setup_command': None}
+                    ),
+                    'access': grant['access'],
+                }
+            )
+        return {'repositories': result, 'configured': bool(row)}
+
+
+@router.post('/api/v2/runners/me/repositories/token')
+def computer_token(request: Request, deps: Injected):
+    store = deps.store
+    service: GitHubApp = request.app.state.github_app
+    names = [r['full_name'] for r in _computer(request, store, service)['repositories']]
+    if not names:
+        return {'token': None, 'expires_at': None, 'repositories': []}
+    token, expires, names = service.mint_reachable(names, {'contents': 'read', 'metadata': 'read'})  # pyright: ignore[reportAssignmentType] - untyped method: three values without include_cache_status
+    repository_health(service)
+    return {'token': token, 'expires_at': expires, 'repositories': names}

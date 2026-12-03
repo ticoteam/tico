@@ -1,0 +1,37 @@
+{
+  "version": 0,
+  "files": {
+    "backend/webhooks.py": [
+      {
+        "rule": "missing-attribute",
+        "startColumn": 27,
+        "endColumn": 60,
+        "lineCount": 1
+      },
+      {
+        "rule": "missing-attribute",
+        "startColumn": 48,
+        "endColumn": 72,
+        "lineCount": 1
+      },
+      {
+        "rule": "missing-attribute",
+        "startColumn": 12,
+        "endColumn": 25,
+        "lineCount": 1
+      },
+      {
+        "rule": "missing-attribute",
+        "startColumn": 27,
+        "endColumn": 42,
+        "lineCount": 1
+      },
+      {
+        "rule": "missing-attribute",
+        "startColumn": 67,
+        "endColumn": 81,
+        "lineCount": 1
+      }
+    ]
+  }
+}

@@ -2,8 +2,8 @@
 
 import shutil
 from pathlib import Path
-from backend import bookkeeper as BK
-from backend.finance import actions as FA
+from backend.modules.finance import bookkeeper as BK
+from backend.modules.finance.finance import actions as FA
 from backend.store import H
 from backend.tests.helpers.goal_manager import BASE
 from backend.tests.helpers.onboarding import draft, machine, signed_in

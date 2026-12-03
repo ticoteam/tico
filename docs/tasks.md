@@ -53,7 +53,14 @@ first turn after the task enters a stage reads the stage's, in the turn's own me
 resumed session keeps its cached start). A later turn in the same session does not repeat them; a fresh session, an edit
 to a list, or a compaction during the turn sends them again. When a list the session was given becomes empty (its last
 note retired, or a stage with none), the next turn says so in one line; a session never given notes is told nothing.
-Side stages carry notes too, with no rules.
+A fallback's side session keeps its own record of the lists it holds, as the primary session does. Side stages carry
+notes too, with no rules.
+
+To check that a turn got them, read its run (`tico run list <bot>`): `notes_offered` names the lists Tico handed the
+turn (`pipeline`, `stage`), and `notes_sent` what its prompt did with each (`given` in full, `held` because the session
+already had it, `retracted`; a list held, then given back after a compaction during the turn, reads `given`). A goal
+control or a typed command is offered none. A run export does not show them: it keeps only the message the turn answered, not the
+prompt built around it. `notes_sent` is empty from a runner before this change.
 
 People who may change the pipeline add, edit and retire notes; an edit or a retire says in one line what changed and
 why, shown under the note. A bot proposes one with `tico pipeline note propose <pipeline> [--stage <stage>] --note ...
@@ -216,6 +223,10 @@ Type a task's number in the Tasks search (`556`, `#556` or its label, `P556`) an
 pipeline and whether it is open, snoozed, done or closed, if you may read it. Enter opens it. A search with words in it
 looks in the view on screen only. Bots and the CLI take `#556` wherever they take a task.
 
+Search (⌘K) shows Tasks first among its pills: open tasks, then done and closed ones under a line. Enter opens the top
+row when the words are its whole title or its number, or a row picked with the arrows; any other words open New task
+with them as its title. Ask Tico, at the foot, is the one way the words go to Tico.
+
 ## Done, closed and reopen
 
 `tico task done <id> -m "what was done"` says the work of this stage is finished. In General that makes the task Done.
@@ -233,12 +244,22 @@ tico task move <id> reopen -m "The export is wrong again" --version N
 
 A reopen is a new visit to the stage: what the stage needs starts over and its owner is told. The **Undo** on an
 approval card's Close is not: it gives back the visit the close ended, with the page attached and the OK still waiting
-on the same person, and nobody is woken (`POST /api/v2/tasks/{id}/move` with `{"to": "reopen", "why": "...",
-"undo": true}`). The sub-tasks and hand-offs the close closed with it come back the same way, except one reopened
+on the same person, and nobody is woken (`POST /api/v2/tasks/{id}/move` with `{"to": "reopen", "undo": true}`, no
+why needed). The sub-tasks and hand-offs the close closed with it come back the same way, except one reopened
 since. It works for whoever closed the task, within two minutes, while the close is still its newest move; otherwise
 it is a plain reopen. A stage that queues PRs is entered again instead: the close took its PRs out of the queue.
 
-Done and Closed tasks are behind the archive button on the Tasks page. Nothing closes by itself.
+The Undo of a Done works the same way, with the `version` the Done's move answered (`moved` and `version`: a move a
+company rule held answers `held`, and one that changed nothing `moved: false`; neither has anything to undo). The task
+gets back the visit, who held it and a snooze whose time has not come; what the Done pushed past is asked again, the
+"Done:" line its requesters were told stays, and no trigger rule, webhook or automation hears the Undo. Anything else is
+refused, never a plain reopen: someone else's Done, any other version (an edit since included), past two minutes, a
+Done that also gave your OK, or one that reached past the task, then or since (the task that filed it moved on or was
+woken, a dependent went on, a trigger rule acted on it, a webhook or automation heard it, a Jira close-out or a Help
+reply queued, a stage that queues PRs). A close's Undo needs no why either: a task it closed with it that can't get its
+visit back is reopened with "Undid the close".
+
+Done and Closed tasks are a pipeline's Done and Closed pills (and its Archived view). Nothing closes by itself.
 
 A duplicate is closed by merging it into the task that stays ([Merge](#merge)):
 its details move there first, and it is closed with "Archiving this one as a duplicate of #N; its details were added
@@ -275,23 +296,27 @@ are the person's task with Agent Ops' question on it; the Strategy Owner's asks 
 Agent Ops asks for it while it cannot run. The question goes when the task moves on.
 
 `GET /api/v2/needs-you` returns the list. With `?count=true`, `count` is the number of Needs you items and `flow_count`
-counts each task row once, plus each request. The menu's **Tasks** row shows `flow_count`.
+counts each task row once, plus each request. The menu's **Tasks** row counts one per item, as For you draws them: For
+you's own rows once the list is read, else `count`.
 The count response gives `snooze_refresh_in_ms` for the next snoozed ask in server time, or null. The shell refreshes
 the count and any open Needs you lists at that deadline and at least every five minutes.
 
-**Needs you** is the top of **Tasks** (`/tasks`): one list in Tico's order, requests' cards and tasks' rows, each task
-with its relationship's name, and the pipelines below; on a phone the same stack. Each row shows whose turn it is or
-what it waits on. Open **Why here** for its origin. Needs you on Tasks asks Tico to sort the list
+**Tasks** (`/tasks`) is a row of pills over one list: **For you** (Needs you), **Snoozed** while you have snoozed asks,
+then one pill per pipeline, each opening it. There are no section heads: each pill counts the rows of its own list. For
+you is one list in Tico's order, requests' cards and one row for each item that waits on you, so a task with two open
+asks is two rows. A row says what it asks (what it is about, else its line), else the task's title; a ❓'s row says
+its question, and the card under it holds the rest: its numbered lines, its answers and a reply box. Each row carries
+its task's relationship's name. The ⓘ at a row's end (**Why here**) opens its origin. Needs you on Tasks asks Tico to sort the list
 (`POST /api/v2/needs-you/sort`); the list beside a task never does. A row opens the task at its own address, with Needs
 you as the list beside it (title only, in the same order). Once you approve and nothing else on it waits on you
 (another approval, or a ❓ to you), the next task in that order opens, whatever its pipeline; after the last, Tasks
-again. A new order that lands while you are on a row, or have a task from the list open, moves only the rows below it.
+again. Only a task opened from Needs you goes on like this: one opened from a board, a search or a link stays open
+once answered. A new order that lands while you are on a row, or have a task from the list open, moves only the rows below it.
 The order holds on a phone, with the list tucked away, and past the list's cap.
 
-A task with an open ❓ to you has its card right under its row, so you answer it without leaving the list: the agent's
-whole question (its first line and any numbered questions after it), up to three answers to tap and a reply box. It
-shows whatever item the row stands for; answered, the task's next ❓ shows, and the last takes the row out of Needs
-you at once. An approval stays a row that opens the task, where what it approves is shown and Approve opens the next
+Each open ❓ to you has its card right under its row, so you answer it without leaving the list: the agent's whole
+question (its first line and any numbered questions after it), up to three answers to tap and a reply box. Answered,
+its row leaves For you at once; the task's other items keep theirs. An approval stays a row that opens the task, where what it approves is shown and Approve opens the next
 one. Requests (access, keys, key proposals) are cards of their own. The row's title always opens the task. The ❓'s
 lines after its first come in the Needs you read as `detail` (up to 2,000 characters, whole lines, then "…"), and its
 answers as `choices`, only when the request itself may read its message (an Assistant's run included).
@@ -301,11 +326,14 @@ task, a task's own status line, Roadmap, Tags, a teammate's tasks, the Company f
 the same set (a paused agent's row names each of its tasks). A task that is your turn with nothing asked of you has no
 Dot.
 
-Needs you's head on Tasks links **All · Snoozed · Done** (`/needs-you?view=all|snoozed|done`). **All** shows your team's
-open work and public Support tasks with no assignee or an assignee who is off. **Snoozed** and **Done** show your own
-tasks; each view is one list, a task's relationship a chip on its row; Snoozed also shows asks you snoozed in Needs you.
-An ask returns when its snooze ends, or sooner if you choose Unsnooze. Plain `/needs-you` and old `/flow` links open
-Tasks (`/flow?view=all` opens All), and `/flow/<n>` the task.
+Tasks' **Snoozed** pill (`/tasks?pill=snoozed`) lists the asks you snoozed (`GET /api/v2/needs-you/snoozed`). An ask
+returns when its snooze ends, or sooner if you choose Unsnooze. Tasks has no Done pill: done work is each pipeline's
+**Done** pill, and Search's. A pipeline's pills are **All** (its stages, as the board or the list) · **For you** (your
+rows on that pipeline) · each stage that has tasks · **Snoozed** (its snoozed tasks, only while it has one) · **Done** ·
+**Closed** (only while it has one), kept in the address (`?pill=for-you|snoozed|done|closed`, `?stage=<id>`) with the
+filters. Needs you's old views still open at their addresses (`/needs-you?view=all|snoozed|done`): **All** shows your
+team's open work and public Support tasks with no assignee or an assignee who is off; **Snoozed** and **Done** show your
+own tasks. Plain `/needs-you` and old `/flow` links open Tasks (`/flow?view=all` opens All), and `/flow/<n>` the task.
 Task changes follow the usual permissions.
 
 The same All scope is available via `GET /api/v2/tasks?status=open&claimable=true`, `tico task list --status open
@@ -425,14 +453,15 @@ task once when the PR's checks finish, a review approves or asks for changes, or
 ## Conversation
 
 Every task has its own thread, and its comments are a log: a plain comment wakes and notifies nobody, not even the
-agent holding the task (it does answer your open ❓s there, below). It reaches only whom it addresses:
+agent holding the task, and answers none of your open ❓s there: a comment answers only the ❓ it names (`ask`, or a
+Reply to the ❓'s own message). It reaches only whom it addresses:
 
 - **@someone**: a person is notified; an agent is woken in its own session, and its answer shows as a reply under the
   comment.
 - **Reply** (`in_reply_to` in `POST /api/v2/tasks/{id}/comments`, `tico task comment <id> "..." --reply-to <comment>`):
-  a person's Reply reaches the comment's author as an @mention would, with nothing added to the text. Replies show
-  one level deep, under the comment they answer. A bot's reply to a bot waits for that bot's next turn unless what it
-  answers asked for an answer (needs-action, or a wait).
+  a person's Reply reaches the comment's author as an @mention would, with nothing added to the text. In the app every
+  message has ↩ beside its time, and a reply shows in time order with a one-line quote of what it answers. A bot's
+  reply to a bot waits for that bot's next turn unless what it answers asked for an answer (needs-action, or a wait).
 - **A session message** (`to: <agent>`, `--to <agent>`): a message in that agent's session, which wakes it. Only
   someone who may direct the task sends one (`can_direct` on the task read); `to` must be an active agent you may see
   that can read the task, and goes without `public`, `ask`, `goal` or `in_reply_to`.
@@ -443,6 +472,22 @@ in `sessions` (`[{agent, last_seq}]`, the holder first); `GET /api/v2/threads/{t
 `GET /api/v2/tasks/{id}/comments?session=<agent>` read one, `comments=true` reads the comments (unstamped messages, with
 each agent's answer to one), and `GET /api/v2/tasks/{id}/execution?agent=<agent>` is that agent's run. An agent's turn
 reads the comments and its own session, never another agent's. Old messages are comments.
+
+The app's **Comments** tab reads the whole thread (no view): the comments and every agent's session as one
+conversation, each message through the same per-message check as any read, so one the reader may not read is a quiet
+hidden row. What waits on you shows where it was asked: a ❓ under the message that asks it (its offered answers as
+buttons; one with none is answered from the comment box), each approval, email to send or rule's hold as a row of its
+own; an older ❓ asking word for word what a newer one asks, with the same answers, folds to "Asked again below". The
+comment box shows whom it writes to as a chip, removed with ×: the newest ❓ to you with no buttons ("↩ QA: Which DSN
+should…", sent as a Reply to its message, naming it), else @ the task's owner, else its assignee, never you, else
+nothing. ↩ on a message aims the box there (answering that message's ❓ when it waits on you), and Request changes on
+an approval opens a box of its own for the note (the comment's words and files wait under it). With the chip removed
+the comment is plain and answers nothing. Where the box was aimed is kept with its draft. A ❓ answered
+elsewhere while you typed takes your words as a Reply that answers nothing (`no_answer`). The
+task's history shows as quiet lines among the messages (done, closed, reopened, a handoff, an approval given) and an
+agent's files, links and sub-tasks between two messages as one bundle that opens in place, only for the time the loaded
+messages cover. Stage moves, snoozes and edits stay silent. A link with `?ask=<id>` lands on that ask while it waits,
+and `#msg-<id>` on that message.
 
 How a comment reaches the agents it addresses says how it arrives
 ([Steer, queue or defer](using-tico.md#steer-queue-or-defer)):

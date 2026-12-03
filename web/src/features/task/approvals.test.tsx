@@ -1,16 +1,16 @@
 import { QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider, useLocation } from '@tanstack/react-router';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActionsRoot } from '@/actions';
 import type { TaskRequirement } from '@/api/schema';
 import type * as conversations from '@/conversation';
-import { sendMessage } from '@/conversation';
+import { AimContext, sendMessage, type Aim } from '@/conversation';
 import { keys, queryClient } from '@/data';
 import { matterWhen } from '@/features/company/exports';
 import { Toasts } from '@/kit/Toast';
-import { coldOf, coldPage, forgetPlaces, hearListClicks, NEEDS_YOU, noteList, notePlace, openOf, openTasksOver, pageSearch, type ListRow } from '@/lib';
+import { closeTask, coldOf, coldPage, forgetPlaces, hearListClicks, NEEDS_YOU, noteList, notePlace, openedFromList, openOf, openTasksOver, OVER_PAGE, pageSearch, withOpen, type ListRow, type Steps } from '@/lib';
 import { useFollow } from '@/live/follow';
 // eslint-disable-next-line no-restricted-imports -- the test hands the page a stream event, as the shell's startLive does
 import { dispatch, installPatchers } from '@/live/patch';
@@ -22,9 +22,10 @@ import { loadTask, openCold } from './routing';
 import { answered, answering } from './answered';
 import { TaskChat, TaskPage } from './TaskPage';
 import { Answer } from './Answer';
+import { plainTaskUrl } from '@/test/taskReads';
 
-/* The decision (plan/approvals.html): the thing asked about is the first tab, one box decides it, Approve is bound to
-   what was shown, Request changes is a message to the agent. Made-up rows only; every answer is stubbed. */
+/* The decision (plan/approvals.html): the thing asked about opens in the preview sheet from Review › in Comments, one
+   box at its foot decides it, Approve is bound to what was shown, Request changes is a message to the agent. Made-up rows only; every answer is stubbed. */
 
 vi.mock('@/live/follow', () => ({ useFollow: vi.fn(), follow: vi.fn(() => () => {}) }));
 // PDF.js has no canvas or worker here: a PDF reads as one page (test/fakePdf.ts).
@@ -49,7 +50,8 @@ type Reply = { status?: number; body: unknown; text?: string };
 const sent: { url: string; body: Record<string, unknown> }[] = [];
 /** The Idempotency-Key of each write, in order. */
 const keysSent: (string | null)[] = [];
-let reply: (url: string, method: string) => Reply | Promise<Reply> | null = () => null;
+/** `url` as plainTaskUrl reads it; `sent`, as sent. */
+let reply: (url: string, method: string, sent?: string) => Reply | Promise<Reply> | null = () => null;
 
 const req = (more: Partial<TaskRequirement> = {}) =>
   ({ requirement_id: 'r1', kind: 'ok', line: 'Send this email?', met: false, may: ['ok', 'no'], shows: ['email:s1'], asked_by: 'bot:lo', answer: null, standing: 'waiting', who: 'human:me', ...more }) as TaskRequirement;
@@ -87,7 +89,7 @@ const mail = {
 
 function base(url: string): Reply {
   if (url.includes('/api/v2/tasks/%2312') || url.endsWith('/api/v2/tasks/t1')) return { body: { task: shown, runs: [], children: [], can_comment: true, mover: true, can_close: true } };
-  if (url.endsWith('/files?all=1')) return { body: { files: [] } };
+  if (url.endsWith('/files?all=true')) return { body: { files: [] } };
   if (url.endsWith('/api/v2/email/sends/s1')) return { body: mail };
   if (url.endsWith('/api/v2/oks/r1')) return { body: { requirement_id: 'r1', subject: 'email_send:s1', content: {}, shown_hash: 'h-grant', standing: 'waiting', task_id: 't1' } };
   if (url.includes('/needs-you')) return { body: { items: [{ task: { id: 't1', number: 12, pipeline_id: 'p1' } }, { task: { id: 't9', number: 13, pipeline_id: 'p1' } }] } };
@@ -106,11 +108,12 @@ beforeEach(() => {
   queryClient.setQueryData(['me'], { id: 'human:me', email: '', role: 'person', slug: null });
   const actors = [{ id: 'bot:lo', kind: 'agent', name: 'Legal Owner' }];
   queryClient.setQueryData(['directory'], { actors, byId: Object.fromEntries(actors.map((a) => [a.id, a])) });
-  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+  vi.stubGlobal('fetch', async (sentUrl: string, init?: RequestInit) => {
+    const url = plainTaskUrl(String(sentUrl));
     const method = init?.method ?? 'GET';
-    if (method !== 'GET') sent.push({ url: String(url), body: typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : {} });
+    if (method !== 'GET') sent.push({ url, body: typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : {} });
     if (method !== 'GET') keysSent.push(new Headers(init?.headers).get('Idempotency-Key'));
-    const r = await (reply(String(url), method) ?? base(String(url)));
+    const r = await (reply(url, method, String(sentUrl)) ?? base(url));
     if (r.text !== undefined) return new Response(r.text, { status: r.status ?? 200 });
     return new Response(JSON.stringify(r.body), { status: r.status ?? 200, headers: { 'Content-Type': 'application/json' } });
   });
@@ -144,6 +147,9 @@ function was(r: { state: { location: { pathname: string; search: unknown; search
   const searchStr = query ? `?${query}` : '';
   return { pathname, search, searchStr, href: pathname + searchStr };
 }
+
+/** A press on a row of Needs you (its list's empty `data-list`), as Needs you draws it. */
+const pressRow = (router: { navigate: (o: { href: string }) => Promise<void> }, href: string) => pressCard(router, href, '');
 
 /** A press on a task's card on its board (in the board's `data-list`), as the board draws it. */
 function pressCard(router: { navigate: (o: { href: string }) => Promise<void> }, href: string, list: string): Promise<void> {
@@ -185,14 +191,28 @@ function show(node: ReactNode, at: string) {
 }
 
 const decision = () => screen.findByRole('region', { name: 'The decision' });
+/** The task as the task modal draws it: its page with the address's tab (Details, or a thing in the preview sheet),
+    and Comments beside it. */
+function Modal({ n = '12' }: { n?: string }) {
+  const tab = useLocation({ select: (l) => openOf(l.search as Record<string, unknown>)?.words.tab });
+  return (
+    <>
+      <TaskPage task={n} tab={tab} />
+      <TaskChat task={n} />
+    </>
+  );
+}
+/** The preview named `name` (on a computer in place of Details, on a phone a sheet), and the decision at its foot. */
+const sheet = (name: string) => waitFor(() => screen.queryByRole('dialog', { name }) ?? screen.getByRole('region', { name: `${name} preview` }));
+const footer = async (name: string) => within(await sheet(name)).findByRole('region', { name: 'The decision' });
 const ready = async (box: HTMLElement) => {
   const approve = within(box).getByRole('button', { name: 'Approve' });
   await waitFor(() => expect(approve).toHaveProperty('disabled', false));
   return approve;
 };
 
-describe('the thing is the first tab', () => {
-  it('a file it shows comes first, marked as waiting on the person @approvals', async () => {
+describe('the thing opens in the preview sheet', () => {
+  it('a file it shows waits on the person as Review › in Comments, opening it with its decision @approvals', async () => {
     const brief = {
       id: 'f9',
       name: 'brief.pdf',
@@ -205,16 +225,19 @@ describe('the thing is the first tab', () => {
       versions: [{ n: 1, by: 'bot:lo', created_at: '2026-11-01T10:00:00Z', mime: 'application/pdf', size: 10, url: '/api/v2/files/f9?v=1', answers: [], ask: null }],
     };
     shown = task({ documents: [{ file_id: 'd1', name: 'Notes', kind: 'markdown', version: 1 }] as never, to_leave: [req({ shows: ['file:f9@1'], line: 'OK the brief?' })] });
-    reply = (url) => (url.endsWith('/files?all=1') ? { body: { files: [brief] } } : url.endsWith('/oks/r1') ? { body: { subject: 'file:f9@1', shown_hash: 'h1', content: {} } } : null);
-    const router = show(<TaskPage task="12" />, '/tasks/p1/12');
+    reply = (url) => (url.endsWith('/files?all=true') ? { body: { files: [brief] } } : url.endsWith('/oks/r1') ? { body: { subject: 'file:f9@1', shown_hash: 'h1', content: {} } } : null);
+    // on Details, as the person left it (a task opened with nothing named opens what waits by itself)
+    const router = show(<Modal />, '/tasks/p1/12/details');
+    const card = await screen.findByRole('region', { name: 'Waits on you' });
+    expect(within(card).getByText('Brief')).toBeTruthy();
+    // its Approve is never in Comments, unseen
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
+    fireEvent.click(within(card).getByRole('button', { name: 'Review ›' }));
     await waitFor(() => expect(was(router).pathname).toBe('/tasks/p1/12/brief'));
-    const tabs = screen.getByRole('navigation', { name: 'Reply to the late-delivery claim pages' });
-    const first = tabs.querySelector('.doc-tab') as HTMLElement;
-    expect(first.textContent).toBe('Brief');
-    expect(first.querySelector('.dot')).toBeTruthy();
+    expect(await footer('Brief')).toBeTruthy();
   });
 
-  it('a PDF to sign opens over the review page it also shows; the chat’s card carries the review pill @approvals', async () => {
+  it('a PDF to sign is one Review › over the review page it also shows; its preview’s decision carries the review pill @approvals', async () => {
     const pdf = {
       id: 'f9',
       name: 'declaration.pdf',
@@ -233,21 +256,19 @@ describe('the thing is the first tab', () => {
       to_leave: [req({ shows: ['file:f9@1', 'page:d1@2'], line: 'Sign the declaration' })],
     });
     reply = (url) =>
-      url.endsWith('/files?all=1')
+      url.endsWith('/files?all=true')
         ? { body: { files: [pdf] } }
         : url.endsWith('/api/v2/tasks/t1') || url.includes('/api/v2/tasks/%2312')
           ? { body: { task: shown, runs: [], children: [review], can_comment: true, mover: true } }
           : null;
-    const router = show(
-      <>
-        <TaskPage task="12" />
-        <TaskChat task="12" />
-      </>,
-      '/tasks/p1/12',
-    );
+    const router = show(<Modal />, '/tasks/p1/12');
+    // one Review › for the one ask: the PDF it is about, never the review page beside it
+    const reviews = await screen.findAllByRole('button', { name: 'Review ›' });
+    expect(reviews).toHaveLength(1);
+    fireEvent.click(reviews[0]!);
     await waitFor(() => expect(was(router).pathname).toBe('/tasks/p1/12/declaration-pdf'));
-    expect(await screen.findByRole('region', { name: 'declaration.pdf' })).toBeTruthy();
-    const box = within(screen.getByRole('region', { name: 'Chat with Legal Owner' })).getByRole('region', { name: 'The decision' });
+    expect(await within(await sheet('declaration')).findByRole('region', { name: 'declaration.pdf' })).toBeTruthy();
+    const box = await footer('declaration');
     expect(within(box).getByText('Review running')).toBeTruthy();
     // the stream follows the review, so its end or reopening reaches the pill (live/patch.test.ts lands it)
     expect(vi.mocked(useFollow)).toHaveBeenCalledWith({ task: 'k1' });
@@ -258,52 +279,33 @@ describe('the thing is the first tab', () => {
     const pdf = { id: 'f9', name: 'declaration.pdf', title: 'declaration.pdf', mime: 'application/pdf', archived: false, current_version: 2, links: [], writers: [], versions: [at(1), at(2)] };
     shown = task({ title: 'Search warrant', to_leave: [req({ shows: ['file:f9@1'], line: 'Sign the declaration' })] });
     reply = (url) =>
-      url.endsWith('/files?all=1') ? { body: { files: [pdf] } } : url.endsWith('/oks/r1') ? { body: { subject: 'file:f9@1', shown_hash: 'h-v1', content: { file: 'f9', version: 1 } } } : null;
-    const router = show(
-      <>
-        <TaskPage task="12" />
-        <TaskChat task="12" />
-      </>,
-      '/tasks/p1/12',
-    );
-    await waitFor(() => expect(was(router).pathname).toBe('/tasks/p1/12/declaration-pdf'));
+      url.endsWith('/files?all=true') ? { body: { files: [pdf] } } : url.endsWith('/oks/r1') ? { body: { subject: 'file:f9@1', shown_hash: 'h-v1', content: { file: 'f9', version: 1 } } } : null;
+    show(<Modal />, '/tasks/p1/12/declaration-pdf');
     expect(await screen.findByRole('region', { name: 'declaration.pdf' })).toBeTruthy();
     expect(pdfRead.at(-1)).toBe('/api/v2/files/f9?v=1');
     // an older version is read, not signed
     expect(screen.queryByRole('button', { name: 'Sign' })).toBeNull();
-    const box = within(screen.getByRole('region', { name: 'Chat with Legal Owner' })).getByRole('region', { name: 'The decision' });
+    const box = await footer('declaration');
     fireEvent.click(await ready(box));
     await waitFor(() => expect(sent.at(-1)).toEqual({ url: '/api/v2/tasks/t1/asks/r1/ok', body: { shown_hash: 'h-v1' } }));
   });
 
-  it('with an email OK first, a file OK keeps its tab at the version it pinned, its dot and Approve @approvals', async () => {
+  it('with an email OK first, a file OK keeps its Review › and opens at the version it pinned, with its Approve @approvals', async () => {
     const at = (n: number) => ({ n, by: 'bot:lo', created_at: '2026-11-01T10:00:00Z', mime: 'application/pdf', size: 10, url: `/api/v2/files/f9?v=${n}`, answers: [], ask: null });
     const pdf = { id: 'f9', name: 'declaration.pdf', title: 'declaration.pdf', mime: 'application/pdf', archived: false, current_version: 2, links: [], writers: [], versions: [at(1), at(2)] };
     shown = task({ title: 'Search warrant', to_leave: [req(), req({ requirement_id: 'r2', shows: ['file:f9@1'], line: 'Sign the declaration' })] });
     reply = (url) =>
-      url.endsWith('/files?all=1') ? { body: { files: [pdf] } } : url.endsWith('/oks/r2') ? { body: { subject: 'file:f9@1', shown_hash: 'h-v1', content: { file: 'f9', version: 1 } } } : null;
-    const router = show(
-      <>
-        <TaskPage task="12" />
-        <TaskChat task="12" />
-      </>,
-      '/tasks/p1/12',
-    );
-    // the email's OK came first: its tab opens first, and the file's tab waits on the person too
-    await waitFor(() => expect(was(router).pathname).toBe('/tasks/p1/12/email'));
-    const tabs = screen.getByRole('navigation', { name: 'Search warrant pages' });
-    expect((await within(tabs).findByRole('link', { name: /declaration/ })).querySelector('.dot')).toBeTruthy();
+      url.endsWith('/files?all=true') ? { body: { files: [pdf] } } : url.endsWith('/oks/r2') ? { body: { subject: 'file:f9@1', shown_hash: 'h-v1', content: { file: 'f9', version: 1 } } } : null;
+    // on Details, as the person left it (a task opened with nothing named opens what waits, and names its ask)
+    show(<Modal />, '/tasks/p1/12/details');
+    // the email's OK came first, and the file waits on the person too: a Review › each, the email's first
+    const cards = await screen.findAllByRole('region', { name: 'Waits on you' });
+    expect(cards.map((c) => c.querySelector('.an-name')?.textContent)).toEqual(['Email', 'declaration']);
     cleanup();
-    show(
-      <>
-        <TaskPage task="12" tab="declaration-pdf" />
-        <TaskChat task="12" />
-      </>,
-      '/tasks/p1/12/declaration-pdf',
-    );
+    show(<Modal />, '/tasks/p1/12/declaration-pdf');
     expect(await screen.findByRole('region', { name: 'declaration.pdf' })).toBeTruthy();
     expect(pdfRead.at(-1)).toBe('/api/v2/files/f9?v=1'); // the version the ask pinned
-    const box = within(screen.getByRole('region', { name: 'Chat with Legal Owner' })).getByRole('region', { name: 'The decision' });
+    const box = await footer('declaration');
     fireEvent.click(await ready(box));
     await waitFor(() => expect(sent.at(-1)).toEqual({ url: '/api/v2/tasks/t1/asks/r2/ok', body: { shown_hash: 'h-v1' } }));
   });
@@ -316,32 +318,21 @@ describe('the thing is the first tab', () => {
     return { files: [pdf('f9', 'a.pdf'), pdf('f8', 'b.pdf')], after: task({ title: 'Two declarations', to_leave: asks(true) }) };
   };
 
-  it('the ask the address names (a card opened it) is on screen at its pinned version, its tab keeps it, Approve answers it, and the next ask opens after @approvals', async () => {
+  it('the ask the address names (a card opened it) is on screen at its pinned version, Review › keeps it, Approve answers it, and the next ask opens after @approvals', async () => {
     const { files, after } = twoPdfs();
     reply = (url, method) =>
       method === 'POST' && url.endsWith('/asks/r3/ok')
         ? { body: { task: after } }
-        : url.endsWith('/files?all=1')
+        : url.endsWith('/files?all=true')
           ? { body: { files } }
           : url.endsWith('/oks/r3')
             ? { body: { subject: 'file:f8@2', shown_hash: 'h-b2', content: { file: 'f8', version: 2 } } }
             : null;
-    const router = show(
-      <>
-        <TaskPage task="12" tab="b-pdf" />
-        <TaskChat task="12" />
-      </>,
-      '/tasks/p1/12/b-pdf?ask=r3&chat=agent%3Alo&via=thread&vs=1',
-    );
+    const router = show(<Modal />, '/tasks/p1/12/b-pdf?ask=r3&chat=agent%3Alo&via=thread&vs=1');
     expect(await screen.findByRole('region', { name: 'b.pdf' })).toBeTruthy();
     expect(pdfRead.at(-1)).toBe('/api/v2/files/f8?v=2'); // the version r3 pinned
-    // its tab keeps the ask: chosen again, it is still r3
-    const tabs = screen.getByRole('navigation', { name: 'Two declarations pages' });
-    const own = tabs.querySelector('[data-target="task-tab:b-pdf"]') as HTMLElement;
-    expect(new URL(own.getAttribute('href') ?? '', 'http://x').searchParams.get('ask')).toBe('r3');
-    fireEvent.click(own);
-    await waitFor(() => expect((was(router).search as { ask?: string }).ask).toBe('r3'));
-    const box = within(screen.getByRole('region', { name: 'Chat with Legal Owner' })).getByRole('region', { name: 'The decision' });
+    expect((was(router).search as { ask?: string }).ask).toBe('r3');
+    const box = await footer('b');
     fireEvent.click(await ready(box));
     await waitFor(() => expect(sent.at(-1)).toEqual({ url: '/api/v2/tasks/t1/asks/r3/ok', body: { shown_hash: 'h-b2' } }));
     // then the next ask waiting (r1) opens for itself, its tab, the thread beside it kept
@@ -351,9 +342,33 @@ describe('the thing is the first tab', () => {
     expect(was(router).searchStr).not.toContain('vs='); // the next page at its own pinned version
   });
 
+  it('on a computer, a task opened with nothing named opens the first file that waits; its Approve steps to the next in place, never back @approvals', async () => {
+    const { files } = twoPdfs();
+    const asks = (met: boolean) => [req({ shows: ['file:f9@1'], line: 'Sign A', ...(met && { met: true, may: [] }) }), req({ requirement_id: 'r3', shows: ['file:f8@2'], line: 'Sign B' })];
+    const after = task({ title: 'Two declarations', to_leave: asks(true) });
+    reply = (url, method) =>
+      method === 'POST' && url.endsWith('/asks/r1/ok')
+        ? { body: { task: (shown = after) } }
+        : url.endsWith('/files?all=true')
+          ? { body: { files } }
+          : url.endsWith('/oks/r1')
+            ? { body: { subject: 'file:f9@1', shown_hash: 'h-a1', content: { file: 'f9', version: 1 } } }
+            : null;
+    const router = show(<Modal />, '/tasks/p1/12');
+    const entries = router.history.length;
+    // the first ask's file, opened by itself in place
+    await waitFor(() => expect(was(router).pathname).toBe('/tasks/p1/12/a-pdf'));
+    fireEvent.click(await ready(await footer('a')));
+    await waitFor(() => expect(sent.at(-1)).toEqual({ url: '/api/v2/tasks/t1/asks/r1/ok', body: { shown_hash: 'h-a1' } }));
+    // then the next one, in its place: Back leaves the task, never steps through the answered one
+    await waitFor(() => expect(was(router).pathname).toBe('/tasks/p1/12/b-pdf'));
+    expect(await footer('b')).toBeTruthy();
+    expect(router.history.length).toBe(entries);
+  });
+
   it('answered, then closed before the answer is read back: the next ask never opens the task again @approvals', async () => {
     const { files } = twoPdfs();
-    reply = (url) => (url.endsWith('/files?all=1') ? { body: { files } } : null);
+    reply = (url) => (url.endsWith('/files?all=true') ? { body: { files } } : null);
     const router = show(<TaskPage task="12" tab="b-pdf" />, '/tasks/p1/12/b-pdf?ask=r3');
     expect(await screen.findByRole('region', { name: 'b.pdf' })).toBeTruthy();
     // the answer lands while the task as read still has r3 waiting: the next ask waits for the read
@@ -364,7 +379,7 @@ describe('the thing is the first tab', () => {
     expect(openOf(router.state.location.search as Record<string, unknown>)).toBeFalsy();
   });
 
-  it('when the next ask after a file’s is an email’s, its Email tab opens, the thread kept and the answered ask gone @approvals', async () => {
+  it('when the next ask after a file’s is an email’s, its email opens, the thread kept and the answered ask gone @approvals', async () => {
     const { files } = twoPdfs();
     const asks = (met: boolean) => [req(), req({ requirement_id: 'r3', shows: ['file:f8@2'], line: 'Sign B', ...(met && { met: true, may: [] }) })];
     shown = task({ title: 'Two declarations', to_leave: asks(false) });
@@ -372,21 +387,14 @@ describe('the thing is the first tab', () => {
     reply = (url, method) =>
       method === 'POST' && url.endsWith('/asks/r3/ok')
         ? { body: { task: after } }
-        : url.endsWith('/files?all=1')
+        : url.endsWith('/files?all=true')
           ? { body: { files } }
           : url.endsWith('/oks/r3')
             ? { body: { subject: 'file:f8@2', shown_hash: 'h-b2', content: { file: 'f8', version: 2 } } }
             : null;
-    const router = show(
-      <>
-        <TaskPage task="12" tab="b-pdf" />
-        <TaskChat task="12" />
-      </>,
-      '/tasks/p1/12/b-pdf?ask=r3&chat=agent%3Alo&via=thread&vs=1',
-    );
+    const router = show(<Modal />, '/tasks/p1/12/b-pdf?ask=r3&chat=agent%3Alo&via=thread&vs=1');
     expect(await screen.findByRole('region', { name: 'b.pdf' })).toBeTruthy();
-    const box = within(screen.getByRole('region', { name: 'Chat with Legal Owner' })).getByRole('region', { name: 'The decision' });
-    fireEvent.click(await ready(box));
+    fireEvent.click(await ready(await footer('b')));
     await waitFor(() => expect(was(router).pathname).toBe('/tasks/p1/12/email'));
     const params = new URLSearchParams(was(router).searchStr);
     expect([params.get('chat'), params.get('via'), params.get('ask'), params.get('vs')]).toEqual(['agent:lo', 'thread', null, null]);
@@ -397,20 +405,14 @@ describe('the thing is the first tab', () => {
     reply = (url, method) =>
       method === 'POST' && url.endsWith('/asks/r3/ok')
         ? { status: 422, body: { error: { code: 'ok_refused', detail: 'This OK is no longer asked.' } } }
-        : url.endsWith('/files?all=1')
+        : url.endsWith('/files?all=true')
           ? { body: { files } }
           : url.endsWith('/oks/r3')
             ? { body: { subject: 'file:f8@2', shown_hash: 'h-b2', content: { file: 'f8', version: 2 } } }
             : null;
-    const router = show(
-      <>
-        <TaskPage task="12" tab="b-pdf" />
-        <TaskChat task="12" />
-      </>,
-      '/tasks/p1/12/b-pdf?ask=r3',
-    );
+    const router = show(<Modal />, '/tasks/p1/12/b-pdf?ask=r3');
     expect(await screen.findByRole('region', { name: 'b.pdf' })).toBeTruthy();
-    const box = within(screen.getByRole('region', { name: 'Chat with Legal Owner' })).getByRole('region', { name: 'The decision' });
+    const box = await footer('b');
     fireEvent.click(await ready(box));
     expect(await within(box).findByText('This OK is no longer asked.')).toBeTruthy();
     expect(screen.getByRole('region', { name: 'b.pdf' })).toBeTruthy();
@@ -422,7 +424,7 @@ describe('the thing is the first tab', () => {
     const at = (n: number) => ({ n, by: 'bot:lo', created_at: '2026-11-01T10:00:00Z', mime: 'application/pdf', size: 10, url: `/api/v2/files/f9?v=${n}`, answers: [], ask: null });
     const pdf = { id: 'f9', name: 'declaration.pdf', title: 'declaration.pdf', mime: 'application/pdf', archived: false, current_version: 2, links: [], writers: [], versions: [at(1), at(2)] };
     shown = task({ title: 'Search warrant', to_leave: [req({ shows: ['file:f9@1'], line: 'Sign the declaration' })] });
-    reply = (url) => (url.endsWith('/files?all=1') ? { body: { files: [pdf] } } : null);
+    reply = (url) => (url.endsWith('/files?all=true') ? { body: { files: [pdf] } } : null);
     show(<TaskPage task="12" tab="declaration-pdf" />, '/tasks/p1/12/declaration-pdf?v=2');
     expect(await screen.findByRole('region', { name: 'declaration.pdf' })).toBeTruthy();
     await waitFor(() => expect(pdfRead.at(-1)).toBe('/api/v2/files/f9?v=2'));
@@ -434,18 +436,40 @@ describe('the thing is the first tab', () => {
     const pdf = { id: 'f9', name: 'declaration.txt', title: 'declaration.pdf', mime: 'text/plain', archived: false, current_version: 2, links: [], writers: [], versions: [v2] };
     shown = task({ title: 'Search warrant', to_leave: [req({ shows: ['file:f9@1'], line: 'Sign the declaration' })] });
     reply = (url) =>
-      url.endsWith('/files?all=1')
+      url.endsWith('/files?all=true')
         ? { body: { files: [pdf] } }
         : url.endsWith('/api/v2/files/f9/meta?v=1')
           ? { body: { name: 'declaration.pdf', content_type: 'application/pdf', size: 10 } }
           : null;
-    show(<TaskPage task="12" />, '/tasks/p1/12');
+    show(<TaskPage task="12" tab="declaration-pdf" />, '/tasks/p1/12/declaration-pdf');
     expect(await screen.findByRole('region', { name: 'declaration.pdf' })).toBeTruthy();
     expect(pdfRead.at(-1)).toBe('/api/v2/files/f9?v=1');
     expect(screen.queryByRole('button', { name: 'Sign' })).toBeNull();
   });
 
-  it('a file the ask is about on another task opens as its own tab, read by its id, never the review beside it @approvals', async () => {
+  it.each([
+    { held: 'its own versions read holds it', poster: '/api/v2/files/f9/poster?v=1' },
+    { held: 'only its id reaches it', poster: null },
+  ])('draws a pinned older video past the listing with its own still, never the current one’s: $held @approvals', async ({ poster }) => {
+    const at = (n: number) => ({ n, by: 'bot:lo', created_at: `2026-11-0${n}T10:00:00Z`, mime: 'video/mp4', size: 10, url: `/api/v2/files/f9?v=${n}`, answers: [], ask: null, poster_url: `/api/v2/files/f9/poster?v=${n}` });
+    const clip = { id: 'f9', name: 'cut.mp4', title: 'cut.mp4', mime: 'video/mp4', archived: false, current_version: 2, links: [], writers: [], versions: [at(2)] };
+    shown = task({ title: 'Search warrant', to_leave: [req({ shows: ['file:f9@1'], line: 'Approve the cut' })] });
+    // the file's own versions read: v1 with its still, or (past the newest it keeps) none
+    reply = (url, _method, sent) =>
+      sent?.endsWith('/files?all=true&file=f9')
+        ? { body: { files: [{ ...clip, versions: poster ? [at(2), at(1)] : [at(2)] }] } }
+        : url.endsWith('/files?all=true')
+          ? { body: { files: [clip] } }
+          : url.endsWith('/api/v2/files/f9/meta?v=1')
+            ? { body: { name: 'cut.mp4', content_type: 'video/mp4', size: 10 } }
+            : null;
+    show(<TaskPage task="12" tab="cut-mp4" />, '/tasks/p1/12/cut-mp4');
+    const video = await screen.findByLabelText('cut.mp4');
+    expect(video.getAttribute('src')).toContain('v=1');
+    expect(video.getAttribute('poster')).toBe(poster);
+  });
+
+  it('a file the ask is about on another task opens in the preview, read by its id, never the review beside it @approvals', async () => {
     shown = task({
       title: 'Search warrant',
       documents: [{ file_id: 'd1', name: 'Review', kind: 'markdown', version: 1 }] as never,
@@ -457,10 +481,13 @@ describe('the thing is the first tab', () => {
         : url.endsWith('/api/v2/files/x9/versions')
           ? { body: { versions: [{ version: 1, mime: 'application/pdf', name: 'declaration.pdf', size: 10 }, { version: 2, current: true, mime: 'application/pdf', name: 'declaration.pdf', size: 10 }] } }
           : null;
-    const router = show(<TaskPage task="12" />, '/tasks/p1/12');
+    const router = show(<Modal />, '/tasks/p1/12');
+    // one Review ›, named once its record is read
+    const card = await screen.findByRole('region', { name: 'Waits on you' });
+    await waitFor(() => expect(within(card).getByText('Declaration')).toBeTruthy());
+    expect(screen.getAllByRole('button', { name: 'Review ›' })).toHaveLength(1);
+    fireEvent.click(within(card).getByRole('button', { name: 'Review ›' }));
     await waitFor(() => expect(was(router).pathname).toBe('/tasks/p1/12/file'));
-    const tabs = screen.getByRole('navigation', { name: 'Search warrant pages' });
-    await waitFor(() => expect((tabs.querySelector('.doc-tab') as HTMLElement).textContent).toBe('Declaration'));
     await waitFor(() => expect(pdfRead.at(-1)).toBe('/api/v2/files/x9/versions/1'));
   });
 
@@ -480,6 +507,8 @@ describe('the thing is the first tab', () => {
 
 describe('the decision', () => {
   it('clears the request-changes draft when a different approval starts waiting', async () => {
+    // an OK with nothing to read first is answered in Comments
+    shown = task({ to_leave: [req({ shows: [] })] });
     show(<TaskChat task="12" />, '/tasks/p1/12');
     const chat = await screen.findByRole('region', { name: 'Chat with Legal Owner' });
     fireEvent.click(within(await decision()).getByRole('button', { name: 'Request changes' }));
@@ -499,7 +528,7 @@ describe('the decision', () => {
   });
 
   it('in the task’s chat, stays one box beside a ❓ to the person, pinned on its own over the message box @approvals', async () => {
-    shown = task({ waits: [{ state: 'person', who: 'human:me', line: 'Which address should it go to?', requirement_id: 'qmark:m1', since: null, until: null, ask: true }] });
+    shown = task({ to_leave: [req({ shows: [] })], waits: [{ state: 'person', who: 'human:me', line: 'Which address should it go to?', requirement_id: 'qmark:m1', since: null, until: null, ask: true }] });
     show(<TaskChat task="12" />, '/tasks/p1/12');
     const chat = await screen.findByRole('region', { name: 'Chat with Legal Owner' });
     const pin = await within(chat).findByRole('region', { name: 'Question' });
@@ -518,15 +547,15 @@ describe('the decision', () => {
       method === 'POST' && url.endsWith('/asks/r1/ok')
         ? new Promise((resolve) => { respond = resolve; })
         : null;
-    show(<TaskChat task="12" />, '/tasks/p1/12');
-    const box = await decision();
+    show(<TaskPage task="12" tab="email" />, '/tasks/p1/12/email');
+    const box = await footer('Email');
     fireEvent.click(await ready(box));
     await waitFor(() => expect(sent.at(-1)?.url).toBe('/api/v2/tasks/t1/asks/r1/ok'));
     expect(within(box).getByText('Email to Dana Ruiz')).toBeTruthy();
     expect(within(box).queryByText('Check the brief?')).toBeNull();
     await act(async () => respond({ body: { task: task({ to_leave: [req({ met: true, may: [] }), next] }) } }));
     await waitFor(() => expect(screen.queryByRole('region', { name: 'The decision' })).toBeNull());
-    expect(screen.queryByText('Check the brief?')).toBeNull();
+    expect(within(await sheet('Email')).queryByText('Check the brief?')).toBeNull();
   });
 
   it('an email OK on a case itself shows the case’s own brief, and names no other matter @approvals', async () => {
@@ -540,24 +569,20 @@ describe('the decision', () => {
     expect(screen.queryByRole('link', { name: /^From / })).toBeNull();
   });
 
-  it('names the email, who asks and what Approve does; the head is quiet and Details sits under ⋯ @approvals', async () => {
-    show(<TaskPage task="12" />, '/tasks/p1/12');
-    expect(await screen.findByRole('heading', { level: 1, name: 'Reply to the late-delivery claim' })).toBeTruthy();
-    expect(screen.getByText('Legal · Review')).toBeTruthy();
-    const box = await decision();
+  it('names the email, who asks and what Approve does, at the foot of its preview @approvals', async () => {
+    show(<TaskPage task="12" tab="email" />, '/tasks/p1/12/email');
+    const box = await footer('Email');
     expect(await within(box).findByText('Email to Dana Ruiz')).toBeTruthy();
     expect(within(box).getByText('Sends now')).toBeTruthy();
     expect(within(box).getByRole('img', { name: 'Legal Owner' })).toBeTruthy();
-    const tabs = screen.getByRole('navigation', { name: 'Reply to the late-delivery claim pages' });
-    expect(within(tabs).queryByRole('link', { name: 'Details' })).toBeNull();
-    fireEvent.click(screen.getAllByRole('button', { name: 'More' })[0] as HTMLElement);
-    expect(await screen.findByRole('menuitem', { name: 'Details' })).toBeTruthy();
+    // the email is read above it, in the same sheet
+    expect(await within(await sheet('Email')).findByText('Dear Ms. Ruiz, our response is attached.')).toBeTruthy();
   });
 
   it('reads the day a held email goes live, and drops it once the hold is cleared @approvals', async () => {
     const held = { ...mail, not_before: '2099-11-25T00:00:00-08:00' };
     reply = (url) => (url.endsWith('/api/v2/email/sends/s1') ? { body: held } : null);
-    show(<TaskPage task="12" />, '/tasks/p1/12');
+    show(<TaskPage task="12" tab="email" />, '/tasks/p1/12/email');
     const box = await decision();
     expect(await within(box).findByText('Sends Nov 25')).toBeTruthy();
     // the case's row on the stream says the hold is gone (live/patch.ts): an explicit null
@@ -568,7 +593,7 @@ describe('the decision', () => {
   it('says the day a held email goes and flags its archived file @approvals', async () => {
     const held = { ...mail, not_before: '2099-11-25T16:00:00.000000Z', send: { ...mail.send, attachments: [{ part: 2, name: 'letter.pdf', size: 4096, archived: true }] } };
     reply = (url) => (url.endsWith('/api/v2/email/sends/s1') ? { body: held } : null);
-    show(<TaskPage task="12" />, '/tasks/p1/12');
+    show(<TaskPage task="12" tab="email" />, '/tasks/p1/12/email');
     const box = await decision();
     expect(await within(box).findByText('Sends Nov 25')).toBeTruthy();
     expect(within(box).getByText('letter.pdf')).toBeTruthy();
@@ -597,16 +622,16 @@ describe('the decision', () => {
     reply = (url) => (url.endsWith('/api/v2/email/sends/s2') ? { body: second } : url.endsWith('/api/v2/oks/r2') ? { body: okTwo } : null);
   };
 
-  it('off its Email tab an email’s OK is a pointer, its preview never read @approvals', async () => {
+  it('off its preview an email’s OK is a pointer in Comments, its preview never read @approvals', async () => {
     const got: string[] = [];
     reply = (url) => {
       got.push(url);
       return null;
     };
     shown = task({ documents: [{ file_id: 'd1', name: 'Notes', kind: 'markdown', version: 1 }] as never });
-    show(<TaskPage task="12" tab="notes" />, '/tasks/p1/12/notes');
+    show(<Modal />, '/tasks/p1/12');
     const pointer = await screen.findByRole('region', { name: 'Waits on you' });
-    expect(within(pointer).getByRole('button', { name: 'Open' })).toBeTruthy();
+    expect(within(pointer).getByRole('button', { name: 'Review ›' })).toBeTruthy();
     expect(screen.queryByRole('region', { name: 'The decision' })).toBeNull();
     expect(got.filter((u) => u.includes('/api/v2/email/sends/'))).toEqual([]);
   });
@@ -629,28 +654,28 @@ describe('the decision', () => {
     expect(screen.queryByRole('region', { name: 'The decision' })).toBeNull();
   });
 
-  it('beside an address naming no tab of the task, the chat card answers the tab the page opens @approvals', async () => {
+  it('beside an address naming no thing of the task, Comments points to the email and decides only what has nothing to read @approvals', async () => {
     shown = task({ to_leave: [req(), req({ requirement_id: 'r2', shows: [], line: 'Check the brief?' })] });
     for (const at of ['/tasks/p1/12/bogus', '/tasks/p1/12/%E0%A4%A']) {
       show(<TaskChat task="12" />, at);
       const box = await decision();
-      expect(await within(box).findByText('Email to Dana Ruiz')).toBeTruthy(); // the Email tab opens: its own OK
-      expect(within(box).queryByText('Check the brief?')).toBeNull();
+      expect(await within(box).findByText('Check the brief?')).toBeTruthy();
+      expect(within(box).queryByText('Email to Dana Ruiz')).toBeNull();
+      expect(within(await screen.findByRole('region', { name: 'Waits on you' })).getByText('Email')).toBeTruthy();
       cleanup();
     }
   });
 
-  it('the chat card beside an email tab approves that send @approvals', async () => {
+  it('Comments never approves an email unseen: beside an email’s preview it points to each @approvals', async () => {
     secondSend();
     shown = task({ to_leave: [req(), req({ requirement_id: 'r2', shows: ['email:s2'] })] });
     show(<TaskChat task="12" />, '/tasks/p1/12/email-2');
-    const box = await decision();
-    expect(await within(box).findByText('Email to Lee Park')).toBeTruthy();
-    fireEvent.click(await ready(box));
-    await waitFor(() => expect(sent.at(-1)).toEqual({ url: '/api/v2/tasks/t1/asks/r2/ok', body: { shown_hash: 'h-mail-2' } }));
+    expect(await screen.findAllByRole('button', { name: 'Review ›' })).toHaveLength(2);
+    expect(screen.queryByRole('region', { name: 'The decision' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
   });
 
-  it('an email tab whose send has no OK to give shows no decision, in the chat or the dock @approvals', async () => {
+  it('an email whose send has no OK to give shows no decision, in Comments or its preview @approvals', async () => {
     secondSend();
     shown = task({ to_leave: [req(), req({ requirement_id: 'r2', shows: ['email:s2'], met: true, may: [] })] });
     show(<TaskChat task="12" />, '/tasks/p1/12/email-2');
@@ -668,7 +693,7 @@ describe('the decision', () => {
       if (method === 'POST' && url.includes('/undo')) return { body: { task: task() } };
       return null;
     };
-    show(<TaskPage task="12" />, '/tasks/p1/12');
+    show(<TaskPage task="12" tab="email" />, '/tasks/p1/12/email');
     fireEvent.click(await ready(await decision()));
     await waitFor(() => expect(sent.at(-1)).toEqual({ url: '/api/v2/tasks/t1/asks/r1/ok', body: { shown_hash: 'h-mail' } }));
     fireEvent.click(await screen.findByRole('button', { name: 'Undo' }));
@@ -683,7 +708,7 @@ describe('the decision', () => {
       if (restarting) return { status: 503, body: null, text: 'Tico is starting. Try again in a few seconds.' };
       return { body: { task: task({ to_leave: [req({ met: true, may: [] })] }), answer_id: 'a9' } };
     };
-    show(<TaskPage task="12" />, '/tasks/p1/12');
+    show(<TaskPage task="12" tab="email" />, '/tasks/p1/12/email');
     const box = await decision();
     const approve = await ready(box);
     fireEvent.click(approve);
@@ -702,7 +727,7 @@ describe('the decision', () => {
       if (method === 'POST' && url.includes('/undo')) return { body: { task: task() } };
       return null;
     };
-    show(<TaskPage task="12" />, '/tasks/p1/12');
+    show(<TaskPage task="12" tab="email" />, '/tasks/p1/12/email');
     fireEvent.click(await ready(await decision()));
     fireEvent.click(await screen.findByRole('button', { name: 'Undo' }));
     await waitFor(() => expect(sent.at(-1)?.url).toBe('/api/v2/answers/a9/undo'));
@@ -722,7 +747,7 @@ describe('the decision', () => {
       return null;
     };
     shown = task({ to_leave: [req({ shows: ['file:f9@1'], line: 'OK the brief?' })] });
-    show(<TaskPage task="12" />, '/tasks/p1/12');
+    show(<TaskPage task="12" tab="file" />, '/tasks/p1/12/file');
     const box = await decision();
     fireEvent.click(await ready(box));
     expect(await within(box).findByText('Changed')).toBeTruthy();
@@ -739,7 +764,7 @@ describe('the decision', () => {
     };
     const page = { file_id: 'f9', version: 2, ref: 'page:f9@2' };
     shown = task({ visit_id: 'v4', to_leave: [req({ kind: 'page', shows: [], line: 'Go live page', page } as Partial<TaskRequirement>)] } as Partial<TaskData>);
-    show(<TaskPage task="12" />, '/tasks/p1/12');
+    show(<TaskPage task="12" tab="file" />, '/tasks/p1/12/file');
     const box = await decision();
     fireEvent.click(within(box).getByRole('button', { name: 'Request changes' }));
     fireEvent.change(within(box).getByRole('textbox', { name: 'What should change?' }), { target: { value: 'Shorter' } });
@@ -755,16 +780,19 @@ describe('the decision', () => {
     };
     const page = { file_id: 'f9', version: 2, ref: 'page:f9@2' };
     shown = task({ visit_id: 'v4', to_leave: [req({ kind: 'page', shows: [], line: 'Go live page', page } as Partial<TaskRequirement>)] } as Partial<TaskData>);
-    show(<TaskPage task="12" />, '/tasks/p1/12');
+    show(<TaskPage task="12" tab="file" />, '/tasks/p1/12/file');
     fireEvent.click(await ready(await decision()));
     await waitFor(() => expect(sent.at(-1)).toEqual({ url: '/api/v2/tasks/t1/asks/r1/answer', body: { value: 'ok', page_version: 'f9@2', visit_id: 'v4' } }));
   });
 
-  /** The task, drawn only while the address is the task's: the list it was opened from is another page. */
-  function OnTask() {
+  /** The task, drawn only while the address is the task's: the list it was opened from is another page. Its page
+      opens the thing the address names (Review ›, a card) in the preview; `comments` draws Comments beside it. */
+  function OnTask({ comments = false }: { comments?: boolean }) {
     // the task over the page while the address names it, as the task modal draws it
     const open = useLocation({ select: (l) => openOf(l.search as Record<string, unknown>)?.task });
-    return open === '12' ? <TaskPage task="12" /> : null;
+    const tab = useLocation({ select: (l) => openOf(l.search as Record<string, unknown>)?.words.tab });
+    if (open !== '12') return null;
+    return comments ? <Modal /> : <TaskPage task="12" tab={tab} />;
   }
   const approved = (more: Partial<TaskData> = {}) => {
     reply = (url, method) => (method === 'POST' && url.endsWith('/asks/r1/ok') ? { body: { task: task({ to_leave: [req({ met: true, may: [] })], ...more }), answer_id: 'a9' } } : null);
@@ -774,7 +802,7 @@ describe('the decision', () => {
   it('opened from Needs you, Approve closes the task once nothing on it waits on the person: back to the list as it was, Undo offered @approvals', async () => {
     approved();
     const router = show(<OnTask />, '/needs-you?view=all');
-    await act(() => router.navigate({ href: '/tasks/p1/12' }));
+    await act(() => pressRow(router, '/tasks/p1/12/email'));
     fireEvent.click(await ready(await decision()));
     await waitFor(() => expect(was(router).pathname).toBe('/needs-you'));
     expect(was(router).search).toEqual({ view: 'all' });
@@ -786,7 +814,7 @@ describe('the decision', () => {
   it('Approve stays on the task while a question on it still waits on the person @approvals', async () => {
     approved({ waits: [question] } as Partial<TaskData>);
     const router = show(<OnTask />, '/needs-you');
-    await act(() => router.navigate({ href: '/tasks/p1/12' }));
+    await act(() => pressRow(router, '/tasks/p1/12/email'));
     fireEvent.click(await ready(await decision()));
     expect(await screen.findByRole('button', { name: 'Undo' })).toBeTruthy();
     await act(async () => {});
@@ -798,7 +826,7 @@ describe('the decision', () => {
     const row = { id: 't1', number: 12, pipeline_id: 'p1', title: 'Order' };
     queryClient.setQueryData(['flow'], { count: 1, items: [row], requests: [], task_ids: ['t1'], waits: { t1: ['r1', 'reconcile:render-1'] } } as never);
     const router = show(<OnTask />, '/needs-you');
-    await act(() => router.navigate({ href: '/tasks/p1/12' }));
+    await act(() => pressRow(router, '/tasks/p1/12/email'));
     fireEvent.click(await ready(await decision()));
     expect(await screen.findByRole('button', { name: 'Undo' })).toBeTruthy();
     await act(async () => {});
@@ -822,7 +850,7 @@ describe('the decision', () => {
     const listed = (): Reply => ({ body: { items: [...(open ? [need('t1', 12, 'r1')] : []), need('t9', 13, 'r9')], next: null } });
     // the count the server gives: two while task 12 waits, one after; `told` in its place when a test says so
     let told: number | null = null;
-    const counted = (): Reply => ({ body: { flow_count: told ?? (open ? 2 : 1) } });
+    const counted = (): Reply => ({ body: { count: told ?? (open ? 2 : 1), flow_count: 0 } });
     // a read of the list or the count to hold back (`late`), else what the server says now; how many of each were read
     const held: { list: Promise<Reply> | null; count: Promise<Reply> | null } = { list: null, count: null };
     const reads = { list: 0, count: 0 };
@@ -868,7 +896,7 @@ describe('the decision', () => {
         '/needs-you?view=all',
       );
       await waitFor(() => expect([ids(), count()]).toEqual([only ? undefined : ['t1', 't9'], 2]));
-      await act(() => router.navigate({ href: '/tasks/p1/12' }));
+      await act(() => pressRow(router, '/tasks/p1/12/email'));
       fireEvent.click(await ready(await decision()));
       await waitFor(() => expect(sent.at(-1)?.url).toBe('/api/v2/tasks/t1/asks/r1/ok'));
       expect([ids(), count()]).toEqual([only ? undefined : ['t9'], 1]); // out at once
@@ -883,7 +911,7 @@ describe('the decision', () => {
 
     it('once taken, reads the list once and the count once; a read landing while it was sent never brings the row back @approvals', async () => {
       const router = await approving();
-      await readAgain(['flow']); // the five-minute read lands before the server took the answer: the row is back
+      readAgain(['flow']); // the five-minute read lands before the server took the answer: the row is back
       await waitFor(() => expect(ids()).toEqual(['t1', 't9']));
       reads.list = reads.count = 0;
       await taken(router);
@@ -917,8 +945,8 @@ describe('the decision', () => {
       let tally!: (r: Reply) => void;
       held.list = new Promise<Reply>((done) => (list = done));
       held.count = new Promise<Reply>((done) => (tally = done));
-      await readAgain(['flow']);
-      await readAgain(['flow', 'count']);
+      readAgain(['flow']);
+      readAgain(['flow', 'count']);
       await taken(router);
       // what the server said before it took the answer
       await act(async () => {
@@ -934,9 +962,49 @@ describe('the decision', () => {
   it('a question for someone else does not hold the task open @approvals', async () => {
     approved({ waits: [{ ...question, who: 'human:ana' }] } as Partial<TaskData>);
     const router = show(<OnTask />, '/needs-you');
-    await act(() => router.navigate({ href: '/tasks/p1/12' }));
+    await act(() => pressRow(router, '/tasks/p1/12/email'));
     fireEvent.click(await ready(await decision()));
     await waitFor(() => expect(was(router).pathname).toBe('/needs-you'));
+  });
+
+  it('opened by a related task’s link on a task from Needs you, Approve leaves it open: Needs you’s next row does not open @approvals', async () => {
+    approved();
+    const router = show(<OnTask />, '/needs-you');
+    await act(() => pressRow(router, '/tasks/p1/9'));
+    // task 9's Related row, a link to task 12
+    await act(() => router.navigate({ href: '/tasks/p1/12/email' }));
+    noteList({ pipeline: NEEDS_YOU, open: '12', rows: [{ id: 't1', n: '12' }, { id: 't9', n: '13' }] });
+    fireEvent.click(await ready(await decision()));
+    expect(await screen.findByRole('button', { name: 'Undo' })).toBeTruthy();
+    await act(async () => {});
+    expect(openOf(router.state.location.search as Record<string, unknown>)?.task).toBe('12');
+  });
+
+  it('opened from a link elsewhere on the page, Approve leaves the task open with nothing on it waiting: Needs you’s next row does not open @approvals', async () => {
+    approved();
+    const router = show(<OnTask />, '/needs-you');
+    await act(() => router.navigate({ href: '/tasks/p1/12/email' }));
+    // Needs you beside it, with a task below it
+    noteList({ pipeline: NEEDS_YOU, open: '12', rows: [{ id: 't1', n: '12' }, { id: 't9', n: '13' }] });
+    fireEvent.click(await ready(await decision()));
+    expect(await screen.findByRole('button', { name: 'Undo' })).toBeTruthy();
+    await act(async () => {});
+    expect(openOf(router.state.location.search as Record<string, unknown>)?.task).toBe('12');
+  });
+
+  it('opened from a search hit, Approve goes on to the next search hit in that list @approvals', async () => {
+    approved();
+    const router = show(<OnTask />, '/needs-you');
+    await act(() =>
+      router.navigate({
+        to: router.latestLocation.pathname,
+        search: ((s: Record<string, unknown>) => withOpen(s, { task: '12', list: 'search:order', words: { tab: 'email' } })) as never,
+      } as never),
+    );
+    noteList({ pipeline: 'search:order', open: '12', rows: [{ id: 't1', n: '12' }, { id: 't9', n: '13' }] });
+    fireEvent.click(await ready(await decision()));
+    await waitFor(() => expect(openOf(router.state.location.search as Record<string, unknown>)).toEqual({ task: '13', list: 'search:order', words: {} }));
+    expect(openedFromList(router as unknown as Steps)).toBe(true);
   });
 
   it('the last ❓ answered in the chat goes on as Approve does, to the next task in the list @approvals', async () => {
@@ -956,7 +1024,7 @@ describe('the decision', () => {
       </>,
       '/needs-you?view=all',
     );
-    await act(() => router.navigate({ href: '/tasks/p1/12' }));
+    await act(() => pressRow(router, '/tasks/p1/12/email'));
     const card = await screen.findByRole('region', { name: 'Question' });
     await waitFor(() => expect((queryClient.getQueryData(['flow']) as { task_ids?: string[] } | undefined)?.task_ids).toEqual(['t1', 't9']));
     // as the list beside the task draws it
@@ -977,6 +1045,14 @@ describe('the decision', () => {
     expect(await at('/tasks/p9/12')).toMatchObject({ to: '/tasks/p9', search: { task: 12, list: 'p9' } });
   });
 
+  it('a cold link to one of a task’s messages (`#msg-<id>`) keeps it as the task opens over its page', async () => {
+    queryClient.setQueryData(pipelinesQuery.queryKey, [{ id: 'p1', name: 'Legal', stages: [] }] as never);
+    const at = (hash: string) =>
+      openCold({ location: { pathname: '/tasks/p1/12', search: {}, hash }, context: { queryClient } }).catch((r: { options: { to: string; hash?: string } }) => r.options);
+    expect(await at('msg-m42')).toMatchObject({ to: '/tasks/p1', hash: 'msg-m42' });
+    expect(await at('notes')).not.toHaveProperty('hash');
+  });
+
   it('Back closes the task: to the list it was opened from, else its board @approvals', async () => {
     const router = show(<OnTask />, '/needs-you?view=all');
     await act(() => router.navigate({ href: '/tasks/p1/12' }));
@@ -995,28 +1071,34 @@ describe('the decision', () => {
   it('staying for a question, an approval that arrives later does not move the person off the page @approvals', async () => {
     shown = task({ to_leave: [req({ shows: [], line: 'Ship it?' })] });
     approved({ waits: [question] } as Partial<TaskData>);
-    const router = show(<OnTask />, '/needs-you');
-    await act(() => router.navigate({ href: '/tasks/p1/12' }));
+    // nothing to read: it is decided in Comments
+    const router = show(<OnTask comments />, '/needs-you');
+    await act(() => pressRow(router, '/tasks/p1/12'));
     fireEvent.click(await ready(await decision()));
     expect(await screen.findByRole('button', { name: 'Undo' })).toBeTruthy();
-    await waitFor(() => expect(was(router).pathname).toBe('/tasks/p1/12/details'));
+    await act(async () => {});
+    expect(was(router).pathname).toBe('/tasks/p1/12');
     // a page to approve arrives with the stream
     const page = req({ requirement_id: 'r2', kind: 'page', line: 'Review page', shows: [], approval: { document: 'Review page', file_id: 'd1', version: 1, visit_id: 'v1', unchecked: false } } as Partial<TaskRequirement>);
-    act(() =>
+    act(() => {
       queryClient.setQueryData(taskDetailQuery('t1').queryKey, (cur) =>
         cur && ({ ...cur, documents: [{ file_id: 'd1', name: 'Review page', kind: 'markdown', version: 1 }], to_leave: [page] } as TaskData),
-      ),
-    );
-    expect(await screen.findByRole('link', { name: /Review page/ })).toBeTruthy();
+      );
+    });
+    // it waits in Comments, as Review ›, and opens only when pressed
+    const card = await screen.findByRole('region', { name: 'Waits on you' });
+    expect(within(card).getByText('Review page')).toBeTruthy();
     await act(async () => {});
-    expect(was(router).pathname).toBe('/tasks/p1/12/details');
+    expect(was(router).pathname).toBe('/tasks/p1/12');
   });
 
   it('Request changes is a message to the agent in its chat, and marks the request Changes asked @approvals', async () => {
     reply = (url, method) =>
       method === 'POST' && url.endsWith('/asks/r1/answer')
-        ? { body: { task: task({ to_leave: [req({ may: ['undo'], answer: { id: 'a2', value: 'no', by: 'human:me', at: '2026-11-19T10:14:00Z', note: 'Ask for a replacement' } })] }) } }
+        ? { body: { task: task({ to_leave: [req({ shows: [], may: ['undo'], answer: { id: 'a2', value: 'no', by: 'human:me', at: '2026-11-19T10:14:00Z', note: 'Ask for a replacement' } })] }) } }
         : null;
+    // an OK with nothing to read: Comments holds its decision
+    shown = task({ to_leave: [req({ shows: [] })] });
     show(<TaskChat task="12" />, '/tasks/p1/12');
     const chat = await screen.findByRole('region', { name: 'Chat with Legal Owner' });
     expect(within(chat).getByRole('textbox', { name: 'Message Legal Owner' })).toBeTruthy();
@@ -1038,28 +1120,78 @@ describe('the decision', () => {
   });
 });
 
+describe('Request changes in a task’s Comments', () => {
+  it('aims the Comments box at the note, "↩ Legal Owner: changes to …", and its send is the request @approvals', async () => {
+    reply = (url, method) =>
+      method === 'POST' && url.endsWith('/asks/r1/answer')
+        ? { body: { task: task({ to_leave: [req({ shows: [], may: ['undo'], answer: { id: 'a2', value: 'no', by: 'human:me', at: '2026-11-19T10:14:00Z', note: 'Shorter' } })] }) } }
+        : null;
+    shown = task({ to_leave: [req({ shows: [] })] });
+    const aims: { a: Aim; send?: (text: string) => Promise<boolean> }[] = [];
+    show(
+      <AimContext value={(a, send) => aims.push({ a, send })}>
+        <TaskChat task="12" />
+      </AimContext>,
+      '/tasks/p1/12',
+    );
+    const chat = await screen.findByRole('region', { name: 'Chat with Legal Owner' });
+    const box = await decision();
+    fireEvent.click(within(box).getByRole('button', { name: 'Request changes' }));
+    // no second field in the card, and the box stays: it holds the note
+    expect(within(box).queryByRole('textbox', { name: 'What should change?' })).toBeNull();
+    expect(within(chat).getByRole('textbox', { name: 'Message Legal Owner' })).toBeTruthy();
+    // pinned to this approval as shown (its visit), so a restored draft asks on this one and no newer one
+    expect(aims.map(({ a }) => a)).toEqual([
+      { key: 'changes:r1', who: 'bot:lo', words: expect.stringMatching(/^changes to /), label: 'What should change?', changes: { requirement: 'r1', pin: expect.any(String) } },
+    ]);
+    let taken = false;
+    await act(async () => void (taken = await aims[0]!.send!('Shorter')));
+    expect(taken).toBe(true);
+    expect(sent.at(-1)).toEqual({ url: '/api/v2/tasks/t1/asks/r1/answer', body: { value: 'no', note: 'Shorter' } });
+    expect(await within(chat).findByText(/^Changes asked/)).toBeTruthy();
+    expect(vi.mocked(sendMessage)).not.toHaveBeenCalled();
+  });
+});
+
 describe('Close and Snooze beside Approve', () => {
   // A stage's own OK on a spec page, waiting on the person, who may close the task (a mover).
   const page = { file_id: 'f9', version: 2, ref: 'page:f9@2' };
   const specTask = (more: Partial<TaskData> = {}) =>
     task({ title: 'Search by task number', visit_id: 'v4', to_leave: [req({ kind: 'page', shows: [], line: 'OK the spec', page } as Partial<TaskRequirement>)], ...more } as Partial<TaskData>);
   const quietReads = (url: string) => (url.endsWith('/oks/r1') ? { status: 404, body: { error: { code: 'not_found' } } } : null);
-  const names = (box: HTMLElement) => within(box).getAllByRole('button').map((b) => b.textContent);
+  // Snooze and Close are icons, named by their labels
+  const names = (box: HTMLElement) => within(box).getAllByRole('button').map((b) => b.getAttribute('aria-label') ?? b.textContent);
 
   it('shows Snooze, Close, Request changes and Approve in that order, and only Approve is filled @approvals', async () => {
     shown = specTask();
     reply = quietReads;
-    show(<TaskPage task="12" />, '/tasks/p1/12');
+    show(<TaskPage task="12" tab="file" />, '/tasks/p1/12/file');
     const box = await decision();
     await ready(box);
     expect(names(box).filter((n) => ['Snooze', 'Close', 'Request changes', 'Approve'].includes(n ?? ''))).toEqual(['Snooze', 'Close', 'Request changes', 'Approve']);
+    // under a computer's preview, Snooze and Close are icons alone, named for a screen reader and on hover
+    for (const name of ['Snooze', 'Close']) expect(within(box).getByRole('button', { name }).textContent).toBe('');
     expect(within(box).getAllByRole('button').filter((b) => b.classList.contains('btn-fill')).map((b) => b.textContent)).toEqual(['Approve']);
+  });
+
+  it('on a phone, its sheet keeps Snooze and Close in words @approvals', async () => {
+    document.documentElement.dataset.layout = 'cards';
+    try {
+      shown = specTask();
+      reply = quietReads;
+      show(<TaskPage task="12" tab="file" />, '/tasks/p1/12/file');
+      const box = await decision();
+      await ready(box);
+      for (const name of ['Snooze', 'Close']) expect(within(box).getByRole('button', { name }).textContent).toBe(name);
+    } finally {
+      delete document.documentElement.dataset.layout;
+    }
   });
 
   it('Close with an empty note closes the task, answers nothing and offers Undo, which gives back the visit it closed @approvals', async () => {
     shown = specTask();
     reply = (url, method) => (method === 'POST' && url.endsWith('/move') ? { body: { task: specTask({ status: sent.at(-1)?.body.to === 'reopen' ? 'open' : 'closed' }) } } : quietReads(url));
-    show(<TaskPage task="12" />, '/tasks/p1/12');
+    show(<TaskPage task="12" tab="file" />, '/tasks/p1/12/file');
     const box = await decision();
     fireEvent.click(await within(box).findByRole('button', { name: 'Close' }));
     expect(within(box).getByRole('textbox', { name: 'Why close? (optional)' })).toBeTruthy();
@@ -1074,7 +1206,7 @@ describe('Close and Snooze beside Approve', () => {
   it('Close carries the note the person typed, and Cancel goes back to the four choices @approvals', async () => {
     shown = specTask();
     reply = (url, method) => (method === 'POST' && url.endsWith('/move') ? { body: { task: specTask({ status: 'closed' }) } } : quietReads(url));
-    show(<TaskPage task="12" />, '/tasks/p1/12');
+    show(<TaskPage task="12" tab="file" />, '/tasks/p1/12/file');
     const box = await decision();
     fireEvent.click(await within(box).findByRole('button', { name: 'Close' }));
     fireEvent.click(within(box).getByRole('button', { name: 'Cancel' }));
@@ -1088,7 +1220,7 @@ describe('Close and Snooze beside Approve', () => {
   it('Snooze › Tomorrow snoozes this one ask for the person until the start of tomorrow, and leaves the task alone @approvals', async () => {
     shown = specTask();
     reply = (url, method) => (method === 'POST' && url.endsWith('/needs-you/snooze') ? { body: { ok: true } } : quietReads(url));
-    show(<TaskPage task="12" />, '/tasks/p1/12');
+    show(<TaskPage task="12" tab="file" />, '/tasks/p1/12/file');
     const box = await decision();
     fireEvent.click(within(box).getByRole('button', { name: 'Snooze' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Tomorrow' }));
@@ -1139,7 +1271,7 @@ describe('Close and Snooze beside Approve', () => {
     for (const [choice, said] of [['Next week', 'Snoozed until next week'], ['In two weeks', 'Snoozed for two weeks']] as const) {
       shown = specTask();
       reply = (url, method) => (method === 'POST' && url.endsWith('/needs-you/snooze') ? { body: { ok: true } } : quietReads(url));
-      show(<TaskPage task="12" />, '/tasks/p1/12');
+      show(<TaskPage task="12" tab="file" />, '/tasks/p1/12/file');
       fireEvent.click(within(await decision()).getByRole('button', { name: 'Snooze' }));
       fireEvent.click(await screen.findByRole('menuitem', { name: choice }));
       expect(await screen.findByText(new RegExp(`^${said}`))).toBeTruthy();
@@ -1184,19 +1316,30 @@ describe('a rule to add', () => {
     expect(sent.at(-1)?.body).toMatchObject({ shown_hash: 'h-rule' });
   });
 
-  it('shows Outside editions beside Everyone, and each allowed value as its own item @approvals', async () => {
+  it('a Warn rule reads "Ask: block or not" under If broken, never Warn @approvals', async () => {
+    shown = ruleTask();
+    const asks = { ...bound, if_broken: 'warn', reviewer: null, exact_check: null };
+    reply = (url) => (url.endsWith('/api/v2/oks/r1') ? { body: { requirement_id: 'r1', subject: 'rule:o7', content: asks, shown_hash: 'h-rule', standing: 'waiting' } } : null);
+    show(<TaskChat task="12" />, '/tasks/p1/12');
+    const box = await decision();
+    await within(box).findByText('Refunds over $100 go to Ben first.');
+    const facts = [...within(box).getByRole('group', { name: 'The rule' }).querySelectorAll('.fact')].map((f) => [f.firstElementChild?.textContent, f.lastElementChild?.textContent]);
+    expect(facts).toContainEqual(['If broken', 'Ask: block or not']);
+  });
+
+  it('shows the names beside Everyone, and each allowed value as its own item @approvals', async () => {
     shown = ruleTask();
     const wide = {
       ...bound,
       if_broken: 'block', // a Stop rule with a named reviewer: its holds still go to them
-      who: { ...bound.who, everyone: true, outside_editions: true },
+      who: { ...bound.who, everyone: true },
       exact_check: { kind: 'allow_list', action: 'mail', field: 'to', values: ['a.example, b.example', 'c.example'] },
     };
     reply = (url) => (url.endsWith('/api/v2/oks/r1') ? { body: { requirement_id: 'r1', subject: 'rule:o7', content: wide, shown_hash: 'h-rule', standing: 'waiting' } } : null);
     show(<TaskChat task="12" />, '/tasks/p1/12');
     const box = await decision();
     const facts = await within(box).findByRole('group', { name: 'The rule' });
-    expect(within(facts).getByText('Everyone, Outside editions, Ops')).toBeTruthy();
+    expect(within(facts).getByText('Everyone, Ops')).toBeTruthy();
     expect(within(facts).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['a.example, b.example', 'c.example']);
     const pairs = [...facts.querySelectorAll('.fact')].map((f) => [f.firstElementChild?.textContent, f.lastElementChild?.textContent]);
     expect(pairs).toContainEqual(['If broken', 'Stop']);
@@ -1268,15 +1411,6 @@ describe('an email waiting to send', () => {
     expect(sendTitle('Reply to the claim')).toBeNull();
   });
 
-  it('is titled by its subject alone, and the title is not a field to rename @approvals', async () => {
-    shown = task({ title: titled });
-    show(<TaskPage task="12" />, '/tasks/p1/12');
-    const title = await screen.findByRole('heading', { level: 1, name: 'Notice of claim' });
-    fireEvent.click(title);
-    expect(screen.queryByRole('textbox', { name: 'Title' })).toBeNull();
-    expect(document.activeElement?.tagName).not.toBe('INPUT');
-  });
-
   it.each([
     // a refusal: a server's failure is read again by itself once the stream is back, without Try again
     { problem: 'is refused', response: { status: 409, body: { error: { code: 'refused', detail: 'Refused' } } }, line: "Part of it didn't load · request refused" },
@@ -1285,7 +1419,7 @@ describe('an email waiting to send', () => {
     shown = task({ title: titled });
     let busy = true;
     reply = (url) => (busy && url.endsWith('/api/v2/email/sends/s1') ? response : null);
-    show(<TaskChat task="12" />, '/tasks/p1/12');
+    show(<TaskPage task="12" tab="email" />, '/tasks/p1/12/email');
     const box = await decision();
     expect(await within(box).findByText(line)).toBeTruthy();
     expect(within(box).getByText('Email to Dana Ruiz')).toBeTruthy();
@@ -1298,7 +1432,7 @@ describe('an email waiting to send', () => {
     expect(within(box).queryByText(line)).toBeNull();
   });
 
-  it('a refused decision stays with its email, never shown on another tab @approvals', async () => {
+  it('a refused decision stays with its email, never shown with another thing @approvals', async () => {
     const notes = { file_id: 'd1', name: 'Notes', kind: 'markdown', version: 1 };
     shown = task({ documents: [notes] as never });
     let refuse!: () => void;
@@ -1306,8 +1440,8 @@ describe('an email waiting to send', () => {
       method === 'POST' && url.endsWith('/asks/r1/ok')
         ? new Promise<Reply>((done) => (refuse = () => done({ status: 422, body: { error: { code: 'ok_refused', detail: 'This OK is no longer asked.' } } })))
         : null;
-    const router = show(<TaskChat task="12" />, '/tasks/p1/12/email');
-    const box = await decision();
+    const router = show(<Modal />, '/tasks/p1/12/email');
+    const box = await footer('Email');
     fireEvent.click(await ready(box));
     await waitFor(() => expect(sent.at(-1)?.url).toBe('/api/v2/tasks/t1/asks/r1/ok'));
     // while it is sent, the task says the OK is no longer asked; then the server refuses it
@@ -1328,7 +1462,7 @@ describe('an email waiting to send', () => {
         : url.endsWith('/api/v2/email/sends/s1')
           ? { body: { ...mail, body: '', preview_complete: false, shown_hash: null } }
           : null;
-    show(<TaskChat task="12" />, '/tasks/p1/12');
+    show(<TaskPage task="12" tab="email" />, '/tasks/p1/12/email');
     const box = await decision();
     expect(await within(box).findByText(/^Part of it (did not|didn't) load/)).toBeTruthy();
     expect(within(box).getByRole('button', { name: 'Approve' })).toHaveProperty('disabled', true);
@@ -1423,7 +1557,7 @@ describe('what the person needs beside the email', () => {
     const matter = task({ id: 't5', number: 40, title: 'Late-delivery claim: Dana Ruiz', pipeline_id: 'p9', to_leave: [] });
     const mailRead = withMail({}, { task_id: 't5' });
     reply = (url) => (url.endsWith('/api/v2/tasks/t5') ? { body: { task: matter, runs: [], children: [] } } : mailRead(url));
-    show(<TaskPage task="12" />, '/tasks/p1/12');
+    show(<TaskPage task="12" tab="email" />, '/tasks/p1/12/email');
     const from = await screen.findByRole('link', { name: 'From Late-delivery claim: Dana Ruiz' });
     expect(from.getAttribute('href')).toBe('/tasks/p9/40');
     expect(screen.getAllByRole('link', { name: /^From / })).toHaveLength(1);
@@ -1436,7 +1570,7 @@ describe('what the person needs beside the email', () => {
       url.endsWith('/api/v2/tasks/t4')
         ? { body: { task: earlier, runs: [], children: [], parent: { id: 't5', title: 'Late-delivery claim: Dana Ruiz', label: null, step: null } } }
         : mailRead(url);
-    show(<TaskPage task="12" />, '/tasks/p1/12');
+    show(<TaskPage task="12" tab="email" />, '/tasks/p1/12/email');
     const from = await screen.findByRole('link', { name: 'From Late-delivery claim: Dana Ruiz' });
     expect(from.getAttribute('href')).toBe('/task/t5');
     expect(screen.queryByRole('link', { name: /^From Send/ })).toBeNull();
@@ -1447,7 +1581,7 @@ describe('what the person needs beside the email', () => {
     const earlier = task({ id: 't4', title: 'Send an email', status: 'closed', to_leave: [] });
     const mailRead = withMail({}, { task_id: 't4' });
     reply = (url) => (url.endsWith('/api/v2/tasks/t4') ? { body: { task: earlier, runs: [], children: [] } } : mailRead(url));
-    show(<TaskPage task="12" />, '/tasks/p1/12');
+    show(<TaskPage task="12" tab="email" />, '/tasks/p1/12/email');
     expect((await screen.findByRole('link', { name: 'From Late-delivery claim: Dana Ruiz' })).getAttribute('href')).toBe('/task/t5');
   });
 
@@ -1455,47 +1589,42 @@ describe('what the person needs beside the email', () => {
     const earlier = task({ id: 't4', title: 'Send: Re: Notice of claim → dana@example.test', status: 'closed', to_leave: [] });
     const mailRead = withMail({}, { task_id: 't4' });
     reply = (url) => (url.endsWith('/api/v2/tasks/t4') ? { body: { task: earlier, runs: [], children: [] } } : mailRead(url));
-    show(<TaskPage task="12" />, '/tasks/p1/12');
+    show(<TaskPage task="12" tab="email" />, '/tasks/p1/12/email');
     await within(await decision()).findByText('Email to Dana Ruiz');
     await waitFor(() => expect(screen.queryByRole('link', { name: /^From / })).toBeNull());
   });
 
   it('names no source when the email was queued on the task that is open @approvals', async () => {
     reply = withMail({}, { task_id: 't1' });
-    show(<TaskPage task="12" />, '/tasks/p1/12');
+    show(<TaskPage task="12" tab="email" />, '/tasks/p1/12/email');
     await within(await decision()).findByText('Email to Dana Ruiz');
     expect(screen.queryByRole('link', { name: /^From / })).toBeNull();
   });
 });
 
-describe('on a phone, the decision holds the bottom', () => {
-  const docked = () => document.querySelector('[data-dock]');
+describe('the decision sits at the foot of what it decides', () => {
+  const foot = () => document.querySelector('.tv-preview-foot') as HTMLElement;
 
-  it('of the thing’s tab and of an attachment open over it @approvals', async () => {
+  it('under the email, and under an attachment opened over it @approvals', async () => {
     show(<TaskPage task="12" tab="email" />, '/tasks/p1/12/email');
     await screen.findByText('Dear Ms. Ruiz, our response is attached.');
-    expect(within(docked() as HTMLElement).getByRole('region', { name: 'The decision' })).toBeTruthy();
+    expect(within(foot()).getByRole('region', { name: 'The decision' })).toBeTruthy();
     fireEvent.click(screen.getByRole('link', { name: /letter\.pdf/ }));
     expect(await screen.findByRole('link', { name: 'Back to the email' })).toBeTruthy();
-    expect(within(docked() as HTMLElement).getByRole('region', { name: 'The decision' })).toBeTruthy();
+    expect(within(foot()).getByRole('region', { name: 'The decision' })).toBeTruthy();
   });
 
-  it('an old link to the Chat tab, on a computer: one chat, beside the page, the decision over its box @approvals', async () => {
+  it('an old link to the Chat tab, on a computer: one chat, the email as Review › and what has nothing to read decided over its box @approvals', async () => {
     shown = task({ to_leave: [req(), req({ requirement_id: 'r2', shows: [], line: 'Check the brief?' })] });
-    const router = show(
-      <>
-        <TaskChat task="12" />
-        <TaskPage task="12" tab="chat" />
-      </>,
-      '/tasks/p1/12/chat',
-    );
+    const router = show(<Modal />, '/tasks/p1/12/chat');
     const chat = await screen.findByRole('region', { name: 'Chat with Legal Owner' });
-    // the page opens on what waits (the email), never the chat again
-    expect(await screen.findByText('Dear Ms. Ruiz, our response is attached.')).toBeTruthy();
-    await waitFor(() => expect(was(router).pathname).toBe('/tasks/p1/12/email'));
+    const box = await within(chat).findByRole('region', { name: 'The decision' });
+    expect(await within(box).findByText('Check the brief?')).toBeTruthy();
+    expect(within(chat).getByRole('button', { name: 'Review ›' })).toBeTruthy();
+    // the email opens only from Review ›: the address stays the chat's
+    expect(screen.queryByText('Dear Ms. Ruiz, our response is attached.')).toBeNull();
+    expect(was(router).pathname).toBe('/tasks/p1/12/chat');
     expect(screen.getAllByRole('region', { name: 'Chat with Legal Owner' })).toHaveLength(1);
-    // the decision over the chat's box answers the tab the page opened: the email's send
-    await ready(await within(chat).findByRole('region', { name: 'The decision' }));
   });
 
   it('of the Chat tab: a ❓ to the person is pinned over its message box too @approvals', async () => {
@@ -1514,23 +1643,14 @@ describe('on a phone, the decision holds the bottom', () => {
     expect(screen.getAllByRole('region', { name: 'Chat with Legal Owner' })).toHaveLength(1);
   });
 
-  it('on a phone, of the chat’s own address too: it stays the address, the page under the chat card, one box @approvals', async () => {
+  it('on a phone, of the chat’s own address too: it stays the address, one box over the chat @approvals', async () => {
     shown = task({ to_leave: [req(), req({ requirement_id: 'r2', shows: [], line: 'Check the brief?' })] });
     document.documentElement.dataset.layout = 'cards';
     try {
-      const router = show(
-        <>
-          <TaskPage task="12" tab="chat" />
-          <TaskChat task="12" />
-        </>,
-        '/tasks/p1/12/chat',
-      );
-      await screen.findByRole('region', { name: 'Chat with Legal Owner' });
-      // the page opens on what waits (the email), its decision docked; the address stays the chat's, for a reload
-      await waitFor(() => expect(within(docked() as HTMLElement).getByRole('region', { name: 'The decision' })).toBeTruthy());
-      expect(await screen.findByText('Dear Ms. Ruiz, our response is attached.')).toBeTruthy();
+      const router = show(<Modal />, '/tasks/p1/12/chat');
+      const chat = await screen.findByRole('region', { name: 'Chat with Legal Owner' });
+      await within(chat).findByRole('region', { name: 'The decision' });
       expect(was(router).pathname).toBe('/tasks/p1/12/chat');
-      expect(screen.queryByRole('link', { name: 'Chat' })).toBeNull();
       expect(screen.getAllByRole('region', { name: 'The decision' })).toHaveLength(1);
     } finally {
       delete document.documentElement.dataset.layout;
@@ -1551,16 +1671,17 @@ describe('the matter shows the email that waits on the person', () => {
     };
   };
 
-  it('opens on the email: its brief, then the decision of its "Send:" sub-task, then the email, Approve bound to what was shown @approvals', async () => {
+  it('Review › opens the email: its brief, then the email, then the decision of its "Send:" sub-task, Approve bound to what was shown @approvals', async () => {
     serve(matter({ note: 'Dana Ruiz wants a refund for a late delivery.' } as Partial<TaskData>), [{ id: 't1', title: sub.title, status: 'open', owner_id: 'bot:lo' }]);
-    const router = show(<TaskPage task="40" />, '/tasks/p9/40');
+    const router = show(<Modal n="40" />, '/tasks/p9/40');
+    fireEvent.click(within(await screen.findByRole('region', { name: 'Waits on you' })).getByRole('button', { name: 'Review ›' }));
     await waitFor(() => expect(was(router).pathname).toBe('/tasks/p9/40/email'));
     const brief = await screen.findByRole('region', { name: 'Brief' });
-    const box = await decision();
+    const box = await footer('Email');
     const env = await screen.findByText('Dear Ms. Ruiz, our response is attached.');
-    // the brief reads first, the decision right under it, the email after
-    expect(brief.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(box.compareDocumentPosition(env) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // the brief reads first, the email under it, the decision at the foot
+    expect(brief.compareDocumentPosition(env) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(env.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(within(brief).getByText('Dana Ruiz wants a refund for a late delivery.')).toBeTruthy();
     expect(within(box).getByText('Email to Dana Ruiz')).toBeTruthy();
     expect(within(box).getByText('Sends now')).toBeTruthy();
@@ -1568,24 +1689,19 @@ describe('the matter shows the email that waits on the person', () => {
     await waitFor(() => expect(sent.at(-1)).toEqual({ url: '/api/v2/tasks/t1/asks/r1/ok', body: { shown_hash: 'h-mail' } }));
   });
 
-  it('on a phone, the "Send:" sub-task’s decision holds the bottom, out of the email’s lead @approvals', async () => {
+  it('the "Send:" sub-task’s decision sits at the foot of the email’s preview, out of its lead @approvals', async () => {
     serve(matter({ note: 'Dana Ruiz wants a refund for a late delivery.' } as Partial<TaskData>), [{ id: 't1', title: sub.title, status: 'open', owner_id: 'bot:lo' }]);
-    document.documentElement.dataset.layout = 'cards';
-    try {
-      show(<TaskPage task="40" />, '/tasks/p9/40');
-      const box = await decision();
-      expect(box.closest('[data-dock]')).toBeTruthy();
-      expect(box.closest('.tv-lead')).toBeNull();
-      expect(screen.getAllByRole('region', { name: 'The decision' })).toHaveLength(1);
-    } finally {
-      delete document.documentElement.dataset.layout;
-    }
+    show(<TaskPage task="40" tab="email" />, '/tasks/p9/40/email');
+    const box = await decision();
+    expect(box.closest('.tv-preview-foot')).toBeTruthy();
+    expect(box.closest('.tv-lead')).toBeNull();
+    expect(screen.getAllByRole('region', { name: 'The decision' })).toHaveLength(1);
   });
 
-  it('on its other pages, where the email is not on screen, only points to it: no Approve, Open goes to the email @approvals', async () => {
+  it('in Comments, where the email is not on screen, only points to it: no Approve, Review › opens the email @approvals', async () => {
     const deadlines = { file_id: 'd1', name: 'Deadlines', kind: 'markdown', version: 1 };
     serve(matter({ documents: [deadlines], relations: { depends_on: [{ id: 't1', title: sub.title, status: 'open', owner_id: 'bot:lo', direction: 'out' }] } } as unknown as Partial<TaskData>), []);
-    const router = show(<TaskPage task="40" tab="deadlines" />, '/tasks/p9/40/deadlines');
+    const router = show(<Modal n="40" />, '/tasks/p9/40');
     const pointer = await screen.findByRole('region', { name: 'Waits on you' });
     // named from the OK task's title: its preview is never read off the Email tab
     expect(await within(pointer).findByText('Email to dana@example.test')).toBeTruthy();
@@ -1595,21 +1711,19 @@ describe('the matter shows the email that waits on the person', () => {
     expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Request changes' })).toBeNull();
     expect(screen.queryByRole('region', { name: 'The decision' })).toBeNull();
-    fireEvent.click(within(pointer).getByRole('button', { name: 'Open' }));
-    // the Email tab, where the decision sits over the email (the test above)
+    fireEvent.click(within(pointer).getByRole('button', { name: 'Review ›' }));
+    // the email's preview, its decision at the foot (the test above)
     await waitFor(() => expect(was(router).pathname).toBe('/tasks/p9/40/email'));
     expect(sent).toEqual([]);
   });
 
-  it('on a PDF tab while it waits on the person, the PDF still offers Sign under the pointer @approvals', async () => {
+  it('a PDF in its preview still offers Sign while an email waits on the person @approvals', async () => {
     const at = { n: 1, by: 'bot:lo', created_at: '2026-11-01T10:00:00Z', mime: 'application/pdf', size: 2048, url: '/api/v2/files/pdf1?v=1', answers: [], ask: null };
     const pdf = { id: 'pdf1', name: 'declaration.pdf', title: 'declaration.pdf', mime: 'application/pdf', archived: false, current_version: 1, links: [], writers: [], versions: [at] };
     serve(matter({ relations: { depends_on: [{ id: 't1', title: sub.title, status: 'open', owner_id: 'bot:lo', direction: 'out' }] } } as unknown as Partial<TaskData>), []);
     const inner = reply;
-    reply = (url, method) => (url.endsWith('/api/v2/tasks/t5/files?all=1') ? { body: { files: [pdf] } } : inner(url, method));
+    reply = (url, method) => (url.endsWith('/api/v2/tasks/t5/files?all=true') ? { body: { files: [pdf] } } : inner(url, method));
     show(<TaskPage task="40" tab="declaration-pdf" />, '/tasks/p9/40/declaration-pdf');
-    const pointer = await screen.findByRole('region', { name: 'Waits on you' });
-    expect(await within(pointer).findByText('Email to dana@example.test')).toBeTruthy();
     expect(await screen.findByRole('region', { name: 'declaration.pdf' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Sign' })).toBeTruthy();
     expect(sent).toEqual([]);
@@ -1671,23 +1785,22 @@ describe('a matter that waits on its "Send:" sub-task’s ask answers the sub-ta
     await waitFor(() => expect(sent).toEqual([{ url: `/api/v2/tasks/b78be168/asks/${rid}/ok`, body: { shown_hash: 'h-mail' } }]));
     await waitFor(() => expect(document.querySelector('.toasts')?.textContent).toContain('Sending to dana@example.test'));
     expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy();
-    // nothing else on it waits on the person: the task closes (opened from nowhere here, so to its board)
-    await waitFor(() => expect(was(router).pathname).toBe('/tasks/legal-responses'));
+    // nothing else on it waits on the person, but it was opened from a link, not a list: it stays open
+    await act(async () => {});
+    expect(was(router).pathname).toMatch(/^\/tasks\/legal-responses\/36461(\/|$)/);
   });
 
-  it('opened from a board, Approve closes the task once nothing on it waits: back to the board as it was, Undo offered @approvals', async () => {
+  it('opened from a board, Approve leaves the task open once nothing on it waits, Undo offered @approvals', async () => {
     const answered = send(req({ requirement_id: rid, met: true, may: ['undo'], answer: { id: 'a7', value: 'ok', by: 'human:me', at: '2026-11-19T10:00:00Z', note: null } } as Partial<TaskRequirement>));
     serve((url) => (url.endsWith(`/asks/${rid}/ok`) ? { body: { task: answered } } : null));
-    const router = show(<TaskPage task="36461" tab="email" />, '/tasks/legal-responses?owner=bot%3Alo');
+    const router = show(<Modal n="36461" />, '/tasks/legal-responses?owner=bot%3Alo');
     await act(() => router.navigate({ href: '/tasks/legal-responses/36461/email' }));
     fireEvent.click(await ready(await decision()));
-    await waitFor(() => expect(was(router).pathname).toBe('/tasks/legal-responses'));
-    expect(was(router).search).toEqual({ owner: 'bot:lo' });
-    // stepped back, not pushed: the board is where it was in the history
-    expect(router.history.canGoBack()).toBe(false);
     // the email's own toast follows it through its undo window
     await waitFor(() => expect(document.querySelector('.toasts')?.textContent).toContain('Sending to dana@example.test'));
     expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy();
+    await act(async () => {});
+    expect(was(router).pathname).toMatch(/^\/tasks\/legal-responses\/36461(\/|$)/);
   });
 
   it('when something else on the task still waits, Approve stays on it and opens that ask @approvals', async () => {
@@ -1697,7 +1810,7 @@ describe('a matter that waits on its "Send:" sub-task’s ask answers the sub-ta
     serve((url) => (url.endsWith(`/asks/${rid}/ok`) ? { body: { task: answered } } : null));
     const own = reply;
     reply = (url, method) => (method === 'GET' && (url.includes('/api/v2/tasks/%2336461') || url.endsWith('/api/v2/tasks/19ca7418')) ? { body: { task: asking, runs: [], children, can_comment: true, mover: true } } : own(url, method));
-    const router = show(<TaskPage task="36461" tab="email" />, '/tasks/legal-responses');
+    const router = show(<Modal n="36461" />, '/tasks/legal-responses');
     await act(() => router.navigate({ href: '/tasks/legal-responses/36461/email' }));
     // two asks: the email's (over the email) and the matter's own page
     const box = await waitFor(() => {
@@ -1714,11 +1827,13 @@ describe('a matter that waits on its "Send:" sub-task’s ask answers the sub-ta
   describe('opened beside its pipeline’s list', () => {
     const row = (id: string, n: number): ListRow => ({ id, n: String(n) });
     const answered = () => send(req({ requirement_id: rid, met: true, may: ['undo'], answer: { id: 'a7', value: 'ok', by: 'human:me', at: '2026-11-19T10:00:00Z', note: null } } as Partial<TaskRequirement>));
+    const changesAsked = (note = 'Shorter') =>
+      send(req({ requirement_id: rid, may: ['undo'], answer: { id: 'a8', value: 'no', by: 'human:me', at: '2026-11-19T10:14:00Z', note } } as Partial<TaskRequirement>));
     // as the shell's list does: its rows in the order drawn (`earlier`, then `rows`), again as an answer moves them
     // (`then`, once it is taken); opened by a press on its board's card
     const approveBeside = async (rows: ListRow[], then?: ListRow[], earlier?: ListRow[]) => {
       serve((url) => (url.endsWith(`/asks/${rid}/ok`) ? (then && noteList({ pipeline: 'legal-responses', open: '36461', rows: then }), { body: { task: answered() } }) : null));
-      const router = show(<TaskPage task="36461" tab="email" />, '/tasks/legal-responses?owner=bot%3Alo');
+      const router = show(<Modal n="36461" />, '/tasks/legal-responses?owner=bot%3Alo');
       await act(() => pressCard(router, '/tasks/legal-responses/36461/email', 'legal-responses'));
       if (earlier) noteList({ pipeline: 'legal-responses', open: '36461', rows: earlier });
       noteList({ pipeline: 'legal-responses', open: '36461', rows });
@@ -1726,41 +1841,76 @@ describe('a matter that waits on its "Send:" sub-task’s ask answers the sub-ta
       return router;
     };
 
-    it('Approve on its last ask opens the task below it, as its row does; moved on by the answer, it is still the one that was below @approvals', async () => {
+    it('Approve on its last ask opens the row below it in the pipeline list even if the task moves, keeping the list and board filters @approvals', async () => {
       const router = await approveBeside(
         [row('a1', 36450), row('19ca7418', 36461), row('a2', 36470), row('a3', 36480)],
         [row('a1', 36450), row('a2', 36470), row('a3', 36480), row('19ca7418', 36461)],
       );
-      await waitFor(() => expect(was(router).pathname).toBe('/tasks/legal-responses/36470'));
-      expect(was(router).search).toEqual({ owner: 'bot:lo' });
       await waitFor(() => expect(document.querySelector('.toasts')?.textContent).toContain('Sending to dana@example.test'));
+      await waitFor(() => expect(was(router).pathname).toBe('/tasks/legal-responses/36470'));
+      expect(openOf(router.state.location.search as Record<string, unknown>)).toEqual({ task: '36470', list: 'legal-responses', words: {} });
+      expect(was(router).search).toMatchObject({ owner: 'bot:lo' });
+      expect(openedFromList(router as unknown as Steps)).toBe(true);
+      expect((router.state.location.state as unknown as Record<string, unknown>)[OVER_PAGE]).toBe(true);
+      // one Back still closes straight back to the board with its filters intact
+      closeTask(router as unknown as Steps);
+      await router.load();
+      expect(router.state.location.pathname).toBe('/tasks/legal-responses');
+      expect(router.state.location.search).toEqual({ owner: 'bot:lo' });
     });
 
-    it('moved in the list before it was answered, Approve opens the row below it now @approvals', async () => {
-      const router = await approveBeside(
-        [row('a1', 36450), row('a2', 36470), row('19ca7418', 36461), row('a3', 36480)],
-        [row('a1', 36450), row('a2', 36470), row('a3', 36480)],
-        [row('a1', 36450), row('19ca7418', 36461), row('a2', 36470), row('a3', 36480)],
+    it('Request changes (inline) opens the row below it in the pipeline list once sent, keeping the list and board filters @approvals', async () => {
+      serve((url) =>
+        url.endsWith(`/asks/${rid}/answer`)
+          ? (noteList({ pipeline: 'legal-responses', open: '36461', rows: [row('a2', 36470), row('a3', 36480)] }), { body: { task: changesAsked('Shorter') } })
+          : null,
       );
-      await waitFor(() => expect(was(router).pathname).toBe('/tasks/legal-responses/36480'));
+      const router = show(<Modal n="36461" />, '/tasks/legal-responses?owner=bot%3Alo');
+      await act(() => pressCard(router, '/tasks/legal-responses/36461/email', 'legal-responses'));
+      noteList({ pipeline: 'legal-responses', open: '36461', rows: [row('19ca7418', 36461), row('a2', 36470), row('a3', 36480)] });
+      const box = await decision();
+      fireEvent.click(within(box).getByRole('button', { name: 'Request changes' }));
+      fireEvent.change(within(box).getByRole('textbox', { name: 'What should change?' }), { target: { value: 'Shorter' } });
+      fireEvent.click(within(box).getByRole('button', { name: 'Send' }));
+      await waitFor(() => expect(sent).toEqual([{ url: `/api/v2/tasks/b78be168/asks/${rid}/answer`, body: { value: 'no', note: 'Shorter' } }]));
+      await waitFor(() => expect(was(router).pathname).toBe('/tasks/legal-responses/36470'));
+      expect(openOf(router.state.location.search as Record<string, unknown>)).toEqual({ task: '36470', list: 'legal-responses', words: {} });
+      expect(was(router).search).toMatchObject({ owner: 'bot:lo' });
+      expect(openedFromList(router as unknown as Steps)).toBe(true);
     });
 
-    it('at the last row of its stage goes on into the next stage; at the list’s last row, back to the board @approvals', async () => {
-      const on = await approveBeside([row('19ca7418', 36461), row('a3', 36480)]);
-      await waitFor(() => expect(was(on).pathname).toBe('/tasks/legal-responses/36480'));
-      cleanup();
-      const people = [queryClient.getQueryData(['me']), queryClient.getQueryData(['directory'])];
-      queryClient.clear();
-      forgetPlaces();
-      queryClient.setQueryData(['me'], people[0]);
-      queryClient.setQueryData(['directory'], people[1]);
-      // the row below it left the list before the answer was heard: nothing is below it now
-      const back = await approveBeside([row('a1', 36450), row('19ca7418', 36461), row('a2', 36470)], [row('a1', 36450), row('19ca7418', 36461)]);
-      await waitFor(() => expect(was(back).pathname).toBe('/tasks/legal-responses'));
-      expect(was(back).search).toEqual({ owner: 'bot:lo' });
+    it('Request changes sent from the Comments box opens the row below it in the pipeline list @approvals', async () => {
+      const ship = req({ requirement_id: 'rship', line: 'Ship it?', shows: [] });
+      const asking = { ...matter, documents: [], to_leave: [ship] } as TaskData;
+      const done = { ...asking, to_leave: [{ ...ship, may: ['undo'], answer: { id: 'a8', value: 'no', by: 'human:me', at: '2026-11-19T10:14:00Z', note: 'Add tests' } }] } as TaskData;
+      serve((url) => (url.endsWith('/asks/rship/answer') ? { body: { task: done } } : null));
+      const own = reply;
+      reply = (url, method) =>
+        method === 'GET' && (url.includes('/api/v2/tasks/%2336461') || url.endsWith('/api/v2/tasks/19ca7418'))
+          ? { body: { task: asking, runs: [], children: [], can_comment: true, mover: true } }
+          : url.endsWith('/oks/rship')
+            ? { status: 404, body: {} }
+            : own(url, method);
+      const aims: { a: Aim; send?: (text: string) => Promise<boolean> }[] = [];
+      const router = show(
+        <AimContext value={(a, send) => aims.push({ a, send })}>
+          <Modal n="36461" />
+        </AimContext>,
+        '/tasks/legal-responses?owner=bot%3Alo',
+      );
+      await act(() => pressCard(router, '/tasks/legal-responses/36461', 'legal-responses'));
+      noteList({ pipeline: 'legal-responses', open: '36461', rows: [row('19ca7418', 36461), row('a2', 36470)] });
+      const box = await decision();
+      fireEvent.click(within(box).getByRole('button', { name: 'Request changes' }));
+      expect(aims).toHaveLength(1);
+      await act(async () => void (await aims[0]!.send!('Add tests')));
+      await waitFor(() => expect(was(router).pathname).toBe('/tasks/legal-responses/36470'));
+      expect(openOf(router.state.location.search as Record<string, unknown>)).toEqual({ task: '36470', list: 'legal-responses', words: {} });
+      expect(was(router).search).toMatchObject({ owner: 'bot:lo' });
+      expect(openedFromList(router as unknown as Steps)).toBe(true);
     });
 
-    it('stays on the task while another ask on it waits, and its last answer goes on to the task below @approvals', async () => {
+    it('stays on the task while another ask on it waits, then opens the next row after its last answer @approvals', async () => {
       const ship = req({ requirement_id: 'rship', line: 'Ship it?', shows: [] });
       const asking = { ...matter, documents: [], to_leave: [...(matter.to_leave ?? []), ship] } as TaskData;
       const done = { ...asking, to_leave: [...(matter.to_leave ?? []), { ...ship, met: true, may: ['undo'], answer: { id: 'a9', value: 'ok', by: 'human:me', at: '2026-11-19T10:05:00Z', note: null } }] } as TaskData;
@@ -1772,7 +1922,7 @@ describe('a matter that waits on its "Send:" sub-task’s ask answers the sub-ta
           : url.endsWith('/oks/rship')
             ? { status: 404, body: {} }
             : own(url, method);
-      const router = show(<TaskPage task="36461" tab="email" />, '/tasks/legal-responses');
+      const router = show(<Modal n="36461" />, '/tasks/legal-responses');
       await act(() => pressCard(router, '/tasks/legal-responses/36461/email', 'legal-responses'));
       noteList({ pipeline: 'legal-responses', open: '36461', rows: [row('19ca7418', 36461), row('a2', 36470)] });
       const box = (named: string) =>
@@ -1789,7 +1939,57 @@ describe('a matter that waits on its "Send:" sub-task’s ask answers the sub-ta
       await act(async () => {});
       expect(was(router).pathname).toMatch(/^\/tasks\/legal-responses\/36461(\/|$)/);
       fireEvent.click(await ready(last));
+      await waitFor(() => expect(sent.some((x) => x.url.endsWith('/asks/rship/answer'))).toBe(true));
+      await waitFor(() => expect(document.querySelector('.toasts')?.textContent).toContain('Approved'));
       await waitFor(() => expect(was(router).pathname).toBe('/tasks/legal-responses/36470'));
+      expect(openOf(router.state.location.search as Record<string, unknown>)).toEqual({ task: '36470', list: 'legal-responses', words: {} });
+    });
+
+    it('closes back to the board at the end of the pipeline list after Approve and after Request changes @approvals', async () => {
+      const router = await approveBeside([row('a1', 36450), row('19ca7418', 36461)]);
+      await waitFor(() => expect(router.state.location.pathname).toBe('/tasks/legal-responses'));
+      await waitFor(() => expect(router.state.location.search).toEqual({ owner: 'bot:lo' }));
+
+      cleanup();
+      forgetPlaces();
+      queryClient.clear();
+      queryClient.setQueryData(['me'], { id: 'human:me', email: '', role: 'person', slug: null });
+      serve((url) => (url.endsWith(`/asks/${rid}/answer`) ? { body: { task: changesAsked('Shorter') } } : null));
+      const second = show(<Modal n="36461" />, '/tasks/legal-responses?owner=bot%3Alo');
+      await act(() => pressCard(second, '/tasks/legal-responses/36461/email', 'legal-responses'));
+      noteList({ pipeline: 'legal-responses', open: '36461', rows: [row('a1', 36450), row('19ca7418', 36461)] });
+      const box = await decision();
+      fireEvent.click(within(box).getByRole('button', { name: 'Request changes' }));
+      fireEvent.change(within(box).getByRole('textbox', { name: 'What should change?' }), { target: { value: 'Shorter' } });
+      fireEvent.click(within(box).getByRole('button', { name: 'Send' }));
+      await waitFor(() => expect(second.state.location.pathname).toBe('/tasks/legal-responses'));
+      await waitFor(() => expect(second.state.location.search).toEqual({ owner: 'bot:lo' }));
+    });
+
+    it('opened by a related task’s link or a standalone link over the board, Approve stays on the task @approvals', async () => {
+      serve((url) => (url.endsWith(`/asks/${rid}/ok`) ? { body: { task: answered() } } : null));
+      // related task's link from a task opened from the board
+      const related = show(<Modal n="36461" />, '/tasks/legal-responses?owner=bot%3Alo');
+      await act(() => pressCard(related, '/tasks/legal-responses/36450', 'legal-responses'));
+      await act(() => related.navigate({ href: '/tasks/legal-responses/36461/email' }));
+      noteList({ pipeline: 'legal-responses', open: '36461', rows: [row('19ca7418', 36461), row('a2', 36470)] });
+      fireEvent.click(await ready(await decision()));
+      await waitFor(() => expect(document.querySelector('.toasts')?.textContent).toContain('Sending to dana@example.test'));
+      await act(async () => {});
+      expect(was(related).pathname).toMatch(/^\/tasks\/legal-responses\/36461(\/|$)/);
+
+      // standalone link (not clicked inside any list)
+      cleanup();
+      forgetPlaces();
+      queryClient.clear();
+      queryClient.setQueryData(['me'], { id: 'human:me', email: '', role: 'person', slug: null });
+      const standalone = show(<Modal n="36461" />, '/tasks/legal-responses?owner=bot%3Alo');
+      await act(() => standalone.navigate({ href: '/tasks/legal-responses/36461/email' }));
+      noteList({ pipeline: 'legal-responses', open: '36461', rows: [row('19ca7418', 36461), row('a2', 36470)] });
+      fireEvent.click(await ready(await decision()));
+      await waitFor(() => expect(document.querySelector('.toasts')?.textContent).toContain('Sending to dana@example.test'));
+      await act(async () => {});
+      expect(was(standalone).pathname).toMatch(/^\/tasks\/legal-responses\/36461(\/|$)/);
     });
   });
 
@@ -1819,8 +2019,9 @@ describe('a matter that waits on its "Send:" sub-task’s ask answers the sub-ta
     fireEvent.click(within(box).getByRole('button', { name: 'Send' }));
     await waitFor(() => expect(sent).toEqual([{ url: `/api/v2/tasks/b78be168/asks/${rid}/answer`, body: { value: 'no', note: 'Shorter' } }]));
     expect(await screen.findByText(/^Changes asked/)).toBeTruthy();
-    // nothing else on it waits on the person: the task closes too, to its board
-    await waitFor(() => expect(was(router).pathname).toBe('/tasks/legal-responses'));
+    // nothing else on it waits on the person, but it was opened from a link, not a list: it stays open
+    await act(async () => {});
+    expect(was(router).pathname).toMatch(/^\/tasks\/legal-responses\/36461(\/|$)/);
   });
 });
 
@@ -1834,7 +2035,7 @@ describe('an email’s OK reads with the matter it answers', () => {
       if (url.endsWith('/api/v2/tasks/t5')) return { body: { task: matter, runs: [], children: [] } };
       return null;
     };
-    show(<TaskPage task="12" />, '/tasks/p1/12');
+    show(<TaskPage task="12" tab="email" />, '/tasks/p1/12/email');
     const brief = await screen.findByRole('region', { name: 'Brief' });
     expect(within(brief).getByRole('link', { name: 'Late-delivery claim: Dana Ruiz' }).getAttribute('href')).toBe('/tasks/p9/40');
     expect(within(brief).getByText('Dana Ruiz wants a refund.')).toBeTruthy();
@@ -1858,7 +2059,7 @@ describe('an email’s OK reads with the matter it answers', () => {
       if (url.endsWith('/api/v2/tasks/t5')) return { body: { task: matter, runs: [], children: [] } };
       return null;
     };
-    show(<TaskPage task="12" />, '/tasks/p1/12');
+    show(<TaskPage task="12" tab="email" />, '/tasks/p1/12/email');
     // Date then label, one line; the expected dates come from the same formatter, so no clock is pinned.
     const line = `${matterWhen('2026-12-08T03:00:00Z')} Hearing · ${matterWhen('2026-12-08')} Reply due`;
     const strip = await screen.findByText(line);
@@ -1878,7 +2079,7 @@ describe('an email’s OK reads with the matter it answers', () => {
       if (url.endsWith('/api/v2/tasks/t5')) return { body: { task: matter, runs: [], children: [] } };
       return null;
     };
-    show(<TaskPage task="12" />, '/tasks/p1/12');
+    show(<TaskPage task="12" tab="email" />, '/tasks/p1/12/email');
     expect(await screen.findByText(`${matterWhen('2026-12-15')} Reply due`)).toBeTruthy();
     await screen.findByText('Dear Ms. Ruiz, our response is attached.');
   });
@@ -1891,7 +2092,7 @@ describe('an email’s OK reads with the matter it answers', () => {
       if (url.endsWith('/api/v2/tasks/t5')) return { body: { task: matter, runs: [], children: [] } };
       return null;
     };
-    show(<TaskPage task="12" />, '/tasks/p1/12');
+    show(<TaskPage task="12" tab="email" />, '/tasks/p1/12/email');
     await screen.findByText('Dear Ms. Ruiz, our response is attached.');
     await waitFor(() => expect(queryClient.getQueryData(keys.tasks.detail('t5'))).toBeTruthy());
     expect(screen.queryByRole('region', { name: 'Brief' })).toBeNull();
@@ -1934,7 +2135,9 @@ describe('an open task reads itself afresh', () => {
     let go!: (n: string) => void;
     function Route() {
       const [n, setN] = useState('12');
-      go = setN;
+      useEffect(() => {
+        go = setN;
+      }, []);
       // the shell's chat card follows the open task too
       return (
         <>

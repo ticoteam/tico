@@ -1,0 +1,2 @@
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"All done"}}}}
+{"jsonrpc":"2.0","method":"_x.ai/session/prompt_complete","params":{"sessionId":"sess-1","stopReason":"end_turn"}}

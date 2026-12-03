@@ -28,6 +28,7 @@ from backend import task_wakes as TW
 from backend import waiting_on as W
 from backend.store import H
 from backend.tests.helpers import engine as X
+from backend.tests.helpers.page_requirement import pinned_key
 from backend.tests.helpers.product_engineering_presets import (
     EPM,
     PPM,
@@ -111,7 +112,7 @@ def test_the_pair_has_its_roles_and_a_start_keeps_it_with_no_product_made_beside
     _team(c)
     _answers(c, software="")  # a blank answer is yes (D7)
     assert "product" not in _pair(c) and "engineering" not in PS.ensure_presets(c)
-    assert PS._made_from(c, PS.PRODUCT) is None, "the pair's Product holds the id `product`: no Product beside it"
+    assert PS._made_from(c, PS.FEATURES) is None, "the pair's Product holds the id `product`: no Product beside it"
     product, engineering = PS.read(c, "product"), PS.read(c, "engineering")
     assert (product["name"], product["prefix"], product["manager_id"], product["factory_id"]) == (
         "Product",
@@ -718,7 +719,7 @@ def test_ideas_move_into_spec_by_themselves_and_a_bots_own_idea_waits_snoozed(c)
 
 # ----------------------------------------------------------------------------- the two person sign-offs (G1)
 def _jev_passed(c, task_id, file_id, version):
-    found = V.owe(c, file_id, version, "")
+    found = V.owe(c, file_id, version, pinned_key(c, file_id, version))
     c.execute("UPDATE page_verdicts SET verdict='met', reasons='' WHERE id=?", (found["id"],))
     return E.task(c, task_id)
 
@@ -991,36 +992,55 @@ def test_no_bot_starts_a_task_past_a_sign_off_or_moves_it_into_another_pipeline(
     assert H.task_create(c, ANA, "Hotfix", "", ANA, pipeline="engineering", stage="engineering-merge", lint=False)
 
 
+def test_an_old_pairs_upkeep_never_changes_another_pipelines_stage_of_an_id_it_lacks(c):
+    _team(c)
+    _answers(c, software="yes")
+    # The old Product has no Approval (`product-spec-ok`); a company's own pipeline has a stage of that id.
+    loose = {"kind": "page", "line": "Spec page", "person": None, "settings": {}, "who_oks": "people_with_exceptions"}
+    X.pipeline(c, "product-spec", "Specs", ({"name": "Ok", "owner": ANA, "requirements": [loose]},), manager=ANA)
+    _pair(c)
+    assert PS._made_from(c, "product") == "product" and PS._untouched(c, "product")
+    found = c.execute("SELECT who_oks, person_id FROM requirements WHERE stage_id='product-spec-ok'")
+    assert [tuple(r) for r in found] == [("people_with_exceptions", None)]
+
+
 def test_an_untouched_preset_made_before_its_sign_offs_were_people_only_gets_them(c):
     _team(c)
     _answers(c, software="yes")
-    _pair(c)
+    assert "product" in _made(c)
     c.execute(
-        "UPDATE requirements SET who_oks='people_with_exceptions' "
-        "WHERE stage_id IN ('product-spec', 'engineering-qa') AND kind='page'"
+        "UPDATE requirements SET who_oks='people_with_exceptions' WHERE stage_id='product-spec-ok' AND kind='page'"
     )
-    _pair(c)
-    found = c.execute(
-        "SELECT stage_id, who_oks FROM requirements WHERE stage_id IN ('product-spec', 'engineering-qa') "
-        "AND kind='page' ORDER BY stage_id"
-    )
-    assert [tuple(r) for r in found] == [("engineering-qa", "people_only"), ("product-spec", "people_only")]
+    _made(c)
+    found = c.execute("SELECT who_oks FROM requirements WHERE stage_id='product-spec-ok' AND kind='page'")
+    assert [r[0] for r in found] == ["people_only"]
 
 
 @pytest.mark.parametrize(
-    ("pipeline", "before", "past"),
+    ("pipeline", "before", "destinations"),
     [
         (
             "engineering",
             ("on-deck", "build", "review-1", "fixes-1", "review-2", "fixes-2"),
-            ("merge", "release", "done"),
+            (
+                ("merge", "task_needs_person"),
+                ("release", "task_no_push_past"),
+                ("done", "task_no_push_past"),
+            ),
         ),
-        ("product", ("ideas",), ("in-development", "validate", "done")),
+        (
+            "product",
+            ("ideas",),
+            (
+                ("in-development", "task_needs_person"),
+                ("validate", "task_needs_person"),
+                ("done", "task_needs_person"),
+            ),
+        ),
     ],
 )
-def test_no_bot_jumps_a_task_over_a_sign_off_from_any_earlier_stage(c, pipeline, before, past):
-    """A forward move counts every stage it jumps as not met, so a bot's jump over QA or Spec meets the
-    people-only OK and is refused: no merge is queued, and no Engineering task is filed without the spec OK."""
+def test_no_bot_jumps_a_task_over_a_sign_off_from_any_earlier_stage(c, pipeline, before, destinations):
+    """Bots cannot jump the QA or Spec sign-off. Jumps beyond Merge hit the PR requirement first."""
     _team(c)
     _answers(c, software="yes")
     _pair(c)
@@ -1031,14 +1051,15 @@ def test_no_bot_jumps_a_task_over_a_sign_off_from_any_earlier_stage(c, pipeline,
         if E.task(c, row["id"])["stage_id"] != f"{pipeline}-{stage}":
             E.move(c, row["id"], f"{pipeline}-{stage}", ANA, "Here for this test")
         for bot in bots:
-            # Each bot as the task's owner, so only the sign-off stands in its way.
+            # Give each bot ownership so the move reaches the stage requirements.
             E.reassign(c, row["id"], bot, ANA)
             effects = c.execute("SELECT COUNT(*) FROM effects").fetchone()[0]
             tasks = c.execute("SELECT COUNT(*) FROM tasks").fetchone()[0]
-            for to in past:
+            for to, expected_rule in destinations:
                 seen = E.task(c, row["id"])["version"]
-                with pytest.raises(H.Refused, match="task_needs_person"):
+                with pytest.raises(H.Refused) as refused:
                     TC.task_move(c, bot, row["id"], f"{pipeline}-{to}", "Ship it", seen)
+                assert refused.value.rule == expected_rule, (stage, to, bot)
             assert E.task(c, row["id"])["stage_id"] == f"{pipeline}-{stage}"
             assert c.execute("SELECT COUNT(*) FROM effects").fetchone()[0] == effects
             assert c.execute("SELECT COUNT(*) FROM tasks").fetchone()[0] == tasks

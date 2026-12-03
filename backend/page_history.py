@@ -22,16 +22,16 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 from fastapi import Request
 from pydantic import Field
 
+from . import api_routing
 from . import hubdb as _hubdb_untyped
 from . import views as _views_untyped
 from .api_contract import api_v2
+from .deps import Injected
 from .models import Contract, Empty
 from .store import Problem
 
 if TYPE_CHECKING:
     from contextlib import AbstractContextManager
-
-    from fastapi import FastAPI
 
     from .auth import Identity
     from .store import Store
@@ -42,7 +42,6 @@ now = cast("Callable[[], str]", _hubdb.now)
 new_id = cast("Callable[[], str]", _hubdb.new_id)
 shift = cast("Callable[..., str]", _hubdb.shift)
 human_only = cast("Callable[[Identity], None]", _views.human_only)
-Mutate = Callable[[Request, Contract, Callable[[sqlite3.Connection], dict[str, Any]]], Any]
 
 KEEP_DAYS = 30
 PAGE = 50
@@ -86,75 +85,83 @@ def listing(c: sqlite3.Connection, actor: str, page: str | None, limit: int, bef
     return {"visits": shown, "next": f"{last['created_at']}|{last['id']}" if last else None}
 
 
-def install(app: "FastAPI", store: "Store", mutate: Mutate) -> None:
-    def read() -> "AbstractContextManager[sqlite3.Connection]":
-        return cast("AbstractContextManager[sqlite3.Connection]", store.read())
+def read(store: "Store") -> "AbstractContextManager[sqlite3.Connection]":
+    return cast("AbstractContextManager[sqlite3.Connection]", store.read())
 
-    def person(request: Request) -> "Identity":
-        who: Identity = request.state.identity
-        human_only(who)
-        return who
 
-    @app.get(
-        "/api/v2/page-history",
-        **api_v2(
-            "Page history",
-            "listPageHistory",
-            "The pages you opened in the last 30 days, newest first; paged with `limit` and `before`",
-            "PageVisitList",
-            parameters={
-                "page": "Only this page and the pages under it: `/tasks` keeps `/tasks/engineering/412`",
-                "limit": f"Visits per page (default {PAGE}, at most {PAGE_MAX})",
-                "before": "The `next` of the page before, to read older visits",
-            },
-        ),
-    )
-    def page_history(request: Request, page: str | None = None, limit: int = PAGE, before: str | None = None):
-        who = person(request)
-        with read() as c:
-            return listing(c, who.actor, page, max(1, min(int(limit), PAGE_MAX)), before)
+def person(request: Request) -> "Identity":
+    who: Identity = request.state.identity
+    human_only(who)
+    return who
 
-    @app.post(
-        "/api/v2/page-history",
-        **api_v2("Page history", "addPageVisit", "Record a page you opened", "PageVisitResult"),
-    )
-    def page_visit(request: Request, body: PageVisitCreate):
-        who = person(request)
-        if (body.subject_type is None) != (body.subject_id is None):
-            raise Problem("kind", "Give subject_type and subject_id together, or neither", 422)
 
-        def work(c: sqlite3.Connection) -> dict[str, Any]:
-            at, vid = now(), new_id()
-            c.execute(
-                "DELETE FROM page_visits WHERE actor_id = ? AND created_at < ?",
-                (who.actor, shift(at, days=-KEEP_DAYS)),
-            )
-            c.execute(
-                f"INSERT INTO page_visits({COLUMNS}, actor_id) VALUES(?,?,?,?,?,?,?,?)",
-                (
-                    vid,
-                    body.page,
-                    " ".join(body.title.split()),
-                    body.subject_type,
-                    body.subject_id,
-                    "assistant" if who.via == "assistant" else body.via,
-                    at,
-                    who.actor,
-                ),
-            )
-            row = c.execute(f"SELECT {COLUMNS} FROM page_visits WHERE id = ?", (vid,)).fetchone()
-            return {"visit": visit(row)}
+router = api_routing.router()
 
-        return mutate(request, body, work)
 
-    @app.delete(
-        "/api/v2/page-history",
-        **api_v2("Page history", "clearPageHistory", "Clear the pages you opened", "PageHistoryCleared"),
-    )
-    def page_history_clear(request: Request):
-        who = person(request)
+@router.get(
+    "/api/v2/page-history",
+    **api_v2(
+        "Page history",
+        "listPageHistory",
+        "The pages you opened in the last 30 days, newest first; paged with `limit` and `before`",
+        "PageVisitList",
+        parameters={
+            "page": "Only this page and the pages under it: `/tasks` keeps `/tasks/engineering/412`",
+            "limit": f"Visits per page (default {PAGE}, at most {PAGE_MAX})",
+            "before": "The `next` of the page before, to read older visits",
+        },
+    ),
+)
+def page_history(
+    request: Request, deps: Injected, page: str | None = None, limit: int = PAGE, before: str | None = None
+):
+    who = person(request)
+    with read(deps.store) as c:
+        return listing(c, who.actor, page, max(1, min(int(limit), PAGE_MAX)), before)
 
-        def work(c: sqlite3.Connection) -> dict[str, Any]:
-            return {"cleared": c.execute("DELETE FROM page_visits WHERE actor_id = ?", (who.actor,)).rowcount}
 
-        return mutate(request, Empty(), work)
+@router.post(
+    "/api/v2/page-history",
+    **api_v2("Page history", "addPageVisit", "Record a page you opened", "PageVisitResult"),
+)
+def page_visit(request: Request, body: PageVisitCreate, deps: Injected):
+    who = person(request)
+    if (body.subject_type is None) != (body.subject_id is None):
+        raise Problem("kind", "Give subject_type and subject_id together, or neither", 422)
+
+    def work(c: sqlite3.Connection) -> dict[str, Any]:
+        at, vid = now(), new_id()
+        c.execute(
+            "DELETE FROM page_visits WHERE actor_id = ? AND created_at < ?",
+            (who.actor, shift(at, days=-KEEP_DAYS)),
+        )
+        c.execute(
+            f"INSERT INTO page_visits({COLUMNS}, actor_id) VALUES(?,?,?,?,?,?,?,?)",
+            (
+                vid,
+                body.page,
+                " ".join(body.title.split()),
+                body.subject_type,
+                body.subject_id,
+                "assistant" if who.via == "assistant" else body.via,
+                at,
+                who.actor,
+            ),
+        )
+        row = c.execute(f"SELECT {COLUMNS} FROM page_visits WHERE id = ?", (vid,)).fetchone()
+        return {"visit": visit(row)}
+
+    return deps.mutate(request, body, work)
+
+
+@router.delete(
+    "/api/v2/page-history",
+    **api_v2("Page history", "clearPageHistory", "Clear the pages you opened", "PageHistoryCleared"),
+)
+def page_history_clear(request: Request, deps: Injected):
+    who = person(request)
+
+    def work(c: sqlite3.Connection) -> dict[str, Any]:
+        return {"cleared": c.execute("DELETE FROM page_visits WHERE actor_id = ?", (who.actor,)).rowcount}
+
+    return deps.mutate(request, Empty(), work)

@@ -1,0 +1,15 @@
+[
+ {
+  "kind": "delta",
+  "text": "Start",
+  "delta_kind": "text"
+ },
+ {
+  "kind": "turn_failed",
+  "class": "usage_limit",
+  "code": "agent_-32003",
+  "retryable": true,
+  "error": "Too many requests",
+  "limit": true
+ }
+]

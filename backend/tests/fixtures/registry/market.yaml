@@ -1,5 +1,5 @@
 # A fictional market for the tests: Acme and six invented competitors, in the shape
-# backend/market.py `seed` takes as its `document`.
+# backend/modules/market/market.py `seed` takes as its `document`.
 watch_evidence:
   id: ev-watchlist
   source_kind: other

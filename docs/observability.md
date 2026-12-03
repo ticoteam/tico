@@ -231,11 +231,15 @@ Official SDK references consulted: [PostHog configuration](https://posthog.com/d
 
 ## The flight recorder
 
-Separate from the optional services above, every server keeps its own performance history in its database, so a slow
-or pinned server can be explained with one query and a release compared with the one before it. Nothing in it leaves
-the server. It is on unless `TICO_FLIGHT_RECORDER=0`; the request path pays for two clock reads and a queue append, and a
-background thread does the rest and writes once a minute in one short transaction (`backend/flight.py`), after writing
-the same rows to a local file that can be read without the server (below).
+Separate from the optional services above, every server keeps its own performance history in a database file of its
+own beside the server's (`hub.flight.db` next to `hub.sqlite`, owner-only), so a slow or pinned server can be explained
+with one query and a release compared with the one before it. Nothing in it leaves the server, and backups, dev copies
+and Litestream never carry it: it is disposable, and a missing or damaged file is made again and reads as empty
+meanwhile. It is on unless `TICO_FLIGHT_RECORDER=0`; the request path pays for two clock reads and a queue append, and a
+background thread does the rest and writes once a minute in one short transaction on that file's own lock
+(`backend/flight.py`), after writing the same rows to a local file that can be read without the server (below). A new
+file starts with the last hours of the recorder's rows the server's database held before the move, so the first update
+after it can still be compared with the release before.
 
 | Table | What | Kept |
 | --- | --- | --- |
@@ -272,20 +276,20 @@ sends (`POST /api/v2/web-timings`) count in the totals and are listed apart as `
 
 ### People's browser timings
 
-The old web app measured two numbers in the person's own browser and sent them to this server, whatever the PostHog
-and Sentry settings, and to no other host; the web app at `/` sends none yet, and the route below still takes them: `lcp`, how long the first screen took to draw
+The web app measures two numbers in the person's own browser (`web/src/data/vitals.ts`) and sends them to this
+server, whatever the PostHog and Sentry settings, and to no other host: `lcp`, how long the first screen took to draw
 (Largest Contentful Paint; once per page load, for the screen it landed on, and only when the page was visible from the
 start), and `inp`, the slowest click or key press of each screen visit (Interaction to Next Paint, read from the
-browser's event timings). A visit ends when the person moves to another screen or hides the page; the readings go in
-one `sendBeacon` to `POST /api/v2/web-timings`; a visit a screen change ended waits up to a second for the click
-that changed the screen, which the browser reports after the next paint. Before any click or key press, a screen
-change is the app moving an old link on at load: the load's LCP goes with the screen the person lands on. The browser's own Back and Forward
-buttons are not a press in the page, so a visit they end before any press carries the LCP on in the same way (no
-interaction, so no INP is lost). INP is the click's own time to the next paint: a screen that is slow to draw after
-the click shows in its route's server p99, not in INP. Browsers without these APIs send nothing.
+browser's event timings). A visit ends when the person moves to another screen or hides the page; a change of search
+alone is the same visit. The click that changed the screen, which the browser reports after the next paint, counts for
+the screen it was made on. Before any click or key press, a screen change is the app moving an old link on at load: the
+load's LCP goes with the screen the person lands on. INP is the click's own time to the next paint: a screen that is
+slow to draw after the click shows in its route's server p99, not in INP. The readings go to
+`POST /api/v2/web-timings` (a `keepalive` request, so it outlives the page) when the page hides or leaves, and on a
+screen change at most once a minute. Browsers without these APIs send nothing.
 
 Only a person's session may send (bots and runners get 403). Each reading is a metric, a screen template (`/home`,
-`/task/:task`, `/thread/:thread`: the app's screen and a placeholder for its page, never a full address or an id; the
+`/task/:task`, `/team/:sub`: the app's screen and a placeholder for its page, never a full address or an id; the
 list is `WEB_SCREENS` in `backend/flight.py`) and a value from 0 to 60,000 ms; anything else refuses the whole request.
 The server keeps only the value's histogram bucket per minute, metric and screen (`flight_web`): never who sent it,
 the device, the address, the element or the browser. One person sends at most 120 readings a minute; the rest are

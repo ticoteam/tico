@@ -19,14 +19,25 @@ as it is: runner-rs/src/browser_exit.rs).
 
 import json
 import re
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from typing import TYPE_CHECKING
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
-from . import model_subscriptions, plan_exits
+from . import api_routing, model_subscriptions, plan_exits
+from . import models as M
 from .store import H, Problem
 from .api_contract import api_v2
+from .deps import Injected
+
+if TYPE_CHECKING:
+    from .auth import Auth
+    from .credentials import Vault
+    from .execution import Execution
+    from .screen_relay import RemoteRegistry
+    from .store import Store
 
 GB = 1_000_000_000
 DEFAULT_CAP = 5 * GB
@@ -284,346 +295,384 @@ def _model_binding(c, runner_id, attempt_id, generation):
     }, sub
 
 
-def install(app, store, auth, mutate, execution, sessions, vault):
-    from . import models as M
+@dataclass(frozen=True)
+class Services:
+    """What the browser exit routes take that Deps (backend/deps.py) does not carry: the execution, the screen relay's
+    sessions and the vault the app had where the old install call stood."""
+
+    execution: "Execution"
+    sessions: "RemoteRegistry"
+    vault: "Vault"
+
+
+def wire(app, *, execution: "Execution", sessions: "RemoteRegistry", vault: "Vault"):
+    """The browser exit routes' services on `app`, where their old install call stood."""
+    app.state.browser_exit_services = Services(execution=execution, sessions=sessions, vault=vault)
+    return {"choices": _choices}
+
+
+def _services(request: Request) -> Services:
+    services: Services = request.app.state.browser_exit_services
+    return services
+
+
+def _human_only(who):
     from .views import human_only
 
-    def changed(c, rid):
-        # The heartbeat answer carries `browser_exit`: a change row asks the runner for one now (backend/events.py).
+    human_only(who)
+
+
+def _changed(c, rid):
+    # The heartbeat answer carries `browser_exit`: a change row asks the runner for one now (backend/events.py).
+    c.execute(
+        "INSERT INTO changes(topic,kind,subject_id,created_at) VALUES('runner','browser_exit',?,?)", (rid, H.now())
+    )
+
+
+def _view(auth: "Auth", c, who, runner):
+    p = policy(c, runner["id"])
+    p.pop("generation")
+    manage = auth.bot_admin(who) or is_owner(who, runner)
+    if not manage:  # the bots this member may not see stay out, as in the Computers listing
+        unseen = {bot for bot, a in auth.bot_accesses(c, who).items() if not a["see"]}
+        p["bots"] = [b for b in p["bots"] if b not in unseen]
+    return {
+        **p,
+        "computer": {"id": runner["id"], "label": runner["label"]},
+        "used_today_bytes": used(c, runner["id"]) if manage else None,
+        "may_change": is_owner(who, runner),
+        "may_turn_off": manage,
+    }
+
+
+router = api_routing.router()
+
+
+@router.get(
+    "/api/v2/computers/{rid}/browser-exit",
+    **api_v2(
+        "Computers",
+        "getComputerBrowserExit",
+        "Whether this computer shares its internet with bots, which bots, and its daily cap in bytes",
+        "BrowserExit",
+    ),
+)
+def exit_policy(request: Request, rid: str, deps: Injected):
+    """Whether this computer shares its internet with bots, which bots, and its daily cap in bytes."""
+    store, auth = deps.store, deps.auth
+    who = request.state.identity
+    _human_only(who)
+    with store.read() as c:
+        runner = _computer(c, rid)
+        if not runner:
+            raise Problem("not_found", "Computer not found", 404)
+        return _view(auth, c, who, runner)
+
+
+@router.post(
+    "/api/v2/computers/{rid}/browser-exit",
+    **api_v2(
+        "Computers",
+        "setComputerBrowserExit",
+        "Share this computer's internet with chosen bots, or stop: its owner only; an admin may turn it off",
+    ),
+)
+def set_exit_policy(request: Request, rid: str, body: M.BrowserExitPolicy, deps: Injected):
+    """Share this computer's internet with bots, or stop. Only the person whose computer it is turns it on or
+    changes the bots and cap; an admin may turn it off. Turning it off, or taking a bot off, closes their
+    connections at once."""
+    auth, mutate, sessions = deps.auth, deps.mutate, _services(request).sessions
+    who = request.state.identity
+    _human_only(who)
+
+    def work(c):
+        runner = _computer(c, rid)
+        if not runner:
+            raise Problem("not_found", "Computer not found", 404)
+        now = policy(c, rid)
+        bots = (
+            now["bots"]
+            if body.bots is None
+            else list(dict.fromkeys((H.resolve_bot(c, b) or {}).get("id", b) for b in body.bots))
+        )
+        cap = now["daily_cap_bytes"] if body.daily_cap_bytes is None else body.daily_cap_bytes
+        if not is_owner(who, runner):
+            stopping = not body.sharing and bots == now["bots"] and cap == now["daily_cap_bytes"]
+            if not (stopping and auth.bot_admin(who)):
+                raise Problem("forbidden", "Only the person whose computer it is shares its internet", 403)
+        if bots:
+            known = {r[0] for r in c.execute(f"SELECT id FROM bots WHERE id IN ({','.join('?' * len(bots))})", bots)}
+            if unknown := [b for b in bots if b not in known]:
+                raise Problem("not_found", "No such bot: " + ", ".join(unknown), 404)
         c.execute(
-            "INSERT INTO changes(topic,kind,subject_id,created_at) VALUES('runner','browser_exit',?,?)", (rid, H.now())
+            "INSERT INTO browser_exits(runner_id,sharing,bots,daily_cap_bytes,changed_by,changed_at) "
+            "VALUES(?,?,?,?,?,?) ON CONFLICT(runner_id) DO UPDATE SET sharing=excluded.sharing,"
+            "bots=excluded.bots,daily_cap_bytes=excluded.daily_cap_bytes,"
+            "generation=generation+1,changed_by=excluded.changed_by,changed_at=excluded.changed_at",
+            (rid, int(body.sharing), json.dumps(bots), cap, who.actor, H.now()),
         )
+        H.event(
+            c,
+            who.actor,
+            "runner.browser_exit",
+            rid,
+            {"sharing": body.sharing, "bots": bots, "daily_cap_bytes": cap},
+        )
+        _changed(c, rid)
+        return {"sharing": body.sharing, "bots": bots, "daily_cap_bytes": cap}
 
-    def view(c, who, runner):
-        p = policy(c, runner["id"])
-        p.pop("generation")
-        manage = auth.bot_admin(who) or is_owner(who, runner)
-        if not manage:  # the bots this member may not see stay out, as in the Computers listing
-            unseen = {bot for bot, a in auth.bot_accesses(c, who).items() if not a["see"]}
-            p["bots"] = [b for b in p["bots"] if b not in unseen]
-        return {
-            **p,
-            "computer": {"id": runner["id"], "label": runner["label"]},
-            "used_today_bytes": used(c, runner["id"]) if manage else None,
-            "may_change": is_owner(who, runner),
-            "may_turn_off": manage,
-        }
+    result = mutate(request, body, work)
+    sessions.push_exit_policy(rid)  # what is stored now, never this request's (a replay must not reopen)
+    return result
 
-    @app.get(
-        "/api/v2/computers/{rid}/browser-exit",
-        **api_v2(
-            "Computers",
-            "getComputerBrowserExit",
-            "Whether this computer shares its internet with bots, which bots, and its daily cap in bytes",
-            "BrowserExit",
-        ),
-    )
-    def exit_policy(request: Request, rid: str):
-        """Whether this computer shares its internet with bots, which bots, and its daily cap in bytes."""
-        who = request.state.identity
-        human_only(who)
-        with store.read() as c:
-            runner = _computer(c, rid)
-            if not runner:
-                raise Problem("not_found", "Computer not found", 404)
-            return view(c, who, runner)
 
-    @app.post(
-        "/api/v2/computers/{rid}/browser-exit",
-        **api_v2(
-            "Computers",
-            "setComputerBrowserExit",
-            "Share this computer's internet with chosen bots, or stop: its owner only; an admin may turn it off",
-        ),
-    )
-    def set_exit_policy(request: Request, rid: str, body: M.BrowserExitPolicy):
-        """Share this computer's internet with bots, or stop. Only the person whose computer it is turns it on or
-        changes the bots and cap; an admin may turn it off. Turning it off, or taking a bot off, closes their
-        connections at once."""
-        who = request.state.identity
-        human_only(who)
-
-        def work(c):
-            runner = _computer(c, rid)
-            if not runner:
-                raise Problem("not_found", "Computer not found", 404)
-            now = policy(c, rid)
-            bots = (
-                now["bots"]
-                if body.bots is None
-                else list(dict.fromkeys((H.resolve_bot(c, b) or {}).get("id", b) for b in body.bots))
+@router.get(
+    "/api/v2/computers/{rid}/browser-exit/usage",
+    **api_v2(
+        "Computers",
+        "listComputerBrowserExitUsage",
+        "Bytes and connections through this computer per day, bot and hostname (30 days); its owner or an admin",
+        "BrowserExitUsage",
+    ),
+)
+def exit_usage(request: Request, rid: str, deps: Injected, days: int = 7, limit: int = USAGE_PAGE, offset: int = 0):
+    """What went through this computer for bots: per day, bot and hostname, the bytes and connections, newest day
+    first, kept 30 days. The person whose computer it is, or an admin."""
+    store, auth = deps.store, deps.auth
+    who = request.state.identity
+    _human_only(who)
+    days, limit, offset = max(1, min(days, RETENTION_DAYS)), max(1, min(limit, USAGE_PAGE_MAX)), max(0, offset)
+    since = (datetime.now(timezone.utc) - timedelta(days=days - 1)).strftime("%Y-%m-%d")
+    with store.read() as c:
+        runner = _computer(c, rid)
+        if not runner:
+            raise Problem("not_found", "Computer not found", 404)
+        if not (auth.bot_admin(who) or is_owner(who, runner)):
+            raise Problem(
+                "forbidden", "Only the person whose computer it is or an admin sees what went through it", 403
             )
-            cap = now["daily_cap_bytes"] if body.daily_cap_bytes is None else body.daily_cap_bytes
-            if not is_owner(who, runner):
-                stopping = not body.sharing and bots == now["bots"] and cap == now["daily_cap_bytes"]
-                if not (stopping and auth.bot_admin(who)):
-                    raise Problem("forbidden", "Only the person whose computer it is shares its internet", 403)
-            if bots:
-                known = {
-                    r[0] for r in c.execute(f"SELECT id FROM bots WHERE id IN ({','.join('?' * len(bots))})", bots)
-                }
-                if unknown := [b for b in bots if b not in known]:
-                    raise Problem("not_found", "No such bot: " + ", ".join(unknown), 404)
-            c.execute(
-                "INSERT INTO browser_exits(runner_id,sharing,bots,daily_cap_bytes,changed_by,changed_at) "
-                "VALUES(?,?,?,?,?,?) ON CONFLICT(runner_id) DO UPDATE SET sharing=excluded.sharing,"
-                "bots=excluded.bots,daily_cap_bytes=excluded.daily_cap_bytes,"
-                "generation=generation+1,changed_by=excluded.changed_by,changed_at=excluded.changed_at",
-                (rid, int(body.sharing), json.dumps(bots), cap, who.actor, H.now()),
-            )
-            H.event(
-                c,
-                who.actor,
-                "runner.browser_exit",
-                rid,
-                {"sharing": body.sharing, "bots": bots, "daily_cap_bytes": cap},
-            )
-            changed(c, rid)
-            return {"sharing": body.sharing, "bots": bots, "daily_cap_bytes": cap}
-
-        result = mutate(request, body, work)
-        sessions.push_exit_policy(rid)  # what is stored now, never this request's (a replay must not reopen)
-        return result
-
-    @app.get(
-        "/api/v2/computers/{rid}/browser-exit/usage",
-        **api_v2(
-            "Computers",
-            "listComputerBrowserExitUsage",
-            "Bytes and connections through this computer per day, bot and hostname (30 days); its owner or an admin",
-            "BrowserExitUsage",
-        ),
-    )
-    def exit_usage(request: Request, rid: str, days: int = 7, limit: int = USAGE_PAGE, offset: int = 0):
-        """What went through this computer for bots: per day, bot and hostname, the bytes and connections, newest day
-        first, kept 30 days. The person whose computer it is, or an admin."""
-        who = request.state.identity
-        human_only(who)
-        days, limit, offset = max(1, min(days, RETENTION_DAYS)), max(1, min(limit, USAGE_PAGE_MAX)), max(0, offset)
-        since = (datetime.now(timezone.utc) - timedelta(days=days - 1)).strftime("%Y-%m-%d")
-        with store.read() as c:
-            runner = _computer(c, rid)
-            if not runner:
-                raise Problem("not_found", "Computer not found", 404)
-            if not (auth.bot_admin(who) or is_owner(who, runner)):
-                raise Problem(
-                    "forbidden", "Only the person whose computer it is or an admin sees what went through it", 403
-                )
-            rows = [
-                dict(r)
-                for r in c.execute(
-                    "SELECT day,bot,host,bytes,tunnels FROM browser_exit_usage WHERE runner_id=? AND day>=? "
-                    "ORDER BY day DESC,bytes DESC,bot,host LIMIT ? OFFSET ?",
-                    (rid, since, limit + 1, offset),
-                )
-            ]
-            totals = [
-                dict(r)
-                for r in c.execute(
-                    "SELECT day,SUM(bytes) AS bytes FROM browser_exit_usage WHERE runner_id=? AND day>=? "
-                    "GROUP BY day ORDER BY day DESC",
-                    (rid, since),
-                )
-            ]
-        more = len(rows) > limit
-        return {"rows": rows[:limit], "days": totals, "next": offset + limit if more else None}
-
-    def choices(c, bot):
-        return [
-            {"runner_id": r["id"], "label": r["label"], "owner_id": r["owner_id"]}
+        rows = [
+            dict(r)
             for r in c.execute(
-                "SELECT r.id,r.label,r.owner_id,e.bots FROM browser_exits e "
-                "JOIN runners r ON r.id=e.runner_id WHERE e.sharing=1 AND r.revoked_at IS NULL "
-                "ORDER BY r.label"
+                "SELECT day,bot,host,bytes,tunnels FROM browser_exit_usage WHERE runner_id=? AND day>=? "
+                "ORDER BY day DESC,bytes DESC,bot,host LIMIT ? OFFSET ?",
+                (rid, since, limit + 1, offset),
             )
-            if bot in _bots(r["bots"])
         ]
+        totals = [
+            dict(r)
+            for r in c.execute(
+                "SELECT day,SUM(bytes) AS bytes FROM browser_exit_usage WHERE runner_id=? AND day>=? "
+                "GROUP BY day ORDER BY day DESC",
+                (rid, since),
+            )
+        ]
+    more = len(rows) > limit
+    return {"rows": rows[:limit], "days": totals, "next": offset + limit if more else None}
 
-    @app.get(
-        "/api/v2/bots/{bot}/browser-exit",
-        **api_v2(
-            "Bots",
-            "getBotBrowserExit",
-            "The computer the bot's browser reaches the web through (null: its own) and the ones it may pick",
-            "BotBrowserExitView",
-        ),
-    )
-    def bot_browser_exit(request: Request, bot: str):
-        """The computer the bot's browser reaches the web through (null: its own), and the computers it may pick:
-        those whose owners share their internet with it."""
-        who = request.state.identity
-        with store.read() as c:
-            bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
-            auth.require_read(c, who, bot)
-            return {
-                "browser_exit": for_turn(c, bot),
-                "choices": choices(c, bot),
-                "may_change": auth.bot_manager(c, who, bot),
-            }
 
-    @app.post(
-        "/api/v2/bots/{bot}/browser-exit",
-        **api_v2(
-            "Bots",
-            "setBotBrowserExit",
-            "Browse through a computer that shares its internet with this bot, or null for its own",
-            "BotBrowserExitView",
-        ),
-    )
-    def set_bot_browser_exit(request: Request, bot: str, body: M.BotBrowserExit):
-        """Browse through another computer's internet, or null for the bot's own. Only a computer whose owner shares
-        its internet with this bot; a person who manages the bot."""
-        who = request.state.identity
-        with store.read() as c:
-            bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
-        before = []
+def _choices(c, bot):
+    return [
+        {"runner_id": r["id"], "label": r["label"], "owner_id": r["owner_id"]}
+        for r in c.execute(
+            "SELECT r.id,r.label,r.owner_id,e.bots FROM browser_exits e "
+            "JOIN runners r ON r.id=e.runner_id WHERE e.sharing=1 AND r.revoked_at IS NULL "
+            "ORDER BY r.label"
+        )
+        if bot in _bots(r["bots"])
+    ]
 
-        def work(c):
-            auth.require_read(c, who, bot)
-            if not auth.bot_manager(c, who, bot):
-                raise Problem("forbidden", "You cannot manage this bot", 403)
-            before.append(bot_exit(c, bot))
-            if body.runner_id is None:
-                # Cleared, not deleted: the selection generation only grows, so an older grant stays fenced.
-                c.execute(
-                    "UPDATE bot_browser_exits SET runner_id=NULL,generation=generation+(runner_id IS NOT NULL),"
-                    "set_by=?,set_at=? WHERE bot=?",
-                    (who.actor, H.now(), bot),
+
+@router.get(
+    "/api/v2/bots/{bot}/browser-exit",
+    **api_v2(
+        "Bots",
+        "getBotBrowserExit",
+        "The computer the bot's browser reaches the web through (null: its own) and the ones it may pick",
+        "BotBrowserExitView",
+    ),
+)
+def bot_browser_exit(request: Request, bot: str, deps: Injected):
+    """The computer the bot's browser reaches the web through (null: its own), and the computers it may pick:
+    those whose owners share their internet with it."""
+    store, auth = deps.store, deps.auth
+    who = request.state.identity
+    with store.read() as c:
+        bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
+        auth.require_read(c, who, bot)
+        return {
+            "browser_exit": for_turn(c, bot),
+            "choices": _choices(c, bot),
+            "may_change": auth.bot_manager(c, who, bot),
+        }
+
+
+@router.post(
+    "/api/v2/bots/{bot}/browser-exit",
+    **api_v2(
+        "Bots",
+        "setBotBrowserExit",
+        "Browse through a computer that shares its internet with this bot, or null for its own",
+        "BotBrowserExitView",
+    ),
+)
+def set_bot_browser_exit(request: Request, bot: str, body: M.BotBrowserExit, deps: Injected):
+    """Browse through another computer's internet, or null for the bot's own. Only a computer whose owner shares
+    its internet with this bot; a person who manages the bot."""
+    store, auth, mutate, sessions = deps.store, deps.auth, deps.mutate, _services(request).sessions
+    who = request.state.identity
+    with store.read() as c:
+        bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
+    before = []
+
+    def work(c):
+        auth.require_read(c, who, bot)
+        if not auth.bot_manager(c, who, bot):
+            raise Problem("forbidden", "You cannot manage this bot", 403)
+        before.append(bot_exit(c, bot))
+        if body.runner_id is None:
+            # Cleared, not deleted: the selection generation only grows, so an older grant stays fenced.
+            c.execute(
+                "UPDATE bot_browser_exits SET runner_id=NULL,generation=generation+(runner_id IS NOT NULL),"
+                "set_by=?,set_at=? WHERE bot=?",
+                (who.actor, H.now(), bot),
+            )
+        else:
+            runner = _computer(c, body.runner_id)
+            if not runner:
+                raise Problem("not_found", "Computer not found", 404)
+            p = policy(c, body.runner_id)
+            if not (p["sharing"] and bot in p["bots"]):
+                raise Problem(
+                    "browser_exit_not_shared", f"{runner['label']} doesn't share its internet with this bot", 409
                 )
-            else:
-                runner = _computer(c, body.runner_id)
-                if not runner:
-                    raise Problem("not_found", "Computer not found", 404)
-                p = policy(c, body.runner_id)
-                if not (p["sharing"] and bot in p["bots"]):
-                    raise Problem(
-                        "browser_exit_not_shared", f"{runner['label']} doesn't share its internet with this bot", 409
-                    )
-                c.execute(
-                    "INSERT INTO bot_browser_exits(bot,runner_id,set_by,set_at) VALUES(?,?,?,?) "
-                    "ON CONFLICT(bot) DO UPDATE SET runner_id=excluded.runner_id,"
-                    "generation=generation+(runner_id IS NOT excluded.runner_id),set_by=excluded.set_by,"
-                    "set_at=excluded.set_at",
-                    (bot, body.runner_id, who.actor, H.now()),
-                )
-            H.event(c, who.actor, "bot.browser_exit", bot, {"runner_id": body.runner_id})
-            for (rid,) in c.execute("SELECT runner_id FROM assignments WHERE bot=?", (bot,)).fetchall():
-                changed(c, rid)  # its runner hears `browser_exit_bots` now
-            return {"browser_exit": for_turn(c, bot)}
+            c.execute(
+                "INSERT INTO bot_browser_exits(bot,runner_id,set_by,set_at) VALUES(?,?,?,?) "
+                "ON CONFLICT(bot) DO UPDATE SET runner_id=excluded.runner_id,"
+                "generation=generation+(runner_id IS NOT excluded.runner_id),set_by=excluded.set_by,"
+                "set_at=excluded.set_at",
+                (bot, body.runner_id, who.actor, H.now()),
+            )
+        H.event(c, who.actor, "bot.browser_exit", bot, {"runner_id": body.runner_id})
+        for (rid,) in c.execute("SELECT runner_id FROM assignments WHERE bot=?", (bot,)).fetchall():
+            _changed(c, rid)  # its runner hears `browser_exit_bots` now
+        return {"browser_exit": for_turn(c, bot)}
 
-        result = mutate(request, body, work)
-        if before and before[0] != body.runner_id:
-            sessions.push_bot_generation(bot, "browser exit changed")
-        return result
+    result = mutate(request, body, work)
+    if before and before[0] != body.runner_id:
+        sessions.push_bot_generation(bot, "browser exit changed")
+    return result
 
-    def refuse(code, detail, status):
-        raise Problem("browser_exit_" + code, detail, status)
 
-    def model_grant(who, body):
-        epoch = sessions.exit_epoch()
-        with store.read_transaction() as c:
-            runner = execution.runner(c, who)
+def _refuse(code, detail, status):
+    raise Problem("browser_exit_" + code, detail, status)
+
+
+def _model_grant(store: "Store", execution: "Execution", sessions: "RemoteRegistry", who, body):
+    epoch = sessions.exit_epoch()
+    with store.read_transaction() as c:
+        runner = execution.runner(c, who)
+        if not runner:
+            raise Problem("forbidden", "This computer is no longer registered", 403)
+        binding, _ = _model_binding(c, runner["id"], body.attempt_id, body.generation)
+        if not store.plan_exit_current(c):
+            raise _model_stale()
+    tunnel = H.new_id()
+    result = sessions.exit_grant({"kind": "model", "id": tunnel, **binding}, epoch)
+    if isinstance(result, dict):
+        return {"tunnel_id": tunnel, "ticket": result["ticket"]}
+    if result in ("exit_stale", "model_exit_stale"):
+        raise _model_stale()
+    if result == "model_exit_offline":
+        raise Problem(result, "The plan exit is offline", 409)
+    if result == "exit_busy":
+        raise Problem("model_exit_busy", "Too many plan exit connections", 429)
+    raise Problem("model_exit_unavailable", "The relay is unavailable", 503)
+
+
+@router.post(TUNNELS_PATH + "/redeem")
+def redeem_model_exit(request: Request, body: M.ModelExitRedemption, deps: Injected):
+    store, svc = deps.store, _services(request)
+    execution, sessions, vault = svc.execution, svc.sessions, svc.vault
+    who = request.state.identity
+    with store.read() as c:
+        runner = execution.runner(c, who)
+        if not runner or runner["revoked_at"]:
+            raise Problem("forbidden", "This computer is no longer registered", 403)
+    epoch, grant = sessions.exit_redeem(body.tunnel_id, body.ticket, runner["id"])
+    with store.read_transaction() as c:
+        binding, sub = _model_binding(c, grant["runner_id"], grant["attempt_id"], grant["generation"])
+        if binding != grant or binding["exit"] != runner["id"] or sessions.exit_epoch() != epoch:
+            raise _model_stale()
+        credential = model_subscriptions.model_exit_credential(c, vault, sub)
+        if not credential or not store.plan_exit_current(c):
+            raise _model_stale()
+    return JSONResponse({"provider": binding["provider"], **credential}, headers={"Cache-Control": "no-store"})
+
+
+@router.post(TUNNELS_PATH)
+def open_tunnel(request: Request, body: M.BrowserExitTunnel | M.ModelExitTunnel, deps: Injected):
+    """One connection of a bot's browser through its exit computer: a one-use ticket for the relay. Asked by the
+    computer the bot runs on; nothing is written."""
+    store, svc = deps.store, _services(request)
+    execution, sessions = svc.execution, svc.sessions
+    who = request.state.identity
+    if isinstance(body, M.ModelExitTunnel):
+        return _model_grant(store, svc.execution, sessions, who, body)
+    if not valid_host(body.host) or body.port not in PORTS:
+        _refuse("refused", "Only hostnames on ports 80 and 443 go through a browser exit", 400)
+    for _ in range(2):  # once more when a policy change or a new relay lease fenced the first read
+        epoch = sessions.exit_epoch()  # before the read: a grant read under an older lease is never sent
+        with store.read() as c:
+            bot = (H.resolve_bot(c, body.bot) or {}).get("id", body.bot)
+            runner = execution.runner(c, who) if who.role == "runner" else None
             if not runner:
                 raise Problem("forbidden", "This computer is no longer registered", 403)
-            binding, _ = _model_binding(c, runner["id"], body.attempt_id, body.generation)
-            if not store.plan_exit_current(c):
-                raise _model_stale()
+            if not c.execute("SELECT 1 FROM assignments WHERE bot=? AND runner_id=?", (bot, runner["id"])).fetchone():
+                raise Problem("forbidden", "This bot is not on this computer", 403)
+            exit_rid = bot_exit(c, bot)
+            if not exit_rid:
+                _refuse("none", "This bot has no browser exit", 409)
+            exit_row = c.execute("SELECT label,revoked_at FROM runners WHERE id=?", (exit_rid,)).fetchone()
+            name = (exit_row["label"] if exit_row else "") or "The exit computer"
+            if not exit_row or exit_row["revoked_at"]:
+                _refuse("removed", f"{name} was removed from Tico", 409)
+            p, bot_gen = policy(c, exit_rid), bot_generation(c, bot)
+            if not (p["sharing"] and bot in p["bots"]):
+                _refuse("not_shared", f"{name} doesn't share its internet with this bot", 403)
+            day = today()
+            spent = used(c, exit_rid, day)
+        if spent >= p["daily_cap_bytes"]:
+            _refuse("over_cap", f"{name} reached its daily limit", 429)
         tunnel = H.new_id()
-        result = sessions.exit_grant({"kind": "model", "id": tunnel, **binding}, epoch)
-        if isinstance(result, dict):
-            return {"tunnel_id": tunnel, "ticket": result["ticket"]}
-        if result in ("exit_stale", "model_exit_stale"):
-            raise _model_stale()
-        if result == "model_exit_offline":
-            raise Problem(result, "The plan exit is offline", 409)
-        if result == "exit_busy":
-            raise Problem("model_exit_busy", "Too many plan exit connections", 429)
-        raise Problem("model_exit_unavailable", "The relay is unavailable", 503)
-
-    @app.post(TUNNELS_PATH + "/redeem")
-    def redeem_model_exit(request: Request, body: M.ModelExitRedemption):
-        who = request.state.identity
-        with store.read() as c:
-            runner = execution.runner(c, who)
-            if not runner or runner["revoked_at"]:
-                raise Problem("forbidden", "This computer is no longer registered", 403)
-        epoch, grant = sessions.exit_redeem(body.tunnel_id, body.ticket, runner["id"])
-        with store.read_transaction() as c:
-            binding, sub = _model_binding(c, grant["runner_id"], grant["attempt_id"], grant["generation"])
-            if binding != grant or binding["exit"] != runner["id"] or sessions.exit_epoch() != epoch:
-                raise _model_stale()
-            credential = model_subscriptions.model_exit_credential(c, vault, sub)
-            if not credential or not store.plan_exit_current(c):
-                raise _model_stale()
-        return JSONResponse({"provider": binding["provider"], **credential}, headers={"Cache-Control": "no-store"})
-
-    @app.post(TUNNELS_PATH)
-    def open_tunnel(request: Request, body: M.BrowserExitTunnel | M.ModelExitTunnel):
-        """One connection of a bot's browser through its exit computer: a one-use ticket for the relay. Asked by the
-        computer the bot runs on; nothing is written."""
-        who = request.state.identity
-        if isinstance(body, M.ModelExitTunnel):
-            return model_grant(who, body)
-        if not valid_host(body.host) or body.port not in PORTS:
-            refuse("refused", "Only hostnames on ports 80 and 443 go through a browser exit", 400)
-        for _ in range(2):  # once more when a policy change or a new relay lease fenced the first read
-            epoch = sessions.exit_epoch()  # before the read: a grant read under an older lease is never sent
-            with store.read() as c:
-                bot = (H.resolve_bot(c, body.bot) or {}).get("id", body.bot)
-                runner = execution.runner(c, who) if who.role == "runner" else None
-                if not runner:
-                    raise Problem("forbidden", "This computer is no longer registered", 403)
-                if not c.execute(
-                    "SELECT 1 FROM assignments WHERE bot=? AND runner_id=?", (bot, runner["id"])
-                ).fetchone():
-                    raise Problem("forbidden", "This bot is not on this computer", 403)
-                exit_rid = bot_exit(c, bot)
-                if not exit_rid:
-                    refuse("none", "This bot has no browser exit", 409)
-                exit_row = c.execute("SELECT label,revoked_at FROM runners WHERE id=?", (exit_rid,)).fetchone()
-                name = (exit_row["label"] if exit_row else "") or "The exit computer"
-                if not exit_row or exit_row["revoked_at"]:
-                    refuse("removed", f"{name} was removed from Tico", 409)
-                p, bot_gen = policy(c, exit_rid), bot_generation(c, bot)
-                if not (p["sharing"] and bot in p["bots"]):
-                    refuse("not_shared", f"{name} doesn't share its internet with this bot", 403)
-                day = today()
-                spent = used(c, exit_rid, day)
-            if spent >= p["daily_cap_bytes"]:
-                refuse("over_cap", f"{name} reached its daily limit", 429)
-            tunnel = H.new_id()
-            code = sessions.exit_grant(
-                {
-                    "id": tunnel,
-                    "runner_id": runner["id"],
-                    "exit": exit_rid,
-                    "bot": bot,
-                    "host": body.host.lower(),
-                    "port": body.port,
-                    "day": day,
-                    "used": spent,
-                    "bot_generation": bot_gen,
-                    "policy": {
-                        "generation": p["generation"],
-                        "sharing": p["sharing"],
-                        "bots": p["bots"],
-                        "cap": p["daily_cap_bytes"],
-                    },
+        code = sessions.exit_grant(
+            {
+                "id": tunnel,
+                "runner_id": runner["id"],
+                "exit": exit_rid,
+                "bot": bot,
+                "host": body.host.lower(),
+                "port": body.port,
+                "day": day,
+                "used": spent,
+                "bot_generation": bot_gen,
+                "policy": {
+                    "generation": p["generation"],
+                    "sharing": p["sharing"],
+                    "bots": p["bots"],
+                    "cap": p["daily_cap_bytes"],
                 },
-                epoch,
-            )
-            if isinstance(code, dict):
-                return {"tunnel_id": tunnel, "ticket": code["ticket"], "exit": {"runner_id": exit_rid, "name": name}}
-            if code != "exit_stale":
-                break
-        refusals = {
-            "exit_offline": ("offline", f"{name} is offline", 409),
-            "exit_not_shared": ("not_shared", f"{name} doesn't share its internet with this bot", 403),
-            "exit_over_cap": ("over_cap", f"{name} reached its daily limit", 429),
-            "exit_busy": ("busy", f"{name} has too many connections open; try again shortly", 429),
-        }
-        refuse(
-            *refusals.get(code, ("unavailable", f"The relay is unavailable, so {name} can't be used right now", 503))
+            },
+            epoch,
         )
-
-    return {"choices": choices}
+        if isinstance(code, dict):
+            return {"tunnel_id": tunnel, "ticket": code["ticket"], "exit": {"runner_id": exit_rid, "name": name}}
+        if code != "exit_stale":
+            break
+    refusals = {
+        "exit_offline": ("offline", f"{name} is offline", 409),
+        "exit_not_shared": ("not_shared", f"{name} doesn't share its internet with this bot", 403),
+        "exit_over_cap": ("over_cap", f"{name} reached its daily limit", 429),
+        "exit_busy": ("busy", f"{name} has too many connections open; try again shortly", 429),
+    }
+    _refuse(*refusals.get(code, ("unavailable", f"The relay is unavailable, so {name} can't be used right now", 503)))

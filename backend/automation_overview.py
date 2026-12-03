@@ -16,15 +16,19 @@ signed in, as GET /api/v2/heartbeat is."""
 import json
 from datetime import timedelta
 
+from fastapi import Request
+
+from . import api_routing
 from . import automation_engine as E
 from . import automation_flow as F
 from .store import H, Problem
 from .api_contract import api_v2
+from .deps import Injected
 
 # range: (seconds, buckets). 5m is 10 of 30s, 1h 12 of 5 min, 24h 24 of an hour, 7d 28 of 6 hours.
 RANGES = {"5m": (300, 10), "1h": (3600, 12), "24h": (86400, 24), "7d": (7 * 86400, 28)}
 KINDS = ("message", "task_received", "schedule", "webhook", "event", "due", "system")
-LISTENING = "listening"  # a listening has its own page: the overview leaves it out unless `ids` names it
+LISTENING = "listening"  # a listening has its own page: the overview leaves it out unless `ids` or `trigger` names it
 STATUSES = {
     "done": ("ok", "empty", "skipped"),
     "ok": ("ok", "empty", "skipped"),
@@ -45,6 +49,7 @@ STEP_WORDS = {
     "decide": "Decide",
     "llm": "LLM",
     "find": "Find",
+    "gather": "Gather",
     "bot_turn": "Bot turn",
     "paths": "Paths",
     "action": "Action",
@@ -63,6 +68,7 @@ DONE_WORDS = {
     "call_webhook": "Webhook called",
     "assign": "Assigned",
     "unsubscribe": "Unsubscribed",
+    "notify_person": "Notified",
 }
 ACTION_WORDS = {
     "archive": "Archive",
@@ -78,6 +84,7 @@ ACTION_WORDS = {
     "call_webhook": "Call a webhook",
     "assign": "Assign",
     "unsubscribe": "Unsubscribe",
+    "notify_person": "Notify person",
 }
 
 
@@ -186,8 +193,8 @@ def visible(c, who, settings=None):
 
 def _pick(rows, trigger="", owner="", ids=""):
     kinds = {k for k in str(trigger or "").split(",") if k}
-    if kinds - set(KINDS):
-        raise Problem("invalid", "trigger is one or more of " + ", ".join(KINDS), 422)
+    if kinds - set(KINDS + (LISTENING,)):
+        raise Problem("invalid", "trigger is one or more of " + ", ".join(KINDS + (LISTENING,)), 422)
     wanted = [i for i in str(ids or "").split(",") if i]
     if len(wanted) > IDS_MAX:
         raise Problem("invalid", f"ids names at most {IDS_MAX} automations", 422)
@@ -196,7 +203,7 @@ def _pick(rows, trigger="", owner="", ids=""):
         (r, f)
         for r, f in rows
         if (not kinds or kind_of(f) in kinds)
-        and (kind_of(f) != LISTENING or r["id"] in wanted)
+        and (kind_of(f) != LISTENING or r["id"] in wanted or LISTENING in kinds)
         and (not owner or r["owner_id"] == owner)
         and (not wanted or r["id"] in wanted)
     ]
@@ -656,51 +663,57 @@ def stats(c, who, rng="1h", settings=None):
     }
 
 
-def install(app, store, auth):
-    """Registered before GET /api/v2/automations/{aid}, which would read `runs` and `stats` as ids."""
-    from fastapi import Request
+# Included before GET /api/v2/automations/{aid}, which would read `runs` and `stats` as ids.
+router = api_routing.router()
 
-    @app.get(
-        "/api/v2/automations/runs",
-        **api_v2(
-            "Automations",
-            "listAllAutomationRuns",
-            "Runs across every automation you may see in the last range (5m, 1h, 24h, 7d), newest first: what started each, its outcome or failing step, steps, time and cost; status, trigger, owner and ids narrow it (before → next)",
-            "AutomationOverviewRuns",
-        ),
-    )
-    def automations_all_runs(
-        request: Request,
-        range: str = "1h",
-        status: str = "",
-        trigger: str = "",
-        owner: str = "",
-        ids: str = "",
-        limit: int = 50,
-        before: str = "",
-    ):
-        """Runs across every automation you may see, newest first, in the last `range` (5m, 1h, 24h, 7d): what started
-        each, its outcome or failing step, its step count, time and cost; no step detail. `status` (done, failed,
-        waiting, running, held), `trigger` (kinds, comma-separated, `system` for Tico's own jobs), `owner` and `ids` narrow
-        it; `next` is the `before` for the page after."""
-        who = request.state.identity
-        with store.read() as c:
-            auth.domain(who)
-            return runs(c, who, range, status, trigger, owner, ids, limit, before, store.settings)
 
-    @app.get(
-        "/api/v2/automations/stats",
-        **api_v2(
-            "Automations",
-            "getAutomationStats",
-            "Runs, failures and cost per automation you may see over the range, in buckets oldest first, with totals",
-            "AutomationStats",
-        ),
-    )
-    def automations_stats(request: Request, range: str = "1h"):
-        """Runs, failures and cost per automation you may see over the last `range` (5m, 1h, 24h, 7d), each split into
-        buckets oldest first (10 of 30s, 12 of 5 min, 24 of an hour, 28 of 6 hours), and the totals the same way."""
-        who = request.state.identity
-        with store.read() as c:
-            auth.domain(who)
-            return stats(c, who, range, store.settings)
+@router.get(
+    "/api/v2/automations/runs",
+    **api_v2(
+        "Automations",
+        "listAllAutomationRuns",
+        "Runs across every automation you may see in the last range (5m, 1h, 24h, 7d), newest first: what started each, its outcome or failing step, steps, time and cost; status, trigger, owner and ids narrow it (before → next)",
+        "AutomationOverviewRuns",
+    ),
+)
+def automations_all_runs(
+    request: Request,
+    deps: Injected,
+    range: str = "1h",
+    status: str = "",
+    trigger: str = "",
+    owner: str = "",
+    ids: str = "",
+    limit: int = 50,
+    before: str = "",
+):
+    """Runs across every automation you may see, newest first, in the last `range` (5m, 1h, 24h, 7d): what started
+    each, its outcome or failing step, its step count, time and cost; no step detail. `status` (done, failed,
+    waiting, running, held), `trigger` (kinds, comma-separated, `system` for Tico's own jobs), `owner` and `ids` narrow
+    it; `next` is the `before` for the page after."""
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    with store.read() as c:
+        auth.domain(who)
+        return runs(c, who, range, status, trigger, owner, ids, limit, before, store.settings)
+
+
+@router.get(
+    "/api/v2/automations/stats",
+    **api_v2(
+        "Automations",
+        "getAutomationStats",
+        "Runs, failures and cost per automation you may see over the range, in buckets oldest first, with totals",
+        "AutomationStats",
+    ),
+)
+def automations_stats(request: Request, deps: Injected, range: str = "1h"):
+    """Runs, failures and cost per automation you may see over the last `range` (5m, 1h, 24h, 7d), each split into
+    buckets oldest first (10 of 30s, 12 of 5 min, 24 of an hour, 28 of 6 hours), and the totals the same way."""
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    with store.read() as c:
+        auth.domain(who)
+        return stats(c, who, range, store.settings)

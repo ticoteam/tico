@@ -1,8 +1,8 @@
 import { infiniteQueryOptions, keepPreviousData, queryOptions, type InfiniteData } from '@tanstack/react-query';
-import { api } from '@/api/client';
-import type { SearchThreadsResponse } from '@/api/schema';
+import { api, operation } from '@/api/client';
+import type { OrganizeMailMessagesBody } from '@/api/schema';
 import { keys, queryClient, quietRoot, write } from '@/data';
-import { toPage, type Letter, type ListPage, type Member, type Mention, type Text, type Thread, type ThreadList, type Update } from './model';
+import { toPage, type DmAsk, type Letter, type ListPage, type Member, type Mention, type Text, type Thread, type ThreadList, type Update } from './model';
 import { chatActor } from '@/lib';
 
 const enc = encodeURIComponent;
@@ -50,7 +50,7 @@ export const threadListQuery = infiniteQueryOptions({
   queryKey: threadKeys.list,
   // Route loaders share this request with the menu's Threads tab, even while its observers unmount: no signal.
   queryFn: async ({ pageParam }): Promise<ListPage> =>
-    toPage(await api.get<Parameters<typeof toPage>[0]>(`/api/v2/threads${qs({ sort: 'recent', limit: PAGE, cursor: pageParam })}`)),
+    toPage((await operation('GET /api/v2/threads', { query: { sort: 'recent', limit: PAGE, cursor: pageParam } })) as Parameters<typeof toPage>[0]),
   initialPageParam: null as string | null,
   getNextPageParam: (last) => last.next ?? undefined,
 });
@@ -60,10 +60,10 @@ export const threadListQuery = infiniteQueryOptions({
 export const threadSearchQuery = (words: string, limit: number) =>
   queryOptions({
     queryKey: ['threads', 'search', words, limit] as const,
-    queryFn: ({ signal }) => api.get<SearchThreadsResponse>(`/api/v2/threads/search${qs({ q: words, limit })}`, { signal }),
+    queryFn: ({ signal }) => operation('GET /api/v2/threads/search', { query: { q: words || undefined, limit } }, { signal }),
   });
 
-const readThread = (id: string, signal: AbortSignal) => api.get<Thread>(`/api/v2/threads/${enc(id)}`, { signal });
+const readThread = (id: string, signal: AbortSignal): Promise<Thread> => operation('GET /api/v2/threads/{thread_id}', { path: { thread_id: id } }, { signal });
 
 /** One thread: the view and its first page of members. */
 export const threadQuery = (id: string) =>
@@ -72,18 +72,20 @@ export const threadQuery = (id: string) =>
     queryFn: ({ signal }) => readThread(id, signal),
   });
 
-/** Catch up's badge alone: how many threads have something new, their roots, and those that mention you. */
+/** Catch up's badge alone: how many threads have something new, their roots, those that mention you, and the DMs from a
+    person with something you have not read (`dms`). */
 export interface CatchUpCount {
   count: number;
   ids: string[];
   mentions: Mention[];
+  dms?: DmAsk[];
 }
 
 /** Whether Tico has something to catch you up on, and which conversations ask you (the Dot). Read from Catch up's
     count, not its cards: the menu shows none, and the cards cost the server most of the read. */
 export const catchUpQuery = queryOptions({
   queryKey: threadKeys.catchUp,
-  queryFn: ({ signal }) => api.get<CatchUpCount>('/api/v2/threads/catch-up/count', { signal }),
+  queryFn: async ({ signal }) => (await operation('GET /api/v2/threads/catch-up/count', {}, { signal })) as CatchUpCount,
 });
 
 /**
@@ -99,7 +101,7 @@ export const chatQuery = (chat: string, only?: 'private') => {
       const actor = chatActor(chat);
       if (!actor) throw new Error('not a chat address');
       // `private`: the Agent bar's, the member-private DM `/threads/dm/messages` writes to (never an older pair chat)
-      return api.get<Thread>(`/api/v2/threads/dm${qs({ with: actor, ...(only && { private: 'true' }) })}`, { signal });
+      return operation('GET /api/v2/threads/dm', { query: { with: actor, ...(only && { private: true }) } }, { signal });
     },
   });
 };
@@ -108,7 +110,7 @@ export const chatQuery = (chat: string, only?: 'private') => {
 export const teamThreadQuery = (group: string) =>
   queryOptions({
     queryKey: threadKeys.team(group),
-    queryFn: ({ signal }) => api.get<Thread>(`/api/v2/threads/home/${enc(`group:${group}`)}`, { signal }),
+    queryFn: ({ signal }): Promise<Thread> => operation('GET /api/v2/threads/home/{actor}', { path: { actor: `group:${group}` } }, { signal }),
     staleTime: Infinity,
   });
 
@@ -127,7 +129,7 @@ export function renameThread(id: string, title: string) {
   return write({
     key: [threadKeys.list, threadKeys.view(id)],
     optimistic: (d: ThreadList | Thread | undefined) => (d && 'pages' in d ? p.list(d) : p.view(d)),
-    send: (idempotencyKey) => api.patch<Thread>(`/api/v2/threads/${enc(id)}`, { title }, { idempotencyKey }),
+    send: (idempotencyKey) => operation('PATCH /api/v2/threads/{thread_id}', { path: { thread_id: id }, body: { title } }, { idempotencyKey }),
   });
 }
 
@@ -138,7 +140,7 @@ export async function archiveThread(id: string, archived: boolean) {
     wait: archived,
     optimistic: (d: ThreadList | undefined) =>
       d && { ...d, pages: d.pages.map((p) => ({ ...p, rows: p.rows.filter((t) => t.id !== id || !archived) })) },
-    send: (idempotencyKey) => api.patch<Thread>(`/api/v2/threads/${enc(id)}`, { archived }, { idempotencyKey }),
+    send: (idempotencyKey) => operation('PATCH /api/v2/threads/{thread_id}', { path: { thread_id: id }, body: { archived } }, { idempotencyKey }),
   });
   void queryClient.invalidateQueries({ queryKey: memberKeys.archived });
   return out;
@@ -152,7 +154,7 @@ export async function addPeople(id: string, actors: string[]) {
       t && { ...t, members: { ...t.members, members: [...(t.members?.members ?? []), ...actors.map((actor): Member => ({ actor }))] } },
     send: async (idempotencyKey) => {
       for (const actor of actors)
-        await api.post(`/api/v2/threads/${enc(id)}/members`, { actor }, { idempotencyKey: `${idempotencyKey}:${actor}` });
+        await operation('POST /api/v2/threads/{thread_id}/members', { path: { thread_id: id }, body: { actor } }, { idempotencyKey: `${idempotencyKey}:${actor}` });
     },
   });
   void queryClient.invalidateQueries({ queryKey: view });
@@ -167,10 +169,15 @@ export function readAll(ids: string[]) {
       if ('pages' in d)
         return { ...d, pages: d.pages.map((p) => ({ ...p, rows: p.rows.map((t) => (ids.includes(t.id) ? { ...t, me: { ...t.me, unread: 0 } } : t)) })) };
       const kept = d.ids.filter((id) => !ids.includes(id));
-      return { count: Math.max(0, d.count - (d.ids.length - kept.length)), ids: kept, mentions: d.mentions.filter((m) => !ids.includes(m.id)) };
+      return {
+        count: Math.max(0, d.count - (d.ids.length - kept.length)),
+        ids: kept,
+        mentions: d.mentions.filter((m) => !ids.includes(m.id)),
+        ...(d.dms && { dms: d.dms.filter((m) => !ids.includes(m.id)) }),
+      };
     },
     send: async (idempotencyKey) => {
-      for (const id of ids) await api.post(`/api/v2/threads/${enc(id)}/read-all`, {}, { idempotencyKey: `${idempotencyKey}:${id}` });
+      for (const id of ids) await operation('POST /api/v2/threads/{thread_id}/read-all', { path: { thread_id: id }, body: {} }, { idempotencyKey: `${idempotencyKey}:${id}` });
     },
   });
 }
@@ -184,7 +191,7 @@ export function groupDm(members: string[], title: string) {
   return write({
     key: threadKeys.list,
     optimistic: (d: ThreadList | undefined) => d,
-    send: (idempotencyKey) => api.post<Thread>('/api/v2/threads/dm', { members, title }, { idempotencyKey }),
+    send: (idempotencyKey): Promise<Thread> => operation('POST /api/v2/threads/dm', { body: { members, title } }, { idempotencyKey }),
     settle: (d: ThreadList | undefined, t) => {
       const [first, ...more] = d?.pages ?? [];
       if (!d || !first || !t?.id) return d;
@@ -213,13 +220,6 @@ export const mailboxesQuery = queryOptions({
   queryFn: async ({ signal }) => (await api.get<{ mailboxes?: Mailbox[] }>('/api/v2/mail/mailboxes', { signal })).mailboxes ?? [],
 });
 
-/** A mailbox's inbox, its first page: what the menu's Threads list shows from it (the mailbox page reads the rest). */
-export const inboxQuery = (box: string) =>
-  queryOptions({
-    queryKey: [...mailKeys.list(box), 'inbox'] as const,
-    queryFn: ({ signal }) => api.get<{ messages: Letter[] }>(`/api/v2/mail/messages${qs({ mailbox: box, label: INBOX, limit: PAGE })}`, { signal }),
-  });
-
 export const letterQuery = (box: string, id: string) =>
   queryOptions({
     queryKey: mailKeys.letter(box, id),
@@ -235,7 +235,7 @@ export function replyMail(box: string, thread: string, body: string) {
     optimistic: (d: Letter[] | undefined) => d,
     send: async (idempotencyKey) => {
       const d = await api.post<{ draft: string; thread?: string }>('/api/v2/mail/drafts', { mailbox: box, body, reply_to: thread }, { idempotencyKey });
-      return api.post<{ send: unknown }>('/api/v2/email/sends', { mailbox: box, draft_id: d.draft, thread_id: d.thread || thread }, { idempotencyKey: `${idempotencyKey}:send` });
+      return operation('POST /api/v2/email/sends', { body: { mailbox: box, draft_id: d.draft, thread_id: d.thread || thread } }, { idempotencyKey: `${idempotencyKey}:send` });
     },
   });
 }
@@ -246,21 +246,17 @@ const mailLists = (box: string) => {
   const found = queryClient.getQueriesData({ queryKey: mailKeys.list(box) }).map(([k]) => k);
   return found.length ? found : [mailKeys.list(box)];
 };
-const organize = (box: string, action: string, ids: string[], idempotencyKey: string) =>
-  api.post('/api/v2/mail/messages/organize', { mailbox: box, action, ids }, { idempotencyKey });
+const organize = (box: string, action: OrganizeMailMessagesBody['action'], ids: string[], idempotencyKey: string) =>
+  operation('POST /api/v2/mail/messages/organize', { body: { mailbox: box, action, ids } }, { idempotencyKey });
 
 /** Archive a mail thread (Gmail takes it out of the inbox; nothing is deleted): its row leaves the list once the server has
     taken it. */
 export function archiveMail(box: string, thread: string, letters: string[]) {
   return write({
     key: mailLists(box),
-    // the mailbox page's lists and the menu's inbox (one page, no `pages`)
+    // the mailbox's lists: its inbox (the Mail page's and the menu's) and each search
     wait: true,
-    optimistic: (d: MailList | { messages: Letter[] } | undefined) => {
-      const keep = (list: Letter[]) => list.filter((l) => l.thread_id !== thread);
-      if (!d) return d;
-      return 'pages' in d ? { ...d, pages: d.pages.map((p) => ({ ...p, messages: keep(p.messages) })) } : { ...d, messages: keep(d.messages) };
-    },
+    optimistic: (d: MailList | undefined) => d && { ...d, pages: d.pages.map((p) => ({ ...p, messages: p.messages.filter((l) => l.thread_id !== thread) })) },
     send: (idempotencyKey) => organize(box, 'archive', letters, idempotencyKey),
   });
 }
@@ -269,11 +265,8 @@ export function archiveMail(box: string, thread: string, letters: string[]) {
 export function markMailUnread(box: string, letter: string) {
   return write({
     key: mailLists(box),
-    optimistic: (d: MailList | { messages: Letter[] } | undefined) => {
-      const mark = (list: Letter[]) => list.map((l) => (l.msg_id === letter ? { ...l, labels: [...(l.labels ?? []), 'UNREAD'] } : l));
-      if (!d) return d;
-      return 'pages' in d ? { ...d, pages: d.pages.map((p) => ({ ...p, messages: mark(p.messages) })) } : { ...d, messages: mark(d.messages) };
-    },
+    optimistic: (d: MailList | undefined) =>
+      d && { ...d, pages: d.pages.map((p) => ({ ...p, messages: p.messages.map((l) => (l.msg_id === letter ? { ...l, labels: [...(l.labels ?? []), 'UNREAD'] } : l)) })) },
     send: (idempotencyKey) => organize(box, 'mark_unread', [letter], idempotencyKey),
   });
 }
@@ -284,11 +277,11 @@ export function markMailUnread(box: string, letter: string) {
 export const textsBySenderQuery = (from?: string) =>
   infiniteQueryOptions({
     queryKey: from ? [...textKeys.list, from] as const : textKeys.list,
-    queryFn: ({ pageParam, signal }) =>
-      api.get<{ messages: Text[]; next?: number | null }>(
-        `/api/v2/inbound/messages${qs({ kind: 'sms', from, limit: PAGE, before: pageParam })}`,
-        { signal },
-      ),
+    queryFn: async ({ pageParam, signal }) => {
+      const page = await operation('GET /api/v2/inbound/messages', { query: { kind: 'sms', from: from || undefined, limit: PAGE, before: pageParam } }, { signal });
+      // received_at is epoch seconds on the wire (backend/inbound.py); the pages read a Text's as an ISO time.
+      return { ...page, messages: page.messages.map((m): Text => ({ ...m, received_at: new Date(m.received_at * 1000).toISOString() })) };
+    },
     initialPageParam: null as number | null,
     getNextPageParam: (last) => last.next ?? undefined,
   });
@@ -302,9 +295,7 @@ export const textQuery = (id: string) =>
       let text = '';
       let offset = 0;
       while (true) {
-        const part = await api.get<{ text: string; next_offset?: number | null }>(
-          `/api/v2/inbound/messages/${enc(id)}${qs({ offset: offset || undefined })}`, { signal },
-        );
+        const part = await operation('GET /api/v2/inbound/messages/{ident}', { path: { ident: id }, query: { offset: offset || undefined } }, { signal });
         text += part.text;
         if (part.next_offset == null || part.next_offset <= offset) return { text };
         offset = part.next_offset;
@@ -327,10 +318,10 @@ export const updateListQuery = (tab: UpdateTab) =>
   infiniteQueryOptions({
     queryKey: updateKeys.list(tab),
     // The menu can stop observing while the page loader still needs the same request.
-    queryFn: ({ pageParam }) =>
-      api.get<UpdatePage>(
-        `/api/v2/updates${qs({ kind: tab === 'daily' || tab === 'weekly' ? tab : undefined, archive: tab === 'archive' || undefined, limit: PAGE, before: pageParam })}`,
-      ),
+    queryFn: async ({ pageParam }) =>
+      (await operation('GET /api/v2/updates', {
+        query: { kind: tab === 'daily' || tab === 'weekly' ? tab : undefined, archive: tab === 'archive' || undefined, limit: PAGE, before: pageParam },
+      })) as UpdatePage,
     initialPageParam: null as string | null,
     getNextPageParam: (last) => last.next_before ?? undefined,
   });
@@ -338,7 +329,7 @@ export const updateListQuery = (tab: UpdateTab) =>
 export const updateQuery = (id: string) =>
   queryOptions({
     queryKey: updateKeys.one(id),
-    queryFn: async ({ signal }) => (await api.get<{ update: Update }>(`/api/v2/updates/${enc(id)}`, { signal })).update,
+    queryFn: async ({ signal }) => (await operation('GET /api/v2/updates/{uid}', { path: { uid: id } }, { signal })).update as Update,
   });
 
 const TABS: UpdateTab[] = ['all', 'daily', 'weekly', 'archive'];
@@ -360,7 +351,7 @@ export function markUpdatesRead(ids: string[] | 'all', read = true) {
     key: [...TABS.map(updateKeys.list), ...details],
     optimistic: (d: UpdateList | Update | undefined) => d && ('pages' in d ? markList(d) : { ...d, read }),
     send: (idempotencyKey) =>
-      api.post('/api/v2/updates/read', ids === 'all' ? { all: true } : { ids, read }, { idempotencyKey }),
+      operation('POST /api/v2/updates/read', { body: ids === 'all' ? { all: true } : { ids, read } }, { idempotencyKey }),
   });
 }
 
@@ -370,7 +361,7 @@ export function archiveUpdates(ids: string[], archived = true) {
     key: TABS.map(updateKeys.list),
     optimistic: (d: UpdateList | undefined) =>
       d && { ...d, pages: d.pages.map((p) => ({ ...p, updates: p.updates.map((u) => (ids.includes(u.id) ? { ...u, archived } : u)) })) },
-    send: (idempotencyKey) => api.post('/api/v2/updates/archive', { ids, archived }, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/updates/archive', { body: { ids, archived } }, { idempotencyKey }),
   });
 }
 
@@ -399,7 +390,7 @@ export const membersQuery = (id: string) =>
   infiniteQueryOptions({
     queryKey: memberKeys.list(id),
     queryFn: ({ pageParam, signal }) =>
-      api.get<MemberPage>(`/api/v2/threads/${enc(id)}/members${qs({ limit: 200, cursor: pageParam })}`, { signal }),
+      operation('GET /api/v2/threads/{thread_id}/members', { path: { thread_id: id }, query: { limit: 200, cursor: pageParam } }, { signal }),
     initialPageParam: null as string | null,
     getNextPageParam: (last) => last.next_cursor ?? undefined,
   });
@@ -419,7 +410,7 @@ export async function removeMember(id: string, actor: string) {
       if ('pages' in d) return { ...d, pages: d.pages.map((p) => ({ ...p, members: p.members.filter((m) => m.actor !== actor) })) };
       return { ...d, members: { ...d.members, members: (d.members?.members ?? []).filter((m) => m.actor !== actor) } };
     },
-    send: (idempotencyKey) => api.delete(`/api/v2/threads/${enc(id)}/members/${enc(actor)}`, { idempotencyKey }),
+    send: (idempotencyKey) => operation('DELETE /api/v2/threads/{thread_id}/members/{actor}', { path: { thread_id: id, actor } }, { idempotencyKey }),
   });
   refreshThread(id);
   return out;
@@ -433,7 +424,7 @@ export async function followThread(id: string, notify: Notify) {
   const out = await write({
     key: [threadKeys.list, threadKeys.view(id)],
     optimistic: (d: ThreadList | Thread | undefined) => (d && 'pages' in d ? p.list(d) : p.view(d)),
-    send: (idempotencyKey) => api.put(`/api/v2/threads/${enc(id)}/follow`, { notify }, { idempotencyKey }),
+    send: (idempotencyKey) => operation('PUT /api/v2/threads/{thread_id}/follow', { path: { thread_id: id }, body: { notify } }, { idempotencyKey }),
   });
   return out;
 }
@@ -451,7 +442,7 @@ export function changeThread(id: string, change: ThreadChange) {
   return write({
     key: [threadKeys.list, threadKeys.view(id)],
     optimistic: (d: ThreadList | Thread | undefined) => (d && 'pages' in d ? p.list(d) : p.view(d)),
-    send: (idempotencyKey) => api.patch<Thread>(`/api/v2/threads/${enc(id)}`, change, { idempotencyKey }),
+    send: (idempotencyKey) => operation('PATCH /api/v2/threads/{thread_id}', { path: { thread_id: id }, body: change }, { idempotencyKey }),
     settle: (d: ThreadList | Thread | undefined, t) => (d && !('pages' in d) && t?.id ? { ...d, ...t, members: d.members } : d),
   });
 }
@@ -462,11 +453,12 @@ export interface Summary {
 }
 
 /** Tico reads what is new here and posts a summary in the person's own chat with Tico. */
-export const summarizeThread = (id: string) => api.post<Summary>(`/api/v2/threads/${enc(id)}/catch-up`, { scope: 'subtree' });
+export const summarizeThread = (id: string): Promise<Summary> =>
+  operation('POST /api/v2/threads/{thread_id}/catch-up', { path: { thread_id: id }, body: { scope: 'subtree' } });
 
 /** A bot's Home: open the messages from before it had its own room to the Home's readers. */
 export async function openEarlier(id: string) {
-  const out = await api.post<{ home: string; messages: number }>(`/api/v2/threads/${enc(id)}/open-earlier`, {});
+  const out = await operation('POST /api/v2/threads/{thread_id}/open-earlier', { path: { thread_id: id } }); // the spec takes no body
   void queryClient.invalidateQueries({ queryKey: threadKeys.view(id) });
   void queryClient.invalidateQueries({ queryKey: keys.thread.timeline(id) });
   return out;
@@ -479,7 +471,7 @@ export function deleteThread(id: string) {
     wait: true,
     optimistic: (d: ThreadList | undefined) =>
       d && { ...d, pages: d.pages.map((p) => ({ ...p, rows: p.rows.filter((t) => t.id !== id) })) },
-    send: (idempotencyKey) => api.delete<{ deleted: string }>(`/api/v2/threads/${enc(id)}`, { idempotencyKey }),
+    send: (idempotencyKey) => operation('DELETE /api/v2/threads/{thread_id}', { path: { thread_id: id } }, { idempotencyKey }),
   });
 }
 
@@ -495,7 +487,7 @@ export const browseQuery = (q: string) =>
   infiniteQueryOptions({
     queryKey: memberKeys.browse(q),
     queryFn: ({ pageParam, signal }) =>
-      api.get<BrowsePage>(`/api/v2/threads/browse${qs({ limit: PAGE, q, cursor: pageParam })}`, { signal }),
+      operation('GET /api/v2/threads/browse', { query: { limit: PAGE, q: q || undefined, cursor: pageParam } }, { signal }),
     initialPageParam: null as string | null,
     getNextPageParam: (last) => last.next_cursor ?? undefined,
     staleTime: 30_000,
@@ -506,7 +498,7 @@ export const browseQuery = (q: string) =>
 /** Archived threads the viewer manages. */
 export const archivedQuery = infiniteQueryOptions({
   queryKey: memberKeys.archived,
-  queryFn: ({ pageParam, signal }) => api.get<BrowsePage>(`/api/v2/threads/archived${qs({ limit: PAGE, cursor: pageParam })}`, { signal }),
+  queryFn: ({ pageParam, signal }) => operation('GET /api/v2/threads/archived', { query: { limit: PAGE, cursor: pageParam } }, { signal }),
   initialPageParam: null as string | null,
   getNextPageParam: (last) => last.next_cursor ?? undefined,
   staleTime: 30_000,
@@ -521,7 +513,7 @@ export async function joinThread(id: string) {
     key: queryClient.getQueriesData({ queryKey: ['threads', 'browse'] }).map(([k]) => k),
     wait: true,
     optimistic: dropFrom(id),
-    send: (idempotencyKey) => api.put(`/api/v2/threads/${enc(id)}/follow`, { notify: 'live' }, { idempotencyKey }),
+    send: (idempotencyKey) => operation('PUT /api/v2/threads/{thread_id}/follow', { path: { thread_id: id }, body: { notify: 'live' } }, { idempotencyKey }),
   });
   void queryClient.invalidateQueries({ queryKey: threadKeys.list });
 }
@@ -532,7 +524,7 @@ export async function unarchiveThread(id: string) {
     key: memberKeys.archived,
     wait: true,
     optimistic: dropFrom(id),
-    send: (idempotencyKey) => api.patch<Thread>(`/api/v2/threads/${enc(id)}`, { archived: false }, { idempotencyKey }),
+    send: (idempotencyKey) => operation('PATCH /api/v2/threads/{thread_id}', { path: { thread_id: id }, body: { archived: false } }, { idempotencyKey }),
   });
   void queryClient.invalidateQueries({ queryKey: threadKeys.list });
 }
@@ -636,7 +628,8 @@ export function removeViewer(bot: string) {
 
 /** The inbox, or with words every mail they find (as Gmail searches). Gmail's list with neither is all mail, archived
     too: an archived mail would come back on the next read. While new words load, the rows already shown stay (the
-    search field keeps focus). */
+    search field keeps focus). The inbox is also what the menu's Threads list shows of the mailbox, its first page:
+    one read for both (each read of a page is one Gmail list and a request per mail). */
 export const mailFindQuery = (box: string, q?: string) =>
   infiniteQueryOptions({
     queryKey: [...mailKeys.list(box), { q: q ?? '' }] as const,
@@ -651,3 +644,13 @@ export const mailFindQuery = (box: string, q?: string) =>
     placeholderData: (previous, last) => (last?.queryKey[2] === box ? previous : undefined),
     enabled: !!box,
   });
+
+/** The mailbox's inbox down to its first page, as the Mail page leaves it: the menu still shows that page, and every
+    page held would be read again on each refresh of it. Stale stays stale. */
+export function keepInboxFirstPage(box: string): void {
+  const key = mailFindQuery(box).queryKey;
+  const state = queryClient.getQueryState(key);
+  if (!state?.data || state.data.pages.length < 2) return;
+  queryClient.setQueryData(key, (d) => d && { pages: d.pages.slice(0, 1), pageParams: d.pageParams.slice(0, 1) }, { updatedAt: state.dataUpdatedAt });
+  if (state.isInvalidated) void queryClient.invalidateQueries({ queryKey: key, exact: true, refetchType: 'none' });
+}

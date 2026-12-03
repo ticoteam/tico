@@ -101,3 +101,13 @@ export function keepOnCall(raw: string, base: NavDecision, ctx: NavContext & { c
 export function signInOver(committedUrl: string, origin: string): boolean {
   return parse(committedUrl)?.origin === origin;
 }
+
+/**
+ * A top-level navigation the company's own page starts (on the company, not on its sign-in page) that is not itself a
+ * sign-in: a chain an earlier /auth/login started but never committed (cancelled, or a link pressed instead) is over.
+ */
+export function leftSignIn(fromUrl: string, toUrl: string, origin: string): boolean {
+  const from = parse(fromUrl);
+  if (!from || from.origin !== origin || from.pathname === LOGIN_PATH) return false;
+  return decideNavigation(toUrl, { origin, others: [], signingIn: false }).kind !== 'sign-in';
+}

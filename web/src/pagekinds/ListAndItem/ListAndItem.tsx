@@ -1,5 +1,5 @@
 import { Link, type LinkProps } from '@tanstack/react-router';
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { FillContext } from '@/kit/Button';
 import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
@@ -115,6 +115,8 @@ export interface ItemHeadProps {
   back?: { to: string; label: string; search?: LinkProps['search'] };
   /** Before the title: a face (36 at most). */
   lead?: ReactNode;
+  /** Right after the title, in the head's free width (an agent's status dots). */
+  status?: ReactNode;
   /** Right of the title, before "⋯". */
   actions?: ReactNode;
   /** "⋯": a menu node, or a function the plain "⋯" button calls. */
@@ -132,11 +134,22 @@ export interface ItemHeadProps {
 }
 
 /** The open item's head, one bar tall, its title in one line. */
-export function ItemHead({ title, target, back, lead, actions, more, onRename, renaming, onRenamingChange, renameLabel = 'Name' }: ItemHeadProps) {
-  const [own, setOwn] = useState(false);
-  const editing = !!onRename && (renaming ?? own);
+export function ItemHead({ title, target, back, lead, status, actions, more, onRename, renaming, onRenamingChange, renameLabel = 'Name' }: ItemHeadProps) {
+  const itemKey = target ?? title;
+  const [ownFor, setOwnFor] = useState<string | null>(null);
+  const [synced, setSynced] = useState({ key: itemKey, stale: false });
+  if (synced.key !== itemKey) {
+    setSynced({ key: itemKey, stale: !!renaming });
+  } else if (synced.stale && !renaming) {
+    setSynced({ key: itemKey, stale: false });
+  }
+  useEffect(() => {
+    if (synced.stale) onRenamingChange?.(false);
+  }, [synced.stale, onRenamingChange]);
+  const own = ownFor === itemKey;
+  const editing = !!onRename && (renaming !== undefined ? renaming && !synced.stale : own);
   const setEditing = (on: boolean) => {
-    setOwn(on);
+    setOwnFor(on ? itemKey : null);
     onRenamingChange?.(on);
   };
   if (editing)
@@ -144,6 +157,7 @@ export function ItemHead({ title, target, back, lead, actions, more, onRename, r
       <header className="conv-head">
         {lead}
         <EditableTitle
+          key={itemKey}
           title={title}
           label={renameLabel}
           onDone={(next) => {
@@ -164,6 +178,7 @@ export function ItemHead({ title, target, back, lead, actions, more, onRename, r
       <h2 data-target={target} title={title} className={onRename ? 'is-editable' : undefined} onClick={onRename ? () => setEditing(true) : undefined}>
         {title}
       </h2>
+      {status && <span className="head-status">{status}</span>}
       <span className="grow" />
       {actions}
       {typeof more === 'function' ? <IconButton icon="more" label="More" onClick={more} /> : more}

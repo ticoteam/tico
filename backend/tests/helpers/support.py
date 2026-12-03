@@ -6,7 +6,7 @@ import secrets
 from pathlib import Path
 import httpx
 import pytest
-from backend import support
+from backend.modules.support import support
 from backend.tests.helpers.onboarding import signed_in
 
 

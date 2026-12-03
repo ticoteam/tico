@@ -35,12 +35,17 @@ import logging
 import secrets
 import time
 import urllib.parse
+from typing import cast
+import sqlite3
+from contextlib import AbstractContextManager
 
-from fastapi import Request
+from fastapi import FastAPI, Request
 from fastapi.responses import RedirectResponse
 
+from . import api_routing, channel_hooks
 from . import models as M
 from . import outbound_http, routines
+from .deps import Injected
 from .google_workspace import acts as acts_allowed, oauth_client, permissions
 from .store import H, P, Problem
 
@@ -436,247 +441,284 @@ def view(row, mailbox, syncing, source, may=None):
     return out
 
 
-def install(app, store, mutate):
+def wire(app: FastAPI) -> None:
     """The person's own routes: their status, connect, Google's callback, and disconnect."""
-    settings = store.settings
-    from . import google_tokens, reconnects
+    from . import google_tokens
 
+    store = app.state.deps.store
     google_tokens.use_store(store)
 
-    def person_view(c, who):
+
+def _watched(c, mailbox):
+    """Whether the server reads this mailbox's mail (backend/gmail_watch.py `due`): it has an active row that is not
+    awaiting its person, and a credential on the server covers it."""
+    from . import gmail_watch
+
+    box = channel_hooks.mail().row(c, mailbox)
+    ready = bool(box) and box["status"] == "active" and (box["kind"] == "shared" or bool(box["person_id"]))
+    return ready and gmail_watch.watched(c, mailbox)
+
+
+def _person_view(settings, c, who):
+    pid = require_self(who)
+    mailbox, _ = mailbox_for(c, pid)
+    syncing = _watched(c, mailbox)
+    row = c.execute("SELECT * FROM google_connects WHERE person_id=?", (pid,)).fetchone()
+    if row and row["mailbox"] != mailbox:
+        row = None  # their mailbox changed since: the old connection says nothing about this one
+    return view(row, mailbox, syncing, app_source(c, settings), permissions(c))
+
+
+def _failed(store, row, kind):
+    """The exchange for `row`'s operation failed: it says why, and a grant connected before stays."""
+    with store.transaction() as c:
+        changed = c.execute(
+            "UPDATE google_connects SET status='failed',kind=?,message=NULL,hint=NULL,updated_at=? "
+            "WHERE person_id=? AND operation_id=? AND status='finishing'",
+            (kind, H.now(), row["person_id"], row["operation_id"]),
+        ).rowcount
+        if changed:
+            H.event(c, "human:" + row["person_id"], "mail.google.connect.failed", row["mailbox"], {"kind": kind})
+
+
+def _finish(store, settings, row, client, code, verifier):
+    """Trade the code for the grant, check it, and keep it sealed while this operation is still the row's."""
+    from . import connect_cards, google_tokens, reconnects
+
+    if client is None:
+        return _failed(store, row, "app_config")
+    try:
+        answer = google_token(
+            client,
+            {
+                "grant_type": "authorization_code",
+                "code": code,
+                "code_verifier": verifier,
+                "redirect_uri": redirect_uri(settings),
+            },
+        )
+    except Problem as refused:
+        kind = refused.extra.get("kind", "error")
+        return _failed(store, row, "code_rejected" if kind == "signin" else kind)
+    kind = refusal(answer, client[2], row["mailbox"])
+    if kind:
+        if kind != "no_refresh_token":
+            # Another account's grant, or one wider than asked, is not kept and is ended at Google (best effort).
+            revoke_at_google(answer.get("refresh_token") or answer.get("access_token"))
+        return _failed(store, row, kind)
+    scopes = granted_scopes(answer, client[2])
+    with store.transaction() as c:
+        sealed = google_tokens.seal(c, row["person_id"], row["operation_id"], row["mailbox"], answer["refresh_token"])
+        kept = c.execute(
+            "UPDATE google_connects SET status='connected',kind=NULL,message=NULL,hint=NULL,can=?,client_id=?,"
+            "grant_scopes=?,grant_sealed=?,grant_operation_id=operation_id,updated_at=? "
+            "WHERE person_id=? AND operation_id=? AND status='finishing'",
+            (
+                json.dumps(google_tokens.described(scopes)),
+                client[0],
+                json.dumps(scopes),
+                sealed,
+                H.now(),
+                row["person_id"],
+                row["operation_id"],
+            ),
+        ).rowcount
+        if not kept:
+            now = c.execute("SELECT * FROM google_connects WHERE person_id=?", (row["person_id"],)).fetchone()
+        else:
+            H.event(c, "human:" + row["person_id"], "mail.google.connected", row["mailbox"], {})
+            reconnects.google_connected(c, row["mailbox"])  # its tasks' reconnect cards end now
+            # The bot that showed them a Connect card just now checks it and confirms (backend/connect_cards.py).
+            connect_cards.connected(c, "human:" + row["person_id"], row["mailbox"])
+            # Their own mailbox gets its row, so the server watches it with no message bot (backend/gmail_watch.py).
+            channel_hooks.mail().ensure_own_mailboxes(
+                c, [(row["person_id"], row["mailbox"])], connection="personal", created_by="google_connect"
+            )
+            return
+    # The person disconnected, or connected again, while Google answered: this grant lost and is not kept. It is
+    # revoked at Google, unless the row still holds a live grant for the same mailbox from the same app: one
+    # client and one person share one grant at Google, so revoking would end that one too.
+    log.warning("google connect: operation %s is no longer current", row["operation_id"])
+    live = (
+        now is not None
+        and now["grant_sealed"] is not None
+        and now["client_id"] == client[0]
+        and str(now["mailbox"]).lower() == str(row["mailbox"]).lower()
+    )
+    if not live:
+        revoke_at_google(answer["refresh_token"])
+
+
+router = api_routing.router()
+
+
+@router.get("/api/v2/mail/google")
+def google_status(request: Request, deps: Injected):
+    """Your own Google connection: the mailbox it is for, its state, and why it failed."""
+    store = deps.store
+    settings = store.settings
+    with store.read() as c:
+        if not expiring(c):
+            return _person_view(settings, c, request.state.identity)
+    with store.transaction() as c:
+        expire(c)
+        return _person_view(settings, c, request.state.identity)
+
+
+@router.post("/api/v2/mail/google/connect")
+def google_connect(request: Request, body: M.Empty, deps: Injected):
+    from . import google_tokens
+
+    settings = deps.store.settings
+    mutate = deps.mutate
+    who = request.state.identity
+    ended = {}
+
+    def work(c):
+        pid = require_self(who)
+        client = oauth_client(c, settings)
+        if client is None:
+            raise Problem(
+                "google_app",
+                "This Tico server has no Google app set up, so Connect Google is not "
+                "available yet. Whoever runs the server sets TICO_GOOGLE_OAUTH_CLIENT_ID "
+                "and TICO_GOOGLE_OAUTH_CLIENT_SECRET (docs/mail.md).",
+                409,
+            )
+        mailbox, _ = mailbox_for(c, pid)
+        state = secrets.token_urlsafe(24)
+        verifier = secrets.token_urlsafe(64)
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+        query = {
+            "client_id": client[0],
+            "redirect_uri": redirect_uri(settings),
+            "response_type": "code",
+            "scope": " ".join(grantable(client[2], permissions(c))),
+            "access_type": "offline",
+            "prompt": "consent",
+            "login_hint": mailbox,
+            "state": state,
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+        }
+        now = H.now()
+        held = c.execute("SELECT * FROM google_connects WHERE person_id=?", (pid,)).fetchone()
+        if held and held["grant_sealed"] and str(held["mailbox"]).lower() != mailbox.lower():
+            # Their mailbox is another one now: the grant for the old one ends here, so it never serves the new.
+            try:
+                ended["refresh"] = google_tokens.unseal(c, dict(held))
+            except Problem:
+                pass  # a grant that cannot be opened cannot be revoked; it is forgotten all the same
+            c.execute(
+                "UPDATE google_connects SET can=NULL,client_id=NULL,grant_scopes=NULL,grant_sealed=NULL,"
+                "grant_operation_id=NULL WHERE person_id=?",
+                (pid,),
+            )
+        # A grant connected before for this mailbox stays in use until this sign-in's own grant replaces it.
+        c.execute(
+            "INSERT INTO google_connects(person_id,mailbox,status,oauth_state,verifier,operation_id,started_at,"
+            "created_at,updated_at) VALUES(?,?,'signing_in',?,?,?,?,?,?) "
+            "ON CONFLICT(person_id) DO UPDATE SET mailbox=excluded.mailbox,status='signing_in',"
+            "oauth_state=excluded.oauth_state,verifier=excluded.verifier,kind=NULL,message=NULL,hint=NULL,"
+            "operation_id=excluded.operation_id,started_at=excluded.started_at,updated_at=excluded.updated_at",
+            (pid, mailbox, state, verifier, new_operation(), time.time(), now, now),
+        )
+        H.event(c, who.actor, "mail.google.connect.start", mailbox, {})
+        return {"auth_url": AUTH_URI + "?" + urllib.parse.urlencode(query), "mailbox": mailbox}
+
+    answer = mutate(request, body, work)
+    if ended.get("refresh"):
+        revoke_at_google(ended.pop("refresh"))  # after the write, outside the lock
+    return answer
+
+
+@router.get(CALLBACK, include_in_schema=False)
+def google_callback(request: Request, deps: Injected, state: str = "", code: str = "", error: str = ""):
+    """Google sends the browser back here. The state must be one this same person started, still open; its code is
+    traded for the grant at once, outside the write lock."""
+    store = deps.store
+    settings = store.settings
+    who = request.state.identity
+    with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
+        expire(c)
+        row = (
+            c.execute("SELECT * FROM google_connects WHERE oauth_state=? AND status='signing_in'", (state,)).fetchone()
+            if state
+            else None
+        )
+        if (
+            not row
+            or who.role not in ("owner", "human")
+            or row["person_id"] != H.actor_id(who.actor)
+            or not secrets.compare_digest(row["oauth_state"], state)
+        ):
+            return RedirectResponse(INBOX, status_code=302)
+        now = H.now()
+        if error or not code:
+            kind = CALLBACK_ERRORS.get(error, "declined" if error else "error")
+            c.execute(
+                "UPDATE google_connects SET status='failed',kind=?,oauth_state=NULL,verifier=NULL,"
+                "updated_at=? WHERE person_id=?",
+                (kind, now, row["person_id"]),
+            )
+            H.event(c, who.actor, "mail.google.connect.failed", row["mailbox"], {"kind": kind})
+            return RedirectResponse(INBOX, status_code=302)
+        # The state and the verifier are spent here, before Google is asked: a code works once.
+        client = oauth_client(c, settings)
+        c.execute(
+            "UPDATE google_connects SET status='finishing',oauth_state=NULL,verifier=NULL,started_at=?,"
+            "updated_at=? WHERE person_id=?",
+            (time.time(), now, row["person_id"]),
+        )
+        row = dict(row)
+    _finish(store, settings, row, client, code[:2000], row["verifier"])
+    return RedirectResponse(INBOX, status_code=302)
+
+
+@router.post("/api/v2/mail/google/disconnect")
+def google_disconnect(request: Request, body: M.Empty, deps: Injected):
+    """Forget the person's grant now and revoke it at Google. Google is asked after the write, outside the lock;
+    the refresh token is held only in this request meanwhile, never in the idempotency store."""
+    from . import google_tokens
+
+    store = deps.store
+    settings = store.settings
+    mutate = deps.mutate
+    who = request.state.identity
+    held = {}
+
+    def work(c):
         pid = require_self(who)
         mailbox, _ = mailbox_for(c, pid)
-        syncing = any(b["address"] == mailbox for b in routines.message_bot_mailboxes(c))
         row = c.execute("SELECT * FROM google_connects WHERE person_id=?", (pid,)).fetchone()
-        if row and row["mailbox"] != mailbox:
-            row = None  # their mailbox changed since: the old connection says nothing about this one
-        return view(row, mailbox, syncing, app_source(c, settings), permissions(c))
-
-    def failed(row, kind):
-        """The exchange for `row`'s operation failed: it says why, and a grant connected before stays."""
-        with store.transaction() as c:
-            changed = c.execute(
-                "UPDATE google_connects SET status='failed',kind=?,message=NULL,hint=NULL,updated_at=? "
-                "WHERE person_id=? AND operation_id=? AND status='finishing'",
-                (kind, H.now(), row["person_id"], row["operation_id"]),
-            ).rowcount
-            if changed:
-                H.event(c, "human:" + row["person_id"], "mail.google.connect.failed", row["mailbox"], {"kind": kind})
-
-    def finish(row, client, code, verifier):
-        """Trade the code for the grant, check it, and keep it sealed while this operation is still the row's."""
-        if client is None:
-            return failed(row, "app_config")
-        try:
-            answer = google_token(
-                client,
-                {
-                    "grant_type": "authorization_code",
-                    "code": code,
-                    "code_verifier": verifier,
-                    "redirect_uri": redirect_uri(settings),
-                },
-            )
-        except Problem as refused:
-            kind = refused.extra.get("kind", "error")
-            return failed(row, "code_rejected" if kind == "signin" else kind)
-        kind = refusal(answer, client[2], row["mailbox"])
-        if kind:
-            if kind != "no_refresh_token":
-                # Another account's grant, or one wider than asked, is not kept and is ended at Google (best effort).
-                revoke_at_google(answer.get("refresh_token") or answer.get("access_token"))
-            return failed(row, kind)
-        scopes = granted_scopes(answer, client[2])
-        with store.transaction() as c:
-            sealed = google_tokens.seal(
-                c, row["person_id"], row["operation_id"], row["mailbox"], answer["refresh_token"]
-            )
-            kept = c.execute(
-                "UPDATE google_connects SET status='connected',kind=NULL,message=NULL,hint=NULL,can=?,client_id=?,"
-                "grant_scopes=?,grant_sealed=?,grant_operation_id=operation_id,updated_at=? "
-                "WHERE person_id=? AND operation_id=? AND status='finishing'",
-                (
-                    json.dumps(google_tokens.described(scopes)),
-                    client[0],
-                    json.dumps(scopes),
-                    sealed,
-                    H.now(),
-                    row["person_id"],
-                    row["operation_id"],
-                ),
-            ).rowcount
-            if not kept:
-                now = c.execute("SELECT * FROM google_connects WHERE person_id=?", (row["person_id"],)).fetchone()
-            else:
-                H.event(c, "human:" + row["person_id"], "mail.google.connected", row["mailbox"], {})
-                reconnects.google_connected(c, row["mailbox"])  # its tasks' reconnect cards end now
-                return
-        # The person disconnected, or connected again, while Google answered: this grant lost and is not kept. It is
-        # revoked at Google, unless the row still holds a live grant for the same mailbox from the same app: one
-        # client and one person share one grant at Google, so revoking would end that one too.
-        log.warning("google connect: operation %s is no longer current", row["operation_id"])
-        live = (
-            now is not None
-            and now["grant_sealed"] is not None
-            and now["client_id"] == client[0]
-            and str(now["mailbox"]).lower() == str(row["mailbox"]).lower()
+        if row and row["grant_sealed"]:
+            try:
+                held["refresh"] = google_tokens.unseal(c, dict(row))
+            except Problem:
+                pass  # a grant that cannot be opened cannot be revoked; it is forgotten all the same
+        operation = new_operation()
+        held.update(person=pid, operation=operation)
+        now = H.now()
+        c.execute(
+            "INSERT INTO google_connects(person_id,mailbox,status,operation_id,started_at,created_at,updated_at) "
+            "VALUES(?,?,'disconnected',?,?,?,?) ON CONFLICT(person_id) DO UPDATE SET "
+            "mailbox=excluded.mailbox,status='disconnected',oauth_state=NULL,verifier=NULL,kind=NULL,"
+            "message=NULL,hint=NULL,can=NULL,client_id=NULL,grant_scopes=NULL,grant_sealed=NULL,"
+            "grant_operation_id=NULL,operation_id=excluded.operation_id,started_at=excluded.started_at,"
+            "updated_at=excluded.updated_at",
+            (pid, mailbox, operation, time.time(), now, now),
         )
-        if not live:
-            revoke_at_google(answer["refresh_token"])
+        H.event(c, who.actor, "mail.google.disconnect", mailbox, {})
+        return {"ok": True}
 
-    @app.get("/api/v2/mail/google")
-    def google_status(request: Request):
-        """Your own Google connection: the mailbox it is for, its state, and why it failed."""
-        with store.read() as c:
-            if not expiring(c):
-                return person_view(c, request.state.identity)
-        with store.transaction() as c:
-            expire(c)
-            return person_view(c, request.state.identity)
-
-    @app.post("/api/v2/mail/google/connect")
-    def google_connect(request: Request, body: M.Empty):
-        who = request.state.identity
-        ended = {}
-
-        def work(c):
-            pid = require_self(who)
-            client = oauth_client(c, settings)
-            if client is None:
-                raise Problem(
-                    "google_app",
-                    "This Tico server has no Google app set up, so Connect Google is not "
-                    "available yet. Whoever runs the server sets TICO_GOOGLE_OAUTH_CLIENT_ID "
-                    "and TICO_GOOGLE_OAUTH_CLIENT_SECRET (docs/mail.md).",
-                    409,
-                )
-            mailbox, _ = mailbox_for(c, pid)
-            state = secrets.token_urlsafe(24)
-            verifier = secrets.token_urlsafe(64)
-            challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
-            query = {
-                "client_id": client[0],
-                "redirect_uri": redirect_uri(settings),
-                "response_type": "code",
-                "scope": " ".join(grantable(client[2], permissions(c))),
-                "access_type": "offline",
-                "prompt": "consent",
-                "login_hint": mailbox,
-                "state": state,
-                "code_challenge": challenge,
-                "code_challenge_method": "S256",
-            }
-            now = H.now()
-            held = c.execute("SELECT * FROM google_connects WHERE person_id=?", (pid,)).fetchone()
-            if held and held["grant_sealed"] and str(held["mailbox"]).lower() != mailbox.lower():
-                # Their mailbox is another one now: the grant for the old one ends here, so it never serves the new.
-                try:
-                    ended["refresh"] = google_tokens.unseal(c, dict(held))
-                except Problem:
-                    pass  # a grant that cannot be opened cannot be revoked; it is forgotten all the same
-                c.execute(
-                    "UPDATE google_connects SET can=NULL,client_id=NULL,grant_scopes=NULL,grant_sealed=NULL,"
-                    "grant_operation_id=NULL WHERE person_id=?",
-                    (pid,),
-                )
-            # A grant connected before for this mailbox stays in use until this sign-in's own grant replaces it.
+    mutate(request, body, work)
+    refresh = held.pop("refresh", None)
+    if refresh and not revoke_at_google(refresh):
+        with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
             c.execute(
-                "INSERT INTO google_connects(person_id,mailbox,status,oauth_state,verifier,operation_id,started_at,"
-                "created_at,updated_at) VALUES(?,?,'signing_in',?,?,?,?,?,?) "
-                "ON CONFLICT(person_id) DO UPDATE SET mailbox=excluded.mailbox,status='signing_in',"
-                "oauth_state=excluded.oauth_state,verifier=excluded.verifier,kind=NULL,message=NULL,hint=NULL,"
-                "operation_id=excluded.operation_id,started_at=excluded.started_at,updated_at=excluded.updated_at",
-                (pid, mailbox, state, verifier, new_operation(), time.time(), now, now),
+                "UPDATE google_connects SET kind='not_revoked',updated_at=? "
+                "WHERE person_id=? AND operation_id=? AND status='disconnected'",
+                (H.now(), held["person"], held["operation"]),
             )
-            H.event(c, who.actor, "mail.google.connect.start", mailbox, {})
-            return {"auth_url": AUTH_URI + "?" + urllib.parse.urlencode(query), "mailbox": mailbox}
-
-        answer = mutate(request, body, work)
-        if ended.get("refresh"):
-            revoke_at_google(ended.pop("refresh"))  # after the write, outside the lock
-        return answer
-
-    @app.get(CALLBACK, include_in_schema=False)
-    def google_callback(request: Request, state: str = "", code: str = "", error: str = ""):
-        """Google sends the browser back here. The state must be one this same person started, still open; its code is
-        traded for the grant at once, outside the write lock."""
-        who = request.state.identity
-        with store.transaction() as c:
-            expire(c)
-            row = (
-                c.execute(
-                    "SELECT * FROM google_connects WHERE oauth_state=? AND status='signing_in'", (state,)
-                ).fetchone()
-                if state
-                else None
-            )
-            if (
-                not row
-                or who.role not in ("owner", "human")
-                or row["person_id"] != H.actor_id(who.actor)
-                or not secrets.compare_digest(row["oauth_state"], state)
-            ):
-                return RedirectResponse(INBOX, status_code=302)
-            now = H.now()
-            if error or not code:
-                kind = CALLBACK_ERRORS.get(error, "declined" if error else "error")
-                c.execute(
-                    "UPDATE google_connects SET status='failed',kind=?,oauth_state=NULL,verifier=NULL,"
-                    "updated_at=? WHERE person_id=?",
-                    (kind, now, row["person_id"]),
-                )
-                H.event(c, who.actor, "mail.google.connect.failed", row["mailbox"], {"kind": kind})
-                return RedirectResponse(INBOX, status_code=302)
-            # The state and the verifier are spent here, before Google is asked: a code works once.
-            client = oauth_client(c, settings)
-            c.execute(
-                "UPDATE google_connects SET status='finishing',oauth_state=NULL,verifier=NULL,started_at=?,"
-                "updated_at=? WHERE person_id=?",
-                (time.time(), now, row["person_id"]),
-            )
-            row = dict(row)
-        finish(row, client, code[:2000], row["verifier"])
-        return RedirectResponse(INBOX, status_code=302)
-
-    @app.post("/api/v2/mail/google/disconnect")
-    def google_disconnect(request: Request, body: M.Empty):
-        """Forget the person's grant now and revoke it at Google. Google is asked after the write, outside the lock;
-        the refresh token is held only in this request meanwhile, never in the idempotency store."""
-        who = request.state.identity
-        held = {}
-
-        def work(c):
-            pid = require_self(who)
-            mailbox, _ = mailbox_for(c, pid)
-            row = c.execute("SELECT * FROM google_connects WHERE person_id=?", (pid,)).fetchone()
-            if row and row["grant_sealed"]:
-                try:
-                    held["refresh"] = google_tokens.unseal(c, dict(row))
-                except Problem:
-                    pass  # a grant that cannot be opened cannot be revoked; it is forgotten all the same
-            operation = new_operation()
-            held.update(person=pid, operation=operation)
-            now = H.now()
-            c.execute(
-                "INSERT INTO google_connects(person_id,mailbox,status,operation_id,started_at,created_at,updated_at) "
-                "VALUES(?,?,'disconnected',?,?,?,?) ON CONFLICT(person_id) DO UPDATE SET "
-                "mailbox=excluded.mailbox,status='disconnected',oauth_state=NULL,verifier=NULL,kind=NULL,"
-                "message=NULL,hint=NULL,can=NULL,client_id=NULL,grant_scopes=NULL,grant_sealed=NULL,"
-                "grant_operation_id=NULL,operation_id=excluded.operation_id,started_at=excluded.started_at,"
-                "updated_at=excluded.updated_at",
-                (pid, mailbox, operation, time.time(), now, now),
-            )
-            H.event(c, who.actor, "mail.google.disconnect", mailbox, {})
-            return {"ok": True}
-
-        mutate(request, body, work)
-        refresh = held.pop("refresh", None)
-        if refresh and not revoke_at_google(refresh):
-            with store.transaction() as c:
-                c.execute(
-                    "UPDATE google_connects SET kind='not_revoked',updated_at=? "
-                    "WHERE person_id=? AND operation_id=? AND status='disconnected'",
-                    (H.now(), held["person"], held["operation"]),
-                )
-        with store.read() as c:
-            return person_view(c, who)
+    with store.read() as c:
+        return _person_view(settings, c, who)

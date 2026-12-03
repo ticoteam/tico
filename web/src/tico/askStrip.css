@@ -1,0 +1,18 @@
+/* Tico's your-turn strip in its head (AskStrip.tsx): amber dots and "+N" as one tap target at least 44 px tall, and
+   the list it drops over the chat. */
+.as-box{flex:1 1 0;min-width:0;display:flex;align-items:center}
+.as{flex:none;display:flex;align-items:center;gap:var(--s-1);min-height:44px;min-width:44px;padding:0 var(--s-2);border:0;border-radius:var(--r-row);background:none;color:var(--muted);font:inherit;cursor:pointer}
+.as:hover{background:var(--hover)}
+.as:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
+.as-dot{display:block;flex:none;width:8px;height:8px;border-radius:50%;background:var(--st-ask)}
+.as-more{margin-left:var(--s-0);font-size:var(--t-xs);font-weight:var(--w-strong);color:var(--muted);font-variant-numeric:tabular-nums}
+
+/* the list: from under the head, over the chat; every row is your turn, so no row has a dot */
+.as-drop{position:absolute;left:var(--s-2);right:var(--s-2);top:100%;z-index:var(--z-pop);max-height:min(470px,60dvh);overflow:auto;margin:0;padding:var(--s-1);list-style:none;background:var(--raised);border-radius:var(--r-pane);box-shadow:var(--lift-2)}
+.as-drop li+li{border-top:1px solid var(--line)}
+.as-row{width:100%;min-height:44px;display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:var(--s-2);align-items:center;padding:var(--s-1h) var(--s-2h);border:0;border-radius:var(--r-row);background:none;color:var(--ink);font:inherit;text-align:left;text-decoration:none;cursor:pointer}
+.as-row:hover{background:var(--hover)}
+.as-row:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
+.as-line{font-size:var(--t-base);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.as-face{display:flex;width:22px;justify-content:center}
+.as-age{font-size:var(--t-xs);color:var(--muted);white-space:nowrap;min-width:24px;text-align:right}

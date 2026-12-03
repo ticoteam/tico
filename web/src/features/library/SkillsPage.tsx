@@ -2,6 +2,7 @@ import { useQuery, useSuspenseQuery } from '@tanstack/react-query';
 import { useRouter } from '@tanstack/react-router';
 import { useEffect, useState } from 'react';
 import { refusal, run } from '@/actions';
+import { copyText } from '@/lib/clipboard';
 import { meQuery, useActor } from '@/data';
 import { Ago } from '@/kit/Ago';
 import { Button } from '@/kit/Button';
@@ -99,8 +100,8 @@ export function SkillsPage({ search }: { search: SkillsSearch }) {
     void router.navigate({ to: '.', search: ((prev: Record<string, unknown>) => ({ ...prev, connect: undefined })) as never, replace: true });
   }, [incoming, router]);
   let page;
-  if (search.proposal) page = <ProposalPage id={search.proposal} />;
-  else if (search.skill) page = <SkillPage name={search.skill} />;
+  if (search.proposal) page = <ProposalPage key={search.proposal} id={search.proposal} />;
+  else if (search.skill) page = <SkillPage key={search.skill} name={search.skill} />;
   else page = <SkillsList search={search} />;
   return (
     <>
@@ -555,7 +556,7 @@ function ProposalPage({ id }: { id: string }) {
   const me = useQuery(meQuery).data;
   const mine = !!p && !!me && proposer(p) === me.id;
   // What the server says to do about a screening that did not run (backend/skills.py SCREEN_REASONS).
-  const action = (p as (Proposal & { screen_action?: string | null }) | undefined)?.screen_action;
+  const action = p?.screen_action;
   const screening = s ? (risky ? 'High risk' : 'Nothing risky') : p?.screen_status === 'not_screened' ? 'Not screened' : 'Not done yet';
 
   const approve = async (acknowledged = false) => {
@@ -721,9 +722,8 @@ const closeConnect = () => void press('skills.list', {});
 function ConnectDialog() {
   const command = helperCommand();
   const copy = () =>
-    void navigator.clipboard.writeText(command).then(
-      () => toast({ text: 'Copied' }),
-      () => toast({ text: 'Not copied', kind: 'failed' }),
+    void copyText(command).then((ok) =>
+      ok ? toast({ text: 'Copied' }) : toast({ text: 'Not copied', kind: 'failed' }),
     );
   return (
     <Dialog

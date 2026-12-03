@@ -5,13 +5,13 @@ import { List } from '@/pagekinds';
 import { NeedsYouPage, NeedsYouShelf, NeedsYouSnoozedAsks } from './NeedsYouPage';
 import './tasks.css';
 
-/** The views Needs you's section on Tasks links to. */
+/** Needs you's old views, which their addresses (`/needs-you?view=`) still open; Tasks' pills replaced their links. */
 export type NeedsYouView = 'all' | 'snoozed' | 'done';
 
 const NAMES: Record<NeedsYouView, string> = { all: 'All', snoozed: 'Snoozed', done: 'Done' };
 
-/** Needs you's other views, off its section on Tasks: All (every task anyone may claim, the old page's All), and the
-    person's Snoozed (with the asks they snoozed, to Unsnooze) and Done shelves. */
+/** Needs you's old views: All (every task anyone may claim), and the person's Snoozed (with the asks they snoozed, to
+    Unsnooze) and Done shelves. */
 export function NeedsYouViews({ view }: { view: NeedsYouView }) {
   if (view === 'all') return <NeedsYouPage />;
   return <Shelf shelf={view} />;
@@ -37,6 +37,3 @@ function Shelf({ shelf }: { shelf: 'snoozed' | 'done' }) {
     />
   );
 }
-
-/** The quiet links in Needs you's head on Tasks: All · Snoozed · Done. */
-export const NEEDS_YOU_VIEWS: readonly { view: NeedsYouView; name: string }[] = (['all', 'snoozed', 'done'] as const).map((view) => ({ view, name: NAMES[view] }));

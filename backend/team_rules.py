@@ -6,7 +6,7 @@ direct writes (backend/assistant.py), what Agent Ops does without a card (backen
 manages in its own runs and who is a credential administrator (backend/auth.py), who stores a credential for their
 own bot (backend/credentials.py), the SQL page and personal tokens, whether a bot goes ahead on its own default when
 a person leaves its ask unanswered (backend/ask_deadlines.py), whether a bot's report to the Tico team goes without a card
-(backend/support.py send_by_rule), whether Tico support may be let in (backend/support_access.py), whether a direct
+(backend/modules/support/support.py send_by_rule), whether Tico support may be let in (backend/modules/support/support_access.py), whether a direct
 chat starts fresh when the topic changes (backend/topic_change.py), and whether a bot manages its direct reports, and how many it may add or archive a week (backend/report_managers.py).
 Fresh topics are off by default; that and the org rule checks an admin may turn too (ADMIN_RULES), and the server's
 environment may set its default (ENV_DEFAULTS).
@@ -18,6 +18,16 @@ import os
 from .store import H
 
 KEY = "rules"
+# What ends when the owner turns Support access off, fn(c, actor, reason): every live support session
+# (backend/modules/support/registration.py).
+SUPPORT_ACCESS_OFF = []
+
+
+def register_support_access_off(end):
+    if end not in SUPPORT_ACCESS_OFF:
+        SUPPORT_ACCESS_OFF.append(end)
+
+
 DEFAULTS = {
     "assistant_direct": True,  # the Assistant makes tasks (for a person or a bot), comments and messages to bots without a card
     "assistant_approvals": True,  # a person may let their own Assistant decide their approvals (backend/assistant.py)
@@ -29,8 +39,8 @@ DEFAULTS = {
     "member_tokens": True,  # members make personal tokens
     "bots_go_ahead": True,  # an ask with a reversible, internal default goes ahead after `go_ahead_days`
     "health_monitor_reports": True,  # the Health Monitor, once turned on, files Tico bug reports without a card
-    "bot_reports_direct": True,  # a bot's report to the Tico team is sent without a card (backend/support.py send_by_rule)
-    "support_access": True,  # an owner or admin may let Tico support in from a ticket (backend/support_access.py)
+    "bot_reports_direct": True,  # a bot's report to the Tico team is sent without a card (backend/modules/support/support.py send_by_rule)
+    "support_access": True,  # an owner or admin may let Tico support in from a ticket (backend/modules/support/support_access.py)
     "topic_fresh": False,  # a direct chat starts fresh when the topic changes (backend/topic_change.py)
     "managers_manage_reports": True,  # a bot changes its direct reports' model, task model, name and description (backend/report_managers.py)
     "org_rule_checks": True,  # a bot's outputs are checked against the org rules that apply to them (backend/org_rule_check.py)
@@ -46,6 +56,7 @@ ENV_DEFAULTS = {"topic_fresh": "TICO_TOPIC_FRESH"}
 # Numbers the owner sets, with their default and bounds.
 NUMBERS = {
     "go_ahead_days": (3, 1, 14),  # days an ask with a default waits for a person before the bot goes ahead
+    "task_stale_hours": (6, 1, 168),  # hours without an update before an open task's status dot shows it stale
     # Most reports a manager bot may add, and most it may archive or restore, each rolling week, through Agent Ops
     # (backend/report_managers.py). 0 turns that off.
     "report_creates_per_week": (3, 0, 50),
@@ -105,7 +116,6 @@ def save(c, actor, changes):
     if after != before:
         H.event(c, actor, "access.rules_updated", "", {"before": before, "after": after})
     if before["support_access"] and not after["support_access"]:
-        from . import support_access
-
-        support_access.end_all(c, actor, "turned_off")
+        for end in SUPPORT_ACCESS_OFF:
+            end(c, actor, "turned_off")
     return after

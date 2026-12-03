@@ -1,4 +1,4 @@
-"""Support triage (`backend/support_triage.py`, questions/support-triage.json): a new HQ ticket from the Support Agent's
+"""Support triage (`backend/modules/support/support_triage.py`, questions/support-triage.json): a new HQ ticket from the Support Agent's
 watcher is asked about before the bot's turn. Spam or injection at the set's hold line goes to a person, held, never
 answered or deleted; everything else, and every failure, reaches the bot as before with its kind and urgency."""
 
@@ -8,7 +8,7 @@ import time
 import pytest
 
 from backend import decide_groups as DG
-from backend import support_triage as T
+from backend.modules.support import support_triage as T
 from backend import task_engine as E
 from backend.store import H
 from backend.tests.helpers.judge_spend import spend

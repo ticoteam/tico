@@ -5,7 +5,7 @@ the rules' task and event runners (backend/rules.py), outgoing webhooks, updates
 for an ordinary refusal; it answers {"ok": False, "detail": ...} and the run records it.
 
 Mail actions are queued in `automation_mail_actions`, and the server carries each out for any mailbox it holds a
-credential for (backend/automations.py `drain_workspace_mail`, backend/mail_actions.py). The step waits until the
+credential for (backend/automations.py `drain_workspace_mail`, backend/modules/channels/mail/mail_actions.py). The step waits until the
 result comes back. On a Slack message, send_reply posts in the thread (the outbound queue) and draft_reply
 leaves the draft with the owner as a task.
 
@@ -19,6 +19,7 @@ Tico's, as a rule's is. What it writes carries its chain (`auto["chain"]`, the a
 turn on it cannot start them again.
 """
 
+from datetime import datetime, timezone
 import json
 import re
 
@@ -106,7 +107,12 @@ def run(c, auto, run_id, do, args, values, step=None):
 # ---------------------------------------------------------------------------------------------------- messages
 def _message(values):
     message = values.get("message")
-    return message if isinstance(message, dict) else None
+    if isinstance(message, dict):
+        return message
+    item = values.get("item")
+    if isinstance(item, dict) and (item.get("source") == "mail" or "mailbox" in item):
+        return item
+    return None
 
 
 def _queue_mail(c, auto, run_id, action, message, args, result=None, step=None, refused=None):
@@ -129,11 +135,11 @@ def _queue_mail(c, auto, run_id, action, message, args, result=None, step=None, 
     )
     after, state = (prev["id"] if prev else None), "queued"
     if not refused and mailbox:
-        # The owner's level on the mailbox now (backend/mailbox_access.py); the server's drain checks it again. A message
+        # The owner's level on the mailbox now (backend/modules/channels/mail/mailbox_access.py); the server's drain checks it again. A message
         # with no mailbox (a test run's sample) skips this check, and the drain fails it with why: no credential covers it.
-        from . import mailbox_access
+        from . import channel_hooks
 
-        refused = mailbox_access.action_refusal(
+        refused = channel_hooks.mail().action_refusal(
             c, ((auto.get("flow") or {}).get("owner") or auto.get("owner_id")), mailbox, action, args, queued=True
         )
     if prev and prev["state"] in ("failed", "skipped", "canceled"):
@@ -352,6 +358,13 @@ def _create_task(c, auto, run_id, args, values, step=None):
     owner = owner if ":" in owner else (("bot:" + found["id"]) if found else ("human:" + owner) if owner else actor)
     if owner.startswith("person:"):
         owner = "human:" + owner[7:]
+    reuse = _reuse(args)
+    seen = _took(c, auto, reuse) if reuse else None
+    if seen:  # this event again (a replay), whether or not its task has ended since: nothing new
+        return {"ok": True, "detail": f"already on task {seen}", "task": seen, "reused": True}
+    twin = _twin(c, auto, owner, actor, reuse) if reuse else None
+    if twin:
+        return _join(c, auto, actor, twin[0], reuse, _text(args, "body") or title, over=twin[1])
     due, marker, refs = _occurrence(c, auto, args, values)
     from . import person_asks
 
@@ -372,7 +385,187 @@ def _create_task(c, auto, run_id, args, values, step=None):
         occurrence_step=str(step) if marker and step else None,
         rule_due_id=refs.get("rule_due_id"),
     )
+    if reuse:
+        _keep(c, auto, row["id"], reuse)
     return {"ok": True, "detail": f"task {row['id']}", "task": row["id"]}
+
+
+# A create_task with `reuse` keeps one task per break (automation_task_keys). The step names the break by keys,
+# strongest first ("green:<the last green run's link>", "alarm:5115", "release:ticoteam/tico@refs/heads/main@v0.6.254");
+# a key whose value renders empty is left out, and a step whose keys are all empty files a task as any other does. A
+# call whose break matches a task this automation filed adds one comment to it (`comment`, else the body) and files
+# nothing. Two breaks match on the first kind both name: the same alarm is the same break, two different alarms are two
+# breaks whatever their release, and with no alarm on one side the next kind decides. The matched task takes the keys
+# it lacked, so the next call can match it by its alarm. A task that is done or closed still matches when the kind that
+# decided is one the step lists in `through` (kinds no later break can share, such as the alarm or the green run before
+# the break): its owner ended it before the break did, so it is reopened (`_join`). A kind not listed matches open
+# tasks only, so a new break at the same release files its own task. `since` is when the break began (the time the
+# last green run ended): a task filed before it belongs to an earlier break and never matches, open or ended, and an
+# ended task filed after it matches on any kind (the first failure's task, filed before any alarm, when its green run
+# could not be read). A `since` that does not read as a time is left out. A task is also over once a task filed after
+# it names a different `green` key, so a stale alarm read with no green run cannot reach it. `event` names this call (a run link): an event any task
+# of this automation already took, open or ended, files and says nothing, so a re-run of a delivery acts once.
+# `title_has` covers the open tasks filed before the step had keys: one this automation's owner filed for the same
+# owner, with no keys, whose title holds that text, and not before `since`, is the break's task.
+REOPENED = "Another run of this break failed after the task ended: main is still red."
+GREEN = "green"  # the kind that names the last green run before a break: a newer one on a later task ends this one
+EVENT = "#event"  # automation_task_keys.kind of an event the task already took; a step's own kinds never start with #
+REUSE_TEXT = 500
+
+
+def _reuse(args):
+    given = args.get("reuse")
+    if not isinstance(given, dict):
+        return None
+    keys = {}
+    for item in given.get("keys") or []:
+        kind, sep, value = str(item).partition(":")
+        kind, value = kind.strip(), " ".join(value.split())[:REUSE_TEXT]
+        if sep and kind and value and not kind.startswith("#"):
+            keys.setdefault(kind, value)
+    if not keys:
+        return None
+    through = given.get("through")
+    return {
+        "keys": keys,
+        "through": {str(kind).strip() for kind in through} if isinstance(through, list) else set(),
+        "since": _instant(given.get("since")),
+        "event": " ".join(str(given.get("event") or "").split())[:REUSE_TEXT],
+        "comment": _text(given, "comment"),
+        "title_has": str(given.get("title_has") or "")[:REUSE_TEXT],
+    }
+
+
+def _instant(value):
+    """A time a template rendered (GitHub's `2026-11-30T22:26:00Z`, Tico's own with microseconds), or None."""
+    try:
+        at = datetime.fromisoformat(str(value or "").strip())
+    except ValueError:
+        return None
+    return at if at.tzinfo else at.replace(tzinfo=timezone.utc)
+
+
+def _same_break(mine, theirs):
+    """The rank and kind that matched (rank 0 the strongest), or None. The first kind both name decides; with none in
+    common they are not the same break."""
+    for rank, (kind, value) in enumerate(mine.items()):
+        if kind in theirs:
+            return (rank, kind) if theirs[kind] == value else None
+    return None
+
+
+def _took(c, auto, reuse):
+    """The task, open or ended, that already took this call's event."""
+    if not reuse["event"]:
+        return None
+    row = c.execute(
+        "SELECT task_id FROM automation_task_keys WHERE automation_id=? AND kind=? AND value=? LIMIT 1",
+        (auto["id"], EVENT, reuse["event"]),
+    ).fetchone()
+    return row["task_id"] if row else None
+
+
+def _twin(c, auto, owner, actor, reuse):
+    """The task this automation filed for the same break, and whether a later break has begun since (`over`), never one
+    filed before `since`, nor one a later task's green run ended unless this call names its green run: an open one, or
+    an ended one
+    matched on a `through` kind or filed after `since`; else an open one filed before the step had keys. A match on a
+    stronger kind wins (the same green run over an older task that shares only the release); among equals, the
+    oldest."""
+    held, ended, earlier = {}, set(), set()
+    since = reuse["since"]
+    for row in c.execute(
+        "SELECT k.task_id, k.kind, k.value, t.status, t.created_at FROM automation_task_keys k "
+        "JOIN tasks t ON t.id=k.task_id WHERE k.automation_id=? AND k.kind!=? ORDER BY t.created_at, t.rowid",
+        (auto["id"], EVENT),
+    ):
+        held.setdefault(row["task_id"], {})[row["kind"]] = row["value"]
+        if row["status"] != "open":
+            ended.add(row["task_id"])
+        filed = _instant(row["created_at"])
+        if since and (filed is None or filed < since):
+            earlier.add(row["task_id"])
+    # A task is over once a task filed after it names a different green run: main went green in between.
+    later, over = set(), set()
+    for task_id in reversed(list(held)):
+        green = held[task_id].get(GREEN)
+        if green and later - {green}:
+            over.add(task_id)
+        later |= {green} if green else set()
+    best = None
+    for task_id, theirs in held.items():
+        found = _same_break(reuse["keys"], theirs)
+        # An over task still takes a late failure that names its own green run: it is that break's, not a new one.
+        if found is None or task_id in earlier or (task_id in over and found[1] != GREEN):
+            continue
+        if task_id in ended and found[1] not in reuse["through"] and not since:
+            continue
+        if best is None or found[0] < best[0]:
+            best = (found[0], task_id)
+    if best:
+        return best[1], best[1] in over
+    if not reuse["title_has"].strip():
+        return None
+    for row in c.execute(
+        "SELECT id, created_at FROM tasks WHERE status='open' AND owner_id=? AND requester_id=? AND instr(title, ?) > 0 "
+        "AND id NOT IN (SELECT task_id FROM automation_task_keys WHERE automation_id=?) ORDER BY created_at, rowid",
+        (owner, actor, reuse["title_has"], auto["id"]),
+    ):
+        filed = _instant(row["created_at"])
+        if not since or (filed is not None and filed >= since):
+            return row["id"], False
+    return None
+
+
+def _join(c, auto, actor, task_id, reuse, said, over=False):
+    """One comment on the break's task for this call (`_took` has ruled out an event it already took). The comment
+    wakes nobody: an open task's owner is already at work on it. A task ended before the break did is reopened first,
+    which puts it back in front of its owner, unless a person closed it (a bot never reopens that) or the automation's
+    owner may not work it; then the comment alone keeps the run link on it. A late failure of a break main has
+    recovered from since (`over`) only leaves its link."""
+    row = H.task(c, task_id) or {}
+    if not over and row.get("status") in ("done", "closed") and _may_reopen(c, actor, row):
+        _reopen(c, actor, row)
+    H.task_comment(c, actor, task_id, reuse["comment"] or said, wake=False, extra_refs=_chain_refs(auto))
+    _keep(c, auto, task_id, reuse)
+    return {"ok": True, "detail": f"comment on task {task_id}", "task": task_id, "reused": True}
+
+
+def _reopen(c, actor, row):
+    """Reopen the ended task. A move Tico refuses for a reason checked nowhere before it (the stage it lands in, say)
+    leaves the task as it was, with no refusal on record (it is written inside the savepoint), and the comment still
+    goes on."""
+    c.execute("SAVEPOINT reuse_reopen")
+    try:
+        H.task_move(c, actor, row["id"], "reopen", REOPENED, row["version"])
+    except (H.Refused, Problem):
+        c.execute("ROLLBACK TO reuse_reopen")
+    finally:
+        c.execute("RELEASE reuse_reopen")
+
+
+def _may_reopen(c, actor, row):
+    """Whether the automation's owner may reopen this ended task: it can work it, and no person closed it if it is a bot
+    (task_calls.task_move refuses that)."""
+    if row.get("status") == "closed" and H.is_bot(actor) and H.is_human(row.get("closed_by_id")):
+        return False
+    return H.task_can_work(c, actor, row)
+
+
+def _keep(c, auto, task_id, reuse):
+    """The keys the task did not have yet, and this call's event."""
+    have = {
+        r[0]
+        for r in c.execute(
+            "SELECT kind FROM automation_task_keys WHERE automation_id=? AND task_id=?", (auto["id"], task_id)
+        )
+    }
+    rows = [(kind, value) for kind, value in reuse["keys"].items() if kind not in have]
+    rows += [(EVENT, reuse["event"])] if reuse["event"] else []
+    c.executemany(
+        "INSERT OR IGNORE INTO automation_task_keys(automation_id, task_id, kind, value) VALUES(?,?,?,?)",
+        [(auto["id"], task_id, kind, value) for kind, value in rows],
+    )
 
 
 def _occurrence(c, auto, args, values):
@@ -547,11 +740,11 @@ def _briefing(text, title):
 
 
 def _may_write_market(c, author):
-    """Market's writers (backend/market.py): the Librarian, and the top of the org."""
-    from . import market as MK
+    """Market's writers (backend/modules/market/market.py): the Librarian, and the top of the org."""
+    from . import area_hooks
     from .automations import top_person
 
-    return author in MK.WRITERS or author == "human:" + str(top_person(c) or "")
+    return author in area_hooks.market().writers() or author == "human:" + str(top_person(c) or "")
 
 
 def _post_update(c, auto, run_id, args, values):
@@ -581,13 +774,10 @@ def _post_update(c, auto, run_id, args, values):
     if "market" in to:
         if not _may_write_market(c, author):
             return _fail("only the Librarian and the top of the org post to Market")
-        from types import SimpleNamespace
-        from . import market_briefing as MB
+        from . import area_hooks
 
         title, body = _briefing(text, args.get("title"))
-        out["briefing"] = MB.post(c, SimpleNamespace(actor=author), MB.this_week(), title, body, None, source=source)[
-            "week"
-        ]
+        out["briefing"] = area_hooks.market().post_briefing(c, author, title, body, source)
         text = _pointer(c, poster, title)
     if "updates" in to:
         # A warned step's text leads with its warn line (_warned_args): it goes on after the writing checks.
@@ -647,6 +837,107 @@ def _call_webhook(c, auto, run_id, args, values):
     )
 
 
+NOTIFY_DAILY_CAP = 10  # default notifications per automation per UTC day
+NOTIFY_THREAD_DEDUPE_HOURS = 24  # suppress repeat alerts on the same thread within this rolling window
+
+
+def _notify_person(c, auto, run_id, args, values):
+    """Post a message into the automation owner's Assistant room without waking the Assistant, strictly for
+    person-owned automations. Dedupes by message id or (automation, thread) within a 24h rolling window, enforces a
+    daily cap per automation, and optionally dispatches Web Push when `push: true`."""
+    owner = str((auto.get("flow") or {}).get("owner") or auto.get("owner_id") or "")
+    kind, _, person_id = owner.partition(":")
+    if kind != "person" or not person_id or not H.human(c, person_id):
+        return _fail("notify_person is for a person-owned automation only")
+    said = _turn_output(values)
+    text = _text(args, "text", "body") or str(said.get("text") or "")[:MAX_TEXT]
+    if not text.strip():
+        return _fail("notify_person needs text")
+    now = H.now()
+    message = _message(values)
+    msg_id = str(message.get("id") or "").strip() if message else ""
+    thread_id = str(message.get("thread") or "").strip() if message else ""
+    if msg_id:
+        already_msg = c.execute(
+            "SELECT 1 FROM events WHERE action='automation.notify_person' AND target=? "
+            "AND json_extract(detail, '$.message_id')=? LIMIT 1",
+            (auto["id"], msg_id),
+        ).fetchone()
+        if already_msg:
+            return {"ok": True, "detail": "already notified for this message", "deduped": True}
+    if thread_id:
+        cutoff = H.shift(now, hours=-NOTIFY_THREAD_DEDUPE_HOURS)
+        already = c.execute(
+            "SELECT 1 FROM events WHERE action='automation.notify_person' AND target=? AND created_at>=? "
+            "AND json_extract(detail, '$.thread')=? LIMIT 1",
+            (auto["id"], cutoff, thread_id),
+        ).fetchone()
+        if already:
+            return {"ok": True, "detail": "already notified for this thread", "deduped": True}
+    day = now[:10]
+    day_start = day + "T00:00:00"
+    sent_today = c.execute(
+        "SELECT count(*) FROM events WHERE action='automation.notify_person' AND target=? "
+        "AND created_at>=? AND json_extract(detail, '$.day')=?",
+        (auto["id"], day_start, day),
+    ).fetchone()[0]
+    if sent_today >= NOTIFY_DAILY_CAP:
+        return {"ok": True, "detail": f"daily notification cap ({NOTIFY_DAILY_CAP}) reached", "capped": True}
+    assistant_bot = auto.get("assistant_bot") or H.actor_id(H.assistant_actor(c))
+    from . import assistant
+
+    recipient = "human:" + person_id
+    auto_actor = "automation:" + auto["id"]
+    room = assistant.ensure_room(c, recipient, assistant_bot)
+    refs = {
+        "assistant": True,
+        "automation": auto["id"],
+        "automation_run": run_id,
+        "notify_person": True,
+        **({"mail_thread": thread_id} if thread_id else {}),
+        **_chain_refs(auto),
+    }
+    H._write_message(c, "bot:" + assistant_bot, recipient, text, room, "say", refs, None, None, delivered_at=H.now())
+    push = bool(args.get("push"))
+    H.event(
+        c,
+        auto_actor,
+        "automation.notify_person",
+        auto["id"],
+        {
+            "run": run_id,
+            "day": day,
+            "push": push,
+            **({"message_id": msg_id} if msg_id else {}),
+            **({"thread": thread_id} if thread_id else {}),
+        },
+    )
+    pushed = False
+    if push:
+        store = auto.get("store")
+        vault = auto.get("vault")
+        if store is not None:
+            title = str((auto.get("flow") or {}).get("name") or "Notification")[:120]
+            payload = {
+                "title": title,
+                "body": text[:300],
+                "url": "#/assistant",
+                "tag": f"auto-notify-{auto['id']}" + (f"-{thread_id}" if thread_id else ""),
+            }
+
+            def _send_push(st=store, vl=vault, act=recipient, pl=payload):
+                from . import web_push
+
+                web_push.send(st, vl, [act], pl)
+
+            if hasattr(c, "after_commit"):
+                c.after_commit.append(_send_push)
+            else:
+                _send_push()
+            pushed = True
+    return {"ok": True, "detail": "notified", "room": room["id"], "pushed": pushed}
+
+
 ACTIONS = {
     "archive": _mail_or_slack("archive"),
     "leave_for_you": _mail_or_slack("leave_for_you"),
@@ -661,6 +952,7 @@ ACTIONS = {
     "call_webhook": _call_webhook,
     "assign": _on_task("assign"),
     "unsubscribe": _unsubscribe,
+    "notify_person": _notify_person,
 }
 
 
@@ -708,13 +1000,16 @@ def start_turn(
     title = f"{name} · {label}"[:300] if label else name[:300]
     # A due-date run's turn is that occurrence's task, due and marked the same way as a create_task's (`_occurrence`).
     due, marker, occ_refs = _occurrence(c, auto, {}, {"due": occurrence} if occurrence else {})
-    from . import bookkeeper, private_readers
+    from . import area_hooks, private_readers
 
-    where = bookkeeper.filing(c, H.bot_actor(bot))
+    where = area_hooks.finance().filing(c, H.bot_actor(bot))
+    # A person's own routine's turn is private to them: it may read their mail (backend/routine_principal.py), which
+    # never goes into a task the company reads.
+    private = True if kind == "assistant" else None
     # A company-visible task's title is in every teammate's lists, where the mail is not: it keeps the automation's
     # name, and the bot may retitle it in words the company may read.
     if about and private_readers.will_be_private(
-        c, actor, H.bot_actor(bot), None, None, where[0] or H.GENERAL_PIPELINE
+        c, actor, H.bot_actor(bot), private, None, where[0] or H.GENERAL_PIPELINE
     ):
         title = str(about)[:300]
     # A scheduled run waits as the routine's settings say (backend/wake_presets.py); its wake names the routine, which
@@ -734,7 +1029,11 @@ def start_turn(
         deduplicate=False,
         pipeline=where[0],  # the Finance Owner's routines run in Finance, at Review (bookkeeper.filing)
         stage=where[1],
+        private=private,
         routine=True,
+        # A bot's turn is Tico's upkeep: Tico is its requester and it is routine, while `actor` still files and runs it.
+        # A person's own Assistant turn is their work, not housekeeping: they stay its requester and it is not routine.
+        housekeeping=kind != "assistant",
         # The person a message routine works for keeps its private turn the Assistant's (hubdb.refuse_shared_assistant).
         routine_for=_routine_person(c, auto, actor) if H.bot_actor(bot) == H.assistant_actor(c) else None,
         trigger="other",
@@ -751,6 +1050,12 @@ def start_turn(
             **({"release": release, "automation": auto["id"]} if release else {}),
         },
     )
+    if kind == "assistant":
+        # The person's own routine (checked above): its turn reads, organizes and drafts in their own mailbox as them,
+        # and nothing more (backend/routine_principal.py).
+        from . import routine_principal
+
+        routine_principal.bind(c, task["id"], auto["id"], run_id, ident)
     if run_model:
         # The step's model is the task's own (checked when the automation was saved, so kept as it is here).
         task_run_models.set_choice(
@@ -807,6 +1112,8 @@ def _find_mail(c, query, limit, cursor, mailboxes, skip):
     has begun, so many messages of one second are found in id order and none is passed over."""
     from datetime import datetime, timezone
 
+    from . import automation_flow as F
+    from . import automation_triggers as AT
     from . import gmail_live
 
     since, last = cursor
@@ -823,15 +1130,19 @@ def _find_mail(c, query, limit, cursor, mailboxes, skip):
                 at = datetime.fromtimestamp(item["epoch"], timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z"
                 if (at, item["id"]) <= (since, last):
                     continue
+                labels = list(item.get("labels") or [])
                 mine.append(
                     {
+                        "source": "mail",
                         "mailbox": box,
                         "id": item["id"],
                         "thread": item["thread_id"],
                         "from": item["from"],
                         "subject": item["subject"],
-                        "snippet": str(item["snippet"] or "")[:MAX_ITEM],
+                        "snippet": str(item["snippet"] or "")[: F.SNIPPET_CHARS],
                         "date": item["date"],
+                        "labels": labels,
+                        "category": AT._mail_category(labels),
                         "at": at,
                     }
                 )

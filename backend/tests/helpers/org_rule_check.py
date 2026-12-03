@@ -21,6 +21,8 @@ class Judge:
     def __init__(self, store, needles=None):
         self.store, self.needles = store, dict(needles or {COLOR: NEEDLE})
         self.calls, self.locked, self.fail, self.hold = [], [], None, None
+        # Each rule check held on `hold`: True when the test released it, False when it gave up after `hold_for` s.
+        self.released, self.hold_for = [], 5
         self.parts, self.part_fail = [], None  # rule-part@1's calls, kept apart: `calls` are the rule checks
         self.part_gate = None  # a threading.Event the part call waits on, to hold it back (a slow call)
 
@@ -42,7 +44,7 @@ class Judge:
         self.locked.append(bool(self.store.writer.queue))
         self.calls.append({"state": state, "questions": questions, "label": label})
         if self.hold:
-            self.hold.wait(5)
+            self.released.append(self.hold.wait(self.hold_for))
         if self.fail:
             raise self.fail
         text = (state["output"] + " " + json.dumps(state.get("context") or {})).lower()
@@ -58,7 +60,13 @@ def ruled(api):
     org(api)
     judge = Judge(api.app.state.store)
     api.app.state.judge = judge
-    return api, judge
+    yield api, judge
+    # A write a rule holds starts its part call on its own thread once the hold commits, and that thread holds a pooled
+    # read while it asks. A test ending right after a held write can leave it running past the connection guard's 2 s
+    # join on a busy runner (merge queue run 45962302481). Wait for it before the guard checks.
+    from backend import org_rule_check
+
+    org_rule_check.settle_parts()
 
 
 def color_rule(api, if_broken="block", **more):

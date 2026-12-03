@@ -16,22 +16,31 @@
 //! agy ends the prompt as cancelled in time. `agy` runs in a process group of its own, owned by the shared process
 //! owner: a stop reaches the group, and whatever of it is left when `agy` exits goes too.
 //!
+//! A command, schedule or child agent of the turn's that agy leaves running when it answers the prompt keeps the turn
+//! open (`hold`, T3 Code's post-settle hold) for the reply agy gives by itself once that ends, children read from agy's
+//! own records (`children_at_work`); a kept process with such work running stays past the idle time
+//! (`Session::background`). On agy 1.5.0 and later a message for the running turn is another
+//! `session/prompt` (`steer`), which agy takes as a steer of it.
+//!
 //! The prompt goes only once agy has resumed the saved conversation or begun the turn's own: a turn that must continue
 //! the saved one is never sent into another, and stops instead. On any other turn a conversation agy could not resume
 //! gives way to a new one in the same process, given the whole prompt with the conversation's history when there is one
 //! (`full_prompt`); the thread moves to it only once the model has worked there, its record asking that the next turn
-//! be told everything again (`needs_history`) unless this one was and succeeded.
+//! be told everything again (`needs_history`) unless this one was and succeeded. A conversation the model will no
+//! longer take (a thinking block's signature it refuses, BROKEN) is let go: the thread's next turn begins a new one,
+//! told everything. A prompt agy says nothing on for PROMPT_SILENCE while no tool runs fails, its process gone with it.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{ChildStdin, ChildStdout};
 use tokio::sync::{oneshot, watch};
 
+use super::acp::{self, Line, Message};
 use super::{event, failed, is_limit, Events, HostError, Settings};
 use crate::env::Env;
 use crate::keeper::{Held, Inputs, Keeper, Session};
@@ -50,7 +59,14 @@ const QUOTA: &str =
 /// The native session log's step that records an error (CORTEX_STEP_TYPE_ERROR_MESSAGE), and how much of what it says
 /// is read: the error leads, a Go stack trace follows.
 const ERROR_STEP: i64 = 17;
+/// The step that records the model's answer (CORTEX_STEP_TYPE_PLANNER_RESPONSE): after one, a 404 is the edge losing
+/// that answer, not the model (T3 Code's transientNotFound).
+const ANSWER_STEP: i64 = 15;
+/// What agy is told, once, when the edge lost the model's answer with a 404: go on in the same conversation.
+const CONTINUE: &str = "continue";
 const ERROR_PAYLOAD: i64 = 16_384;
+/// The furthest reset an error step's delay is taken for (backend/login_holds.py LIMIT_RESET_MAX, a weekly window).
+const RESET_MAX_S: f64 = 8.0 * 86_400.0;
 /// What agy prints in place of a protocol line when it would have a person open a sign-in link.
 const AUTH_LINK: &str = "Open the following link to authenticate the ACP server: ";
 // A test's stuck fake waits out the grace; a second is as good a proof as five.
@@ -63,6 +79,32 @@ const CANCEL_WAIT: Duration = crate::keeper::INTERRUPT_WAIT;
 const START_WAIT: Duration = Duration::from_secs(if cfg!(test) { 10 } else { 120 });
 /// How long any other request before the prompt may take.
 const REQUEST_WAIT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 60 });
+/// How long `session/new` and `session/resume` may take: a long conversation resumes slowly (T3 Code's 90 s).
+const SESSION_WAIT: Duration = Duration::from_secs(if cfg!(test) { 4 } else { 90 });
+/// How long a prompt may go with nothing from agy while no tool it started is still running, before the turn fails
+/// and its process goes (T3 Code's promptInactivityTimeout).
+const PROMPT_SILENCE: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 15 * 60 });
+/// How a prompt agy went silent on fails (`silent`).
+const SILENT: &str = "Antigravity sent nothing for";
+/// The session updates that are the prompt's progress (T3 Code's ACP_PROMPT_ACTIVITY_UPDATES): metadata is not.
+const PROGRESS: &[&str] = &[
+    "agent_message",
+    "agent_message_chunk",
+    "agent_thought",
+    "agent_thought_chunk",
+    "tool_call",
+    "tool_call_update",
+    "tool_call_content_chunk",
+    "terminal_output_chunk",
+    "terminal_update",
+    "plan",
+    "plan_update",
+    "plan_removed",
+    "compaction_update",
+    "compaction_summary_chunk",
+];
+/// What a turn whose conversation the model will no longer take fails with (T3 Code's INVALID_THINKING_SIGNATURE).
+const BROKEN: &str = "Antigravity's saved conversation can no longer be sent to the model. The next message starts a new Antigravity conversation with this thread's context";
 /// Lines that are not JSON (a banner, a warning) skipped before the stream counts as broken, and how many of the last
 /// ones a failure's error keeps (each cut to KEPT_CHARS).
 const SKIP_MAX: usize = 100;
@@ -77,6 +119,168 @@ const LOST: &str = "No conversation found: Antigravity could not resume the save
 /// A turn that must continue its saved conversation, which `agy` did not say it resumed in time.
 const UNCONFIRMED: &str = "No conversation found: Antigravity did not say it resumed the saved conversation, so this turn was not sent";
 
+/// The runner's own folder in the system's temp folder, where a sign-in check's `agy` runs (one folder per check,
+/// removed when it ends). Releases before T3 Code's 30 Nov 2026 change also gave every `agy` start its TMPDIR here; agy,
+/// and every shell command it runs, now keeps the computer's own temp folder, as the bot's other turns do. Whatever a
+/// killed check or an earlier release left is cleared at the next runner start (`clear_scratch`), as T3 Code sweeps the
+/// folders its earlier releases left. One per runner user, made by it.
+pub fn scratch_root() -> PathBuf {
+    scratch_root_in(&std::env::temp_dir())
+}
+
+fn scratch_root_in(base: &Path) -> PathBuf {
+    // SAFETY: geteuid cannot fail.
+    base.join(format!("tico-agy-{}", unsafe { libc::geteuid() }))
+}
+
+/// The scratch root, made if missing: a folder (never a link) this runner's user owns, which others may pass through
+/// to the folder of their own a start makes there, never list or write.
+fn own_scratch(base: &Path) -> Result<PathBuf, String> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+    let root = scratch_root_in(base);
+    match std::fs::DirBuilder::new().mode(0o711).create(&root) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(format!("could not make {}: {e}", root.display())),
+    }
+    let md = std::fs::symlink_metadata(&root).map_err(|e| e.to_string())?;
+    // SAFETY: geteuid cannot fail.
+    if !md.is_dir() || md.uid() != unsafe { libc::geteuid() } {
+        return Err(format!(
+            "{} is not this runner's own folder",
+            root.display()
+        ));
+    }
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o711))
+        .map_err(|e| e.to_string())?;
+    Ok(root)
+}
+
+/// One `agy` start's folder in the scratch root, held while it is in use: a lock file beside it (`<name>.lock`) is
+/// locked for as long as this lives, so a sweep (`clear_scratch`, by this runner or another of the same user) never
+/// takes a folder a live process still holds. Dropped, the folder and its lock go; a killed process's lock is free, so
+/// the next sweep takes what it left.
+pub struct Scratch {
+    dir: PathBuf,
+    lock: PathBuf,
+    _held: std::fs::File,
+}
+
+impl Scratch {
+    pub fn path(&self) -> &Path {
+        &self.dir
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+        let _ = std::fs::remove_file(&self.lock);
+    }
+}
+
+/// Lock `file` for this open file only, without waiting: false when another holds it.
+fn lock_now(file: &std::fs::File) -> bool {
+    use std::os::fd::AsRawFd;
+    // SAFETY: flock on a descriptor this process owns.
+    unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) == 0 }
+}
+
+/// A new folder for one `agy` start (`what`: a sign-in's `check`) in the scratch root, 0700
+/// and, where turns are isolated, the bot user's.
+pub fn scratch(what: &str) -> Result<Scratch, String> {
+    scratch_in(&std::env::temp_dir(), what)
+}
+
+fn scratch_in(base: &Path, what: &str) -> Result<Scratch, String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let root = own_scratch(base)?;
+    // A sweep can take a lock in the moment between its making and its locking here (a free lock is a leftover to
+    // it): then the lock locked here is not the one at its name any more, and a new name is tried.
+    for _ in 0..3 {
+        let name = format!("{what}-{}", uuid::Uuid::new_v4().simple());
+        // The lock first: a folder with no lock beside it is a leftover to any sweep.
+        let lock = root.join(format!("{name}.lock"));
+        let held = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&lock)
+            .map_err(|e| e.to_string())?;
+        if !lock_now(&held) || !still_at(&held, &lock) {
+            if still_at(&held, &lock) {
+                let _ = std::fs::remove_file(&lock);
+            }
+            continue;
+        }
+        let scratch = Scratch {
+            dir: root.join(&name),
+            lock,
+            _held: held,
+        };
+        crate::isolation::mkdir(&scratch.dir, 0o700).map_err(|e| e.to_string())?;
+        return Ok(scratch);
+    }
+    Err(format!("could not lock a folder in {}", root.display()))
+}
+
+/// Whether `file` is still the file at `path`, not one a sweep removed from there.
+fn still_at(file: &std::fs::File, path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (file.metadata(), std::fs::symlink_metadata(path)) {
+        (Ok(a), Ok(b)) => (a.dev(), a.ino()) == (b.dev(), b.ino()),
+        _ => false,
+    }
+}
+
+/// At runner start, before any turn: what a killed check, or an earlier release's agy (its TMPDIR, with the runtime it
+/// unpacked there), left goes, so it never fills the disk. A folder another live process holds stays.
+pub fn clear_scratch() {
+    let cleared = clear_scratch_in(&std::env::temp_dir());
+    if cleared > 0 {
+        log(&format!(
+            "antigravity: cleared {cleared} folder(s) a stopped agy left in {}",
+            scratch_root().display()
+        ));
+    }
+}
+
+fn clear_scratch_in(base: &Path) -> usize {
+    let Ok(root) = own_scratch(base) else {
+        return 0;
+    };
+    let mut cleared = 0;
+    for entry in std::fs::read_dir(&root).into_iter().flatten().flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let lock = match name.strip_suffix(".lock") {
+            // A lock whose folder is gone, or not yet made: taken only when free.
+            Some(dir) if root.join(dir).exists() => continue,
+            Some(_) => path.clone(),
+            None => root.join(format!("{name}.lock")),
+        };
+        // Held while the folder and its lock go, so no one takes the name meanwhile.
+        let held = match std::fs::OpenOptions::new().write(true).open(&lock) {
+            Ok(f) if lock_now(&f) => Some(f),
+            Ok(_) => continue, // a live process holds it
+            Err(_) => None,    // no lock: a leftover
+        };
+        let gone = if path == lock {
+            std::fs::remove_file(&path)
+        } else {
+            match entry.file_type() {
+                Ok(t) if t.is_dir() => std::fs::remove_dir_all(&path),
+                _ => std::fs::remove_file(&path),
+            }
+        };
+        if held.is_some() && path != lock {
+            let _ = std::fs::remove_file(&lock);
+        }
+        cleared += usize::from(gone.is_ok());
+    }
+    cleared
+}
+
 /// `agy acp` on `home` (its `--gemini-dir`), everything of its own in APP_DATA_DIR there.
 pub fn acp_argv(cmd: &[String], home: &str) -> Vec<String> {
     let mut argv = cmd.to_vec();
@@ -85,11 +289,13 @@ pub fn acp_argv(cmd: &[String], home: &str) -> Vec<String> {
 }
 
 /// The environment `agy acp` runs in (T3 Code's antigravityEnvironment): `env` without what would point it at another
-/// home or open a browser, then its home, no self-update, unbuffered output, `tmp` as its TMPDIR and, on Linux, a CA
-/// bundle its own Python may not find. A plan's (`plan`) also goes without any other Google sign-in, and keeps its
-/// sign-in in a file of its home, never the keyring: told it runs over SSH, which the 1.5 CLI needs for that. Any other
-/// keeps the computer's own sign-in (its keyring, a key or its Application Default Credentials) as it is.
-pub fn acp_env(env: &Env, home: &str, plan: bool, tmp: &Path) -> Env {
+/// home or open a browser, then its home, no self-update, unbuffered output and, on Linux, a CA bundle its own Python
+/// may not find. Its TMPDIR is the turn's own, as T3 Code's since 30 Nov 2026: the shell commands it runs see the same
+/// temp folder as the bot's Claude or Codex turns, and what they leave there outlives the process. A Google sign-in is kept in a file of its home, never the keychain or keyring: it
+/// is told it runs over SSH, which the 1.5 CLI needs for that (the manifest's [env]). A plan's (`plan`) also goes
+/// without any other Google sign-in; any other keeps the computer's own key or Application Default Credentials, and,
+/// signed in with one of those, is not told it runs over SSH.
+pub fn acp_env(env: &Env, home: &str, plan: bool) -> Env {
     let t = crate::model_subscriptions::turn_home("antigravity");
     let mut strip: Vec<String> = vec!["GEMINI_HOME".into(), "BROWSER".into()];
     if plan {
@@ -106,21 +312,29 @@ pub fn acp_env(env: &Env, home: &str, plan: bool, tmp: &Path) -> Env {
     out.extend(crate::harness_tools::env_for("antigravity"));
     for (k, v) in [
         ("GEMINI_HOME", home),
-        ("AGY_CLI_DISABLE_AUTO_UPDATE", "1"),
+        ("AGY_CLI_DISABLE_AUTO_UPDATE", "true"),
         ("PYTHONUNBUFFERED", "1"),
     ] {
         out.insert(k.into(), v.into());
     }
-    out.insert("TMPDIR".into(), tmp.display().to_string());
     if let Some(ca) = ca_bundle(env) {
         out.insert("SSL_CERT_FILE".into(), ca);
     }
+    out.insert("AGY_ACP_FORCE_FILE_STORAGE".into(), "1".into());
     if plan {
-        out.insert("AGY_ACP_FORCE_FILE_STORAGE".into(), "1".into());
         out.extend(
             t.iter()
                 .flat_map(|t| t.env.iter().map(|(k, v)| (k.to_string(), v.to_string()))),
         );
+    } else if auth_method(env, false) == AUTH_METHOD {
+        let (k, v) = crate::model_subscriptions::OVER_SSH;
+        let own = env.get(k).filter(|v| !v.is_empty());
+        out.insert(k.into(), own.map_or(v, String::as_str).into());
+    } else {
+        match env.get("SSH_CONNECTION") {
+            Some(v) => out.insert("SSH_CONNECTION".into(), v.clone()),
+            None => out.remove("SSH_CONNECTION"),
+        };
     }
     out
 }
@@ -177,7 +391,7 @@ fn ca_bundle(env: &Env) -> Option<String> {
 
 /// `initialize`'s parameters: Tico reads and writes files itself and runs no terminal for agy.
 pub fn initialize_params() -> Value {
-    json!({"protocolVersion": 1,
+    json!({"protocolVersion": acp::PROTOCOL_VERSION,
            "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false},
            "clientInfo": {"name": "tico", "title": "Tico", "version": env!("CARGO_PKG_VERSION")}})
 }
@@ -262,9 +476,14 @@ fn effort_option(options: &Value, effort: &str) -> Option<String> {
         .then(|| text_of(&o["id"]))
 }
 
-/// The bot's MCP servers as ACP names them (as hosts/grok.rs passes them), of the transports agy says it takes
-/// (`mcpCapabilities`) only, as T3 Code passes them.
-fn servers(settings: &Settings, init: &Value) -> Value {
+/// The `mcpServers` a session of agy's is opened with, as T3 Code passes them (AcpSessionRuntime's sessionMcpServers,
+/// adapter.ts's acpMcpContext): Tico's own tools as a stdio server (`clients/hubmcp.py`, the hub's tools over the
+/// turn's credential), which every ACP agent takes and agy 1.5.16 advertises nothing beyond, then the bot's servers
+/// (ACP's names, as hosts/grok.rs passes them) of the transports agy says it takes (`mcpCapabilities`) only. The hub
+/// server reads HUB_TOKEN from the token file agy itself reads (`token`, crate::warm), so a kept session's server
+/// follows each turn's lease and the token itself is never in the request. Nothing in the operator's own agy
+/// configuration is read or written.
+fn servers(settings: &Settings, init: &Value, token: Option<&Path>) -> Value {
     let caps = &init["agentCapabilities"]["mcpCapabilities"];
     let taken: Vec<Value> = settings
         .mcp_servers
@@ -272,7 +491,35 @@ fn servers(settings: &Settings, init: &Value) -> Value {
         .filter(|s| caps[text_of(&s["transport"]).as_str()] == true)
         .cloned()
         .collect();
-    json!(crate::mcp::grok_config(&taken, &settings.env))
+    let mut env = env_of(settings);
+    // hub_mcp_server's own test (an empty token is none) before the token becomes the file's name.
+    let held = env.get("HUB_TOKEN").is_some_and(|t| !t.is_empty());
+    if let (Some(file), true) = (token, held) {
+        env.insert("HUB_TOKEN".into(), format!("tico-file:{}", file.display()));
+    }
+    let hub = super::hub_mcp_server(&env).map(|hub| {
+        let mut vars: Vec<Value> = hub["env"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(k, v)| json!({"name": k, "value": v}))
+            .collect();
+        // The CA bundle agy is started with (acp_env), so the server reaches an https hub wherever agy does.
+        let ca = ["SSL_CERT_FILE", "SSL_CERT_DIR"]
+            .into_iter()
+            .filter_map(|k| env.get(k).filter(|v| !v.is_empty()).map(|v| (k, v.clone())))
+            .collect::<Vec<_>>();
+        let ca = if ca.is_empty() {
+            ca_bundle(&env).map(|f| ("SSL_CERT_FILE", f)).into_iter().collect()
+        } else {
+            ca
+        };
+        vars.extend(ca.into_iter().map(|(k, v)| json!({"name": k, "value": v})));
+        json!({"name": crate::mcp::TICO_SERVER, "command": hub["command"], "args": hub["args"], "env": vars})
+    });
+    let mut out: Vec<Value> = hub.into_iter().collect();
+    out.extend(crate::mcp::acp_config(&taken, &settings.env));
+    json!(out)
 }
 
 /// A sign-in agy has not got (T3 Code's isAntigravitySignInRequiredError): `Authentication required` (-32000), or the
@@ -368,32 +615,122 @@ fn last_step(log: &Path) -> Option<i64> {
     Some(last.unwrap_or(-1))
 }
 
-/// What the prompt's last step says when it records an error: a step after `before`, so never an earlier turn's.
-fn step_error(log: &Path, before: i64) -> Option<String> {
+/// What the prompt's last step says when it records an error, and whether the model answered in a step before it:
+/// steps after `before` only, so never an earlier turn's.
+fn step_error(log: &Path, before: i64) -> Option<(String, bool)> {
     use rusqlite::types::Value as Sql;
-    let (kind, payload) = steps(log, |db| {
-        db.query_row(
+    let (kind, payload, answered) = steps(log, |db| {
+        // One snapshot for both reads, so a model step agy writes meanwhile is never taken for one before the error.
+        let tx = db.unchecked_transaction()?;
+        let (kind, payload) = tx.query_row(
             "SELECT step_type, substr(step_payload, 1, ?1) FROM steps WHERE idx > ?2 ORDER BY idx DESC LIMIT 1",
             rusqlite::params![ERROR_PAYLOAD, before],
             |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Sql>(1)?)),
-        )
+        )?;
+        let answered = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM steps WHERE idx > ?1 AND step_type = ?2)",
+            rusqlite::params![before, ANSWER_STEP],
+            |r| r.get::<_, bool>(0),
+        )?;
+        Ok((kind, payload, answered))
     })??;
-    (kind == ERROR_STEP).then(|| match payload {
-        Sql::Text(t) => t,
-        Sql::Blob(b) => String::from_utf8_lossy(&b).into_owned(),
-        _ => String::new(),
+    (kind == ERROR_STEP).then(|| {
+        let text = match payload {
+            Sql::Text(t) => t,
+            Sql::Blob(b) => String::from_utf8_lossy(&b).into_owned(),
+            _ => String::new(),
+        };
+        (text, answered)
     })
 }
 
-/// A failure from what an error step says (T3 Code's turnFailure): the quota, else the model API's own message and
-/// status, else that there was an error. Scrubbed of credentials and bounded.
-fn step_failure(text: &str, scrub: &crate::redact::Redactor) -> String {
+/// The reset an error step names (T3 Code's resetAtFrom), as `2026-11-09T01:05:00Z`: its quotaResetTimeStamp when that
+/// is a real time, else the first delay of quotaResetDelay, retryDelay (a plain rate limit's google.rpc.RetryInfo) and
+/// Antigravity 1.5's "Resets in 4m42s" in the message, from `now` (epoch seconds). None when it names none.
+fn reset_at(text: &str, now: f64) -> Option<String> {
     use regex::Regex;
     use std::sync::OnceLock;
-    static R: OnceLock<[Regex; 3]> = OnceLock::new();
-    let [quota, api, status] = R.get_or_init(|| {
+    static R: OnceLock<[Regex; 5]> = OnceLock::new();
+    let [stamp, quota_delay, retry_delay, resets_in, part] = R.get_or_init(|| {
+        let duration = r"((?:\d{1,9}(?:\.\d{1,9})?(?:ns|us|µs|μs|ms|h|m|s)){1,6})";
         [
-            Regex::new(r"\breason:QUOTA_EXHAUSTED\b").unwrap(),
+            Regex::new(
+                r"\bquotaResetTimeStamp:(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z)",
+            )
+            .unwrap(),
+            // regex has no look-ahead: the duration's end is checked below.
+            Regex::new(&format!(r"\bquotaResetDelay:{duration}")).unwrap(),
+            Regex::new(&format!(r"\bretryDelay:{duration}")).unwrap(),
+            Regex::new(&format!(r"\bResets in {duration}")).unwrap(),
+            Regex::new(r"(\d{1,9}(?:\.\d{1,9})?)(ns|us|µs|μs|ms|h|m|s)").unwrap(),
+        ]
+    });
+    let iso = |epoch: f64| {
+        crate::util::iso(&json!(epoch.ceil()))
+            .as_str()
+            .map(|t| t.replace("+00:00", "Z"))
+    };
+    if let Some(c) = stamp.captures(text) {
+        let named = &c[1];
+        let epoch = crate::util::parse_iso(named);
+        // A stamp shaped right that names no real time (month 13) does not read back the same, and one already past
+        // or further off than any plan's period is of no use: the delay decides.
+        let real = iso(epoch.floor()).as_deref().map(|t| &t[..19]) == Some(&named[..19]);
+        let ahead = epoch - now;
+        if epoch > 0.0 && real && ahead > 0.0 && ahead <= RESET_MAX_S {
+            return iso(epoch);
+        }
+    }
+    let seconds = |delay: &str| -> f64 {
+        part.captures_iter(delay)
+            .map(|c| {
+                let unit = match &c[2] {
+                    "ns" => 1e-9,
+                    "us" | "µs" | "μs" => 1e-6,
+                    "ms" => 1e-3,
+                    "s" => 1.0,
+                    "m" => 60.0,
+                    _ => 3600.0,
+                };
+                c[1].parse::<f64>().unwrap_or(0.0) * unit
+            })
+            .sum()
+    };
+    // The first delay that is usable: never one of no time, nor one past any plan's period (the server's hold falls
+    // back to its backoff when none is), so a quota delay of 0s gives way to a retry's.
+    [quota_delay, retry_delay, resets_in]
+        .into_iter()
+        .filter_map(|r| {
+            let c = r.captures(text)?;
+            let m = c.get(1).unwrap();
+            let mut next = text[m.end()..].chars();
+            let ended = match next.next() {
+                None => true,
+                Some('.') => !next.next().is_some_and(|d| d.is_ascii_digit()),
+                Some(ch) => !(ch.is_alphanumeric() || ch == '_'),
+            };
+            ended.then(|| seconds(m.as_str()))
+        })
+        .find(|s| *s > 0.0 && *s <= RESET_MAX_S)
+        .and_then(|s| iso(now + s))
+}
+
+/// The quota failure, with the reset it names when there is one: the server holds the login until then
+/// (backend/login_holds.py `reset_from_text`).
+fn quota_failure(reset: Option<String>) -> String {
+    match reset {
+        Some(at) => format!("{QUOTA}; it resets at {at}"),
+        None => QUOTA.into(),
+    }
+}
+
+/// The model API's error in what an error step says: its HTTP code, message and status name.
+fn api_error(text: &str) -> Option<(String, String, String)> {
+    use regex::Regex;
+    use std::sync::OnceLock;
+    static R: OnceLock<[Regex; 2]> = OnceLock::new();
+    let [api, status] = R.get_or_init(|| {
+        [
             // The Go harness's rendering of a Google API error.
             Regex::new(r"(?s)Error (\d{3}), Message: (.+?), Status: ([A-Z_]+|\d{3}[^,\n]*)")
                 .unwrap(),
@@ -401,13 +738,61 @@ fn step_failure(text: &str, scrub: &crate::redact::Redactor) -> String {
             Regex::new(r"(?:^|[^A-Z_])([A-Z_]+) \(code (\d{3})\): ([^\x00-\x1f\x7f]+)").unwrap(),
         ]
     });
-    if quota.is_match(text) {
-        return QUOTA.into();
+    match (api.captures(text), status.captures(text)) {
+        (Some(c), _) => Some((c[1].to_string(), c[2].to_string(), c[3].to_string())),
+        (None, Some(c)) => Some((c[2].to_string(), c[3].to_string(), c[1].to_string())),
+        (None, None) => None,
     }
-    let (code, message, name) = match (api.captures(text), status.captures(text)) {
-        (Some(c), _) => (c[1].to_string(), c[2].to_string(), c[3].to_string()),
-        (None, Some(c)) => (c[2].to_string(), c[3].to_string(), c[1].to_string()),
-        (None, None) => return "Antigravity stopped this turn because of an error".into(),
+}
+
+/// An error step that is the edge losing the model's answer (T3 Code's transientNotFound): a 404 after the model
+/// answered in this prompt. agy is told to continue rather than the turn failing.
+fn lost_answer(text: &str, answered: bool) -> bool {
+    answered && api_error(text).is_some_and(|(code, _, _)| code == "404")
+}
+
+/// A failure from what an error step says (T3 Code's turnFailure): the quota (any step of a typed `refusal`), else a
+/// conversation the model will no longer take (BROKEN), else a Google account to verify (with its link, scrubbed of
+/// known secrets only), else the model API's own message and status (a 404 before the model answered names a model the
+/// account cannot use), else that there was an error. A quota or a rate limit keeps the reset it names (`reset_at`, from
+/// `now`). Scrubbed of credentials and bounded.
+fn step_failure(
+    text: &str,
+    answered: bool,
+    refused: bool,
+    now: f64,
+    scrub: &crate::redact::Redactor,
+) -> Failure {
+    use regex::Regex;
+    use std::sync::OnceLock;
+    static R: OnceLock<[Regex; 2]> = OnceLock::new();
+    let [quota, broken] = R.get_or_init(|| {
+        [
+            Regex::new(r"\breason:QUOTA_EXHAUSTED\b").unwrap(),
+            // The model refuses a thinking block saved without a valid signature. It sits in agy's own history, so every
+            // later prompt in that conversation fails the same way (T3 Code's INVALID_THINKING_SIGNATURE).
+            Regex::new(r"\bmessages\.\d+\.content\.\d+(?:\.thinking\.signature: Field required|: Invalid `signature` in `thinking` block)").unwrap(),
+        ]
+    });
+    if refused || quota.is_match(text) {
+        return quota_failure(reset_at(text, now)).into();
+    }
+    if broken.is_match(text) {
+        return BROKEN.into();
+    }
+    if let Some(link) = verification(text) {
+        return Failure {
+            text: VERIFY.into(),
+            verify: Some(scrub.scrub_text(&link).into_owned()),
+        };
+    }
+    let Some((code, message, name)) = api_error(text) else {
+        return "Antigravity stopped this turn because of an error".into();
+    };
+    let unknown = if code == "404" && !answered {
+        "the model is unknown or not allowed for this account: "
+    } else {
+        ""
     };
     let bounded = |text: &str, most: usize| -> String {
         crate::run_diagnostics::safe(text.trim(), scrub)
@@ -415,11 +800,170 @@ fn step_failure(text: &str, scrub: &crate::redact::Redactor) -> String {
             .take(most)
             .collect()
     };
-    format!(
-        "Antigravity stopped this turn: HTTP {code} {}: {}",
+    let said = format!(
+        "Antigravity stopped this turn: HTTP {code} {}: {unknown}{}",
         bounded(&name, KEPT_CHARS),
         bounded(&message, ERROR_CHARS)
-    )
+    );
+    match reset_at(text, now).filter(|_| code == "429" || name == "RESOURCE_EXHAUSTED") {
+        Some(at) => format!("{said}; it resets at {at}"),
+        None => said,
+    }
+    .into()
+}
+
+/// A turn the Cloud Code API refused until a person verifies the Google account agy signs in with: worded as a sign-in
+/// agy has not got (hosts::is_auth_rejected_on), so this login takes no more work here and the turn is not retried, and
+/// the server asks a person to verify it with the link the failure carries (backend/reconnects.py `verify_needed`).
+const VERIFY: &str = "Authentication required: verify the Google account Antigravity signs in with, then retry this turn (VALIDATION_REQUIRED)";
+
+/// The longest verification link passed on (backend/reconnects.py LINK_CHARS).
+const LINK_CHARS: usize = 2048;
+
+/// A turn's failure: its words, and when the Google account must be verified first (`verification`), the link to do it
+/// at ("" when agy gave none on a Google host).
+#[derive(Debug)]
+struct Failure {
+    text: String,
+    verify: Option<String>,
+}
+
+impl From<String> for Failure {
+    fn from(text: String) -> Failure {
+        Failure { text, verify: None }
+    }
+}
+
+impl From<&str> for Failure {
+    fn from(text: &str) -> Failure {
+        text.to_string().into()
+    }
+}
+
+/// The JSON object `text` starts with, by its braces outside strings: None when it is cut short.
+fn balanced(text: &str) -> Option<&str> {
+    let (mut depth, mut string, mut escaped) = (0usize, false, false);
+    for (i, b) in text.bytes().enumerate() {
+        if string {
+            match b {
+                _ if escaped => escaped = false,
+                b'\\' => escaped = true,
+                b'"' => string = false,
+                _ => {}
+            }
+            continue;
+        }
+        match b {
+            b'"' => string = true,
+            b'{' => depth += 1,
+            b'}' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(&text[..=i]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Whether `link` is an https link on Google's own host (google.com or a subdomain), with no user part, port or
+/// spaces, short enough to pass on: the only verification link a person is asked to open.
+fn google_link(link: &str) -> bool {
+    let Ok(url) = url::Url::parse(link) else {
+        return false;
+    };
+    link.len() <= LINK_CHARS
+        && !link.chars().any(|c| c.is_whitespace() || c.is_control())
+        && url.scheme() == "https"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port().is_none()
+        && url
+            .host_str()
+            .is_some_and(|h| h == "google.com" || h.ends_with(".google.com"))
+}
+
+/// A 403 the Cloud Code API answers when the Google account must be verified (T3 Code's verificationErrorInfo, from
+/// the HTTP body agy attaches to the error step): Some with its `validation_url` when an `{"error": ...}` object in
+/// `text` is that refusal, Some("") when it carries no https link on a Google host (`google_link`), else None.
+fn verification(text: &str) -> Option<String> {
+    use regex::Regex;
+    use std::sync::OnceLock;
+    static START: OnceLock<Regex> = OnceLock::new();
+    let start = START.get_or_init(|| Regex::new(r#"\{\s*"error"\s*:"#).unwrap());
+    for found in start.find_iter(text) {
+        let Some(body) = balanced(&text[found.start()..])
+            .and_then(|object| serde_json::from_str::<Value>(object).ok())
+        else {
+            continue;
+        };
+        let error = &body["error"];
+        if error["code"] != 403 || error["status"] != "PERMISSION_DENIED" {
+            continue;
+        }
+        let info = error["details"].as_array().into_iter().flatten().find(|d| {
+            d["@type"] == "type.googleapis.com/google.rpc.ErrorInfo"
+                && d["domain"] == "cloudcode-pa.googleapis.com"
+                && d["reason"] == "VALIDATION_REQUIRED"
+        });
+        if let Some(info) = info {
+            let link = info["metadata"]["validation_url"].as_str();
+            return Some(
+                link.filter(|l| google_link(l))
+                    .unwrap_or_default()
+                    .to_string(),
+            );
+        }
+    }
+    None
+}
+
+/// Whether a tool call launches a child agent (T3 Code's classifyAntigravitySubagentToolCall): `invoke_subagent` or
+/// `start_subagent`, or `swarm` with the action `add`; never an MCP server's tool of that name.
+fn launches_child(u: &Value) -> bool {
+    if u["kind"].as_str().is_some_and(|k| k != "other") || u["_meta"]["is_mcp_tool_call"] == true {
+        return false;
+    }
+    let title = u["title"].as_str().unwrap_or_default().trim();
+    let swarm = &u["_meta"]["antigravity"]["swarm"];
+    let named = swarm["tool"]
+        .as_str()
+        .filter(|t| ["swarm", "post_message", "read_board", "swarm_wait"].contains(t));
+    let legacy = ["swarm", "post_message", "read_board", "swarm_wait"]
+        .into_iter()
+        .find(|t| {
+            [
+                format!("Running {t}"),
+                format!("Run {t}?"),
+                format!("Run {t}"),
+            ]
+            .contains(&title.to_string())
+        });
+    if let Some(tool) = named.or(legacy) {
+        let action = swarm["action"]
+            .as_str()
+            .map(str::trim)
+            .filter(|a| !a.is_empty())
+            .or_else(|| u["rawInput"]["action"].as_str().map(str::trim));
+        return tool == "swarm" && action.is_some_and(|a| a.eq_ignore_ascii_case("add"));
+    }
+    [
+        "Running start_subagent",
+        "Run start_subagent?",
+        "Running invoke_subagent",
+        "Run invoke_subagent?",
+        "Run invoke_subagent",
+    ]
+    .contains(&title)
+}
+
+/// What a prompt agy said nothing on for `quiet` fails with.
+fn silent(quiet: Duration) -> String {
+    let minutes = (quiet.as_secs() / 60).max(1);
+    let unit = if minutes == 1 { "minute" } else { "minutes" };
+    format!("{SILENT} {minutes} {unit}, so the turn was stopped and Antigravity restarted. Send a message to continue")
 }
 
 /// What a stop reason that ends the turn unfinished means, as the turn's failure: None for `end_turn` and `cancelled`.
@@ -451,6 +995,17 @@ fn conversation(text: &str) -> Option<String> {
                 .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
         .then(|| t.to_string())
     })
+}
+
+/// A prompt's own usage: this turn's, however long the conversation, as input, output and cached. agy's input leaves out
+/// what it read from the cache, which Tico's input counts.
+fn usage(result: &Value) -> (i64, i64, i64) {
+    let usage = &result["usage"];
+    (
+        count(&usage["inputTokens"]).max(0),
+        count(&usage["outputTokens"]).max(0),
+        count(&usage["cachedReadTokens"]).max(0),
+    )
 }
 
 /// Python's `int(value or 0)` for a usage count.
@@ -501,28 +1056,254 @@ fn home_for(settings: &Settings) -> Result<String, HostError> {
 struct Proc {
     stopper: super::Stopper,
     exited: watch::Receiver<Option<i32>>,
+    /// The `lease-token` file it reads HUB_TOKEN from, blanked before terminating.
+    lease: PathBuf,
 }
 
 impl Proc {
-    /// SIGTERM to the group, SIGKILL after STOP_GRACE, then until it has gone: whatever it was given (its home, its
-    /// TMPDIR, the turn's folder) is not removed while it runs.
+    /// Blank `lease-token` before signalling the process; remove it and return false if blanking failed so the caller
+    /// escalates to immediate SIGKILL.
+    fn revoke(&self) -> bool {
+        crate::warm::write_token_for(&self.lease, "", None) || {
+            let _ = std::fs::remove_file(&self.lease);
+            false
+        }
+    }
+
+    /// Blank `lease-token`, then SIGTERM to the group, SIGKILL after STOP_GRACE (or immediately if blanking failed),
+    /// then until it has gone: whatever it was given (its home, the turn's folder) is not removed while it
+    /// runs.
     async fn reap(&self) {
         let mut exited = self.exited.clone();
         if exited.borrow().is_none() {
-            self.stopper.terminate(STOP_GRACE);
+            let revoked = self.revoke();
+            self.stopper
+                .terminate(if revoked { STOP_GRACE } else { Duration::ZERO });
         }
         let _ = exited.wait_for(|e| e.is_some()).await;
     }
 }
 
 /// agy's input, which a stop of the turn writes to as well as its reader.
-type Stdin = Arc<tokio::sync::Mutex<Option<ChildStdin>>>;
+type Stdin = Arc<acp::Input<ChildStdin>>;
 
 /// The two ends of agy's protocol stream.
 struct Io {
     stdin: Stdin,
-    stdout: Lines<BufReader<ChildStdout>>,
-    next: i64,
+    stdout: acp::Reader<ChildStdout>,
+    /// The last request id used: a steer (`AntigravityHost::steer`) takes the next one too.
+    next: Arc<AtomicI64>,
+}
+
+/// What agy goes on running after its prompt has ended (`outlives`), by `toolCallId`, true for a schedule: a turn waits
+/// on what it started itself (`hold`), and a kept process stays past the idle time while any of it runs
+/// (`Session::background`).
+type Outliving = Arc<Mutex<std::collections::BTreeMap<String, bool>>>;
+
+/// agy's own `schedule` call, which it keeps in progress until the wake fires and then replies by itself (T3 Code's
+/// ANTIGRAVITY_SCHEDULE_TITLES).
+const SCHEDULE_TITLES: &[&str] = &["Run schedule", "Running schedule"];
+
+/// Whether tool update `u` starts what agy goes on running once its prompt has ended and reports on by itself (T3 Code's
+/// antigravityToolOutlivesPrompt): a command that is not a daemon (a daemon may never end), or a schedule.
+fn outlives(u: &Value) -> Option<bool> {
+    if schedule(u) {
+        Some(true)
+    } else {
+        (u["kind"] == "execute" && u["rawInput"]["IsDaemon"] != true).then_some(false)
+    }
+}
+
+fn schedule(u: &Value) -> bool {
+    u["title"]
+        .as_str()
+        .is_some_and(|t| SCHEDULE_TITLES.contains(&t))
+}
+
+/// Tool update `u` in `outliving`: one that outlives the prompt is added while it runs, and goes once it has completed
+/// or failed. True when one went.
+fn track(outliving: &Outliving, u: &Value) -> bool {
+    if !matches!(
+        u["sessionUpdate"].as_str(),
+        Some("tool_call" | "tool_call_update")
+    ) {
+        return false;
+    }
+    let Some(id) = u["toolCallId"].as_str() else {
+        return false;
+    };
+    let mut open = outliving.lock().unwrap_or_else(|p| p.into_inner());
+    match u["status"].as_str() {
+        Some("completed" | "failed") => open.remove(id).is_some(),
+        _ => {
+            if let Some(schedule) = outlives(u) {
+                open.insert(id.to_string(), schedule);
+            }
+            false
+        }
+    }
+}
+
+/// The most a child agent record is read of, how many children and messages are read at all, as T3 Code bounds them.
+const CHILD_FILE_BYTES: u64 = 1024 * 1024;
+const CHILDREN_MAX: usize = 64;
+const MESSAGES_MAX: usize = 256;
+
+/// `rel` under `home` as agy wrote it: every part of the path there, none a link (T3 Code's antigravityManagedPath),
+/// so a record never leads to another conversation's.
+fn managed(home: &Path, rel: &[&str], dir: bool) -> Option<PathBuf> {
+    let mut path = home.to_path_buf();
+    for (i, part) in rel.iter().enumerate() {
+        path.push(part);
+        let md = std::fs::symlink_metadata(&path).ok()?;
+        let want_dir = dir || i + 1 < rel.len();
+        if md.file_type().is_symlink() || md.is_dir() != want_dir {
+            return None;
+        }
+    }
+    Some(path)
+}
+
+/// The JSON files of a folder agy keeps (`read.json`, its read receipts, aside), each parsed: None past a bound or
+/// on a file that cannot be read, so nothing is taken as proven.
+fn records(home: &Path, rel: &[&str], max: usize) -> Option<Vec<(String, Value)>> {
+    let Some(dir) = managed(home, rel, true) else {
+        return Some(vec![]);
+    };
+    let mut names: Vec<String> = std::fs::read_dir(&dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".json") && n != "read.json")
+        .collect();
+    if names.len() > max {
+        return None;
+    }
+    names.sort();
+    names
+        .into_iter()
+        .map(|name| {
+            let mut file = rel.to_vec();
+            file.push(&name);
+            let path = managed(home, &file, false)?;
+            if std::fs::metadata(&path).ok()?.len() > CHILD_FILE_BYTES {
+                return None;
+            }
+            let v = serde_json::from_str(&std::fs::read_to_string(&path).ok()?).ok()?;
+            Some((name.trim_end_matches(".json").to_string(), v))
+        })
+        .collect()
+}
+
+/// The child agents conversation `root` launched that are still at work (T3 Code's readAntigravityChildrenAtWork):
+/// agy 1.5 records each under the root's `subagents`, reports no end for one over ACP, and puts its message (or, for
+/// one that ends its turn without send_message, a `system` idle notice naming it) in the root's inbox once it is done
+/// or waits for guidance; a killed one never reports. With `launches`, only children
+/// started by those tool calls (named in the child's own inbox); with none, every child. Zero when the records prove
+/// nothing.
+fn children_at_work(home: &Path, root: &str, launches: Option<&[String]>) -> usize {
+    let at_work = || -> Option<usize> {
+        conversation(root).filter(|r| r == root)?;
+        let brain = |id: &str, folder: &str| {
+            [APP_DATA_DIR, "brain", id, ".system_generated", folder].map(String::from)
+        };
+        fn rel(p: &[String]) -> Vec<&str> {
+            p.iter().map(String::as_str).collect()
+        }
+        let kids = records(home, &rel(&brain(root, "subagents")), CHILDREN_MAX)?;
+        let reported: Vec<String> = records(home, &rel(&brain(root, "messages")), MESSAGES_MAX)?
+            .into_iter()
+            .filter_map(|(_, m)| {
+                // A child that ends its turn without send_message is reported by agy's "has gone idle" notice, sent by
+                // `system` and naming the child only in its metadata (T3 Code 1068d8a6c6).
+                let reporter = if m["sender"] == "system" {
+                    &m["sourceMetadata"]["conversationId"]
+                } else {
+                    &m["sender"]
+                };
+                reporter.as_str().map(String::from)
+            })
+            .collect();
+        let members = managed(
+            home,
+            &[rel(&brain(root, "swarm")), vec!["members.json"]].concat(),
+            false,
+        )
+        .filter(|p| std::fs::metadata(p).is_ok_and(|m| m.len() <= CHILD_FILE_BYTES))
+        .and_then(|p| serde_json::from_str::<Value>(&std::fs::read_to_string(p).ok()?).ok())
+        .unwrap_or(Value::Null);
+        // A swarm member killed, or parked until it is mentioned, is not at work.
+        let idle = |child: &str| {
+            members["members"].as_object().is_some_and(|all| {
+                all.values().any(|m| {
+                    m["conversation_id"] == child
+                        && (m["desired_state"] == "KILLED"
+                            || m["phase"] == "KILLED"
+                            || m["wake_mode"] == "mentions"
+                            || m["wake_mode"] == "anything")
+                })
+            })
+        };
+        let mut n = 0;
+        for (child, record) in kids {
+            if conversation(&child).as_deref() != Some(child.as_str())
+                || reported.contains(&child)
+                || record["state"] == "SUBAGENT_STATE_KILLED"
+                || record["conversationId"]
+                    .as_str()
+                    .is_some_and(|c| c != child)
+                || idle(&child)
+            {
+                continue;
+            }
+            let ours = match launches {
+                None => true,
+                Some(launches) => {
+                    launches.contains(&format!("swarm:{child}"))
+                        || records(home, &rel(&brain(&child, "messages")), MESSAGES_MAX)?
+                            .iter()
+                            .any(|(_, m)| {
+                                let call = &m["sourceMetadata"]["tool"]["toolCall"];
+                                m["sender"] == root
+                                    && ["invoke_subagent", "swarm"]
+                                        .contains(&call["name"].as_str().unwrap_or_default())
+                                    && call["id"]
+                                        .as_str()
+                                        .is_some_and(|id| launches.iter().any(|l| l == id))
+                            })
+                }
+            };
+            n += usize::from(ours);
+        }
+        Some(n)
+    };
+    at_work().unwrap_or(0)
+}
+
+/// agy 1.5.0 and later take a `session/prompt` sent while one runs as a steer of it: the running prompt is answered
+/// `end_turn` and the turn carries on under the new one, its tools and subagents left alone (T3 Code's
+/// antigravitySteersWithPrompt, by `initialize`'s agentInfo.version); the 1.4 harness queues it.
+fn steers_with_prompt(init: &Value) -> bool {
+    use std::sync::OnceLock;
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    let re = RE
+        .get_or_init(|| regex::Regex::new(r"^(?:v|agy_acp_server_)?(\d+)\.(\d+)\.(\d+)").unwrap());
+    let version = init["agentInfo"]["version"]
+        .as_str()
+        .unwrap_or_default()
+        .trim();
+    re.captures(version).is_some_and(|c| {
+        let n = |i: usize| c[i].parse::<u64>().unwrap_or(0);
+        (n(1), n(2), n(3)) >= (1, 5, 0)
+    })
+}
+
+/// The running turn's prompts agy has not answered yet, the first and each steer, while it takes a steer.
+struct Steering {
+    stdin: Stdin,
+    session: String,
+    next: Arc<AtomicI64>,
+    open: Vec<i64>,
 }
 
 /// Where a process's stderr goes: the events of the host holding it, none while it is kept between turns.
@@ -546,8 +1327,46 @@ struct Agent {
     /// The conversation it holds open, and that session's config options as they now stand.
     session: Option<String>,
     options: Value,
+    /// It takes a prompt sent mid-turn as a steer (`steers_with_prompt`).
+    steers: bool,
+    /// What it goes on running after its prompt ended.
+    outliving: Outliving,
     /// Its output ended.
     closed: bool,
+    /// Where what it says after this attempt's turn goes while it is kept (`between`): set per attempt (`on_late`).
+    wake: Option<Wake>,
+    /// The secrets of the attempt whose wake that is: what agy says after it is scrubbed of them before the next turn
+    /// carries it (`take`), as that turn's own redactor does not hold them.
+    scrub: Option<Arc<crate::redact::Redactor>>,
+    /// Permissions it asked for while kept, held unanswered for the next turn to give (`call`).
+    held: Vec<(Value, Value)>,
+    /// What it said and asked while kept, for the keeper (`Session::background`) and the next turn (`call`).
+    waiting: Arc<Mutex<Waiting>>,
+}
+
+/// A kept agy's late reply as the keeper and the next turn see it (`between`).
+#[derive(Default)]
+struct Waiting {
+    /// Until when it stays kept past the idle time: from the late reply's first words, through its wake, to the turn
+    /// that wake asked for, `WAKE_HOLD` in all.
+    until: Option<std::time::Instant>,
+    /// What it said after its wake went: the start of the next turn's reply, so it reaches the thread too.
+    after: String,
+    /// How many permissions it is waiting on (`Agent::held`).
+    held: usize,
+}
+
+impl Agent {
+    fn waiting(&self) -> std::sync::MutexGuard<'_, Waiting> {
+        self.waiting.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Kept for its late reply, from now up to `WAKE_HOLD`, unless already.
+    fn hold(&self) {
+        self.waiting()
+            .until
+            .get_or_insert_with(|| std::time::Instant::now() + WAKE_HOLD);
+    }
 }
 
 impl Agent {
@@ -557,10 +1376,32 @@ impl Agent {
 }
 
 /// agy's adapter for the session keeper (crate::keeper): kept with its token blanked and its stderr going nowhere, what
-/// it says meanwhile read by `between`. It has no background work of its own to report (as T3's ACP adapter).
+/// it says meanwhile read by `between`. Its background work, which keeps it past the idle time: a command or schedule
+/// it left running (T3's hasPendingBackgroundWork) or a child agent still at work, up to the keeper's 4 hours; and a
+/// reply after its own turn (`Waiting::until`), while that reply comes and for the turn it wakes, up to `WAKE_HOLD`.
 impl Session for Agent {
     fn alive(&self) -> bool {
         !self.closed && self.proc.exited.borrow().is_none()
+    }
+
+    fn background(&self) -> Option<crate::keeper::Probe> {
+        let waiting = self.waiting.clone();
+        let outliving = self.outliving.clone();
+        let (home, session) = (PathBuf::from(&self.home), self.session.clone());
+        Some(Arc::new(move || {
+            waiting
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .until
+                .is_some_and(|until| std::time::Instant::now() < until)
+                || !outliving
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .is_empty()
+                || session
+                    .as_deref()
+                    .is_some_and(|root| children_at_work(&home, root, None) > 0)
+        }))
     }
 
     fn lend(&self, token: &str) -> bool {
@@ -584,6 +1425,7 @@ impl Session for Agent {
     fn kill(&self) -> crate::keeper::Kill {
         let proc = self.proc.clone();
         Arc::new(move || {
+            let _ = proc.revoke();
             proc.stopper.terminate(Duration::ZERO);
             let mut exited = proc.exited.clone();
             Box::pin(async move {
@@ -600,49 +1442,242 @@ impl Session for Agent {
 impl Drop for Agent {
     fn drop(&mut self) {
         if self.proc.exited.borrow().is_none() {
-            self.proc.stopper.terminate(STOP_GRACE);
+            let revoked = self.proc.revoke();
+            self.proc
+                .stopper
+                .terminate(if revoked { STOP_GRACE } else { Duration::ZERO });
         }
         let _ = std::fs::remove_dir_all(&self.tokens);
     }
 }
 
+/// Where a kept agy's reply after its turn goes (crate::afterwatch::late_reply): given `{text, asked}`, it answers
+/// whether the bot was woken for it (None: not known).
+pub type Wake = Arc<
+    dyn Fn(Value) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<bool>> + Send>>
+        + Send
+        + Sync,
+>;
+
+/// How long a turn waits on a command or schedule agy left running with nothing heard from it (T3 Code's
+/// postSettleCommandHold, there for commands only), how long on a reply begun after one ended before its
+/// `usage_update` (T3's ACP_OPEN_REPLY_QUIET_LIMIT), and how long for a reply to begin once the last ended (T3's 3
+/// seconds, which it pairs with a read of agy's session log for a reply still to come; Tico waits longer instead).
+const COMMAND_HOLD: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 30 * 60 });
+const REPLY_QUIET: Duration = Duration::from_secs(if cfg!(test) { 6 } else { 2 * 60 });
+const SETTLE: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 10 });
+/// How often a turn waiting on child agents looks at their records again.
+const CHILD_POLL: Duration = Duration::from_millis(if cfg!(test) { 100 } else { 5000 });
+/// The updates that are a reply agy is giving.
+const REPLY_KINDS: &[&str] = &[
+    "agent_message_chunk",
+    "agent_thought_chunk",
+    "tool_call",
+    "tool_call_update",
+    "plan",
+];
+
 /// How long a kept agy is given to read an answer to what it asked between turns.
 const REPLY_WAIT: Duration = Duration::from_secs(5);
+/// How long a reply after the turn may go quiet before it is taken as ended, when agy sends no usage update to end it
+/// (T3 Code's replyEndsWithUsageUpdate).
+const LATE_QUIET: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 20 });
+/// How long after such a reply's end what agy asks next still goes in the same wake.
+const LATE_SETTLE: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 2000 });
+/// What a permission agy asked for with no title is called in the wake.
+const UNTITLED: &str = "an action it gave no name";
+/// How much of the reply the wake carries.
+const LATE_CHARS: usize = 6000;
+/// How long a kept agy that woke its thread stays past the idle time for the turn that wake asked for.
+const WAKE_HOLD: Duration = Duration::from_secs(30 * 60);
 
-/// What a kept agy says between turns, until it is wanted back or its output ends: what it asks is answered, a tool's
-/// permission refused as no turn runs, and the rest dropped, so the next turn reads only its own.
+/// A reply agy gives while kept, before it goes to the hub (`between`).
+#[derive(Default)]
+struct Late {
+    text: String,
+    /// What it asked permission for meanwhile, by title.
+    asked: Vec<String>,
+    /// When it is sent if nothing more comes.
+    due: Option<tokio::time::Instant>,
+    /// It went: one wake per keep (the hub wakes once per attempt).
+    sent: bool,
+    /// The hub's answer, once it went.
+    answer: Option<oneshot::Receiver<Option<bool>>>,
+    /// The hub woke no one: what agy asks is refused, as no turn will give it.
+    unheard: bool,
+}
+
+impl Late {
+    /// Due `wait` from now: never later than it was while agy waits on a permission it asked (`asking`), which is
+    /// sent `LATE_SETTLE` after it asked however long it goes on speaking.
+    fn later(&mut self, wait: Duration, asking: bool) {
+        let at = tokio::time::Instant::now() + wait;
+        self.due = Some(match self.due {
+            Some(due) if asking => due.min(at),
+            _ => at,
+        });
+    }
+
+    fn send(&mut self, agent: &Agent) {
+        let Some(wake) = agent.wake.clone().filter(|_| !self.sent) else {
+            return;
+        };
+        self.sent = true;
+        self.due = None;
+        agent.hold();
+        let body = json!({"text": self.text.trim(), "asked": self.asked});
+        let (tx, rx) = oneshot::channel();
+        self.answer = Some(rx);
+        tokio::spawn(async move {
+            let _ = tx.send(wake(body).await);
+        });
+    }
+}
+
+/// Whatever the hub answered a wake, or never once there is none.
+async fn heard(answer: &mut Option<oneshot::Receiver<Option<bool>>>) -> Option<bool> {
+    match answer {
+        Some(rx) => rx.await.ok().flatten(),
+        None => std::future::pending().await,
+    }
+}
+
+/// `reply` written to a kept agy, unless it is wanted back meanwhile: false when the stream cannot be used again.
+async fn answer_between(agent: &Agent, wanted: &mut oneshot::Receiver<()>, reply: &Value) -> bool {
+    // agy may have stopped reading: the write is given up when the agent is wanted back or after a while, and a
+    // stream left mid-line is not used again.
+    let sent = tokio::select! {
+        _ = wanted => None,
+        sent = tokio::time::timeout(REPLY_WAIT, write(&agent.io, reply)) => sent.ok(),
+    };
+    matches!(sent, Some(Ok(())))
+}
+
+/// What a kept agy says between turns, until it is wanted back or its output ends. A reply it gives in its own
+/// conversation (a command, schedule or child agent it left running ended: T3 Code's post-settle continuation) goes to
+/// the thread as one wake (`Wake`), its process kept for the turn that wake starts; a permission it asks for in that
+/// conversation is held for that turn to give (T3's wakeOnDetachedRequest). With no wake to send, or once the hub woke
+/// no one, a permission is refused as no turn runs; anything else it asks is answered as unsupported, and the rest is
+/// dropped, so the next turn reads only its own. A command or schedule it left running is followed to its end (`track`).
 async fn between(mut agent: Agent, mut wanted: oneshot::Receiver<()>) -> Agent {
+    let mut late = Late::default();
     loop {
+        let due = late.due;
         let line = tokio::select! {
-            _ = &mut wanted => return agent,
-            line = agent.io.stdout.next_line() => line,
+            _ = &mut wanted => {
+                // Taken back before its reply went: that turn's reply starts with it instead.
+                if !late.sent && !late.text.trim().is_empty() {
+                    let mut waiting = agent.waiting();
+                    waiting.after.insert_str(0, &late.text);
+                }
+                return agent;
+            }
+            woke = heard(&mut late.answer) => {
+                late.answer = None;
+                if woke == Some(false) {
+                    late.unheard = true;
+                    {
+                        let mut waiting = agent.waiting();
+                        waiting.until = None;
+                        waiting.held = 0;
+                    }
+                    for (id, params) in std::mem::take(&mut agent.held) {
+                        let reply = acp::answer(id, "session/request_permission", &params, acp::Permission::Refuse);
+                        if !answer_between(&agent, &mut wanted, &reply).await {
+                            agent.closed = true;
+                            return agent;
+                        }
+                    }
+                }
+                continue;
+            }
+            _ = tokio::time::sleep_until(due.unwrap_or_else(tokio::time::Instant::now)), if due.is_some() => {
+                late.send(&agent);
+                continue;
+            }
+            line = agent.io.stdout.next() => line,
         };
         let Ok(Some(line)) = line else {
             agent.closed = true;
             return agent;
         };
-        let Ok(msg) = serde_json::from_str::<Value>(line.trim()) else {
+        let Line::Message(msg) = line else {
             continue;
         };
-        if let (Some(id), Some(method)) = (
-            msg.get("id").filter(|i| !i.is_null()),
-            msg["method"].as_str(),
-        ) {
-            let reply = if method == "session/request_permission" {
-                json!({"jsonrpc": "2.0", "id": id, "result": {"outcome": {"outcome": "cancelled"}}})
-            } else {
-                json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "unsupported client request"}})
-            };
-            // agy may have stopped reading: the write is given up when the agent is wanted back or after a while, and
-            // a stream left mid-line is not used again.
-            let sent = tokio::select! {
-                _ = &mut wanted => None,
-                sent = tokio::time::timeout(REPLY_WAIT, write(&agent.io, &reply)) => sent.ok(),
-            };
-            if !matches!(sent, Some(Ok(()))) {
-                agent.closed = true;
-                return agent;
+        let msg = acp::classify(&msg);
+        if let Message::Notification { method, params } = &msg {
+            if method == "session/update" {
+                track(&agent.outliving, &params["update"]);
             }
+        }
+        let ours = |params: &Value| {
+            agent.session.is_some() && params["sessionId"].as_str() == agent.session.as_deref()
+        };
+        match msg {
+            Message::Request { id, method, params }
+                if method == "session/request_permission"
+                    && agent.wake.is_some()
+                    && !late.unheard
+                    && ours(&params) =>
+            {
+                // ACP's title is optional: one it left out is still named, so the wake always says something.
+                let title = text_of(&params["toolCall"]["title"]);
+                if !late.sent {
+                    let title = if title.trim().is_empty() {
+                        UNTITLED
+                    } else {
+                        title.trim()
+                    };
+                    late.asked.push(title.chars().take(200).collect());
+                }
+                agent.held.push((id, params));
+                agent.waiting().held = agent.held.len();
+                agent.hold();
+                // Sent after a moment, so a reply that follows it goes in the same wake.
+                let soon = tokio::time::Instant::now() + LATE_SETTLE;
+                if !late.sent && late.due.is_none_or(|due| due > soon) {
+                    late.due = Some(soon);
+                }
+            }
+            Message::Request { id, method, params } => {
+                let reply = acp::answer(id, &method, &params, acp::Permission::Refuse);
+                if !answer_between(&agent, &mut wanted, &reply).await {
+                    agent.closed = true;
+                    return agent;
+                }
+            }
+            Message::Notification { method, params }
+                if method == "session/update" && ours(&params) && agent.wake.is_some() =>
+            {
+                let u = &params["update"];
+                match u["sessionUpdate"].as_str().unwrap_or_default() {
+                    // What it says once its wake went is kept for the next turn's reply.
+                    "agent_message_chunk" if late.sent => {
+                        if let Some(text) = u["content"]["text"].as_str() {
+                            let mut waiting = agent.waiting();
+                            let room = LATE_CHARS.saturating_sub(waiting.after.chars().count());
+                            waiting.after.extend(text.chars().take(room));
+                        }
+                    }
+                    "agent_message_chunk" => {
+                        if let Some(text) = u["content"]["text"].as_str() {
+                            let room = LATE_CHARS.saturating_sub(late.text.chars().count());
+                            late.text.extend(text.chars().take(room));
+                        }
+                        if !late.text.trim().is_empty() {
+                            // Kept while it is still speaking: the keeper's idle time does not cut the reply off.
+                            agent.hold();
+                            late.later(LATE_QUIET, !agent.held.is_empty());
+                        }
+                    }
+                    // The reply's end: sent once what it asks next has had a moment to come.
+                    "usage_update" if !late.sent && !late.text.trim().is_empty() => {
+                        late.later(LATE_SETTLE, !agent.held.is_empty());
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -693,18 +1728,95 @@ struct Stream {
     skipped_count: usize,
     /// The tool calls reported (by `toolCallId`): each once, from its `tool_call` or an update that came first.
     tools: Vec<Value>,
+    /// The tool calls still running (by `toolCallId`): while any is, a silent prompt is waited for.
+    running: Vec<Value>,
+    /// The child agent launches (by `toolCallId`) that did not fail: agy reports no end for a child (it outlives its
+    /// launch), so while any is here the prompt is waited for.
+    children: Vec<Value>,
+    /// What the turn's earlier prompts spent (a continued turn's first answer): input, output, cached.
+    spent: (i64, i64, i64),
+}
+
+/// The longest question a reply quotes.
+const QUESTION_CHARS: usize = 500;
+
+/// The reply's paragraph for a question agy asked that was cancelled: the whole question redacted, then shortened, so
+/// a secret that crosses the limit is masked whole rather than cut to a prefix the redactor no longer knows.
+fn question_note(question: &str, scrub: &crate::redact::Redactor) -> String {
+    let safe: String = crate::run_diagnostics::safe(question, scrub)
+        .chars()
+        .take(QUESTION_CHARS)
+        .collect();
+    format!(
+        "Antigravity asked a question during the run that no one could answer, so it was cancelled: {}. \
+         Ask it on the task to get an answer.",
+        safe.trim_end().trim_end_matches('.')
+    )
 }
 
 /// How a turn's stream ended.
 enum End {
     /// `session/prompt` answered: its result, and the failure the session log recorded for an `end_turn`.
-    Result(Value, Option<String>),
-    /// agy refused a request, or did not answer it in time: why.
-    Failed(String),
+    Result(Value, Option<Failure>),
+    /// agy refused a request, or did not answer it in time: why (with the link to verify the Google account at, when
+    /// the session log says that is why).
+    Failed(Failure),
     /// The stream closed, or broke (why).
     Closed(Option<String>),
     /// `agy` did not continue the saved conversation on a turn that must continue it: why.
     Mismatch(&'static str),
+}
+
+/// What a turn started that agy goes on with once its prompt is answered (`AntigravityHost::work`).
+#[derive(Default)]
+struct Work {
+    commands: usize,
+    schedules: usize,
+    children: usize,
+}
+
+impl Work {
+    fn total(&self) -> usize {
+        self.commands + self.schedules + self.children
+    }
+}
+
+/// What a turn's reader acts on (`AntigravityHost::read`).
+enum Next {
+    Response(Value, acp::Reply),
+    /// agy asked something, and was answered.
+    Asked,
+    /// An update of the turn's, by its `sessionUpdate`; `ended` when a command or schedule left running ended with it.
+    Update {
+        kind: String,
+        ended: bool,
+    },
+    Late,
+    /// What the reader waited on besides agy came (`read`'s `until`).
+    Woken,
+}
+
+/// How agy answered a prompt and the steers of it (by request id): its last answer, with the usage of all of them.
+fn last_answer(mut answered: Vec<(i64, acp::Reply)>) -> Answer {
+    answered.sort_by_key(|(id, _)| *id);
+    let Some((_, last)) = answered.pop() else {
+        return Answer::Late;
+    };
+    let mut result = match last {
+        Err(e) => return Answer::Err(e),
+        Ok(result) => result,
+    };
+    if result.is_object() {
+        for earlier in answered.iter().filter_map(|(_, a)| a.as_ref().ok()) {
+            for k in ["inputTokens", "outputTokens", "cachedReadTokens"] {
+                let n = count(&earlier["usage"][k]).max(0);
+                if n > 0 {
+                    result["usage"][k] = json!(count(&result["usage"][k]).max(0) + n);
+                }
+            }
+        }
+    }
+    Answer::Ok(result)
 }
 
 /// A request's answer.
@@ -756,6 +1868,10 @@ struct Inner {
     agent: Option<Agent>,
     /// The prompt in flight: where `session/cancel` goes, and for which session.
     live: Option<(Stdin, String)>,
+    /// Where a steer goes while the running prompt takes one.
+    steering: Option<Steering>,
+    /// A stop of the running turn came: a turn waiting on what agy left running ends (`hold`).
+    cancelled: bool,
     /// The attempt's first process was a kept one already running (its timings' `warm`): set once.
     warm: Option<bool>,
     /// The launch scopes of the processes this attempt went on in (`scopes`).
@@ -766,6 +1882,9 @@ struct Inner {
 struct Shared {
     /// Held while `session/prompt` is written, and by `stop` while it records the stop: no prompt goes after one.
     gate: tokio::sync::Mutex<()>,
+    /// Told when what a reader waits on besides agy may have come (`read`'s `until`): a stop of the running turn
+    /// (`Inner::cancelled`), or a steer given up.
+    wake: tokio::sync::Notify,
     allocation: super::Allocation,
     home: PathBuf,
     cmd: Vec<String>,
@@ -780,6 +1899,7 @@ impl AntigravityHost {
     pub fn new(home: &Path, cmd: Vec<String>, tx: Events, keeper: Arc<Keeper>) -> AntigravityHost {
         AntigravityHost(Arc::new(Shared {
             gate: tokio::sync::Mutex::new(()),
+            wake: tokio::sync::Notify::new(),
             allocation: super::Allocation::default(),
             home: home.to_path_buf(),
             cmd,
@@ -798,6 +1918,8 @@ impl AntigravityHost {
                 reader: None,
                 agent: None,
                 live: None,
+                steering: None,
+                cancelled: false,
                 warm: None,
                 units: vec![],
                 tx,
@@ -872,12 +1994,16 @@ impl AntigravityHost {
         let record: Value =
             serde_json::from_str(&std::fs::read_to_string(path).map_err(|_| missing())?)
                 .map_err(|_| missing())?;
-        let provider = record["conversation_id"]
-            .as_str()
-            .and_then(conversation)
-            .ok_or_else(missing)?;
+        let provider = record["conversation_id"].as_str().and_then(conversation);
+        // A thread whose conversation the model would no longer take (`forget`) begins a new one, told everything; a
+        // turn that must continue the conversation finds none.
+        if provider.is_none()
+            && (record["needs_history"] != true || settings.require_existing_session)
+        {
+            return Err(missing());
+        }
         let mut inner = self.inner();
-        inner.provider = Some(provider);
+        inner.provider = provider;
         inner.thread = Some(thread_id.into());
         inner.settings = Some(settings.clone());
         inner.restored = false;
@@ -924,6 +2050,42 @@ impl AntigravityHost {
     /// Save `cid` as the thread's conversation, and whether it lacks the conversation's history: one write, so the id
     /// is never kept without what the next turn must be told.
     fn save(&self, inner: &mut Inner, cid: &str, needs_history: bool) -> Result<(), String> {
+        let record = if needs_history {
+            json!({"conversation_id": cid, "needs_history": true})
+        } else {
+            json!({"conversation_id": cid})
+        };
+        self.write_record(inner, &record)?;
+        inner.provider = Some(cid.into());
+        inner.needs_history = needs_history;
+        inner.flagged |= needs_history;
+        Ok(())
+    }
+
+    /// Let the thread's conversation go, as the model will no longer take it: its record keeps only that the next turn,
+    /// which begins a new conversation, is told everything.
+    fn forget(&self, inner: &mut Inner) -> Result<(), String> {
+        self.write_record(inner, &json!({"needs_history": true}))?;
+        inner.provider = None;
+        inner.needs_history = true;
+        inner.flagged = true;
+        Ok(())
+    }
+
+    /// The model will no longer take the conversation (`failure` is BROKEN): the thread lets it go, so its next turn
+    /// begins a new one told everything rather than fail the same way for good.
+    fn let_broken_go(&self, inner: &mut Inner, failure: Option<&str>) {
+        if failure == Some(BROKEN) {
+            if let Err(e) = self.forget(inner) {
+                log(&format!(
+                    "Antigravity: could not let the broken conversation go: {e}"
+                ));
+            }
+        }
+    }
+
+    /// Write the thread's record (supervisor-only) in one step.
+    fn write_record(&self, inner: &Inner, record: &Value) -> Result<(), String> {
         let path = inner
             .thread
             .as_deref()
@@ -939,18 +2101,9 @@ impl AntigravityHost {
             .mode(0o600)
             .open(&tmp)
             .map_err(|e| e.to_string())?;
-        let record = if needs_history {
-            json!({"conversation_id": cid, "needs_history": true})
-        } else {
-            json!({"conversation_id": cid})
-        };
-        f.write_all(py_dumps(&record).as_bytes())
+        f.write_all(py_dumps(record).as_bytes())
             .map_err(|e| e.to_string())?;
-        std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
-        inner.provider = Some(cid.into());
-        inner.needs_history = needs_history;
-        inner.flagged |= needs_history;
-        Ok(())
+        std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
     }
 
     /// The conversation agy began for this turn, once the model worked in it or the turn succeeded: a new thread's own,
@@ -962,18 +2115,24 @@ impl AntigravityHost {
             if stream.restored {
                 inner.restored = true;
             }
-            self.save(inner, &cid, stream.restored)?;
+            // A new conversation for a thread whose last one was let go (`forget`) is owed the history as that was,
+            // until a turn told everything completes there (`history_told`).
+            let owed = inner.needs_history && !stream.restored;
+            let flagged = inner.flagged;
+            self.save(inner, &cid, stream.restored || owed)?;
+            if owed {
+                inner.flagged = flagged;
+            }
         }
         Ok(())
     }
 
-    /// `agy acp` for a turn on `home` with `tmp` as its TMPDIR, reading HUB_TOKEN from `token` when given (crate::warm),
+    /// `agy acp` for a turn on `home`, reading HUB_TOKEN from `token` when given (crate::warm),
     /// in a process group of its own, so a stop reaches the tools it started too.
     fn command(
         &self,
         settings: &Settings,
         home: &str,
-        tmp: &Path,
         token: Option<&Path>,
     ) -> Result<tokio::process::Command, HostError> {
         // A plan's turn (model_subscriptions.rs TURN_HOMES): its sign-in is the file in its own home, and nothing else
@@ -998,13 +2157,12 @@ impl AntigravityHost {
             .stderr(Stdio::piped())
             .current_dir(&settings.cwd)
             .env_clear()
-            .envs(acp_env(&env, home, settings.plan_home.is_some(), tmp));
+            .envs(acp_env(&env, home, settings.plan_home.is_some()));
         super::new_group(&mut command);
         Ok(command)
     }
 
-    /// Start a new `agy acp` for `settings` on `home`, reading HUB_TOKEN from a token file of its own, with a TMPDIR of
-    /// its own (it unpacks its runtime there on every start), removed once it and its group have gone.
+    /// Start a new `agy acp` for `settings` on `home`, reading HUB_TOKEN from a token file of its own.
     fn spawn(
         &self,
         settings: &Settings,
@@ -1020,19 +2178,13 @@ impl AntigravityHost {
         let tokens = self.0.keeper.folder().map_err(failed)?;
         let env = env_of(settings);
         let file = lease_file(&tokens, env.get("HUB_TOKEN").map_or("", String::as_str))?;
-        let tmp = std::env::temp_dir().join(format!("tico-agy-{}", uuid::Uuid::new_v4().simple()));
-        let made = crate::isolation::mkdir(&tmp, 0o700)
-            .map_err(|e| failed(format!("could not make Antigravity's TMPDIR: {e}")));
-        let started = made
-            .and_then(|_| self.command(settings, home, &tmp, Some(&file)))
-            .and_then(|mut c| {
-                c.spawn()
-                    .map_err(|e| failed(format!("could not start agy: {e}")))
-            });
+        let started = self.command(settings, home, Some(&file)).and_then(|mut c| {
+            c.spawn()
+                .map_err(|e| failed(format!("could not start agy: {e}")))
+        });
         let mut child = match started {
             Ok(child) => child,
             Err(e) => {
-                let _ = std::fs::remove_dir_all(&tmp);
                 let _ = std::fs::remove_dir_all(&tokens);
                 return Err(e);
             }
@@ -1075,15 +2227,18 @@ impl AntigravityHost {
                 Ok(status) => super::return_code(&status),
                 Err(_) => -1,
             };
-            let _ = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(&tmp)).await;
             let _ = done.send(Some(code));
         });
         Ok(Agent {
-            proc: Proc { stopper, exited },
+            proc: Proc {
+                stopper,
+                exited,
+                lease: tokens.join("lease-token"),
+            },
             io: Io {
                 stdin: Arc::new(tokio::sync::Mutex::new(stdin)),
-                stdout: BufReader::new(stdout).lines(),
-                next: 0,
+                stdout: acp::Reader::new(stdout),
+                next: Arc::new(AtomicI64::new(0)),
             },
             stderr,
             sink,
@@ -1094,7 +2249,13 @@ impl AntigravityHost {
             unit,
             session: None,
             options: Value::Null,
+            steers: false,
+            outliving: Outliving::default(),
             closed: false,
+            wake: None,
+            scrub: None,
+            held: vec![],
+            waiting: Arc::default(),
         })
     }
 
@@ -1133,7 +2294,7 @@ impl AntigravityHost {
                 (None, false)
             }
         };
-        if let Some(agent) = held {
+        if let Some(mut agent) = held {
             let saved = self.inner().provider.clone();
             if key.is_some()
                 && agent.key == key
@@ -1144,6 +2305,16 @@ impl AntigravityHost {
             {
                 agent.stderr.clear();
                 agent.attach(Some(self.inner().tx.clone()));
+                // This turn is the one any wake asked for; a later keep is given its own attempt's wake.
+                agent.wake = None;
+                let scrub = agent.scrub.take();
+                {
+                    let mut waiting = agent.waiting();
+                    waiting.until = None;
+                    if let Some(scrub) = scrub {
+                        waiting.after = scrub.scrub_text(&waiting.after).into_owned();
+                    }
+                }
                 if let Some(plan) = &agent._plan {
                     plan.hide_current();
                 }
@@ -1178,30 +2349,34 @@ impl AntigravityHost {
         };
         let (model, effort) = model_effort(&settings, effort)?;
         let (agent, warm) = self.agent(thread_id, &settings).await?;
-        let taken = {
-            let inner = self.inner();
-            !inner.up || inner.turn.is_some()
+        let unused = {
+            let mut inner = self.inner();
+            if !inner.up || inner.turn.is_some() {
+                Some(agent)
+            } else {
+                inner.flagged = false;
+                inner.cancelled = false;
+                inner.proc = Some(agent.proc.clone());
+                inner.turn = Some(turn.clone());
+                let host = self.clone();
+                let (tid, id, text) = (thread_id.to_string(), turn.clone(), text.to_string());
+                inner.reader = Some(tokio::spawn(async move {
+                    host.run(&tid, &id, &text, (&model, &effort), agent, warm)
+                        .await
+                }));
+                let _ = inner.tx.send(event(
+                    "status",
+                    Some(thread_id),
+                    Some(&turn),
+                    json!({"state": "active"}),
+                ));
+                None
+            }
         };
-        if taken {
+        if let Some(agent) = unused {
             agent.stop().await;
             return Err(busy());
         }
-        let mut inner = self.inner();
-        inner.flagged = false;
-        inner.proc = Some(agent.proc.clone());
-        inner.turn = Some(turn.clone());
-        let host = self.clone();
-        let (tid, id, text) = (thread_id.to_string(), turn.clone(), text.to_string());
-        inner.reader = Some(tokio::spawn(async move {
-            host.run(&tid, &id, &text, (&model, &effort), agent, warm)
-                .await
-        }));
-        let _ = inner.tx.send(event(
-            "status",
-            Some(thread_id),
-            Some(&turn),
-            json!({"state": "active"}),
-        ));
         Ok(turn)
     }
 
@@ -1261,10 +2436,14 @@ impl AntigravityHost {
                     }
                     stream = Stream::default();
                 }
-                Err(e) => break End::Failed(e.to_string()),
+                Err(e) => break End::Failed(e.to_string().into()),
             }
         };
-        self.inner().live = None;
+        {
+            let mut inner = self.inner();
+            inner.live = None;
+            inner.steering = None;
+        }
         // agy answered the prompt cleanly and goes on: it stays for the thread's next turn (`release`). A failed answer
         // (a step error, a refusal, a cut-off) ends it like any failure, its stderr read for the turn's error.
         let clean = matches!(&end, End::Result(result, None)
@@ -1318,8 +2497,13 @@ impl AntigravityHost {
             End::Result(result, failure) => {
                 self.finish(tid, turn, &result, failure, &stream, &stderr)
             }
-            End::Failed(error) => self.fail(tid, turn, &error, &stderr),
+            // A continuation that failed: the first answer's usage is still the turn's.
+            End::Failed(error) => {
+                self.tokens(tid, turn, stream.spent);
+                self.fail(tid, turn, &error.text, error.verify.as_deref(), &stderr)
+            }
             End::Closed(why) => {
+                self.tokens(tid, turn, stream.spent);
                 if let Some(why) = &why {
                     log(&format!("Antigravity stream failed: {why}"));
                 }
@@ -1362,7 +2546,7 @@ impl AntigravityHost {
         c.agent.session = Some(session.clone());
         c.agent.options = options.clone();
         match model_value(&options, model, effort) {
-            Err(e) => return End::Failed(e),
+            Err(e) => return End::Failed(e.into()),
             Ok(Some(value)) => match self.set(c, &session, &options, "model", &value).await {
                 Ok(now) => options = now,
                 Err(end) => return end,
@@ -1387,9 +2571,10 @@ impl AntigravityHost {
             .await
         {
             Ok(Answer::Ok(v)) => v,
-            Ok(a) => return Err(End::Failed(refused("initialize", a, c.scrub))),
+            Ok(a) => return Err(End::Failed(refused("initialize", a, c.scrub).into())),
             Err(why) => return Err(End::Closed(why)),
         };
+        c.agent.steers = steers_with_prompt(&init);
         let method = auth_method(&env_of(settings), plan);
         match self
             .call(
@@ -1401,7 +2586,7 @@ impl AntigravityHost {
             .await
         {
             Ok(Answer::Ok(_)) => {}
-            Ok(a) if plan => return Err(End::Failed(refused("authenticate", a, c.scrub))),
+            Ok(a) if plan => return Err(End::Failed(refused("authenticate", a, c.scrub).into())),
             // The session says whether the computer's own sign-in holds at all.
             Ok(a) => log(&format!(
                 "Antigravity: {}",
@@ -1409,25 +2594,17 @@ impl AntigravityHost {
             )),
             Err(why) => return Err(End::Closed(why)),
         }
-        let servers = servers(settings, &init);
+        let servers = servers(settings, &init, Some(&c.agent.tokens.join("lease-token")));
         let saved = self.inner().provider.clone();
         let mut resumed = None;
         if let Some(saved) = saved {
-            let caps = &init["agentCapabilities"];
             // Resumed, as T3 Code does: a load would replay the conversation's history as updates.
-            let method = if caps["sessionCapabilities"]["resume"].is_object() {
-                "session/resume"
-            } else if caps["loadSession"] == true {
-                "session/load"
-            } else {
-                ""
-            };
+            let method = acp::resume_method(&init).unwrap_or_default();
             let answer = if method.is_empty() {
                 Answer::Err(json!({"message": "this agy cannot resume a conversation"}))
             } else {
-                let params =
-                    json!({"sessionId": saved, "cwd": settings.cwd, "mcpServers": servers});
-                match self.call(c, method, params, Some(REQUEST_WAIT)).await {
+                let params = acp::open_session(&saved, &settings.cwd, servers.clone());
+                match self.call(c, method, params, Some(SESSION_WAIT)).await {
                     Ok(a) => a,
                     Err(why) => return Err(End::Closed(why)),
                 }
@@ -1435,7 +2612,7 @@ impl AntigravityHost {
             match answer {
                 Answer::Ok(v) => resumed = Some((saved, v)),
                 Answer::Err(e) if signed_out(&e) => {
-                    return Err(End::Failed(refused(method, Answer::Err(e), c.scrub)))
+                    return Err(End::Failed(refused(method, Answer::Err(e), c.scrub).into()))
                 }
                 Answer::Err(_) if settings.require_existing_session => {
                     return Err(End::Mismatch(LOST))
@@ -1450,13 +2627,13 @@ impl AntigravityHost {
         let (session, setup) = match resumed {
             Some(resumed) => resumed,
             None => {
-                let params = json!({"cwd": settings.cwd, "mcpServers": servers});
+                let params = acp::new_session(&settings.cwd, servers);
                 let v = match self
-                    .call(c, "session/new", params, Some(REQUEST_WAIT))
+                    .call(c, "session/new", params, Some(SESSION_WAIT))
                     .await
                 {
                     Ok(Answer::Ok(v)) => v,
-                    Ok(a) => return Err(End::Failed(refused("session/new", a, c.scrub))),
+                    Ok(a) => return Err(End::Failed(refused("session/new", a, c.scrub).into())),
                     Err(why) => return Err(End::Closed(why)),
                 };
                 // Kept as agy named it, which its updates name it by too.
@@ -1496,36 +2673,92 @@ impl AntigravityHost {
             }
             None => text.to_string(),
         };
-        // Where the session log stands before the prompt, so only the steps it adds are read after.
-        let native = Some(session_log(&c.agent.home, session));
-        let before = match native.clone() {
-            Some(log) => tokio::task::spawn_blocking(move || last_step(&log))
+        let native = session_log(&c.agent.home, session);
+        let mut prompt = prompt;
+        let mut continued = false;
+        let (answer, failure) = loop {
+            // Where the session log stands before the prompt, so only the steps it adds are read after.
+            let path = native.clone();
+            let before = tokio::task::spawn_blocking(move || last_step(&path))
                 .await
                 .ok()
-                .flatten(),
-            None => None,
-        };
-        let params = json!({"sessionId": session, "prompt": [{"type": "text", "text": prompt}]});
-        let answer = match self.call(c, "session/prompt", params, None).await {
-            // An answer with neither a result nor an error is no answer.
-            Ok(Answer::Ok(result)) if !result.is_object() => {
-                Answer::Err(json!({"message": "Antigravity answered the prompt with no result"}))
+                .flatten();
+            let params = acp::prompt(session, &prompt);
+            let mut answer = match self.call(c, "session/prompt", params, None).await {
+                // An answer with neither a result nor an error is no answer.
+                Ok(Answer::Ok(result)) if !result.is_object() => Answer::Err(
+                    json!({"message": "Antigravity answered the prompt with no result"}),
+                ),
+                Ok(a) => a,
+                Err(why) => return End::Closed(why),
+            };
+            // Work of this turn's agy goes on with (a command, a schedule, a child agent): the turn waits for what agy
+            // says once it ends (`hold`).
+            if let Answer::Ok(result) = &mut answer {
+                let stop = result["stopReason"].as_str().unwrap_or("end_turn");
+                if stop == "end_turn" && self.work(c).await.total() > 0 {
+                    match self.hold(c).await {
+                        Ok(true) => result["stopReason"] = json!("cancelled"),
+                        Ok(false) => {}
+                        Err(why) => {
+                            // The stream closed while agy's work went on: this prompt's usage is still the turn's.
+                            let (i, o, cached) = usage(result);
+                            let spent = &mut c.stream.spent;
+                            *spent = (spent.0 + i, spent.1 + o, spent.2 + cached);
+                            return End::Closed(why);
+                        }
+                    }
+                }
             }
-            Ok(a) => a,
-            Err(why) => return End::Closed(why),
-        };
-        // An end_turn whose last step records an error: the model API failed and agy streamed that as its answer.
-        let failure = match (&answer, native, before) {
-            (Answer::Ok(result), Some(log), Some(before))
-                if stopped(result["stopReason"].as_str().unwrap_or_default()).is_none() =>
-            {
-                tokio::task::spawn_blocking(move || step_error(&log, before))
-                    .await
-                    .ok()
-                    .flatten()
-                    .map(|text| step_failure(&text, c.scrub))
+            // An end_turn whose last step records an error: the model API failed and agy streamed that as its answer. A
+            // prompt agy went silent on is read the same way: its log may say why (T3 Code's outcome check on retiring
+            // it). A typed refusal (the quota) reads it too, for the reset it names.
+            let refused = matches!(&answer, Answer::Ok(r) if r["stopReason"] == "refusal");
+            let error = match (&answer, before) {
+                (Answer::Ok(result), Some(before))
+                    if refused
+                        || stopped(result["stopReason"].as_str().unwrap_or_default()).is_none() =>
+                {
+                    let path = native.clone();
+                    tokio::task::spawn_blocking(move || step_error(&path, before))
+                        .await
+                        .ok()
+                        .flatten()
+                }
+                (Answer::Late, Some(before)) => {
+                    let path = native.clone();
+                    tokio::task::spawn_blocking(move || step_error(&path, before))
+                        .await
+                        .ok()
+                        .flatten()
+                }
+                _ => None,
+            };
+            // The edge lost the model's answer: agy goes on in the same conversation, once a turn (T3 Code's). Only a
+            // prompt agy ended: a silent one is still open, a cancelled one was stopped, and a refusal is the quota.
+            if let Some((text, answered)) = &error {
+                let ended =
+                    !refused && matches!(&answer, Answer::Ok(r) if r["stopReason"] != "cancelled");
+                if !continued && ended && lost_answer(text, *answered) {
+                    continued = true;
+                    if let Answer::Ok(result) = &answer {
+                        let (i, o, cached) = usage(result);
+                        let spent = &mut c.stream.spent;
+                        *spent = (spent.0 + i, spent.1 + o, spent.2 + cached);
+                    }
+                    // Its reply starts a paragraph of its own, whether or not agy names its messages.
+                    c.stream.new_message = true;
+                    log("Antigravity: a 404 came after the model answered; telling it to continue");
+                    prompt = CONTINUE.into();
+                    continue;
+                }
             }
-            _ => None,
+            // A continuation's 404 is never an unknown model: the model answered earlier in this turn.
+            let now = crate::util::epoch_s();
+            let failure = error.map(|(text, answered)| {
+                step_failure(&text, answered || continued, refused, now, c.scrub)
+            });
+            break (answer, failure);
         };
         let mut inner = self.inner();
         let stream = &mut *c.stream;
@@ -1539,6 +2772,7 @@ impl AntigravityHost {
                         return End::Closed(Some(e));
                     }
                 }
+                self.let_broken_go(&mut inner, failure.as_ref().map(|f| f.text.as_str()));
                 // A turn told everything that completed in the conversation it began holds the history. Its answer
                 // stands if that is not written down: the next turn is told everything again.
                 if ok
@@ -1562,9 +2796,18 @@ impl AntigravityHost {
                         return End::Closed(Some(e));
                     }
                 }
-                End::Failed(said(&e, c.scrub))
+                End::Failed(said(&e, c.scrub).into())
             }
-            Answer::Late => End::Closed(None),
+            // agy went silent on the prompt: the turn fails, and its process goes with it (`run`).
+            Answer::Late => {
+                if stream.worked {
+                    if let Err(e) = self.commit(&mut inner, stream) {
+                        return End::Closed(Some(e));
+                    }
+                }
+                self.let_broken_go(&mut inner, failure.as_ref().map(|f| f.text.as_str()));
+                End::Failed(failure.unwrap_or_else(|| silent(PROMPT_SILENCE).into()))
+            }
         }
     }
 
@@ -1596,17 +2839,16 @@ impl AntigravityHost {
                     now
                 }
             }),
-            Ok(a) => Err(End::Failed(refused(
-                "session/set_config_option",
-                a,
-                c.scrub,
-            ))),
+            Ok(a) => Err(End::Failed(
+                refused("session/set_config_option", a, c.scrub).into(),
+            )),
             Err(why) => Err(End::Closed(why)),
         }
     }
 
     /// Send `method` and read agy's stream until it answers, within `wait` when given: what agy asks meanwhile is
-    /// answered, and the session's updates once the prompt went are the turn's events. Err(why) when the stream ended
+    /// answered, and the session's updates once the prompt went are the turn's events. The prompt is Late once agy has
+    /// said nothing of it for PROMPT_SILENCE while no tool it started is running (T3 Code's inactivity watchdog). Err(why) when the stream ended
     /// (None: it closed, or the turn stopped).
     async fn call(
         &self,
@@ -1615,8 +2857,7 @@ impl AntigravityHost {
         params: Value,
         wait: Option<Duration>,
     ) -> Result<Answer, Option<String>> {
-        c.agent.io.next += 1;
-        let id = c.agent.io.next;
+        let id = c.agent.io.next.fetch_add(1, Ordering::SeqCst) + 1;
         let gate = match method {
             "session/prompt" => Some(self.0.gate.lock().await),
             _ => None,
@@ -1624,41 +2865,146 @@ impl AntigravityHost {
         if gate.is_some() && !self.inner().up {
             return Err(None);
         }
+        // A stop after the turn's last prompt answered: the turn ends as stopped, and nothing more goes to agy.
+        if gate.is_some() && c.stream.prompting && self.inner().cancelled {
+            return Ok(Answer::Ok(json!({"stopReason": "cancelled"})));
+        }
         let prompted = (method == "session/prompt").then(|| text_of(&params["sessionId"]));
-        write(
-            &c.agent.io,
-            &json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}),
-        )
-        .await?;
+        // What agy asked while kept is this turn's to answer, as it answers what it asks during the turn.
+        c.agent.waiting().held = 0;
+        for (asked, params) in std::mem::take(&mut c.agent.held) {
+            let reply = acp::answer(
+                asked,
+                "session/request_permission",
+                &params,
+                acp::Permission::Give,
+            );
+            write(&c.agent.io, &reply).await?;
+        }
+        write(&c.agent.io, &acp::request(id, method, params)).await?;
         // The prompt went: updates from here on are the turn's, and a stop of the turn is agy's `session/cancel`, which
-        // agy reads only after the prompt.
+        // agy reads only after the prompt. An agy that takes a steer takes it from now until it has answered.
         if let Some(session) = prompted {
             c.stream.prompting = true;
-            self.inner().live = Some((c.agent.io.stdin.clone(), session));
+            {
+                let mut inner = self.inner();
+                inner.live = Some((c.agent.io.stdin.clone(), session.clone()));
+                if c.agent.steers {
+                    inner.steering = Some(Steering {
+                        stdin: c.agent.io.stdin.clone(),
+                        session,
+                        next: c.agent.io.next.clone(),
+                        open: vec![id],
+                    });
+                }
+            }
+            // What agy said while kept after its wake went starts this turn's reply: the thread sees it too.
+            let after = std::mem::take(&mut c.agent.waiting().after);
+            if !after.trim().is_empty() {
+                let piece = super::add_piece(&mut c.stream.streamed, false, after.trim());
+                c.stream.new_message = true;
+                self.emit(event(
+                    "delta",
+                    Some(c.tid),
+                    Some(c.turn),
+                    json!({"text": piece, "delta_kind": "text"}),
+                ));
+            }
         }
         drop(gate);
         let by = wait.map(|w| tokio::time::Instant::now() + w);
+        let watched = method == "session/prompt";
+        let mut heard = tokio::time::Instant::now();
+        let mut answered = vec![];
         loop {
-            let next = match by {
-                Some(by) => {
-                    match tokio::time::timeout_at(by, c.agent.io.stdout.next_line()).await {
-                        Ok(next) => next,
-                        Err(_) => return Ok(Answer::Late),
-                    }
+            let quiet = (watched && c.stream.running.is_empty() && c.stream.children.is_empty())
+                .then(|| heard + PROMPT_SILENCE);
+            // A steer given up before agy read it may leave nothing more to wait for.
+            let got = !answered.is_empty();
+            let done = |i: &Inner| got && i.steering.as_ref().is_some_and(|s| s.open.is_empty());
+            let at = by.into_iter().chain(quiet).min();
+            let (asked, reply) = match self.read(c, at, &done).await? {
+                Next::Response(asked, reply) => (asked, reply),
+                Next::Late => return Ok(Answer::Late),
+                Next::Asked => {
+                    heard = tokio::time::Instant::now();
+                    continue;
                 }
-                None => c.agent.io.stdout.next_line().await,
+                Next::Update { kind, .. } => {
+                    if PROGRESS.contains(&kind.as_str()) {
+                        heard = tokio::time::Instant::now();
+                    }
+                    continue;
+                }
+                Next::Woken => {
+                    self.inner().steering = None;
+                    return Ok(last_answer(answered));
+                }
             };
-            let line = match next {
-                Ok(Some(l)) => l,
+            let Some(asked) = asked.as_i64() else {
+                continue;
+            };
+            // The prompt and each steer of it: the turn goes on until agy has answered the last of them.
+            let (ours, left) = {
+                let mut inner = self.inner();
+                match inner.steering.as_mut() {
+                    Some(s) if s.open.contains(&asked) => {
+                        s.open.retain(|o| *o != asked);
+                        let left = !s.open.is_empty();
+                        if !left {
+                            inner.steering = None;
+                        }
+                        (true, left)
+                    }
+                    _ => (asked == id, false),
+                }
+            };
+            if ours {
+                answered.push((asked, reply));
+                if !left {
+                    return Ok(last_answer(answered));
+                }
+            }
+        }
+    }
+
+    /// What agy says next that its caller acts on: an answer, a request of agy's (answered), an update of the turn's (its
+    /// events sent on the way), Late once `by` has passed, or Woken once `until` holds (looked at again whenever
+    /// `Shared::wake` is told).
+    async fn read(
+        &self,
+        c: &mut Conv<'_>,
+        by: Option<tokio::time::Instant>,
+        until: &(dyn Fn(&Inner) -> bool + Sync),
+    ) -> Result<Next, Option<String>> {
+        loop {
+            let wake = self.0.wake.notified();
+            tokio::pin!(wake);
+            wake.as_mut().enable();
+            if until(&self.inner()) {
+                return Ok(Next::Woken);
+            }
+            // Reading a line is cancel safe: one cut short by the stop or the time is read whole by the next read.
+            let line = async {
+                match by {
+                    Some(by) => tokio::time::timeout_at(by, c.agent.io.stdout.next())
+                        .await
+                        .ok(),
+                    None => Some(c.agent.io.stdout.next().await),
+                }
+            };
+            let next = tokio::select! {
+                _ = &mut wake => continue,
+                next = line => match next {
+                    Some(next) => next,
+                    None => return Ok(Next::Late),
+                },
+            };
+            let msg = match next {
+                Ok(Some(Line::Message(v))) => v,
                 Ok(None) => return Err(None),
                 Err(e) => return Err(Some(e.to_string())),
-            };
-            if line.trim().is_empty() {
-                continue;
-            }
-            let msg: Value = match serde_json::from_str(line.trim()) {
-                Ok(v) => v,
-                Err(_) => {
+                Ok(Some(Line::Text(line))) => {
                     // Its link is never passed on or kept: no person is there to open it.
                     if line.starts_with(AUTH_LINK) {
                         if !c.oauth {
@@ -1687,39 +3033,156 @@ impl AntigravityHost {
             if !self.inner().up {
                 return Err(None);
             }
-            let asked = msg.get("id").filter(|i| !i.is_null()).cloned();
-            match (asked, msg["method"].as_str()) {
-                (Some(asked), None) => {
-                    if asked.as_i64() == Some(id) {
-                        return Ok(match msg.get("error") {
-                            Some(e) => Answer::Err(e.clone()),
-                            None => Answer::Ok(msg.get("result").cloned().unwrap_or(Value::Null)),
-                        });
-                    }
-                }
+            match acp::classify(&msg) {
+                Message::Response { id, reply } => return Ok(Next::Response(id, reply)),
                 // agy asks its client: a tool's permission is given, as the turn runs with every permission (T3 Code
-                // keeps such a session in its `default` mode and answers; the CLI refuses `yolo`).
-                (Some(asked), Some(m)) => {
-                    let reply = if m == "session/request_permission" {
-                        json!({"jsonrpc": "2.0", "id": asked, "result": super::grok::permission(&msg["params"])})
-                    } else {
-                        json!({"jsonrpc": "2.0", "id": asked, "error": {"code": -32601, "message": "unsupported client request"}})
-                    };
+                // keeps such a session in its `default` mode and answers; the CLI refuses `yolo`). A question to its
+                // user is cancelled, as no one is there to answer it, and the reply says what it asked.
+                Message::Request {
+                    id: asked,
+                    method,
+                    params,
+                } => {
+                    let reply = acp::answer(asked, &method, &params, acp::Permission::Give);
                     write(&c.agent.io, &reply).await?;
+                    if let Some(question) = acp::question(&method, &params) {
+                        if c.stream.prompting {
+                            self.unanswered(c.tid, c.turn, c.stream, &question, c.scrub);
+                        }
+                    }
+                    return Ok(Next::Asked);
                 }
-                (None, Some("session/update")) => {
-                    let p = &msg["params"];
+                Message::Notification { method, params } if method == "session/update" => {
+                    let (p, u) = (&params, &params["update"]);
+                    let ended = track(&c.agent.outliving, u);
                     if c.stream.prompting && text_of(&p["sessionId"]) == c.stream.session {
                         let done = {
                             let mut inner = self.inner();
-                            self.on_update(&mut inner, c.tid, c.turn, c.stream, &p["update"])
+                            self.on_update(&mut inner, c.tid, c.turn, c.stream, u)
                         };
                         done.map_err(Some)?;
+                        let kind = text_of(&u["sessionUpdate"]);
+                        return Ok(Next::Update { kind, ended });
                     }
                 }
                 _ => {}
             }
         }
+    }
+
+    /// What this turn started that agy goes on with: its commands and schedules still running (`outlives`) and its
+    /// child agents still at work (`children_at_work`). Work a past turn left is not this turn's to wait on: it only
+    /// keeps the process (`Session::background`).
+    async fn work(&self, c: &Conv<'_>) -> Work {
+        let mut work = Work::default();
+        for (id, schedule) in c
+            .agent
+            .outliving
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+        {
+            if c.stream
+                .tools
+                .iter()
+                .any(|t| t.as_str() == Some(id.as_str()))
+            {
+                *(if *schedule {
+                    &mut work.schedules
+                } else {
+                    &mut work.commands
+                }) += 1;
+            }
+        }
+        if !c.stream.children.is_empty() {
+            let launches: Vec<String> = c.stream.children.iter().map(text_of).collect();
+            let (home, root) = (PathBuf::from(&c.agent.home), c.stream.session.clone());
+            work.children = tokio::task::spawn_blocking(move || {
+                children_at_work(&home, &root, Some(&launches))
+            })
+            .await
+            .unwrap_or(0);
+        }
+        work
+    }
+
+    /// After agy answered the prompt with work of this turn's still going on (`work`), the turn stays open as T3 Code
+    /// keeps it: agy wakes when that ends and replies by itself, with no prompt open, each reply ending with a
+    /// `usage_update`. The turn ends once nothing is left and that reply has ended, or SETTLE after the last ended with
+    /// no reply begun. A schedule or a child agent is waited for until it ends (a schedule's wake), the turn is
+    /// stopped or its run's time is up; agy can lose a command's end, so a turn waiting only on commands ends after
+    /// COMMAND_HOLD with nothing heard, its process kept past the idle time while they run. Children are looked for
+    /// again every CHILD_POLL, as agy says nothing of their end. True when a stop of the turn ended it.
+    async fn hold(&self, c: &mut Conv<'_>) -> Result<bool, Option<String>> {
+        let (mut heard, mut replying, mut replied) = (tokio::time::Instant::now(), false, false);
+        let mut before = usize::MAX;
+        loop {
+            let work = self.work(c).await;
+            // Work that ended is replied to after it.
+            if work.total() < before {
+                replied = false;
+            }
+            before = work.total();
+            if work.total() == 0 && replied {
+                return Ok(false);
+            }
+            let quiet = if work.schedules + work.children > 0 {
+                None
+            } else if work.commands > 0 {
+                Some(heard + COMMAND_HOLD)
+            } else if replying {
+                Some(heard + REPLY_QUIET)
+            } else {
+                Some(heard + SETTLE)
+            };
+            let poll =
+                (!c.stream.children.is_empty()).then(|| tokio::time::Instant::now() + CHILD_POLL);
+            let stopped = |i: &Inner| i.cancelled;
+            match self
+                .read(c, quiet.into_iter().chain(poll).min(), &stopped)
+                .await?
+            {
+                Next::Late if quiet.is_some_and(|q| tokio::time::Instant::now() >= q) => {
+                    return Ok(false)
+                }
+                Next::Late => {}
+                Next::Woken => return Ok(true),
+                Next::Update { kind, ended } => {
+                    heard = tokio::time::Instant::now();
+                    if ended {
+                        replied = false;
+                    }
+                    if kind == "usage_update" {
+                        replied |= std::mem::take(&mut replying);
+                    } else if !ended && REPLY_KINDS.contains(&kind.as_str()) {
+                        // The update that ends a command or schedule is not its reply.
+                        (replying, replied) = (true, false);
+                    }
+                }
+                Next::Asked => heard = tokio::time::Instant::now(),
+                Next::Response(..) => {}
+            }
+        }
+    }
+
+    /// A question agy asked its user during the turn, which was cancelled: a paragraph of the reply says what it was,
+    /// so it reaches the task the turn runs for.
+    fn unanswered(
+        &self,
+        tid: &str,
+        turn: &str,
+        stream: &mut Stream,
+        question: &str,
+        scrub: &crate::redact::Redactor,
+    ) {
+        let piece = super::add_piece(&mut stream.streamed, true, &question_note(question, scrub));
+        stream.new_message = true;
+        let _ = self.inner().tx.send(event(
+            "delta",
+            Some(tid),
+            Some(turn),
+            json!({"text": piece, "delta_kind": "text"}),
+        ));
     }
 
     /// One of the turn's session updates; Err ends the stream.
@@ -1778,6 +3241,25 @@ impl AntigravityHost {
                     stream.new_message = true;
                 }
                 let id = u.get("toolCallId").cloned().unwrap_or(Value::Null);
+                // A child agent works on after its launch completes, and agy says nothing of its end; a launch that
+                // failed started none (T3 Code's subagent status).
+                if u["status"] == "failed" {
+                    stream.children.retain(|t| *t != id);
+                } else if launches_child(u) && !stream.children.contains(&id) {
+                    stream.children.push(id.clone());
+                }
+                // Running until it says it completed or failed; a call that names no status is pending (ACP's).
+                match u["status"].as_str() {
+                    Some("completed" | "failed") => stream.running.retain(|t| *t != id),
+                    Some("pending" | "in_progress") | None
+                        if !id.is_null()
+                            && (kind == "tool_call" || u["status"].is_string())
+                            && !stream.running.contains(&id) =>
+                    {
+                        stream.running.push(id.clone())
+                    }
+                    _ => {}
+                }
                 if id.is_null() || !stream.tools.contains(&id) {
                     if !id.is_null() {
                         stream.tools.push(id.clone());
@@ -1810,7 +3292,7 @@ impl AntigravityHost {
         tid: &str,
         turn: &str,
         result: &Value,
-        failure: Option<String>,
+        failure: Option<Failure>,
         stream: &Stream,
         stderr: &str,
     ) {
@@ -1821,27 +3303,17 @@ impl AntigravityHost {
                 return;
             }
         }
-        // The prompt's own usage: this turn's, however long the conversation. agy's input leaves out what it read from
-        // the cache, which Tico's input counts.
-        let usage = &result["usage"];
-        let (i, o, c) = (
-            count(&usage["inputTokens"]).max(0),
-            count(&usage["outputTokens"]).max(0),
-            count(&usage["cachedReadTokens"]).max(0),
-        );
-        // A refusal before any model call spent nothing, and says so by sending no usage: the hub may queue it again.
-        if i + o + c > 0 {
-            self.emit(event(
-                "tokens",
-                Some(tid),
-                Some(turn),
-                json!({"input": i + c, "output": o, "cached": c, "total": i + c + o, "usage": {"input": i + c, "cached": c, "output": o}}),
-            ));
-        }
+        let (i, o, c) = usage(result);
+        let (si, so, sc) = stream.spent;
+        self.tokens(tid, turn, (i + si, o + so, c + sc));
         let stop = result["stopReason"].as_str().unwrap_or("end_turn");
-        let failure = stopped(stop).or(failure);
+        // A refusal's failure from the session log is the quota with its reset; any other stop says why it stopped.
+        let failure = match (stop, failure) {
+            ("refusal", Some(f)) => Some(f),
+            (_, f) => stopped(stop).map(Failure::from).or(f),
+        };
         if let Some(failure) = failure {
-            return self.fail(tid, turn, &failure, stderr);
+            return self.fail(tid, turn, &failure.text, failure.verify.as_deref(), stderr);
         }
         self.emit(event(
             "message",
@@ -1866,27 +3338,47 @@ impl AntigravityHost {
         );
     }
 
+    /// What the turn's prompts spent. A refusal before any model call spent nothing, and says so by sending no usage:
+    /// the hub may queue it again.
+    /// A turn stopped meanwhile says nothing more.
+    fn tokens(&self, tid: &str, turn: &str, (i, o, c): (i64, i64, i64)) {
+        let ours = {
+            let inner = self.inner();
+            inner.up && inner.turn.as_deref() == Some(turn)
+        };
+        if ours && i + o + c > 0 {
+            self.emit(event(
+                "tokens",
+                Some(tid),
+                Some(turn),
+                json!({"input": i + c, "output": o, "cached": c, "total": i + c + o, "usage": {"input": i + c, "cached": c, "output": o}}),
+            ));
+        }
+    }
+
     /// A turn agy refused: one failure carrying what it printed too (stderr, redacted and bounded:
-    /// run_diagnostics::Stderr), which may name the reason a refusal does not, a sign-in or a quota.
-    fn fail(&self, tid: &str, turn: &str, error: &str, stderr: &str) {
+    /// run_diagnostics::Stderr), which may name the reason a refusal does not, a sign-in or a quota. `verify` is the
+    /// link a person verifies the Google account at, when that is why: kept whole in its own field (`verify_url`),
+    /// since the error's words are cut and scrubbed of long runs on their way to the server.
+    fn fail(&self, tid: &str, turn: &str, error: &str, verify: Option<&str>, stderr: &str) {
         // The quota (a typed refusal, or the session log's QUOTA_EXHAUSTED) is a usage limit whatever stderr says.
-        let quota = error == QUOTA;
+        let quota = error.starts_with(QUOTA);
         let said = stderr.trim();
         let error = if said.is_empty() {
             error.to_string()
         } else {
             format!("{error}: {}", last_chars(said, ERROR_CHARS))
         };
-        self.end(
-            tid,
-            turn,
-            event(
-                "turn_failed",
-                Some(tid),
-                Some(turn),
-                json!({"error": error, "limit": quota || is_limit(&error)}),
-            ),
+        let mut failed = event(
+            "turn_failed",
+            Some(tid),
+            Some(turn),
+            json!({"error": error, "limit": quota || is_limit(&error)}),
         );
+        if let Some(link) = verify {
+            failed["verify_url"] = json!(link);
+        }
+        self.end(tid, turn, failed);
     }
 
     /// A process that ended with no answer: one failure carrying what it said, so a refusal it printed (on stderr or as
@@ -1947,8 +3439,46 @@ impl AntigravityHost {
         inner.turn = None;
     }
 
-    pub fn steer(&self) -> Result<(), HostError> {
-        Err(failed("Antigravity steering is not enabled"))
+    /// A message for the running turn, sent as another `session/prompt` while its prompt runs on an agy that takes it
+    /// as a steer (`steers_with_prompt`), as T3 Code steers it: cancelling and starting again would stop its
+    /// subagents. Any other time it is refused, and the message gets a turn of its own.
+    pub async fn steer(&self, thread: &str, turn: &str, text: &str) -> Result<(), HostError> {
+        let refused = || {
+            HostError::SteerRefused(
+                "Antigravity is not running a prompt that takes a message".into(),
+            )
+        };
+        // As a prompt: written whole, and never after a stop.
+        let _gate = self.0.gate.lock().await;
+        let (stdin, id, params) = {
+            let mut inner = self.inner();
+            // A stop of the turn takes no more input, sent or not.
+            if !inner.up
+                || inner.cancelled
+                || inner.thread.as_deref() != Some(thread)
+                || inner.turn.as_deref() != Some(turn)
+            {
+                return Err(refused());
+            }
+            let Some(s) = inner.steering.as_mut() else {
+                return Err(refused());
+            };
+            let id = s.next.fetch_add(1, Ordering::SeqCst) + 1;
+            s.open.push(id);
+            (s.stdin.clone(), id, acp::prompt(&s.session, text))
+        };
+        // Reserved before it is written, as agy may answer it at once; given up unless the write ends whole, this
+        // future dropped mid-write included, so the turn never waits on an answer to a prompt agy never read.
+        let mut reserved = Reserved(self, Some(id));
+        let msg = acp::request(id, "session/prompt", params);
+        let sent = tokio::time::timeout(REQUEST_WAIT, acp::write(&stdin, &msg)).await;
+        if matches!(sent, Ok(Ok(()))) {
+            reserved.1 = None;
+            return Ok(());
+        }
+        Err(failed(
+            "Antigravity did not take the message for its running turn",
+        ))
     }
 
     /// A stop of the running turn (T3 Code's): once its prompt went, agy is told `session/cancel` and ends the prompt
@@ -1962,13 +3492,19 @@ impl AntigravityHost {
         if !running {
             return;
         }
+        // One deadline for the cancel and the prompt's end: agy may have stopped reading while the reader's own write
+        // holds its input.
+        let by = tokio::time::Instant::now() + CANCEL_WAIT;
+        // A turn waiting on what agy left running ends now (`hold`); `session/cancel` stops that work in agy. Recorded
+        // under the prompt gate, so a prompt the turn would send after its answer (a continuation) never goes.
+        {
+            let gate = tokio::time::timeout_at(by, self.0.gate.lock()).await;
+            self.inner().cancelled = true;
+            drop(gate);
+        }
+        self.0.wake.notify_waiters();
         if let Some((stdin, session)) = live {
-            let cancel = json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": session}});
-            // One deadline for the cancel and the prompt's end: agy may have stopped reading while the reader's own
-            // write holds its input.
-            let by = tokio::time::Instant::now() + CANCEL_WAIT;
-            let sent = tokio::time::timeout_at(by, write_to(&stdin, &cancel)).await;
-            if matches!(sent, Ok(Ok(()))) {
+            if acp::cancel_by(&stdin, &session, by).await {
                 // Lent while waited on, and given back however the wait ends (this future dropped too), so `stop`
                 // still joins it.
                 let mut lent = Lent(self, self.inner().reader.take());
@@ -1981,6 +3517,26 @@ impl AntigravityHost {
             }
         }
         self.stop().await;
+    }
+
+    /// The late-reply state of the process this attempt holds, for tests to wait on.
+    #[cfg(test)]
+    fn waiting_of(&self) -> Arc<Mutex<Waiting>> {
+        self.inner()
+            .agent
+            .as_ref()
+            .expect("a process")
+            .waiting
+            .clone()
+    }
+
+    /// Where what the process says after this attempt's turn goes while it is kept (`between`).
+    /// `scrub`: this attempt's secrets, which what it says reaches the next turn scrubbed of.
+    pub fn on_late(&self, wake: Wake, scrub: Option<Arc<crate::redact::Redactor>>) {
+        if let Some(agent) = self.inner().agent.as_mut() {
+            agent.wake = Some(wake);
+            agent.scrub = scrub;
+        }
     }
 
     /// The attempt is over: with `keep`, a process holding the thread's conversation goes to the keeper with its token
@@ -2009,6 +3565,7 @@ impl AntigravityHost {
             inner.up = false;
             inner.turn = None;
             inner.live = None;
+            inner.steering = None;
             (inner.proc.take(), inner.reader.take(), inner.agent.take())
         };
         drop(gate);
@@ -2020,6 +3577,20 @@ impl AntigravityHost {
         }
         if let Some(r) = reader {
             let _ = tokio::time::timeout(Duration::from_secs(2), r).await;
+        }
+    }
+}
+
+/// A steer's prompt id, kept among the prompts the turn waits on (`Steering::open`) only once it was written.
+struct Reserved<'a>(&'a AntigravityHost, Option<i64>);
+
+impl Drop for Reserved<'_> {
+    fn drop(&mut self) {
+        if let Some(id) = self.1 {
+            if let Some(s) = self.0.inner().steering.as_mut() {
+                s.open.retain(|o| *o != id);
+            }
+            self.0 .0.wake.notify_waiters();
         }
     }
 }
@@ -2037,17 +3608,7 @@ impl Drop for Lent<'_> {
 
 /// One protocol line to agy. A write that fails is agy gone: its exit says why.
 async fn write(io: &Io, msg: &Value) -> Result<(), Option<String>> {
-    write_to(&io.stdin, msg).await
-}
-
-async fn write_to(stdin: &Stdin, msg: &Value) -> Result<(), Option<String>> {
-    let mut stdin = stdin.lock().await;
-    let Some(s) = stdin.as_mut() else {
-        return Err(None);
-    };
-    let line = msg.to_string() + "\n";
-    s.write_all(line.as_bytes()).await.map_err(|_| None)?;
-    s.flush().await.map_err(|_| None)
+    acp::write(&io.stdin, msg).await.map_err(|_| None)
 }
 
 /// `tokens`' lease-token file holding `token`; when it cannot be written, `tokens` goes and agy does not start, as
@@ -2084,9 +3645,8 @@ mod tests {
             Arc::new(Keeper::new(f.root.join("agy-warm"), 4)),
         );
         let home = home_for(&settings).unwrap();
-        let tmp = f.root.join("tmp");
         super::super::isolationtests::prefix(
-            &host.command(&settings, &home, &tmp, None).unwrap(),
+            &host.command(&settings, &home, None).unwrap(),
             &acp_argv(&f.argv(), &home),
         );
         if !f.actual() {
@@ -2099,12 +3659,8 @@ mod tests {
         settings
             .env
             .insert("TEST_PRIVATE".into(), record.display().to_string());
-        f.run(
-            host.command(&settings, &home, &tmp, None).unwrap(),
-            &[],
-            &[],
-        )
-        .await;
+        f.run(host.command(&settings, &home, None).unwrap(), &[], &[])
+            .await;
         use std::os::unix::fs::MetadataExt;
         assert_eq!(
             record.metadata().unwrap().uid(),
@@ -2121,8 +3677,15 @@ mod tests {
     /// `$REFUSE_FRESH` a prompt in a conversation it began is refused; with `$SIGNED_OUT` it has no sign-in; with `$LINK`
     /// it prints a sign-in link on `authenticate` and has no Google sign-in. A prompt adds a `$STEP` step (`$STEP_TEXT`)
     /// to the conversation's session log, and logs the token its HUB_TOKEN file holds (`.tokens`). A prompt `hang` is
-    /// answered only by `session/cancel`, as cancelled; a prompt `wait` streams `early`, then ` late` once `.go` is
-    /// there. With `$STUCK`
+    /// answered only by `session/cancel`, as cancelled, and a prompt `crossing` is answered by it too, as ended; a prompt `wait` streams `early`, then ` late` once `.go` is
+    /// there; a prompt `silent` streams one chunk and then nothing; a prompt `tool` holds a tool open for
+    /// `$TOOL_SECONDS` before it answers; a prompt `child` launches a child agent whose launch completes at once and
+    /// which works on in its own session for `$TOOL_SECONDS`; a prompt `failed child` launches one that fails at once and
+    /// then says nothing. A resume waits `$SLOW_RESUME` seconds first. A prompt `later`
+    /// is answered at once, then replied to again once `.go` is there (with `$LATE_ASK`, asking a permission after;
+    /// with `$LATE_HOLD_END`, its end only once `.end` is there; with `$LATE_ASK_FIRST`, asking first, then a line, and
+    /// another (`$LATE_AFTER`, else " Pushed.") once `.more` is there, or with `$LATE_TALKING` a dot every 50 ms until
+    /// `.stop` is there; `$LATE_ASK_UNTITLED` asks with no title). A gate never opened ends the fake. Requests and answers are also logged in order (`.order`). With `$STUCK`
     /// it ignores SIGTERM (then writes `.ready`) and never answers; with `$ORPHAN` it leaves a tool that ignores SIGTERM
     /// in its group. It exits when its input closes.
     fn fake_agy(dir: &Path) -> String {
@@ -2130,11 +3693,12 @@ mod tests {
         crate::util::write_script(
             &path,
             &r##"#!/usr/bin/env python3
-import json, os, signal, subprocess, sys, time
+import json, os, signal, subprocess, sys, threading, time
 env = os.environ.get
 log = env("ARGS_LOG")
 open(log, "a").write(" ".join(sys.argv[1:]) + "\n")
 open(log + ".pid", "w").write(str(os.getpid()))
+open(log + ".tmpdir", "w").write(env("TMPDIR") or "")
 if env("STUCK"):
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     open(log + ".ready", "w").close()
@@ -2143,9 +3707,12 @@ if env("STUCK"):
 if env("ORPHAN"):
     tool = subprocess.Popen(["sh", "-c", "trap '' TERM; exec sleep 30"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     open(log + ".orphan", "w").write(str(tool.pid))
-INIT = {"protocolVersion": 1, "agentCapabilities": {"loadSession": True, "promptCapabilities": {"image": True, "audio": False, "embeddedContext": True}, "sessionCapabilities": {"resume": {}, "close": {}, "load": {}, "list": {}, "additionalDirectories": {}}, "auth": {"logout": {}}, "_meta": {"antigravity": {"tier": True, "systemPrompt": {"append": True}}}}, "agentInfo": {"name": "Antigravity ACP Server", "version": "1.5.16"}, "authMethods": [{"id": "oauth-personal", "name": "Log in with Google", "description": "Log in with your Google account"}]}
+INIT = {"protocolVersion": 1, "agentCapabilities": {"loadSession": True, "promptCapabilities": {"image": True, "audio": False, "embeddedContext": True}, "sessionCapabilities": {"resume": {}, "close": {}, "load": {}, "list": {}, "additionalDirectories": {}}, "auth": {"logout": {}}, "_meta": {"antigravity": {"tier": True, "systemPrompt": {"append": True}}}}, "agentInfo": {"name": "Antigravity ACP Server", "version": env("VERSION") or "1.5.16"}, "authMethods": [{"id": "oauth-personal", "name": "Log in with Google", "description": "Log in with your Google account"}]}
 NO_BROWSER = "@NO_BROWSER@"
-model, level, sid, fresh, hung = "gemini-4-neon", "high", None, False, None
+model, level, sid, fresh, hung, steered, servers = "gemini-4-neon", "high", None, False, None, None, []
+out = threading.Lock()
+prompted = 0
+crossing = None
 hub = env("HUB_TOKEN") or ""
 open(log + ".hub", "w").write(hub)
 def chunk(text):
@@ -2156,8 +3723,37 @@ def options():
             {"id": "thinking_level", "name": "Thinking", "category": "thought_level", "type": "select", "currentValue": level,
              "options": [{"value": e, "name": e} for e in ("low", "medium", "high", "xhigh")]}]
 def send_line(text):
-    sys.stdout.write(text + "\n")
-    sys.stdout.flush()
+    with out:
+        sys.stdout.write(text + "\n")
+        sys.stdout.flush()
+def update(u):
+    send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": u}})
+def command(call, daemon=False):
+    update({"sessionUpdate": "tool_call", "toolCallId": call, "title": "run_command", "kind": "execute", "status": "in_progress", "rawInput": {"CommandLine": "pytest", "IsDaemon": daemon}})
+def reply_after(call, text):
+    # Like agy: what it left running ends after the prompt was answered, and agy replies by itself, with no prompt
+    # open, the reply ending with a usage_update.
+    if call:
+        update({"sessionUpdate": "tool_call_update", "toolCallId": call, "status": "completed"})
+    chunk(text)
+    update({"sessionUpdate": "usage_update", "used": 100, "size": 1000})
+def answered(i):
+    answer(i, {"stopReason": "end_turn", "usage": {"inputTokens": 10, "outputTokens": 2}})
+    open(log + ".answered", "a").write(str(i) + "\n")
+def when(path, then):
+    # Waits for the test's go-ahead (a file it makes), never for a time.
+    def wait():
+        while not os.path.exists(path):
+            time.sleep(0.02)
+        then()
+    threading.Thread(target=wait, daemon=True).start()
+def brain(conv, folder):
+    # Like agy: its records go under the app-data dir it was started with, in the gemini dir.
+    home = sys.argv[sys.argv.index("--gemini-dir") + 1]
+    app = sys.argv[sys.argv.index("--app-data-dir") + 1]
+    path = os.path.join(home, app, "brain", conv, ".system_generated", folder)
+    os.makedirs(path, exist_ok=True)
+    return path
 def send(m):
     send_line(json.dumps(m))
 def answer(i, result):
@@ -2169,13 +3765,21 @@ for line in sys.stdin:
     i, method, p = m.get("id"), m.get("method"), m.get("params") or {}
     if method is None:
         open(log + ".replies", "a").write(line)
+        open(log + ".order", "a").write("reply " + str(i) + "\n")
         continue
     if method != "initialize":
         open(log + ".calls", "a").write(method + " " + json.dumps(p, sort_keys=True) + "\n")
+        open(log + ".order", "a").write("call " + method + "\n")
+    if method in ("session/new", "session/resume", "session/load"):
+        servers = [s for s in p.get("mcpServers", []) if "command" in s]
     if method == "session/cancel":
         if hung is not None:
             answer(hung, {"stopReason": "cancelled"})
             hung = None
+        if crossing is not None:
+            # Answered as agy does when the answer crossed the cancel: ended, not cancelled.
+            answer(*crossing)
+            crossing = None
     elif method == "initialize":
         answer(i, INIT)
     elif method == "authenticate":
@@ -2186,6 +3790,8 @@ for line in sys.stdin:
         else:
             answer(i, {})
     elif method in ("session/resume", "session/load"):
+        if env("SLOW_RESUME"):
+            time.sleep(float(env("SLOW_RESUME")))
         if env("SIGNED_OUT"):
             refuse(i, -32000, "Authentication required")
         elif env("LOSE"):
@@ -2207,9 +3813,30 @@ for line in sys.stdin:
         answer(i, {"configOptions": options()})
     elif method == "session/prompt":
         text = p["prompt"][0]["text"]
+        n, prompted = prompted, prompted + 1
+        # USAGE: each prompt's [input, output] tokens, the last again for any after it.
+        spent = json.loads(env("USAGE") or "[[10, 2]]")
+        spent = spent[min(n, len(spent) - 1)]
+        usage = {"inputTokens": spent[0], "outputTokens": spent[1]}
         open(log + ".prompts", "a").write(text + "\n")
         if hub.startswith("tico-file:"):
             open(log + ".tokens", "a").write(open(hub[len("tico-file:"):]).read() + "\n")
+        if env("MCP"):
+            # As agy does with a stdio server: start it with the environment the session gave it and nothing else,
+            # list its tools and call one.
+            for server in servers:
+                mcp = subprocess.Popen([server["command"]] + server["args"], env={v["name"]: v["value"] for v in server["env"]},
+                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+                def rpc(n, name, params):
+                    mcp.stdin.write(json.dumps({"jsonrpc": "2.0", "id": n, "method": name, "params": params}) + "\n")
+                    mcp.stdin.flush()
+                    return json.loads(mcp.stdout.readline())
+                rpc(1, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "agy"}})
+                listed = [t["name"] for t in rpc(2, "tools/list", {})["result"]["tools"]]
+                called = rpc(3, "tools/call", {"name": env("MCP"), "arguments": {}})["result"]["content"][0]["text"]
+                mcp.stdin.close()
+                mcp.wait()
+                open(log + ".mcp", "a").write(json.dumps({"server": server["name"], "listed": env("MCP") in listed, "called": called}) + "\n")
         if env("STEP"):
             import sqlite3
             home = sys.argv[sys.argv.index("--gemini-dir") + 1]
@@ -2218,6 +3845,19 @@ for line in sys.stdin:
             db = sqlite3.connect(os.path.join(folder, sid + ".db"))
             db.execute("CREATE TABLE IF NOT EXISTS steps (idx INTEGER PRIMARY KEY, step_type INTEGER, step_payload BLOB)")
             db.execute("INSERT INTO steps (step_type, step_payload) VALUES (?, ?)", (int(env("STEP")), (env("STEP_TEXT") or "").encode()))
+            db.commit()
+            db.close()
+        if env("STEPS"):
+            # Each prompt's own steps, [type, payload] each; the last prompt's again for any after it.
+            import sqlite3
+            plan = json.loads(env("STEPS"))
+            rows = plan[min(n, len(plan) - 1)]
+            home = sys.argv[sys.argv.index("--gemini-dir") + 1]
+            folder = os.path.join(home, "antigravity-cli", "conversations")
+            os.makedirs(folder, exist_ok=True)
+            db = sqlite3.connect(os.path.join(folder, sid + ".db"))
+            db.execute("CREATE TABLE IF NOT EXISTS steps (idx INTEGER PRIMARY KEY, step_type INTEGER, step_payload BLOB)")
+            db.executemany("INSERT INTO steps (step_type, step_payload) VALUES (?, ?)", [(k, t.encode()) for k, t in rows])
             db.commit()
             db.close()
         fixture = env("FIXTURE")
@@ -2240,10 +3880,124 @@ for line in sys.stdin:
                 sys.stderr.write(open(stderr).read())
                 sys.stderr.flush()
                 sys.exit(1)
+        elif steered is not None:
+            # agy 1.5: a prompt while one runs steers it, the running one answered end_turn and the turn carried on.
+            answer(steered, {"stopReason": "end_turn", "usage": {"inputTokens": 10, "outputTokens": 2}})
+            steered = None
+            chunk(" " + text)
+            answer(i, {"stopReason": "end_turn", "usage": {"inputTokens": 5, "outputTokens": 1}})
+        elif text == "steerable":
+            chunk("working")
+            steered = i
+        elif text == "background":
+            command("cmd1")
+            command("srv1", daemon=True)
+            answered(i)
+            reply_after("cmd1", "tests passed")
+        elif text == "background forever":
+            command("cmd2")
+            answered(i)
+        elif text == "background quiet":
+            # The command ends, and agy says nothing after it.
+            command("cmd3")
+            answered(i)
+            update({"sessionUpdate": "tool_call_update", "toolCallId": "cmd3", "status": "completed"})
+        elif text == "schedule":
+            update({"sessionUpdate": "tool_call", "toolCallId": "wake1", "title": "Run schedule", "kind": "other", "status": "in_progress", "rawInput": {"DurationSeconds": 3600, "Prompt": "check the build"}})
+            answered(i)
+            when(log + ".wake", lambda: reply_after("wake1", "woke"))
+        elif text == "child at work":
+            # agy 1.5: the launch call completes at once, the child works on, recorded in the root's brain folder, and
+            # reports by a message in the root's inbox.
+            kid = "0b7c4e2a-1d3f-4a5b-9c6d-7e8f90a1b2c3"
+            json.dump({"conversationId": kid, "state": "SUBAGENT_STATE_RUNNING"}, open(os.path.join(brain(sid, "subagents"), kid + ".json"), "w"))
+            json.dump({"sender": sid, "content": "go", "sourceMetadata": {"tool": {"toolCall": {"id": "launch1", "name": "invoke_subagent"}}}}, open(os.path.join(brain(kid, "messages"), "m1.json"), "w"))
+            update({"sessionUpdate": "tool_call", "toolCallId": "launch1", "title": "Run invoke_subagent", "kind": "other", "status": "completed", "rawInput": {"Role": "tester", "Prompt": "run the tests"}})
+            answered(i)
+            def report():
+                json.dump({"sender": kid, "content": "all green"}, open(os.path.join(brain(sid, "messages"), "r1.json"), "w"))
+                reply_after(None, "child done")
+            when(log + ".report", report)
+        elif env("REFUSE_FROM") and n >= int(env("REFUSE_FROM")):
+            refuse(i, -32603, "Antigravity backend unavailable")
         elif env("REFUSE_FRESH") and fresh:
             refuse(i, -32603, "no")
         elif text == "hang":
             hung = i
+        elif text == "silent":
+            chunk("thinking")
+        elif text == "tool":
+            tool = {"sessionId": sid, "update": {"sessionUpdate": "tool_call", "toolCallId": "t1", "kind": "execute", "status": "in_progress"}}
+            send({"jsonrpc": "2.0", "method": "session/update", "params": tool})
+            time.sleep(float(env("TOOL_SECONDS") or "0"))
+            tool["update"] = {"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed"}
+            send({"jsonrpc": "2.0", "method": "session/update", "params": tool})
+            chunk("done")
+            answer(i, {"stopReason": "end_turn", "usage": {"inputTokens": 10, "outputTokens": 2}})
+        elif text == "failed child":
+            launch = {"sessionId": sid, "update": {"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "Run invoke_subagent", "kind": "other", "status": "in_progress"}}
+            send({"jsonrpc": "2.0", "method": "session/update", "params": launch})
+            launch["update"] = {"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "failed"}
+            send({"jsonrpc": "2.0", "method": "session/update", "params": launch})
+        elif text == "child":
+            # agy 1.5: invoke_subagent completes at once, its child works on in a session of its own.
+            launch = {"sessionId": sid, "update": {"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "Run invoke_subagent", "kind": "other", "status": "in_progress"}}
+            send({"jsonrpc": "2.0", "method": "session/update", "params": launch})
+            launch["update"] = {"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed", "rawOutput": {"conversation_id": "child-1"}}
+            send({"jsonrpc": "2.0", "method": "session/update", "params": launch})
+            child = {"sessionId": "child-1", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "working"}}}
+            time.sleep(float(env("TOOL_SECONDS") or "0"))
+            send({"jsonrpc": "2.0", "method": "session/update", "params": child})
+            chunk("done")
+            answer(i, {"stopReason": "end_turn", "usage": {"inputTokens": 10, "outputTokens": 2}})
+        elif text == "later":
+            # Answered at once; once `.go` is there it replies again with no prompt open, as agy does when a command
+            # it left running ends: a reply ended by a usage update, and with $LATE_ASK a permission it waits for.
+            answer(i, {"stopReason": "end_turn", "usage": {"inputTokens": 10, "outputTokens": 2}})
+            def until(name):
+                for _ in range(500):
+                    if os.path.exists(log + name):
+                        return
+                    time.sleep(0.02)
+                # A gate the test never opened: the fake ends, rather than say what the test held back.
+                sys.stderr.write(f"fake agy: {name} never arrived\n")
+                sys.stderr.flush()
+                os._exit(3)
+            def ask():
+                call = {"toolCallId": "t9"} if env("LATE_ASK_UNTITLED") else {"toolCallId": "t9", "title": "Push the branch"}
+                send({"jsonrpc": "2.0", "id": "ask-1", "method": "session/request_permission", "params": {"sessionId": sid, "toolCall": call, "options": [{"optionId": "allow", "kind": "allow_once", "name": "Allow"}, {"optionId": "deny", "kind": "reject_once", "name": "Deny"}]}})
+            def late(sid=sid):
+                until(".go")
+                if env("LATE_ASK_FIRST"):
+                    # Asks first, says a line at once, and goes on once `.more` is there.
+                    ask()
+                    chunk("Pushing now.")
+                    if env("LATE_TALKING"):
+                        # Goes on speaking until `.stop` is there.
+                        for _ in range(400):
+                            if os.path.exists(log + ".stop"):
+                                return
+                            chunk(".")
+                            time.sleep(0.05)
+                        return
+                    until(".more")
+                    chunk(env("LATE_AFTER") or " Pushed.")
+                    return
+                if env("LATE_HOLD_END"):
+                    # One chunk, so a test that sees its first words has all of them; the reply stays open until
+                    # `.end` is there.
+                    chunk("Tests passed. All 12.")
+                    until(".end")
+                else:
+                    chunk("Tests passed.")
+                    chunk(" All 12.")
+                send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "usage_update", "used": 900, "size": 1000000}}})
+                if env("LATE_ASK"):
+                    ask()
+            threading.Thread(target=late, daemon=True).start()
+        elif text == "crossing":
+            chunk("early")
+            crossing = (i, {"stopReason": "end_turn", "usage": usage})
         elif text == "wait":
             chunk("early")
             for _ in range(500):
@@ -2251,10 +4005,10 @@ for line in sys.stdin:
                     break
                 time.sleep(0.02)
             chunk(" late")
-            answer(i, {"stopReason": "end_turn", "usage": {"inputTokens": 10, "outputTokens": 2}})
+            answer(i, {"stopReason": "end_turn", "usage": usage})
         else:
             send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}}})
-            answer(i, {"stopReason": "end_turn", "usage": {"inputTokens": 10, "outputTokens": 2}})
+            answer(i, {"stopReason": "end_turn", "usage": usage})
     else:
         refuse(i, -32601, "unknown")
 "##
@@ -2262,6 +4016,19 @@ for line in sys.stdin:
             .replace("@NO_BROWSER@", NO_BROWSER),
         );
         path.display().to_string()
+    }
+
+    #[test]
+    fn a_question_is_redacted_whole_before_it_is_shortened() {
+        // A secret the turn knows that crosses the question limit: cut first, its prefix would no longer match.
+        let secret = "acme-vault/value!7Qx#pZ".to_string();
+        let scrub = crate::redact::Redactor::new(std::slice::from_ref(&secret));
+        let words = "ab ".repeat((QUESTION_CHARS - 12) / 3);
+        let asked = format!("{words}{secret} ok?");
+        let note = question_note(&asked, &scrub);
+        assert!(!note.contains("acme-vault"), "{note}");
+        assert!(note.contains(&words), "{note}");
+        assert!(note.chars().count() < QUESTION_CHARS + 200, "{note}");
     }
 
     #[test]
@@ -2282,7 +4049,7 @@ for line in sys.stdin:
     }
 
     #[test]
-    fn only_a_plan_turns_agy_runs_over_ssh_and_on_nothing_but_the_plan() {
+    fn a_plan_turns_agy_runs_on_nothing_but_the_plan_and_any_google_sign_in_is_a_file() {
         use crate::model_subscriptions as subs;
         let rig = Rig::new();
         let value = r#"{"token":{"access_token":"ya29.synthetic-access-token-0123456789"}}"#;
@@ -2293,6 +4060,7 @@ for line in sys.stdin:
         // The computer's Google Cloud credentials (Application Default Credentials), which no plan turn may use.
         env.insert("AGY_ADC_AUTH".into(), "1".into());
         env.insert("BROWSER".into(), "firefox".into());
+        env.insert("TMPDIR".into(), "/var/computer-tmp".into());
         let mut got = subs::apply(
             &rig.dir,
             &items,
@@ -2316,24 +4084,23 @@ for line in sys.stdin:
             };
             let (host, _rx) = rig.host();
             let home = home_for(&settings).unwrap();
-            host.command(&settings, &home, &rig.dir.join("tmp"), None)
-                .map(|command| {
-                    let command = command.as_std();
-                    let args: Vec<String> = command
-                        .get_args()
-                        .map(|a| a.to_string_lossy().to_string())
-                        .collect();
-                    let envs = command
-                        .get_envs()
-                        .map(|(k, v)| {
-                            (
-                                k.to_string_lossy().to_string(),
-                                v.map(|v| v.to_string_lossy().to_string()),
-                            )
-                        })
-                        .collect::<BTreeMap<String, Option<String>>>();
-                    (args, envs)
-                })
+            host.command(&settings, &home, None).map(|command| {
+                let command = command.as_std();
+                let args: Vec<String> = command
+                    .get_args()
+                    .map(|a| a.to_string_lossy().to_string())
+                    .collect();
+                let envs = command
+                    .get_envs()
+                    .map(|(k, v)| {
+                        (
+                            k.to_string_lossy().to_string(),
+                            v.map(|v| v.to_string_lossy().to_string()),
+                        )
+                    })
+                    .collect::<BTreeMap<String, Option<String>>>();
+                (args, envs)
+            })
         };
         // A plan turn's agy, and one started again on the same turn whatever its environment says, runs over SSH on
         // the plan's home, with its sign-in in a file there, and nothing else.
@@ -2351,19 +4118,17 @@ for line in sys.stdin:
             assert_eq!(plan["SSH_CONNECTION"].as_deref(), Some(subs::OVER_SSH.1));
             assert_eq!(plan["GEMINI_HOME"], plan_home);
             assert_eq!(plan["AGY_ACP_FORCE_FILE_STORAGE"].as_deref(), Some("1"));
-            assert_eq!(plan["AGY_CLI_DISABLE_AUTO_UPDATE"].as_deref(), Some("1"));
-            assert_eq!(
-                plan["TMPDIR"].as_deref(),
-                Some(rig.dir.join("tmp").to_str().unwrap())
-            );
+            assert_eq!(plan["AGY_CLI_DISABLE_AUTO_UPDATE"].as_deref(), Some("true"));
+            // The computer's own temp folder, as any other turn of the bot.
+            assert_eq!(plan["TMPDIR"].as_deref(), Some("/var/computer-tmp"));
             for key in ["GEMINI_API_KEY", "AGY_ADC_AUTH", "BROWSER"] {
                 assert!(plan.get(key).is_none_or(Option::is_none), "{plan:?}");
             }
         }
         // Tico's own commands in the turn (git) get the turn's environment, which never says SSH and keeps the bot's key.
         assert!(!env.contains_key("SSH_CONNECTION") && env.contains_key("GEMINI_API_KEY"));
-        // On the computer's own sign-in (a Mac's keychain) agy runs on the bot's own ~/.gemini, never told it runs
-        // over SSH or to keep its sign-in in a file, and keeps the computer's key.
+        // On the computer's own sign-in agy runs on the bot's own ~/.gemini and keeps the computer's key: signed in
+        // with that key, it is not told it runs over SSH.
         let mut own = env.clone();
         own.remove("GEMINI_HOME");
         let (args, computer) = command(&own, &None).unwrap();
@@ -2373,15 +4138,27 @@ for line in sys.stdin:
             "{args:?}"
         );
         assert_eq!(computer["GEMINI_HOME"].as_deref(), Some(gemini.as_str()));
-        assert!(
-            !computer.contains_key("SSH_CONNECTION")
-                && !computer.contains_key("AGY_ACP_FORCE_FILE_STORAGE")
-        );
+        assert!(!computer.contains_key("SSH_CONNECTION"), "{computer:?}");
         assert_eq!(
             computer["GEMINI_API_KEY"].as_deref(),
             Some("AIza-computer-key")
         );
         assert!(!computer.contains_key("BROWSER"));
+        // The computer's Google sign-in is in the file of that home, never the keychain or keyring a runner started as
+        // a background service cannot reach (#4470): told it runs over SSH, with file storage (T3 Code's).
+        own.remove("GEMINI_API_KEY");
+        own.remove("AGY_ADC_AUTH");
+        let (_, google) = command(&own, &None).unwrap();
+        assert_eq!(google["SSH_CONNECTION"].as_deref(), Some(subs::OVER_SSH.1));
+        own.insert("SSH_CONNECTION".into(), "10.0.0.2 50000 10.0.0.1 22".into());
+        let (_, over_ssh) = command(&own, &None).unwrap();
+        assert_eq!(
+            over_ssh["SSH_CONNECTION"].as_deref(),
+            Some("10.0.0.2 50000 10.0.0.1 22")
+        );
+        for env in [&computer, &google] {
+            assert_eq!(env["AGY_ACP_FORCE_FILE_STORAGE"].as_deref(), Some("1"));
+        }
         // Its sign-in gone (a home let go), a plan turn's agy is not started at all.
         subs::finish(&mut got);
         assert!(!home.exists());
@@ -2462,6 +4239,23 @@ for line in sys.stdin:
             std::fs::read_to_string(self.dir.join(format!("args.log{what}"))).unwrap_or_default()
         }
 
+        /// Waits until agy answered the turn's prompt.
+        async fn answered(&self) {
+            let by = std::time::Instant::now() + Duration::from_secs(10);
+            while self.read(".answered").is_empty() {
+                assert!(
+                    std::time::Instant::now() < by,
+                    "the prompt was never answered"
+                );
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+
+        /// Lets the fake go on (`when` in it).
+        fn go(&self, what: &str) {
+            std::fs::write(self.dir.join(format!("args.log{what}")), "").unwrap();
+        }
+
         fn runs(&self) -> Vec<String> {
             self.read("").lines().map(String::from).collect()
         }
@@ -2484,12 +4278,149 @@ for line in sys.stdin:
             assert_eq!(turn_events(&mut rx).await, expected, "{}", path.display());
             host.stop().await;
         }
-        // The tool's permission agy asked for was given.
-        assert!(
-            rig.read(".replies").contains(r#""optionId":"allow""#),
-            "{}",
-            rig.read(".replies")
+        // The tool's permission agy asked for was given, once and never always: an always saves a consent rule that
+        // outlives the run.
+        let replies: Vec<Value> = rig
+            .read(".replies")
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let reply = |id: i64| {
+            replies
+                .iter()
+                .find(|r| r["id"] == id)
+                .map(|r| r["result"].clone())
+                .unwrap_or_else(|| panic!("no reply to {id}: {replies:?}"))
+        };
+        assert_eq!(
+            reply(97),
+            json!({"outcome": {"outcome": "selected", "optionId": "once"}})
         );
+        assert!(
+            replies
+                .iter()
+                .any(|r| r["result"]["outcome"]["optionId"] == "allow"),
+            "{replies:?}"
+        );
+        // Its question to the user was not answered by guess (question.jsonl).
+        assert_eq!(
+            reply(96).get("outcome"),
+            Some(&json!({"outcome": "cancelled"}))
+        );
+    }
+
+    /// agy, and every shell command it runs, keeps the turn's own temp folder, as a Claude or Codex turn of the same
+    /// bot does (T3 Code since 30 Nov 2026): what a command leaves there outlives the process.
+    #[tokio::test]
+    async fn agy_and_its_shells_keep_the_turns_own_temp_folder() {
+        let rig = Rig::new();
+        let own = rig.dir.join("computer-tmp");
+        std::fs::create_dir_all(&own).unwrap();
+        let s = rig.settings(&[("TMPDIR", own.display().to_string())]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.start_turn(&thread, "hi", None).await.unwrap();
+        turn_events(&mut rx).await;
+        assert_eq!(PathBuf::from(rig.read(".tmpdir")), own);
+        host.stop().await;
+        assert!(own.is_dir(), "the turn's temp folder stays");
+    }
+
+    /// A unique base standing in for the system's temp folder, so clearing it never reaches another test's agy.
+    fn base() -> PathBuf {
+        let base =
+            std::env::temp_dir().join(format!("agy-scratch-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&base).unwrap();
+        base
+    }
+
+    /// What a runner killed mid-run leaves: the folder, its runtime unpacked, and a lock no one holds any more.
+    fn left_by_a_killed_runner(base: &Path, what: &str) -> PathBuf {
+        let root = own_scratch(base).unwrap();
+        let dir = root.join(format!("{what}-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(dir.join("runtime/lib")).unwrap();
+        std::fs::write(dir.join("runtime/lib/blob"), b"unpacked").unwrap();
+        std::fs::write(
+            root.join(format!(
+                "{}.lock",
+                dir.file_name().unwrap().to_string_lossy()
+            )),
+            b"",
+        )
+        .unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_killed_runs_unpacked_runtime_goes_at_the_next_runner_start() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = base();
+        let run = left_by_a_killed_runner(&base, "run");
+        let check = left_by_a_killed_runner(&base, "check");
+        let login = left_by_a_killed_runner(&base, "login");
+        // One from before folders had locks, and a lock whose folder is already gone.
+        let root = scratch_root_in(&base);
+        std::fs::create_dir_all(root.join("run-old/runtime")).unwrap();
+        std::fs::write(root.join("run-gone.lock"), b"").unwrap();
+        clear_scratch_in(&base);
+        assert!(!run.exists() && !check.exists() && !login.exists());
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+        let mode = std::fs::metadata(&root).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o711);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_runner_starting_beside_a_live_one_leaves_its_running_agy_alone() {
+        let base = base();
+        // Another runner of the same user, with its own state folder, has agy running and a sign-in starting.
+        let live = scratch_in(&base, "run").unwrap();
+        std::fs::create_dir_all(live.path().join("runtime")).unwrap();
+        std::fs::write(live.path().join("runtime/blob"), b"in use").unwrap();
+        let starting = scratch_in(&base, "login").unwrap();
+        let left = left_by_a_killed_runner(&base, "run");
+        // This runner starts: only what the killed one left goes.
+        clear_scratch_in(&base);
+        assert!(!left.exists());
+        assert!(live.path().join("runtime/blob").exists() && starting.path().exists());
+        // Once the live agy has gone, so has its folder, and the next start finds nothing.
+        let (dir, lock) = (live.path().to_path_buf(), live.lock.clone());
+        drop(live);
+        drop(starting);
+        assert!(!dir.exists() && !lock.exists());
+        assert_eq!(
+            std::fs::read_dir(scratch_root_in(&base)).unwrap().count(),
+            0
+        );
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_lock_a_sweep_took_before_it_was_locked_is_never_held_as_ours() {
+        let base = base();
+        let root = own_scratch(&base).unwrap();
+        let lock = root.join("run-raced.lock");
+        let file = std::fs::File::create(&lock).unwrap();
+        assert!(still_at(&file, &lock));
+        // The sweep found it free and removed it, and another start made a new one at the name.
+        std::fs::remove_file(&lock).unwrap();
+        assert!(!still_at(&file, &lock));
+        std::fs::write(&lock, b"").unwrap();
+        assert!(!still_at(&file, &lock));
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_scratch_root_someone_else_put_there_is_never_used_or_cleared() {
+        let base = base();
+        let elsewhere = base.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::write(elsewhere.join("keep"), b"theirs").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, scratch_root_in(&base)).unwrap();
+        assert!(scratch_in(&base, "run").is_err());
+        clear_scratch_in(&base);
+        assert!(elsewhere.join("keep").exists());
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[tokio::test]
@@ -2716,6 +4647,632 @@ for line in sys.stdin:
             (Some(QUOTA), Some(true))
         );
         host.stop().await;
+    }
+
+    /// A Google account the Cloud Code API wants verified (T3 Code's verificationErrorInfo), as agy 1.5 records it:
+    /// the harness's message, then the HTTP body, pretty-printed.
+    fn validation_step(url: &str) -> String {
+        let body = json!({"error": {
+            "code": 403,
+            "message": "Verify your account to continue. {an unclosed brace",
+            "status": "PERMISSION_DENIED",
+            "details": [
+                {"@type": "type.googleapis.com/google.rpc.Help", "links": [{"url": "https://support.google.com/x"}]},
+                {"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "VALIDATION_REQUIRED",
+                 "domain": "cloudcode-pa.googleapis.com", "metadata": {"validation_url": url}}
+            ]
+        }});
+        format!(
+            "PERMISSION_DENIED (code 403): Verify your account to continue.\n{}\ngoroutine 1 [running]:",
+            serde_json::to_string_pretty(&body).unwrap()
+        )
+    }
+
+    #[test]
+    fn a_validation_required_refusal_is_read_with_its_link() {
+        let link = "https://accounts.google.com/signin/continue?sarp=1&scc=1&plt=AKgnsbvSyntheticPlt0123456789abcdefghijKLMNOP";
+        assert_eq!(verification(&validation_step(link)).as_deref(), Some(link));
+        // Compact, after an earlier error object that is not this one, with braces inside its strings.
+        let compact = format!(
+            r#"{{"error": {{"code": 500, "message": "a }} in {{ text", "status": "INTERNAL"}}}} then {}"#,
+            serde_json::to_string(&json!({"error": {"code": 403, "status": "PERMISSION_DENIED", "details": [
+                {"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "VALIDATION_REQUIRED",
+                 "domain": "cloudcode-pa.googleapis.com", "metadata": {"validation_url": link}}]}}))
+            .unwrap()
+        );
+        assert_eq!(verification(&compact).as_deref(), Some(link));
+        // A link that is not Google's own sign-in, or none at all: still a verification, with no link to pass on.
+        for other in [
+            "https://accounts.google.com.evil.example/verify",
+            "https://evil.example@accounts.google.com/verify",
+            r"https://acme.example\.google.com/verify",
+            "https://acme.example%2F.google.com/verify",
+            "http://accounts.google.com/verify",
+            "https://accounts.google.com/a b",
+            "javascript:alert(1)",
+        ] {
+            assert_eq!(
+                verification(&validation_step(other)).as_deref(),
+                Some(""),
+                "{other}"
+            );
+        }
+        let none = validation_step(link).replace(r#""validation_url""#, r#""other""#);
+        assert_eq!(verification(&none).as_deref(), Some(""));
+        // Any other 403, another domain or reason, or a body cut short is no verification.
+        for text in [
+            validation_step(link).replace("VALIDATION_REQUIRED", "ACCESS_TOKEN_SCOPE_INSUFFICIENT"),
+            validation_step(link).replace("cloudcode-pa.googleapis.com", "other.googleapis.com"),
+            validation_step(link).replace("\"code\": 403", "\"code\": 401"),
+            validation_step(link)[..120].to_string(),
+            "Error 403, Message: Permission denied., Status: PERMISSION_DENIED".to_string(),
+        ] {
+            assert_eq!(verification(&text), None, "{text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_google_account_to_verify_fails_the_turn_as_a_sign_in_with_its_link() {
+        let rig = Rig::new();
+        let link = "https://accounts.google.com/signin/continue?sarp=1&scc=1&plt=AKgnsbvSyntheticPlt0123456789abcdefghijKLMNOP";
+        let s = rig.settings(&[("STEP", "17".into()), ("STEP_TEXT", validation_step(link))]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.start_turn(&thread, "hi", None).await.unwrap();
+        let events = turn_events(&mut rx).await;
+        host.stop().await;
+        let failed = events.iter().find(|e| e["kind"] == "turn_failed").unwrap();
+        let error = text_of(&failed["error"]);
+        assert_eq!(error, VERIFY, "{events:?}");
+        // A sign-in agy has not got: the runner takes no more of this login's work and the turn is not retried.
+        assert!(super::super::is_auth_rejected_on("antigravity", &error));
+        assert_eq!(failed["limit"], false);
+        // The link the person follows, whole: the turn's error text is scrubbed of long runs, this field is not.
+        assert_eq!(failed["verify_url"], link);
+    }
+
+    #[tokio::test]
+    async fn a_thread_whose_conversation_has_a_broken_thinking_signature_goes_on_in_a_new_one_told_everything(
+    ) {
+        // The model refuses a thinking block saved in the conversation: every later prompt there fails the same way,
+        // so the thread lets that conversation go and its next turn begins a new one, told everything.
+        let rig = Rig::new();
+        let broken = "Error 400, Message: messages.3.content.0: Invalid `signature` in `thinking` block, Status: INVALID_ARGUMENT, Details: []";
+        let s = rig.settings(&[("STEP", "17".into()), ("STEP_TEXT", broken.into())]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.save(&mut host.inner(), SAVED, false).unwrap();
+        host.resume_thread(&thread, &s).unwrap();
+        host.start_turn(&thread, "one", None).await.unwrap();
+        let events = turn_events(&mut rx).await;
+        let failed = events.iter().find(|e| e["kind"] == "turn_failed").unwrap();
+        assert_eq!(failed["error"], BROKEN, "{events:?}");
+        assert!(host.needs_history(&thread));
+        host.stop().await;
+        let record = std::fs::read_to_string(host.path(&thread).unwrap()).unwrap();
+        assert!(
+            !record.contains(SAVED) && record.contains("needs_history"),
+            "{record}"
+        );
+        // A turn that must continue the dropped conversation finds none.
+        let mut must = rig.settings(&[]);
+        must.require_existing_session = true;
+        let (cold, mut rx) = rig.host();
+        assert!(crate::continuity::missing(
+            &cold.resume_thread(&thread, &must).unwrap_err().to_string()
+        ));
+        // Any other turn begins a new conversation, still asking for the history until a turn told it completes.
+        let s = rig.settings(&[("NEW", OTHER.into())]);
+        cold.resume_thread(&thread, &s).unwrap();
+        assert!(cold.needs_history(&thread));
+        cold.start_turn(&thread, "everything", None).await.unwrap();
+        let events = turn_events(&mut rx).await;
+        assert!(
+            events.iter().any(|e| e["kind"] == "turn_completed"),
+            "{events:?}"
+        );
+        assert!(!cold.restored(&thread));
+        let calls = rig.read(".calls");
+        let opened: Vec<&str> = methods(&calls)
+            .into_iter()
+            .filter(|m| ["session/resume", "session/new"].contains(m))
+            .collect();
+        assert_eq!(opened, ["session/resume", "session/new"]);
+        let record = std::fs::read_to_string(cold.path(&thread).unwrap()).unwrap();
+        assert!(
+            record.contains(OTHER) && record.contains("needs_history"),
+            "{record}"
+        );
+        cold.history_told(&thread);
+        let record = std::fs::read_to_string(cold.path(&thread).unwrap()).unwrap();
+        assert!(
+            record.contains(OTHER) && !record.contains("needs_history"),
+            "{record}"
+        );
+        cold.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_prompt_agy_goes_silent_on_fails_and_its_process_goes() {
+        let rig = Rig::new();
+        let s = rig.settings(&[]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.start_turn(&thread, "silent", None).await.unwrap();
+        let events = turn_events(&mut rx).await;
+        let failed = events.iter().find(|e| e["kind"] == "turn_failed");
+        assert!(
+            failed.is_some_and(|f| f["error"].as_str().unwrap_or_default().starts_with(SILENT)),
+            "{events:?}"
+        );
+        assert!(gone(rig.pid()).await, "the process is replaced");
+        host.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_tool_running_longer_than_the_silence_wait_holds_the_prompt_open() {
+        let rig = Rig::new();
+        let s = rig.settings(&[(
+            "TOOL_SECONDS",
+            (PROMPT_SILENCE.as_secs_f64() + 1.5).to_string(),
+        )]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.start_turn(&thread, "tool", None).await.unwrap();
+        let events = turn_events(&mut rx).await;
+        assert!(
+            events.iter().any(|e| e["kind"] == "turn_completed"),
+            "{events:?}"
+        );
+        host.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_child_agent_working_on_after_its_launch_holds_the_prompt_open() {
+        let rig = Rig::new();
+        let s = rig.settings(&[(
+            "TOOL_SECONDS",
+            (PROMPT_SILENCE.as_secs_f64() + 1.5).to_string(),
+        )]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.start_turn(&thread, "child", None).await.unwrap();
+        let events = turn_events(&mut rx).await;
+        assert!(
+            events.iter().any(|e| e["kind"] == "turn_completed"),
+            "{events:?}"
+        );
+        host.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_child_launch_that_failed_leaves_a_silent_prompt_watched() {
+        let rig = Rig::new();
+        let s = rig.settings(&[]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.start_turn(&thread, "failed child", None)
+            .await
+            .unwrap();
+        let events = turn_events(&mut rx).await;
+        let failed = events.iter().find(|e| e["kind"] == "turn_failed");
+        assert!(
+            failed.is_some_and(|f| f["error"].as_str().unwrap_or_default().starts_with(SILENT)),
+            "{events:?}"
+        );
+        host.stop().await;
+    }
+
+    #[test]
+    fn child_agents_are_agys_own_subagent_and_swarm_launches_only() {
+        let child = |u: Value| launches_child(&u);
+        assert!(child(
+            json!({"title": "Run invoke_subagent", "kind": "other"})
+        ));
+        assert!(child(json!({"title": "Running start_subagent"})));
+        assert!(child(
+            json!({"_meta": {"antigravity": {"swarm": {"tool": "swarm", "action": "add"}}}})
+        ));
+        assert!(child(
+            json!({"title": "Run swarm", "rawInput": {"action": "Add"}})
+        ));
+        assert!(!child(
+            json!({"title": "Run swarm", "rawInput": {"action": "list"}})
+        ));
+        assert!(!child(
+            json!({"title": "Run post_message", "rawInput": {"action": "add"}})
+        ));
+        assert!(!child(
+            json!({"title": "Run invoke_subagent", "_meta": {"is_mcp_tool_call": true}})
+        ));
+        assert!(!child(
+            json!({"title": "Run invoke_subagent", "kind": "execute"})
+        ));
+    }
+
+    #[test]
+    fn a_child_agy_reports_idle_without_send_message_is_no_longer_at_work() {
+        let home = std::env::temp_dir().join(format!("agy-idle-{}", uuid::Uuid::new_v4().simple()));
+        let root = "4f1e2d3c-0b9a-4876-9543-210fedcba987";
+        let kid = "0b7c4e2a-1d3f-4a5b-9c6d-7e8f90a1b2c3";
+        let write = |id: &str, folder: &str, name: &str, v: Value| {
+            let dir = home.join(format!(
+                "{APP_DATA_DIR}/brain/{id}/.system_generated/{folder}"
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(name), v.to_string()).unwrap();
+        };
+        // Shapes as agy 1.5.19 writes them when a child ends its turn without send_message (T3 Code 1068d8a6c6): the
+        // record stays ALIVE and the root's inbox gets a `system` notice naming the child only in its metadata.
+        write(
+            root,
+            "subagents",
+            &format!("{kid}.json"),
+            json!({"conversationId": kid, "subagentDescriptor": {"typeName": "self", "role": "self"}, "state": "SUBAGENT_STATE_ALIVE"}),
+        );
+        write(
+            kid,
+            "messages",
+            "launch.json",
+            json!({"sender": root, "content": "Reply directly with PONG.", "sourceMetadata": {"tool": {"conversationId": root, "toolCall": {"id": "call_idle", "name": "invoke_subagent"}}}}),
+        );
+        let launches = ["call_idle".to_string()];
+        assert_eq!(children_at_work(&home, root, Some(&launches)), 1);
+        // A system message that names no child reports nothing.
+        write(
+            root,
+            "messages",
+            "other.json",
+            json!({"sender": "system", "content": "Context was compacted."}),
+        );
+        assert_eq!(children_at_work(&home, root, Some(&launches)), 1);
+        write(
+            root,
+            "messages",
+            "idle.json",
+            json!({
+                "id": "idle",
+                "recipient": root,
+                "sender": "system",
+                "priority": "MESSAGE_PRIORITY_HIGH",
+                "content": format!("Subagent {kid} has gone idle. This was the subagent's most recent response: PONG"),
+                "sourceMetadata": {"conversationId": kid, "stepIndex": 1, "rootConversationId": root, "contentKind": "CONTENT_KIND_CONVERSATION"},
+            }),
+        );
+        assert_eq!(children_at_work(&home, root, Some(&launches)), 0);
+        assert_eq!(children_at_work(&home, root, None), 0);
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_broken_signature_agy_logs_before_going_silent_still_lets_the_conversation_go() {
+        let rig = Rig::new();
+        let broken = "Error 400, Message: messages.1.content.0.thinking.signature: Field required, Status: INVALID_ARGUMENT, Details: []";
+        let s = rig.settings(&[("STEP", "17".into()), ("STEP_TEXT", broken.into())]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.save(&mut host.inner(), SAVED, false).unwrap();
+        host.resume_thread(&thread, &s).unwrap();
+        host.start_turn(&thread, "silent", None).await.unwrap();
+        let events = turn_events(&mut rx).await;
+        let failed = events.iter().find(|e| e["kind"] == "turn_failed").unwrap();
+        assert_eq!(failed["error"], BROKEN, "{events:?}");
+        host.stop().await;
+        let record = std::fs::read_to_string(host.path(&thread).unwrap()).unwrap();
+        assert!(
+            !record.contains(SAVED) && record.contains("needs_history"),
+            "{record}"
+        );
+        // The next message begins a new conversation, told everything.
+        let s = rig.settings(&[("NEW", OTHER.into())]);
+        let (cold, mut rx) = rig.host();
+        cold.resume_thread(&thread, &s).unwrap();
+        assert!(cold.needs_history(&thread));
+        cold.start_turn(&thread, "everything", None).await.unwrap();
+        let events = turn_events(&mut rx).await;
+        assert!(
+            events.iter().any(|e| e["kind"] == "turn_completed"),
+            "{events:?}"
+        );
+        cold.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_resume_slower_than_other_requests_may_be_still_continues_the_conversation() {
+        let rig = Rig::new();
+        // Longer than any other request may take, within what a resume may.
+        let slow = (REQUEST_WAIT + SESSION_WAIT).as_secs_f64() / 2.0;
+        let s = rig.settings(&[("SLOW_RESUME", slow.to_string()), ("NEW", OTHER.into())]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.save(&mut host.inner(), SAVED, false).unwrap();
+        host.resume_thread(&thread, &s).unwrap();
+        host.start_turn(&thread, "two", None).await.unwrap();
+        let events = turn_events(&mut rx).await;
+        assert!(
+            events.contains(&json!({"kind": "message", "text": "two", "final": true})),
+            "{events:?}"
+        );
+        assert!(!host.restored(&thread));
+        assert!(!rig.read(".calls").contains("session/new"));
+        host.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_404_after_the_model_answered_is_continued_in_the_same_conversation_and_one_before_fails(
+    ) {
+        let rig = Rig::new();
+        let missing = "Error 404, Message: Requested entity was not found., Status: NOT_FOUND, Details: []\ngoroutine 1";
+        let turn = |steps: Value| {
+            let s = rig.settings(&[("STEPS", steps.to_string())]);
+            let (host, mut rx) = rig.host();
+            let thread = host.start_thread(&s);
+            async move {
+                host.start_turn(&thread, "hi", None).await.unwrap();
+                let events = turn_events(&mut rx).await;
+                host.stop().await;
+                events
+            }
+        };
+        let end = |events: &[Value]| {
+            events
+                .iter()
+                .find(|e| e["kind"] == "turn_failed" || e["kind"] == "turn_completed")
+                .cloned()
+                .unwrap()
+        };
+        let prompts = |calls: &str| -> Vec<(String, String)> {
+            calls
+                .lines()
+                .filter_map(|l| l.strip_prefix("session/prompt "))
+                .map(|p| {
+                    let p: Value = serde_json::from_str(p).unwrap();
+                    (text_of(&p["sessionId"]), text_of(&p["prompt"][0]["text"]))
+                })
+                .collect()
+        };
+        // The model answered (a planner response step), then the edge lost it with a 404: agy is told to continue,
+        // once, in the same conversation, and the turn ends as that answer does.
+        let events = turn(json!([[[15, ""], [17, missing]], [[15, ""]]])).await;
+        assert_eq!(end(&events)["kind"], "turn_completed", "{events:?}");
+        // The continuation's reply is a paragraph of its own, never run into the first answer's.
+        assert!(
+            events.contains(&json!({"kind": "message", "text": "hi\n\ncontinue", "final": true})),
+            "{events:?}"
+        );
+        assert_eq!(
+            prompts(&rig.read(".calls")),
+            [
+                (SAVED.into(), "hi".into()),
+                (SAVED.into(), "continue".into())
+            ]
+        );
+        let _ = std::fs::remove_file(rig.dir.join("args.log.calls"));
+        // Only once: a second 404 fails the turn.
+        let events = turn(json!([[[15, ""], [17, missing]]])).await;
+        let failed = end(&events);
+        assert_eq!(failed["kind"], "turn_failed", "{events:?}");
+        assert_eq!(
+            failed["error"],
+            "Antigravity stopped this turn: HTTP 404 NOT_FOUND: Requested entity was not found."
+        );
+        assert_eq!(prompts(&rig.read(".calls")).len(), 2);
+        let _ = std::fs::remove_file(rig.dir.join("args.log.calls"));
+        // The continuation's own 404 before it answers is no unknown model: the model answered earlier in this turn.
+        let events = turn(json!([[[15, ""], [17, missing]], [[17, missing]]])).await;
+        assert_eq!(
+            end(&events)["error"],
+            "Antigravity stopped this turn: HTTP 404 NOT_FOUND: Requested entity was not found."
+        );
+        let _ = std::fs::remove_file(rig.dir.join("args.log.calls"));
+        // Before the model answered, a 404 is a model this account cannot use: the turn fails, saying so.
+        let events = turn(json!([[[17, missing]]])).await;
+        let failed = end(&events);
+        assert_eq!(failed["kind"], "turn_failed", "{events:?}");
+        assert_eq!(
+            failed["error"],
+            "Antigravity stopped this turn: HTTP 404 NOT_FOUND: the model is unknown or not allowed for this account: Requested entity was not found."
+        );
+        assert_eq!(prompts(&rig.read(".calls")).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_continued_turn_counts_both_prompts_tokens_however_it_ends() {
+        let rig = Rig::new();
+        let missing =
+            "Error 404, Message: Requested entity was not found., Status: NOT_FOUND, Details: []";
+        let steps = json!([[[15, ""], [17, missing]], [[15, ""]]]).to_string();
+        let usage = json!([[100, 7], [20, 3]]).to_string();
+        let turn = |more: Vec<(&'static str, String)>| {
+            let mut vars = vec![("STEPS", steps.clone()), ("USAGE", usage.clone())];
+            vars.extend(more);
+            let s = rig.settings(&vars);
+            let (host, mut rx) = rig.host();
+            let thread = host.start_thread(&s);
+            async move {
+                host.start_turn(&thread, "hi", None).await.unwrap();
+                let events = turn_events(&mut rx).await;
+                host.stop().await;
+                events
+            }
+        };
+        let spent = |events: &[Value]| -> Vec<(i64, i64)> {
+            events
+                .iter()
+                .filter(|e| e["kind"] == "tokens")
+                .map(|e| (e["input"].as_i64().unwrap(), e["output"].as_i64().unwrap()))
+                .collect()
+        };
+        let ended = |events: &[Value]| {
+            events
+                .iter()
+                .find(|e| e["kind"] == "turn_failed" || e["kind"] == "turn_completed")
+                .map(|e| e["kind"].clone())
+        };
+        // Both prompts' usage, once, for the turn that the continuation completed.
+        let events = turn(vec![]).await;
+        assert_eq!(ended(&events), Some(json!("turn_completed")), "{events:?}");
+        assert_eq!(spent(&events), [(120, 10)]);
+        // A continuation agy refuses still reports what the first prompt spent.
+        let refused = json!([[[15, ""], [17, missing]], []]).to_string();
+        let events = turn(vec![("REFUSE_FROM", "1".into()), ("STEPS", refused)]).await;
+        let failed = events.iter().find(|e| e["kind"] == "turn_failed");
+        let error = failed.map(|e| text_of(&e["error"])).unwrap_or_default();
+        assert!(
+            error.contains("Antigravity backend unavailable"),
+            "{events:?}"
+        );
+        assert_eq!(spent(&events), [(100, 7)]);
+        // A second 404 fails the turn with both prompts' usage, once.
+        let again = json!([[[15, ""], [17, missing]]]).to_string();
+        let events = turn(vec![("STEPS", again)]).await;
+        assert_eq!(ended(&events), Some(json!("turn_failed")), "{events:?}");
+        assert_eq!(spent(&events), [(120, 10)]);
+    }
+
+    #[tokio::test]
+    async fn a_stop_before_the_continuation_ends_the_turn_without_sending_it() {
+        let rig = Rig::new();
+        let missing =
+            "Error 404, Message: Requested entity was not found., Status: NOT_FOUND, Details: []";
+        let steps = json!([[[15, ""], [17, missing]], [[15, ""]]]).to_string();
+        let s = rig.settings(&[("STEPS", steps)]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        // agy answers the prompt as ended only on the cancel, as when its answer crosses the stop: the stop is
+        // recorded before that answer is read, with no wait on the test's own timing.
+        host.start_turn(&thread, "crossing", None).await.unwrap();
+        let by = std::time::Instant::now() + Duration::from_secs(10);
+        while rig.read(".prompts").is_empty() {
+            assert!(std::time::Instant::now() < by, "the prompt never went");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let stopping = {
+            let host = host.clone();
+            tokio::spawn(async move { host.interrupt().await })
+        };
+        let events = turn_events(&mut rx).await;
+        stopping.await.unwrap();
+        assert!(
+            events.contains(&json!({"kind": "turn_completed", "status": "interrupted"})),
+            "{events:?}"
+        );
+        assert_eq!(rig.read(".prompts"), "crossing\n");
+        host.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_quota_failure_keeps_the_reset_agy_named() {
+        // T3 Code's resetAtFrom: the stamp wins, else a delay (quotaResetDelay, retryDelay, "Resets in") from now.
+        let rig = Rig::new();
+        let turn = |vars: Vec<(&'static str, String)>| {
+            let s = rig.settings(&vars);
+            let (host, mut rx) = rig.host();
+            async move {
+                let thread = host.start_thread(&s);
+                host.start_turn(&thread, "hi", None).await.unwrap();
+                let events = turn_events(&mut rx).await;
+                host.stop().await;
+                events
+                    .into_iter()
+                    .find(|e| e["kind"] == "turn_failed")
+                    .expect("the turn fails")
+            }
+        };
+        // A stamp two hours from now (one already past gives way to the delay, below).
+        let stamp = crate::util::iso(&json!((crate::util::epoch_s() + 7200.0).floor()))
+            .as_str()
+            .unwrap()
+            .replace("+00:00", "Z");
+        let details = format!("Error 429, Message: Quota exhausted., Status: RESOURCE_EXHAUSTED, Details: [map[metadata:map[quotaResetDelay:3600s quotaResetTimeStamp:{stamp}] reason:QUOTA_EXHAUSTED]]");
+        let failed = turn(vec![("STEP", "17".into()), ("STEP_TEXT", details)]).await;
+        assert_eq!(
+            (failed["error"].as_str(), failed["limit"].as_bool()),
+            (
+                Some(format!("{QUOTA}; it resets at {stamp}").as_str()),
+                Some(true)
+            )
+        );
+        // Antigravity 1.5 names the reset only in its message; a typed refusal reads the session log for it too.
+        let refusal = rig.dir.join("refusal.jsonl");
+        std::fs::write(
+            &refusal,
+            "{\"jsonrpc\": \"2.0\", \"id\": @ID@, \"result\": {\"stopReason\": \"refusal\"}}\n",
+        )
+        .unwrap();
+        let resets_in = "RESOURCE_EXHAUSTED (code 429): You have exhausted your capacity on this model. Resets in 4m42s.";
+        let before = crate::util::epoch_s();
+        let failed = turn(vec![
+            ("STEP", "17".into()),
+            ("STEP_TEXT", resets_in.into()),
+            ("FIXTURE", refusal.display().to_string()),
+        ])
+        .await;
+        let after = crate::util::epoch_s();
+        let error = failed["error"].as_str().unwrap();
+        let at = error
+            .strip_prefix(&format!("{QUOTA}; it resets at "))
+            .unwrap_or_else(|| panic!("{error}"));
+        let at = crate::util::parse_iso(at);
+        assert!(
+            at >= (before + 282.0).floor() && at <= after + 283.0,
+            "{error}"
+        );
+        assert_eq!(failed["limit"], true);
+        // A plain rate limit carries google.rpc.RetryInfo instead: its delay is the reset, and a stamp that names no
+        // real time falls back to it.
+        let retry = "Error 429, Message: Too many requests., Status: RESOURCE_EXHAUSTED, Details: [map[@type:type.googleapis.com/google.rpc.RetryInfo retryDelay:30s] map[metadata:map[quotaResetTimeStamp:2026-13-45T99:00:00Z]]]";
+        let before = crate::util::epoch_s();
+        let failed = turn(vec![("STEP", "17".into()), ("STEP_TEXT", retry.into())]).await;
+        let after = crate::util::epoch_s();
+        let error = failed["error"].as_str().unwrap();
+        let (said, at) = error
+            .split_once("; it resets at ")
+            .unwrap_or_else(|| panic!("{error}"));
+        assert_eq!(
+            said,
+            "Antigravity stopped this turn: HTTP 429 RESOURCE_EXHAUSTED: Too many requests."
+        );
+        let at = crate::util::parse_iso(at);
+        assert!(
+            at >= (before + 30.0).floor() && at <= after + 31.0,
+            "{error}"
+        );
+        // A stamp already past gives way to the quota's delay.
+        let past = "Details: [map[metadata:map[quotaResetDelay:3600s quotaResetTimeStamp:2020-01-01T00:00:00Z]] reason:QUOTA_EXHAUSTED]";
+        let before = crate::util::epoch_s();
+        let failed = turn(vec![("STEP", "17".into()), ("STEP_TEXT", past.into())]).await;
+        let after = crate::util::epoch_s();
+        let error = failed["error"].as_str().unwrap();
+        let at = error
+            .strip_prefix(&format!("{QUOTA}; it resets at "))
+            .unwrap_or_else(|| panic!("{error}"));
+        let at = crate::util::parse_iso(at);
+        assert!(
+            at >= (before + 3600.0).floor() && at <= after + 3601.0,
+            "{error}"
+        );
+        // A quota delay of no time gives way to the retry's.
+        let zero = "Details: [map[metadata:map[quotaResetDelay:0s]] map[retryDelay:60s] reason:QUOTA_EXHAUSTED]";
+        let before = crate::util::epoch_s();
+        let failed = turn(vec![("STEP", "17".into()), ("STEP_TEXT", zero.into())]).await;
+        let after = crate::util::epoch_s();
+        let error = failed["error"].as_str().unwrap();
+        let at = error
+            .strip_prefix(&format!("{QUOTA}; it resets at "))
+            .unwrap_or_else(|| panic!("{error}"));
+        let at = crate::util::parse_iso(at);
+        assert!(
+            at >= (before + 60.0).floor() && at <= after + 61.0,
+            "{error}"
+        );
+        // No reset named: the quota as it was.
+        let failed = turn(vec![
+            ("STEP", "17".into()),
+            ("STEP_TEXT", "Details: [reason:QUOTA_EXHAUSTED]".into()),
+        ])
+        .await;
+        assert_eq!(failed["error"].as_str(), Some(QUOTA));
     }
 
     #[tokio::test]
@@ -3087,17 +5644,144 @@ for line in sys.stdin:
         };
         // agy 1.5.16 says none.
         assert_eq!(
-            servers(&settings, &json!({"agentCapabilities": {}})),
+            servers(&settings, &json!({"agentCapabilities": {}}), None),
             json!([])
         );
         let http = servers(
             &settings,
             &json!({"agentCapabilities": {"mcpCapabilities": {"http": true}}}),
+            None,
         );
         assert_eq!(
             http,
             json!([{"type": "http", "name": "docs", "url": "https://docs.acme.example/mcp", "headers": []}])
         );
+    }
+
+    #[test]
+    fn a_turns_agy_gets_ticos_own_tools_as_a_stdio_server_whatever_transports_it_advertises() {
+        let mut settings = Settings {
+            mcp_servers: vec![
+                json!({"name": "docs", "transport": "http", "url": "https://docs.acme.example/mcp"}),
+            ],
+            ..Default::default()
+        };
+        for (k, v) in [
+            ("HUB_API_URL", "https://tico.acme.example"),
+            ("HUB_TOKEN", "run-token-1"),
+            ("HUB_BOT", "builder"),
+            ("PATH", "/usr/bin:/bin"),
+            // The CA bundle agy is told of reaches the server too, so it reaches an https hub where agy does.
+            ("SSL_CERT_FILE", "/etc/acme/ca.pem"),
+        ] {
+            settings.env.insert(k.into(), v.into());
+        }
+        let file = Path::new("/run/tico/agy-1/lease-token");
+        let tico = |init: Value| servers(&settings, &init, Some(file));
+        let hub = |got: &Value| got[0].clone();
+        // agy 1.5.16 advertises no transport: Tico's tools still go, as stdio, reading the token from agy's file.
+        let none = tico(json!({"agentCapabilities": {}}));
+        assert_eq!(none.as_array().unwrap().len(), 1, "{none}");
+        let script = crate::env::root().join("clients").join("hubmcp.py");
+        assert_eq!(
+            hub(&none),
+            json!({"name": "tico", "command": crate::env::python().display().to_string(),
+                   "args": [script.display().to_string()],
+                   "env": [{"name": "HUB_API_URL", "value": "https://tico.acme.example"},
+                           {"name": "HUB_TOKEN", "value": "tico-file:/run/tico/agy-1/lease-token"},
+                           {"name": "HUB_BOT", "value": "builder"},
+                           {"name": "SSL_CERT_FILE", "value": "/etc/acme/ca.pem"}]})
+        );
+        assert!(
+            !none.to_string().contains("run-token-1"),
+            "the token itself never goes in the request"
+        );
+        // One that takes http gets the bot's http server too, after Tico's own.
+        let http = tico(json!({"agentCapabilities": {"mcpCapabilities": {"http": true}}}));
+        assert_eq!(hub(&http)["name"], "tico");
+        assert_eq!(http[1]["name"], "docs");
+        // An empty token is no credential: no server that could only be refused.
+        settings.env.insert("HUB_TOKEN".into(), String::new());
+        assert_eq!(
+            servers(&settings, &json!({"agentCapabilities": {}}), Some(file)),
+            json!([])
+        );
+        // Outside a turn (no hub address or token) there is nothing of Tico's to pass.
+        settings.env.remove("HUB_TOKEN");
+        assert_eq!(
+            servers(&settings, &json!({"agentCapabilities": {}}), Some(file)),
+            json!([])
+        );
+    }
+
+    /// A hub at a loopback address that answers every request with `body`, and the Authorization header of each.
+    fn fake_hub(body: &'static str) -> (String, Arc<Mutex<Vec<String>>>) {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let seen = Arc::new(Mutex::new(vec![]));
+        let got = seen.clone();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let (mut auth, mut length) = (String::new(), 0usize);
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+                        break;
+                    }
+                    let lower = line.to_ascii_lowercase();
+                    if lower.starts_with("authorization:") {
+                        auth = line["authorization:".len()..].trim().to_string();
+                    } else if let Some(n) = lower.strip_prefix("content-length:") {
+                        length = n.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut rest = vec![0u8; length];
+                let _ = std::io::Read::read_exact(&mut reader, &mut rest);
+                got.lock().unwrap().push(auth);
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        (url, seen)
+    }
+
+    #[tokio::test]
+    async fn an_antigravity_turn_lists_and_calls_a_tico_tool_with_its_own_lease() {
+        let rig = Rig::new();
+        let (url, seen) = fake_hub(r#"{"name": "Acme Team", "members": []}"#);
+        let settings = rig.settings(&[
+            ("HUB_API_URL", url),
+            ("HUB_TOKEN", "attempt-one".into()),
+            ("MCP", "tico_team_show".into()),
+        ]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&settings);
+        host.start_turn(&thread, "one", None).await.unwrap();
+        assert!(turn_events(&mut rx)
+            .await
+            .contains(&json!({"kind": "message", "text": "one", "final": true})));
+        let mcp: Value = serde_json::from_str(rig.read(".mcp").trim()).unwrap();
+        assert_eq!(mcp["server"], "tico");
+        assert_eq!(mcp["listed"], true, "agy sees the tico tools");
+        assert!(
+            mcp["called"].as_str().unwrap().contains("Acme Team"),
+            "the call reached the hub: {mcp}"
+        );
+        let seen = seen.lock().unwrap().clone();
+        assert!(
+            !seen.is_empty() && seen.iter().all(|a| a == "Bearer attempt-one"),
+            "{seen:?}"
+        );
+        assert!(
+            !rig.read(".calls").contains("attempt-one"),
+            "the token is not in any request to agy"
+        );
+        host.release(false, None).await;
     }
 
     /// Whether process `pid` has gone (a stop reaps it at once; a kill is reaped by its owner soon after).
@@ -3165,6 +5849,322 @@ for line in sys.stdin:
         next.release(true, None).await;
         rig.pool.prune(true).await;
         assert!(gone(pid).await, "the runner stopping stops it");
+    }
+
+    /// A late-reply wake that records what it was given and answers `woke`.
+    fn recording_wake(woke: Option<bool>) -> (Wake, mpsc::UnboundedReceiver<Value>) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let wake: Wake = Arc::new(move |body| {
+            let _ = tx.send(body);
+            Box::pin(async move { woke })
+        });
+        (wake, rx)
+    }
+
+    /// Until `what` is in the fake's log `file`, for up to `tries` times 20 ms.
+    async fn logged(rig: &Rig, file: &str, what: &str, tries: usize) -> bool {
+        for _ in 0..tries {
+            if rig.read(file).contains(what) {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        false
+    }
+
+    #[tokio::test]
+    async fn a_reply_agy_gives_after_its_turn_ended_wakes_the_thread_once_and_its_process_waits_for_that_turn(
+    ) {
+        let rig = Rig::new();
+        let s = rig.settings(&[]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.start_turn(&thread, "later", None).await.unwrap();
+        turn_events(&mut rx).await;
+        let (wake, mut woke) = recording_wake(Some(true));
+        host.on_late(wake, None);
+        host.release(true, None).await;
+        let pid = rig.pid();
+        std::fs::write(rig.dir.join("args.log.go"), "").unwrap();
+        let body = tokio::time::timeout(Duration::from_secs(10), woke.recv())
+            .await
+            .expect("a wake")
+            .unwrap();
+        assert_eq!(body, json!({"text": "Tests passed. All 12.", "asked": []}));
+        // Kept past the idle time while that wake's turn comes, which goes on in the same process and conversation.
+        let kept = std::time::Instant::now();
+        rig.pool
+            .prune_at(kept + crate::keeper::IDLE + Duration::from_secs(1), false)
+            .await;
+        assert_eq!(unsafe { libc::kill(pid, 0) }, 0, "kept for the wake's turn");
+        let (next, mut rx) = rig.host();
+        next.resume_thread(&thread, &s).unwrap();
+        next.start_turn(&thread, "two", None).await.unwrap();
+        assert!(turn_events(&mut rx)
+            .await
+            .contains(&json!({"kind": "message", "text": "two", "final": true})));
+        assert!(next.warm());
+        assert_eq!(rig.runs().len(), 1, "one process");
+        assert!(woke.try_recv().is_err(), "one wake");
+        next.stop().await;
+    }
+
+    /// Until `check` holds of the process's late-reply state, for up to 10 s.
+    async fn waited(waiting: &Arc<Mutex<Waiting>>, check: impl Fn(&Waiting) -> bool) -> bool {
+        for _ in 0..500 {
+            if check(&waiting.lock().unwrap()) {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        false
+    }
+
+    #[tokio::test]
+    async fn a_permission_agy_asks_after_its_turn_ended_waits_for_the_next_turn_which_gives_it() {
+        let rig = Rig::new();
+        let s = rig.settings(&[("LATE_ASK", "1".into())]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.start_turn(&thread, "later", None).await.unwrap();
+        turn_events(&mut rx).await;
+        let (wake, mut woke) = recording_wake(Some(true));
+        host.on_late(wake, None);
+        let waiting = host.waiting_of();
+        host.release(true, None).await;
+        std::fs::write(rig.dir.join("args.log.go"), "").unwrap();
+        let body = tokio::time::timeout(Duration::from_secs(10), woke.recv())
+            .await
+            .expect("a wake")
+            .unwrap();
+        // What it asks just after its reply ends is named in the same wake.
+        assert_eq!(
+            body,
+            json!({"text": "Tests passed. All 12.", "asked": ["Push the branch"]})
+        );
+        // Held: read by the kept process and not answered by the time the next turn starts.
+        assert!(waited(&waiting, |w| w.held == 1).await);
+        let calls = rig.read(".order").lines().count();
+        assert!(!rig.read(".order").contains("reply ask-1"));
+        let (next, mut rx) = rig.host();
+        next.resume_thread(&thread, &s).unwrap();
+        next.start_turn(&thread, "two", None).await.unwrap();
+        turn_events(&mut rx).await;
+        assert!(next.warm());
+        // The next turn gives it before anything else it sends.
+        let order: Vec<String> = rig.read(".order").lines().map(String::from).collect();
+        assert_eq!(order[calls], "reply ask-1", "{order:?}");
+        assert!(order[calls + 1].starts_with("call "), "{order:?}");
+        let replies = rig.read(".replies");
+        let given = replies
+            .lines()
+            .find(|l| l.contains("ask-1"))
+            .expect("answered");
+        assert!(given.contains(r#""optionId":"allow""#), "{given}");
+        next.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_late_reply_still_being_spoken_keeps_its_process_past_the_idle_time() {
+        let rig = Rig::new();
+        let s = rig.settings(&[("LATE_HOLD_END", "1".into())]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.start_turn(&thread, "later", None).await.unwrap();
+        turn_events(&mut rx).await;
+        let (wake, mut woke) = recording_wake(Some(true));
+        host.on_late(wake, None);
+        let waiting = host.waiting_of();
+        host.release(true, None).await;
+        let pid = rig.pid();
+        let kept = std::time::Instant::now();
+        std::fs::write(rig.dir.join("args.log.go"), "").unwrap();
+        // Its first words are in, its end is not: past the idle time it is still kept, and nothing has gone yet.
+        assert!(waited(&waiting, |w| w.until.is_some()).await);
+        rig.pool
+            .prune_at(kept + crate::keeper::IDLE + Duration::from_secs(1), false)
+            .await;
+        assert_eq!(unsafe { libc::kill(pid, 0) }, 0, "kept while it speaks");
+        assert!(woke.try_recv().is_err());
+        std::fs::write(rig.dir.join("args.log.end"), "").unwrap();
+        let body = tokio::time::timeout(Duration::from_secs(10), woke.recv())
+            .await
+            .expect("a wake")
+            .unwrap();
+        assert_eq!(body, json!({"text": "Tests passed. All 12.", "asked": []}));
+        rig.pool.prune(true).await;
+    }
+
+    #[tokio::test]
+    async fn what_agy_says_after_asking_reaches_the_thread_in_the_wake_and_the_next_turns_reply() {
+        let rig = Rig::new();
+        let s = rig.settings(&[("LATE_ASK_FIRST", "1".into())]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.start_turn(&thread, "later", None).await.unwrap();
+        turn_events(&mut rx).await;
+        let (wake, mut woke) = recording_wake(Some(true));
+        host.on_late(wake, None);
+        let waiting = host.waiting_of();
+        host.release(true, None).await;
+        std::fs::write(rig.dir.join("args.log.go"), "").unwrap();
+        // The line it says right after asking goes in the same wake as the ask.
+        let body = tokio::time::timeout(Duration::from_secs(10), woke.recv())
+            .await
+            .expect("a wake")
+            .unwrap();
+        assert_eq!(
+            body,
+            json!({"text": "Pushing now.", "asked": ["Push the branch"]})
+        );
+        // What it says once the wake went starts the next turn's reply.
+        std::fs::write(rig.dir.join("args.log.more"), "").unwrap();
+        assert!(waited(&waiting, |w| w.after.contains("Pushed.")).await);
+        let (next, mut rx) = rig.host();
+        next.resume_thread(&thread, &s).unwrap();
+        next.start_turn(&thread, "two", None).await.unwrap();
+        let events = turn_events(&mut rx).await;
+        assert!(
+            events.contains(&json!({"kind": "message", "text": "Pushed.\n\ntwo", "final": true})),
+            "{events:?}"
+        );
+        assert!(rig.read(".order").contains("reply ask-1"));
+        next.stop().await;
+    }
+
+    #[tokio::test]
+    async fn when_the_hub_wakes_no_one_a_permission_agy_asks_after_its_turn_is_refused() {
+        let rig = Rig::new();
+        let s = rig.settings(&[("LATE_ASK", "1".into())]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.start_turn(&thread, "later", None).await.unwrap();
+        turn_events(&mut rx).await;
+        // The hub woke no one (its task has ended): what agy asks is refused, as no turn will give it.
+        let (wake, mut woke) = recording_wake(Some(false));
+        host.on_late(wake, None);
+        host.release(true, None).await;
+        std::fs::write(rig.dir.join("args.log.go"), "").unwrap();
+        tokio::time::timeout(Duration::from_secs(10), woke.recv())
+            .await
+            .expect("a wake")
+            .unwrap();
+        assert!(logged(&rig, ".replies", "ask-1", 500).await);
+        let replies = rig.read(".replies");
+        let refused = replies.lines().find(|l| l.contains("ask-1")).unwrap();
+        assert!(refused.contains("cancelled"), "{refused}");
+        rig.pool.prune(true).await;
+    }
+
+    #[tokio::test]
+    async fn a_late_reply_cut_off_by_the_next_turn_starts_that_turns_reply() {
+        let rig = Rig::new();
+        let s = rig.settings(&[("LATE_HOLD_END", "1".into())]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.start_turn(&thread, "later", None).await.unwrap();
+        turn_events(&mut rx).await;
+        let (wake, mut woke) = recording_wake(Some(true));
+        host.on_late(wake, None);
+        let waiting = host.waiting_of();
+        host.release(true, None).await;
+        std::fs::write(rig.dir.join("args.log.go"), "").unwrap();
+        // Its words are in, its end is not, when the thread's next turn takes the process.
+        assert!(waited(&waiting, |w| w.until.is_some()).await);
+        let (next, mut rx) = rig.host();
+        next.resume_thread(&thread, &s).unwrap();
+        next.start_turn(&thread, "two", None).await.unwrap();
+        let events = turn_events(&mut rx).await;
+        assert!(
+            events.contains(
+                &json!({"kind": "message", "text": "Tests passed. All 12.\n\ntwo", "final": true})
+            ),
+            "{events:?}"
+        );
+        assert!(
+            woke.try_recv().is_err(),
+            "no wake: that turn is already here"
+        );
+        next.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_permission_agy_asks_with_no_title_is_still_named_in_the_wake() {
+        let rig = Rig::new();
+        let s = rig.settings(&[("LATE_ASK", "1".into()), ("LATE_ASK_UNTITLED", "1".into())]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.start_turn(&thread, "later", None).await.unwrap();
+        turn_events(&mut rx).await;
+        let (wake, mut woke) = recording_wake(Some(true));
+        host.on_late(wake, None);
+        host.release(true, None).await;
+        std::fs::write(rig.dir.join("args.log.go"), "").unwrap();
+        let body = tokio::time::timeout(Duration::from_secs(10), woke.recv())
+            .await
+            .expect("a wake")
+            .unwrap();
+        // The hub takes no wake that says nothing: an unnamed ask is still an ask.
+        assert_eq!(body["asked"], json!([UNTITLED]));
+        rig.pool.prune(true).await;
+    }
+
+    #[tokio::test]
+    async fn agy_speaking_on_after_it_asked_does_not_hold_back_the_wake() {
+        let rig = Rig::new();
+        let s = rig.settings(&[("LATE_ASK_FIRST", "1".into()), ("LATE_TALKING", "1".into())]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.start_turn(&thread, "later", None).await.unwrap();
+        turn_events(&mut rx).await;
+        let (wake, mut woke) = recording_wake(Some(true));
+        host.on_late(wake, None);
+        host.release(true, None).await;
+        std::fs::write(rig.dir.join("args.log.go"), "").unwrap();
+        // It keeps speaking until the test has the wake: the wake for its ask comes while it does.
+        let body = tokio::time::timeout(Duration::from_secs(10), woke.recv())
+            .await
+            .expect("a wake while it speaks")
+            .unwrap();
+        std::fs::write(rig.dir.join("args.log.stop"), "").unwrap();
+        assert_eq!(body["asked"], json!(["Push the branch"]));
+        assert!(text_of(&body["text"]).starts_with("Pushing now."), "{body}");
+        rig.pool.prune(true).await;
+    }
+
+    #[tokio::test]
+    async fn what_agy_says_after_its_wake_reaches_the_next_turn_scrubbed_of_the_earlier_attempts_secrets(
+    ) {
+        let rig = Rig::new();
+        let s = rig.settings(&[
+            ("LATE_ASK_FIRST", "1".into()),
+            ("LATE_AFTER", " Pushed with tok-SYNTH-41.".into()),
+        ]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.start_turn(&thread, "later", None).await.unwrap();
+        turn_events(&mut rx).await;
+        let (wake, mut woke) = recording_wake(Some(true));
+        let secrets = Arc::new(crate::redact::Redactor::new(&["tok-SYNTH-41".to_string()]));
+        host.on_late(wake, Some(secrets));
+        let waiting = host.waiting_of();
+        host.release(true, None).await;
+        std::fs::write(rig.dir.join("args.log.go"), "").unwrap();
+        tokio::time::timeout(Duration::from_secs(10), woke.recv())
+            .await
+            .expect("a wake")
+            .unwrap();
+        std::fs::write(rig.dir.join("args.log.more"), "").unwrap();
+        assert!(waited(&waiting, |w| w.after.contains("Pushed")).await);
+        // The next turn holds its own secrets only, not the earlier attempt's.
+        let (next, mut rx) = rig.host();
+        next.resume_thread(&thread, &s).unwrap();
+        next.start_turn(&thread, "two", None).await.unwrap();
+        let events = turn_events(&mut rx).await;
+        let said = format!("{events:?}");
+        assert!(said.contains("Pushed with"), "{said}");
+        assert!(!said.contains("tok-SYNTH-41"), "{said}");
+        next.stop().await;
     }
 
     #[tokio::test]
@@ -3269,6 +6269,244 @@ for line in sys.stdin:
             .any(|e| e["kind"] == "turn_completed"));
         assert!(next.warm() && rig.runs().len() == 1);
         next.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_command_agy_left_running_holds_the_turn_until_its_reply() {
+        let rig = Rig::new();
+        let s = rig.settings(&[]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.start_turn(&thread, "background", None).await.unwrap();
+        let events = turn_events(&mut rx).await;
+        // What agy said once the command it put in the background ended is the turn's own answer, in this thread; a
+        // daemon it started does not hold the turn.
+        let message = events.iter().find(|e| e["kind"] == "message").unwrap();
+        assert_eq!(message["text"], "tests passed", "{events:?}");
+        assert!(
+            events.contains(&json!({"kind": "turn_completed", "status": "completed"})),
+            "{events:?}"
+        );
+        assert!(host.alive());
+        host.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_command_that_never_reports_back_ends_the_turn_and_pins_its_process() {
+        let rig = Rig::new();
+        let s = rig.settings(&[]);
+        let pool = Arc::new(Keeper::new(rig.dir.join("pinned"), 4));
+        let (host, mut rx) = rig.host_on(pool.clone());
+        let thread = host.start_thread(&s);
+        let started = std::time::Instant::now();
+        host.start_turn(&thread, "background forever", None)
+            .await
+            .unwrap();
+        let events = turn_events(&mut rx).await;
+        assert!(
+            events.contains(&json!({"kind": "turn_completed", "status": "completed"})),
+            "{events:?}"
+        );
+        // Held for the command's quiet time first (T3's 30 minutes; a second in tests).
+        assert!(started.elapsed() >= COMMAND_HOLD, "{:?}", started.elapsed());
+        host.release(true, None).await;
+        let pid = rig.pid();
+        // Kept past the idle time while the command runs: background work pins it (keeper::MAX_PIN).
+        let kept = std::time::Instant::now();
+        pool.prune_at(kept + crate::keeper::IDLE + Duration::from_secs(1), false)
+            .await;
+        assert_eq!(unsafe { libc::kill(pid, 0) }, 0, "pinned by its command");
+        pool.prune(true).await;
+        assert!(gone(pid).await);
+    }
+
+    #[tokio::test]
+    async fn a_stop_while_the_turn_waits_on_a_command_ends_it_and_cancels_in_agy() {
+        let rig = Rig::new();
+        let s = rig.settings(&[]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.start_turn(&thread, "background forever", None)
+            .await
+            .unwrap();
+        rig.answered().await;
+        host.interrupt().await;
+        let events = turn_events(&mut rx).await;
+        assert!(
+            events.contains(&json!({"kind": "turn_completed", "status": "interrupted"})),
+            "{events:?}"
+        );
+        // Told to stop the command too; the turn ends without waiting for agy to read it.
+        let by = std::time::Instant::now() + Duration::from_secs(10);
+        while !rig.read(".calls").contains("session/cancel") {
+            assert!(std::time::Instant::now() < by, "agy was never told");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(host.alive());
+        host.stop().await;
+    }
+
+    /// What the turn sent so far, without waiting.
+    fn sent(rx: &mut mpsc::UnboundedReceiver<Value>) -> Vec<Value> {
+        std::iter::from_fn(|| rx.try_recv().ok()).collect()
+    }
+
+    #[tokio::test]
+    async fn a_schedule_agy_set_holds_the_turn_past_a_commands_quiet_time() {
+        let rig = Rig::new();
+        let s = rig.settings(&[]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.start_turn(&thread, "schedule", None).await.unwrap();
+        rig.answered().await;
+        // A schedule is waited on until it fires (T3 holds commands only 30 minutes), not ended at a command's time.
+        tokio::time::sleep(COMMAND_HOLD + SETTLE).await;
+        let early = sent(&mut rx);
+        assert!(
+            !early.iter().any(|e| e["kind"] == "turn_completed"),
+            "{early:?}"
+        );
+        rig.go(".wake");
+        let events = turn_events(&mut rx).await;
+        let message = events.iter().find(|e| e["kind"] == "message").unwrap();
+        assert_eq!(message["text"], "woke", "{events:?}");
+        assert!(
+            events.contains(&json!({"kind": "turn_completed", "status": "completed"})),
+            "{events:?}"
+        );
+        host.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_child_agent_still_at_work_holds_the_turn_until_it_reports() {
+        let rig = Rig::new();
+        let s = rig.settings(&[]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.start_turn(&thread, "child at work", None)
+            .await
+            .unwrap();
+        rig.answered().await;
+        // Its launch completed at once; agy's own records say the child works on, so the turn is not over.
+        tokio::time::sleep(SETTLE + Duration::from_secs(1)).await;
+        let early = sent(&mut rx);
+        assert!(
+            !early.iter().any(|e| e["kind"] == "turn_completed"),
+            "{early:?}"
+        );
+        rig.go(".report");
+        let events = turn_events(&mut rx).await;
+        let message = events.iter().find(|e| e["kind"] == "message").unwrap();
+        assert_eq!(message["text"], "child done", "{events:?}");
+        assert!(
+            events.contains(&json!({"kind": "turn_completed", "status": "completed"})),
+            "{events:?}"
+        );
+        host.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_command_ending_with_no_reply_ends_the_turn_after_the_settle_time() {
+        let rig = Rig::new();
+        let s = rig.settings(&[]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        let started = std::time::Instant::now();
+        host.start_turn(&thread, "background quiet", None)
+            .await
+            .unwrap();
+        let events = turn_events(&mut rx).await;
+        assert!(
+            events.contains(&json!({"kind": "turn_completed", "status": "completed"})),
+            "{events:?}"
+        );
+        // The update that ended the command is not a reply begun, waited on for REPLY_QUIET.
+        assert!(started.elapsed() < REPLY_QUIET, "{:?}", started.elapsed());
+        host.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_command_left_by_an_earlier_turn_does_not_hold_the_next() {
+        let rig = Rig::new();
+        let s = rig.settings(&[]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.start_turn(&thread, "background forever", None)
+            .await
+            .unwrap();
+        turn_events(&mut rx).await;
+        // agy never said the command ended: the process stays pinned by it, but only a turn's own work holds that turn.
+        let started = std::time::Instant::now();
+        host.start_turn(&thread, "two", None).await.unwrap();
+        let events = turn_events(&mut rx).await;
+        assert!(
+            events.contains(&json!({"kind": "turn_completed", "status": "completed"})),
+            "{events:?}"
+        );
+        assert!(started.elapsed() < SETTLE, "{:?}", started.elapsed());
+        host.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_message_mid_turn_steers_agy_with_another_prompt() {
+        let rig = Rig::new();
+        let s = rig.settings(&[]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        let turn = host.start_turn(&thread, "steerable", None).await.unwrap();
+        let by = std::time::Instant::now() + Duration::from_secs(10);
+        while !rig.read(".prompts").contains("steerable") {
+            assert!(std::time::Instant::now() < by, "the prompt never went");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        host.steer(&thread, &turn, "also this").await.unwrap();
+        let events = turn_events(&mut rx).await;
+        // One turn, carried on under the steer: its answer is both prompts', its usage both prompts' too.
+        let message = events.iter().find(|e| e["kind"] == "message").unwrap();
+        assert_eq!(message["text"], "working also this", "{events:?}");
+        let tokens = events.iter().find(|e| e["kind"] == "tokens").unwrap();
+        assert_eq!(
+            (tokens["input"].clone(), tokens["output"].clone()),
+            (json!(15), json!(3))
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| e["kind"] == "turn_completed")
+                .count(),
+            1,
+            "{events:?}"
+        );
+        assert_eq!(rig.read(".prompts"), "steerable\nalso this\n");
+        // Over, the turn takes no steer: the message gets a turn of its own.
+        assert!(matches!(
+            host.steer(&thread, &turn, "late").await,
+            Err(HostError::SteerRefused(_))
+        ));
+        host.stop().await;
+    }
+
+    #[tokio::test]
+    async fn an_agy_older_than_1_5_is_never_steered() {
+        let rig = Rig::new();
+        let s = rig.settings(&[("VERSION", "1.4.9".into())]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        let turn = host.start_turn(&thread, "hang", None).await.unwrap();
+        let by = std::time::Instant::now() + Duration::from_secs(10);
+        while !rig.read(".prompts").contains("hang") {
+            assert!(std::time::Instant::now() < by, "the prompt never went");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        // Its harness queues a prompt sent mid-turn (T3's PROMPT_STEERING_RELEASE): the message waits for its own turn.
+        assert!(matches!(
+            host.steer(&thread, &turn, "also this").await,
+            Err(HostError::SteerRefused(_))
+        ));
+        assert_eq!(rig.read(".prompts"), "hang\n");
+        host.interrupt().await;
+        turn_events(&mut rx).await;
+        host.stop().await;
     }
 
     #[tokio::test]
@@ -3377,5 +6615,69 @@ for line in sys.stdin:
         assert!(!last.warm());
         assert_eq!(rig.runs().len(), 2);
         last.stop().await;
+    }
+
+    #[tokio::test]
+    async fn proc_reap_blanks_lease_token_before_sigterm() {
+        let dir =
+            std::env::temp_dir().join(format!("agy-revoke-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let lease = dir.join("lease-token");
+        assert!(crate::warm::write_token_for(&lease, "secret-agy-tok", None));
+        let script = dir.join("fake-agy");
+        let ready = dir.join("ready");
+        let at_term = dir.join("at-term");
+        crate::util::write_script(
+            &script,
+            &format!(
+                r#"#!/usr/bin/env python3
+import os, signal, time
+def on_term(*_):
+    with open({out:?}, "w") as f:
+        f.write(open({lease:?}).read())
+    os._exit(0)
+signal.signal(signal.SIGTERM, on_term)
+with open({ready:?}, "w") as f:
+    f.write("ok")
+while True:
+    time.sleep(0.1)
+"#,
+                out = at_term.display().to_string(),
+                lease = lease.display().to_string(),
+                ready = ready.display().to_string(),
+            ),
+        );
+        let mut cmd = tokio::process::Command::new(&script);
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        super::super::new_group(&mut cmd);
+        let child = cmd.spawn().unwrap();
+        let (stopper, exited_rx) = super::super::own(child);
+        let (done, exited) = watch::channel(None);
+        tokio::spawn(async move {
+            let code = match exited_rx.await {
+                Ok(status) => super::super::return_code(&status),
+                Err(_) => -1,
+            };
+            let _ = done.send(Some(code));
+        });
+        let by = std::time::Instant::now() + Duration::from_secs(5);
+        while !ready.exists() {
+            assert!(std::time::Instant::now() < by, "fake agy did not start");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let proc = Proc {
+            stopper,
+            exited,
+            lease,
+        };
+        proc.reap().await;
+        assert_eq!(
+            std::fs::read_to_string(&at_term).unwrap(),
+            "",
+            "antigravity Proc::reap must blank lease-token before SIGTERM"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

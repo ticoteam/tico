@@ -7,7 +7,6 @@ import re
 
 from pydantic import (
     AfterValidator,
-    AliasChoices,
     BeforeValidator,
     BaseModel,
     ConfigDict,
@@ -21,10 +20,191 @@ from pydantic import (
     model_validator,
 )
 
-
-Text = Annotated[str, Field(min_length=1, max_length=200_000)]
-ID = Annotated[str, Field(min_length=1, max_length=200)]
-Slug = Annotated[str, Field(pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$", max_length=80)]
+from .models_base import (
+    Text as Text,
+    ID as ID,
+    Slug as Slug,
+    repo_reference as repo_reference,
+    Repo as Repo,
+    Contract as Contract,
+    VisualRef as VisualRef,
+    Attachment as Attachment,
+    Delivery as Delivery,
+    DeferFor as DeferFor,
+)
+from .models_tasks import (
+    Lane as Lane,
+    TaskNumber as TaskNumber,
+    RelationKind as RelationKind,
+    TaskRelationRef as TaskRelationRef,
+    ReaderName as ReaderName,
+    one_reader_list as one_reader_list,
+    Version as Version,
+    Why as Why,
+    CompactAt as CompactAt,
+    OutputStyle as OutputStyle,
+    Verbosity as Verbosity,
+    TaskCreate as TaskCreate,
+    TaskFile as TaskFile,
+    Availability as Availability,
+    TaskRunModel as TaskRunModel,
+    NoteCreate as NoteCreate,
+    TaskUpdate as TaskUpdate,
+    TaskDone as TaskDone,
+    TaskMove as TaskMove,
+    TaskMovePlace as TaskMovePlace,
+    TaskManyOf as TaskManyOf,
+    TaskMoveMany as TaskMoveMany,
+    TaskOwnerMany as TaskOwnerMany,
+    TaskSnoozeMany as TaskSnoozeMany,
+    TaskQueue as TaskQueue,
+    TaskRelease as TaskRelease,
+    TaskOwner as TaskOwner,
+    TaskSnooze as TaskSnooze,
+    TaskWhy as TaskWhy,
+    TaskAsk as TaskAsk,
+    TaskOkGive as TaskOkGive,
+    TaskOkAsk as TaskOkAsk,
+    OkUse as OkUse,
+    TaskAskAnswer as TaskAskAnswer,
+    TaskPageAttach as TaskPageAttach,
+    TaskAskGive as TaskAskGive,
+    TaskFilter as TaskFilter,
+    TaskBulk as TaskBulk,
+    PipelineRecord as PipelineRecord,
+    PipelineRetire as PipelineRetire,
+    PipelineFromPreset as PipelineFromPreset,
+    ReleaseScheduleUpdate as ReleaseScheduleUpdate,
+    ReleaseNow as ReleaseNow,
+    FactoryNew as FactoryNew,
+    FileReview as FileReview,
+    FileVersionEdit as FileVersionEdit,
+    TaskComment as TaskComment,
+    Question as Question,
+    ChatQuestion as ChatQuestion,
+    QuestionGive as QuestionGive,
+    TaskReaders as TaskReaders,
+    TaskReaderList as TaskReaderList,
+    TaskFollower as TaskFollower,
+    TaskLink as TaskLink,
+    TaskRelation as TaskRelation,
+    TaskMerge as TaskMerge,
+    TaskParent as TaskParent,
+)
+from .models_goals import (
+    GoalCreate as GoalCreate,
+    GoalStatus as GoalStatus,
+    GoalReopen as GoalReopen,
+    GoalUpdate as GoalUpdate,
+    GoalRefresh as GoalRefresh,
+    GoalCheckin as GoalCheckin,
+    KpiTarget as KpiTarget,
+    KpiCreate as KpiCreate,
+    KpiUpdate as KpiUpdate,
+    GoalKpiLink as GoalKpiLink,
+    KpiReading as KpiReading,
+    GoalProposalCreate as GoalProposalCreate,
+    GoalProposal as GoalProposal,
+    GoalProposalDecision as GoalProposalDecision,
+    GoalProposalReason as GoalProposalReason,
+    GoalReadBack as GoalReadBack,
+    GoalWhy as GoalWhy,
+    MarketReport as MarketReport,
+    MarketAsk as MarketAsk,
+    StrategyDraft as StrategyDraft,
+    StrategyVision as StrategyVision,
+    StrategyPublish as StrategyPublish,
+    StrategyDraftFrom as StrategyDraftFrom,
+    LensRun as LensRun,
+    LensApply as LensApply,
+    StrategyBetCreate as StrategyBetCreate,
+    StrategyBetUpdate as StrategyBetUpdate,
+    MarketEvidenceCreate as MarketEvidenceCreate,
+    MarketEntityCreate as MarketEntityCreate,
+    MarketEntityWrite as MarketEntityWrite,
+    MarketEdgeCreate as MarketEdgeCreate,
+    MarketResolve as MarketResolve,
+    MarketApply as MarketApply,
+    MarketImport as MarketImport,
+    MarketUnverified as MarketUnverified,
+    MarketSweep as MarketSweep,
+    MarketRefresh as MarketRefresh,
+    MarketPage as MarketPage,
+)
+from .models_team import (
+    BotOwners as BotOwners,
+    AccessAudience as AccessAudience,
+    BotAccess as BotAccess,
+    TeammateAccess as TeammateAccess,
+    INSTRUCTIONS_MAX as INSTRUCTIONS_MAX,
+    BotRegister as BotRegister,
+    CopiedTool as CopiedTool,
+    BotCopy as BotCopy,
+    BotUpdateFromOriginal as BotUpdateFromOriginal,
+    SuggestedFile as SuggestedFile,
+    BotSuggest as BotSuggest,
+    SkillCopy as SkillCopy,
+    SkillFile as SkillFile,
+    SkillSource as SkillSource,
+    SkillPropose as SkillPropose,
+    SkillApprove as SkillApprove,
+    SkillDecline as SkillDecline,
+    SkillInstall as SkillInstall,
+    SkillTarget as SkillTarget,
+    SkillInstallBulk as SkillInstallBulk,
+    BotCoOwners as BotCoOwners,
+    GroupMembers as GroupMembers,
+    GroupCreate as GroupCreate,
+    GroupUpdate as GroupUpdate,
+    ReportOrder as ReportOrder,
+    BotDefinitionCreate as BotDefinitionCreate,
+    BotBranch as BotBranch,
+    OnboardingComplete as OnboardingComplete,
+    SeatCreate as SeatCreate,
+    SeatBatchCreate as SeatBatchCreate,
+    SeatUpdate as SeatUpdate,
+    SeatDraft as SeatDraft,
+    SeatHire as SeatHire,
+    BotArchive as BotArchive,
+    BotDefinitionUpdate as BotDefinitionUpdate,
+    BotGoals as BotGoals,
+    RoutineKey as RoutineKey,
+    RoutineCreate as RoutineCreate,
+    RoutineUpdate as RoutineUpdate,
+    PersonUpdate as PersonUpdate,
+    BotPlacement as BotPlacement,
+    BotModel as BotModel,
+    BotFallbackChoice as BotFallbackChoice,
+    BotFallback as BotFallback,
+    BotTurnsAtOnce as BotTurnsAtOnce,
+    BotManagesReports as BotManagesReports,
+    BotTaskChoice as BotTaskChoice,
+    BotTaskModel as BotTaskModel,
+    BotCompactAt as BotCompactAt,
+    BotOutputStyle as BotOutputStyle,
+    BotVerbosity as BotVerbosity,
+    BotTaskCondition as BotTaskCondition,
+    BotTaskTab as BotTaskTab,
+    SIDEBAR_ITEMS as SIDEBAR_ITEMS,
+    SIDEBAR_WIDGETS as SIDEBAR_WIDGETS,
+    BotSidebarWidget as BotSidebarWidget,
+    BotSidebarWidgetEdit as BotSidebarWidgetEdit,
+    BotTaskTabs as BotTaskTabs,
+    BotTransitionCreate as BotTransitionCreate,
+    AccessPersonAdd as AccessPersonAdd,
+    AccessPersonEdit as AccessPersonEdit,
+    AccessLimits as AccessLimits,
+    PageOwnerSet as PageOwnerSet,
+    KeyGrantRow as KeyGrantRow,
+    KeyGrantProposal as KeyGrantProposal,
+    PageChatCardRow as PageChatCardRow,
+    PageChatCard as PageChatCard,
+    KeyGrantGrant as KeyGrantGrant,
+    AccessRules as AccessRules,
+    AccessAllowUpdate as AccessAllowUpdate,
+    OwnerTransfer as OwnerTransfer,
+    OwnerEmailChange as OwnerEmailChange,
+)
 
 
 def _weekly_runtime(value):
@@ -42,27 +222,6 @@ WeeklyRuntime = Annotated[str, Field(max_length=40), AfterValidator(_weekly_runt
 WorkArrival = Literal["email", "slack", "crm", "tickets", "uses_email", "uses_slack", "uses_crm", "uses_tickets"]
 
 
-def repo_reference(value):
-    """A bot repository as the operator wrote it: a bare name, `owner/name`, or an https URL.
-    The environment's GitHub owner completes a bare name when one is configured."""
-    repo = str(value or "").strip()
-    if any(character.isspace() for character in repo):
-        raise ValueError("A repository reference cannot contain spaces")
-    if "://" in repo and not repo.startswith("https://"):
-        raise ValueError("A repository URL must use https")
-    return repo
-
-
-Repo = Annotated[str, Field(max_length=200), AfterValidator(repo_reference)]
-
-
-class Contract(BaseModel):
-    # defer_build: a model's validator is built when it is first used (a route's body, a model_validate), not when this
-    # module is imported. The server imports about 300 of them on every start and many are only parts of others; the
-    # schema, the validation and the OpenAPI document are the same either way (subclasses inherit this).
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, defer_build=True)
-
-
 class TurnLevels(Contract):
     warning_per_person: Annotated[int, Field(strict=True, ge=1, le=10000)] = 40
     stop_per_person: Annotated[int, Field(strict=True, ge=1, le=10000)] = 100
@@ -78,20 +237,6 @@ class ConversationCreate(Contract):
     participants: list[ID] = Field(min_length=1, max_length=20)
     kind: Literal["chat", "notice"] = "chat"
     subject: str = Field(default="", max_length=300)
-
-
-class VisualRef(Contract):
-    """A file version attached to a message with the title it shows under (backend/visuals.py)."""
-
-    ref: Annotated[StrictStr, Field(pattern=r"^[^@]+@[1-9][0-9]*$")]
-    title: Annotated[StrictStr, Field(max_length=200)] = ""
-
-
-Attachment = Annotated[StrictStr, Field(pattern=r"^[^@]+@[1-9][0-9]*$")] | VisualRef
-# How a send reaches its bot (backend/delivery.py): steer into its running turn, queue right after it, or defer to its
-# next turn there, waking it at the latest after `defer_for` (`<n>m`, `<n>h`, `<n>d` or `never`).
-Delivery = Literal["steer", "queue", "defer"]
-DeferFor = Annotated[str, Field(pattern=r"^(never|[1-9][0-9]{0,5}[mhd])$")]
 
 
 class MessageCreate(Contract):
@@ -148,698 +293,6 @@ class ChangelogRead(Contract):
     ids: list[Annotated[str, Field(min_length=1, max_length=100)]] = Field(max_length=250)
 
 
-Lane = Literal["company", "product"]
-# A task's number: one sequence for the whole team, like one board's ticket numbers.
-TaskNumber = Annotated[int, Field(ge=1, le=999_999_999)]
-
-
-# A relation is a note between two tasks. A task waits on two relations: `after`, only in Merge, where it merges after
-# the other task (backend/merge_order.py), and `depends_on`, in any stage, where it is blocked until the other task ends
-# (backend/task_depends.py). Otherwise it waits on the tasks it filed (`parent`).
-RelationKind = Literal["related", "duplicate_of", "follow_up", "after", "depends_on"]
-
-
-class TaskRelationRef(Contract):
-    """The new task is `kind` to the other."""
-
-    task: ID
-    kind: RelationKind = "related"
-
-
-ReaderName = Annotated[str, Field(min_length=1, max_length=200)]
-
-
-def one_reader_list(model: Any) -> Any:
-    """`shared_with` is `readers` by the name the task read answers with, checked once both are validated: either name
-    sets the list; both, naming different people, is refused; both naming the same people keeps `readers` as sent.
-    Whether it was sent is `model_fields_set`: a null is refused as a list (only [] clears). `shared_with` is never
-    dumped, so an idempotency hash reads the same whichever name was sent."""
-    sent = model.model_fields_set
-    if "shared_with" not in sent:
-        return model
-    if "readers" in sent:
-        if sorted(model.readers) != sorted(model.shared_with):
-            raise ValueError("readers and shared_with are one list, and these differ: send one of them")
-        return model
-    model.readers = list(model.shared_with)
-    return model
-
-
-# The version of the task the caller was shown. A bot's own command always carries it; a person may leave it out.
-Version = Annotated[int, Field(strict=True, ge=0)]
-Why = Annotated[str, Field(min_length=1, max_length=20_000)]
-
-
-# Where a bot's conversation compacts, in tokens: the twelve sizes offered (backend/providers.py COMPACT_SIZES).
-CompactAt = Literal[
-    100_000, 150_000, 200_000, 250_000, 300_000, 400_000, 500_000, 600_000, 700_000, 800_000, 900_000, 1_000_000
-]
-
-# Claude Code's built-in output styles (`outputStyle` in its settings); Default is its own, and saves nothing
-# (backend/harnesses.py OUTPUT_STYLES). Only a Claude Code turn uses it.
-OutputStyle = Literal["Default", "Concise", "Explanatory", "Learning", "Proactive"]
-# Codex's `model_verbosity` (backend/harnesses.py VERBOSITIES); none is the model's own. Only a Codex turn uses it.
-Verbosity = Literal["low", "medium", "high"]
-
-
-class TaskCreate(Contract):
-    live_meeting_id: ID | None = None
-    visibility: Literal['public', 'private'] | None = None
-    # Publishing at creation needs explicit public text; the internal title and body are never copied.
-    public_title: str | None = Field(default=None, max_length=300)
-    public_summary: str | None = Field(default=None, max_length=8000)
-    private: StrictBool | None = None
-    title: str = Field(min_length=1, max_length=300)
-    # A task has no description: `message` is its first chat message, the request, posted as the caller's own
-    # (hubdb.first_message). `body` is its older name. Left out, the task is its title alone.
-    body: Text | None = Field(default=None, validation_alias=AliasChoices("message", "body"))
-    # Who does it. Left out, the pipeline's first stage must pick from several (backend/stage_pick.py): it picks one.
-    owner: ID | None = None
-    # The old Human field: until the upgrade floor passes, it sets the `human` role alone (a person; hubdb.human_roles).
-    human: ID | None = None
-    # The pipeline it goes in, by id; General when none is named. It starts in the pipeline's first stage.
-    pipeline: ID | None = None
-    # The task that files it: that task waits until this one ends. Set once, here.
-    parent: ID | None = None
-    due: str | None = None
-    relations: list[TaskRelationRef] = Field(default_factory=list, max_length=20)
-    goal_id: ID | None = None
-    acceptance_criteria: list[str] = Field(default_factory=list, max_length=50)
-    lane: Lane | None = None
-    labels: list[str] = Field(default_factory=list, max_length=20)
-    top: bool = False
-    links: list[str] = Field(default_factory=list, max_length=20)
-    request_id: ID | None = None
-    # An imported task's own number (a mover's).
-    number: TaskNumber | None = None
-    # Who else is on the task, by role: {role: [actors]} (backend/task_roles.py).
-    roles: dict[str, list[str]] | None = None
-    # Who else sees a private task: people, bots and group:<id>s (hubdb.set_task_readers). `shared_with` is its newer
-    # name (one_reader_list).
-    readers: list[ReaderName] = Field(default_factory=list, max_length=50)
-    shared_with: list[ReaderName] = Field(default_factory=list, exclude=True, max_length=50)
-    # Accepted and ignored until the upgrade floor passes: nobody follows a task (backend/task_followers.py).
-    follow: StrictBool = False
-    # With a model, the bot's own check session; review alone is a normal sub-task.
-    check_model: str | None = Field(default=None, max_length=120)
-    check_role: Literal["review", "check"] | None = None
-    # The model a bot-owned task's runs use, with its effort and harness (backend/task_run_models.py). No model is the
-    # bot's task model, then its own; an effort or harness needs a model.
-    model: ID | None = None
-    effort: ID | None = None
-    harness: ID | None = None
-    # Where its runs compact; none is the bot's (backend/task_run_models.py). It needs no model: alone it keeps the bot's.
-    compact_at: CompactAt | None = None
-    # Older clients' name for `private: false` from a run on a private task (app.task_create).
-    from_private: StrictBool = False
-    # A bot files a person's own ask (Ideas: say it once, #227): `for_actor` (`--for human:X`) is the requester, and
-    # `from_message` the message the person sent it in, which the bot must read. Both or neither.
-    for_actor: ID | None = None
-    from_message: ID | None = None
-
-    @model_validator(mode="after")
-    def same_readers(self):
-        return one_reader_list(self)
-
-    @model_validator(mode="after")
-    def for_a_person(self):
-        if (self.for_actor is None) != (self.from_message is None):
-            raise ValueError(
-                "Name the person with for_actor and the message they asked in with from_message: both or neither"
-            )
-        return self
-
-    @model_validator(mode="after")
-    def review_child(self):
-        if self.check_role == "review" and self.check_model is None:
-            if not self.parent:
-                raise ValueError("A review is a sub-task: name the task it is for as its parent")
-            if not re.match(r"^review\s+[12](?:\s*:|$)", self.title.strip(), re.I):
-                self.title = "Review 1: " + self.title
-        return self
-
-
-class TaskFile(TaskCreate):
-    """POST /api/v2/tasks and its dry run (not an upload's form): a task create that may name its outside item."""
-
-    # The outside item it is filed for: `jira:issue:<key>@<connection>`, `close:opportunity:<id>@<connection>` or
-    # its URL. A task that already holds its primary link comes back instead (`found`).
-    primary_link: str | None = Field(default=None, min_length=1, max_length=2000)
-    # With a Jira primary link: the Jira Ready status when filed. A move
-    # to another To Do status pauses the task's release close-out (backend/release_closeout.py).
-    primary_status: str | None = Field(default=None, min_length=1, max_length=100)
-    # The Contacts entity it is for: an id, email or domain you can see. Defaults to the known Close lead's entity.
-    entity: str | None = Field(default=None, min_length=1, max_length=500)
-    # Work that needs a person, with no owner named: Tico routes it (backend/routing.py), to the Support pipeline when
-    # none is named. Tagged `urgent`, nobody async takes it.
-    route: StrictBool = False
-
-    def model_dump(self, **kwargs: Any) -> dict[str, Any]:
-        """As the request's idempotency hash reads it: `primary_link`, `primary_status` and `entity` left out when
-        absent, and `route` when false, so a create retried across the upgrade that added them hashes as it did."""
-        out = super().model_dump(**kwargs)
-        for name in ("primary_link", "primary_status", "entity"):
-            if out.get(name) is None:
-                out.pop(name, None)
-        if not out.get("route"):
-            out.pop("route", None)
-        return out
-
-
-class Availability(Contract):
-    """A person's availability for routed work (backend/routing.py). null clears it: their working hours decide."""
-
-    availability: Literal["on", "async", "off"] | None = None
-    # When the set value ends (ISO-8601 with a zone): then their working hours decide again.
-    until: str | None = Field(default=None, max_length=40)
-
-
-class TaskRunModel(Contract):
-    """A task's own model (backend/task_run_models.py). An absent `model` keeps the task's and changes only the
-    effort or harness named; a null `model` clears it, so the task's runs use the bot's task model again."""
-
-    model: ID | None = Field(None, description="The model the task's runs use; null clears the task's choice")
-    effort: ID | None = None
-    harness: ID | None = None
-    compact_at: CompactAt | None = Field(
-        None, description="Where its runs compact, in tokens (one of the twelve sizes); null is the bot's again"
-    )
-
-
-class NoteCreate(Contract):
-    """A deferred message: something for a bot's next run to know, asking nothing (backend/hubdb.py). It wakes the bot
-    after `defer_for` if no run carried it by then; never when omitted."""
-
-    to: ID
-    text: Text
-    defer_for: DeferFor | None = None
-
-
-class TaskUpdate(Contract):
-    """Field edits only. Where a task is and who has it change by its own routes: /done, /move, /owner."""
-
-    visibility: Literal['public', 'private'] | None = None
-    public_title: str | None = Field(default=None, min_length=1, max_length=300)
-    public_summary: str | None = Field(default=None, max_length=8000)
-    size: float | None = Field(default=None, ge=0, allow_inf_nan=False)
-    private: StrictBool | None = None
-    # The version the caller was shown. A bot always sends it (task_changed without it); a person may leave it out.
-    version: Version | None = None
-    title: str | None = Field(default=None, min_length=1, max_length=300)
-    note: str | None = Field(default=None, max_length=200_000)
-    due: str | None = None
-    goal_id: str | None = Field(default=None, max_length=200)  # "" takes the goal off
-    entity: str | None = Field(default=None, max_length=500)  # the Contacts entity it is for; "" takes it off
-    lane: Lane | None = None
-    labels: list[str] | None = Field(default=None, max_length=20)
-    rank: float | None = None
-    number: TaskNumber | None = None  # a mover's, for a task that has none
-    # Replace the people in the roles named: {role: [actors]}; [] clears one.
-    roles: dict[str, list[str]] | None = None
-    # The old Human field: until the upgrade floor passes, it sets the `human` role alone (a person; hubdb.human_roles);
-    # "" or null takes the role off.
-    human: str | None = Field(default=None, max_length=200)
-    # Agent Ops applying a person's own request to a task they own or requested (backend/app.py
-    # delegated_identity): checked as that person, never as Agent Ops.
-    on_behalf_of: ID | None = None
-
-    def model_dump(self, **kwargs: Any) -> dict[str, Any]:
-        """As the request's idempotency hash and a held edit read it: an unset `entity` left out, so an edit retried
-        across the upgrade that added it hashes as it did. "" (take it off) stays. `human` is left out unless it was
-        sent, and sent as null it is "" (both take the role off): a held edit that never named it replays without it,
-        and a null in a held edit is one stored before this (`rule_replay_update` drops it)."""
-        out = super().model_dump(**kwargs)
-        if out.get("entity") is None:
-            out.pop("entity", None)
-        if "human" not in self.model_fields_set:
-            out.pop("human", None)
-        elif "human" in out and out["human"] is None:
-            out["human"] = ""
-        return out
-
-    @model_validator(mode="before")
-    @classmethod
-    def no_description(cls, data: Any) -> Any:
-        # A held update written before descriptions went carries "body": None; any text is refused.
-        if isinstance(data, dict) and "body" in data:
-            if data["body"] is not None:
-                raise ValueError("A task has no description: say it in a message on the task instead")
-            data = {k: v for k, v in data.items() if k != "body"}
-        return data
-
-
-class TaskDone(Contract):
-    """The work of this stage is finished (H.task_done). It never pushes past anything."""
-
-    note: str | None = Field(default=None, max_length=200_000)
-    version: Version | None = None
-    on_behalf_of: ID | None = None
-
-
-class TaskMove(Contract):
-    """`to` is next, done, closed, reopen, or a stage's id or name (H.task_move). With `to_pipeline` (another
-    pipeline's id or name) it moves there (H.task_move_to): `to` names that pipeline's stage, its first when left out."""
-
-    to: Annotated[str, Field(min_length=1, max_length=200)] | None = None
-    to_pipeline: Annotated[str, Field(min_length=1, max_length=200)] | None = None
-    why: Why | None = None
-    version: Version | None = None
-    on_behalf_of: ID | None = None
-    # A person lets exactly this one see a private task and moves it on (the stuck card's one fix, task #392): `to` is
-    # next. Refused when the task now waits on someone else (H.task_let_see).
-    let_see: list[ID] | None = Field(default=None, min_length=1, max_length=50)
-    # With `to` reopen: the Undo of the close this caller made a moment ago. The stage visit it ended comes back as it
-    # was, its page and the OK it waited on included, and nobody is woken; past two minutes it is a plain reopen.
-    undo: bool | None = None
-
-
-class TaskMovePlace(Contract):
-    """A stage of a pipeline, each by id or name."""
-
-    pipeline: Annotated[str, Field(min_length=1, max_length=200)]
-    stage: Annotated[str, Field(min_length=1, max_length=200)]
-
-
-class TaskManyOf(Contract):
-    """The tasks a write to many names: `ids`, or every open task in the stage `from` names (a board's column)."""
-
-    ids: list[ID] | None = Field(default=None, min_length=1, max_length=500)
-    from_: TaskMovePlace | None = Field(default=None, alias="from")
-    why: Why | None = None
-    on_behalf_of: ID | None = None
-
-    @model_validator(mode="after")
-    def one_selection(self):
-        if (self.ids is None) == (self.from_ is None):
-            raise ValueError("name the tasks: ids, or from (a pipeline and a stage), not both")
-        return self
-
-
-class TaskMoveMany(TaskManyOf):
-    """Move many tasks (`POST /api/v2/tasks/move`): with `to_pipeline`, to its stage `to` (its first when left out);
-    without, each in its own pipeline, as a single move's `to` says (next, done, closed, reopen or a stage)."""
-
-    to_pipeline: Annotated[str, Field(min_length=1, max_length=200)] | None = None
-    to: Annotated[str, Field(min_length=1, max_length=200)] | None = None
-
-    @model_validator(mode="after")
-    def somewhere(self):
-        if not self.to_pipeline and not self.to:
-            raise ValueError("say where they go: to, or to_pipeline")
-        return self
-
-
-class TaskOwnerMany(TaskManyOf):
-    """Give many tasks to one owner for their stage (`POST /api/v2/tasks/owner`)."""
-
-    owner: ID
-
-
-class TaskSnoozeMany(TaskManyOf):
-    """Snooze many tasks in their stages (`POST /api/v2/tasks/snooze`): until a date, or with none (On ice)."""
-
-    until: str | None = Field(default=None, min_length=10, max_length=40)
-
-
-class TaskQueue(Contract):
-    """Queue a task's PRs again after GitHub took them out of the merge queue (item_sources.github.requeue)."""
-
-    version: Version | None = None
-    on_behalf_of: ID | None = None
-
-
-class TaskRelease(Contract):
-    """Ask Tico to cut the release a task waits for, the way its In a release names (github_release.cut). `tag` names
-    the tag when the repository releases from a tag."""
-
-    tag: Annotated[str, Field(min_length=1, max_length=100)] | None = None
-    version: Version | None = None
-    on_behalf_of: ID | None = None
-
-
-class TaskOwner(Contract):
-    """Give the task to another owner for this stage (H.task_reassign)."""
-
-    owner: ID
-    why: Why | None = None
-    version: Version | None = None
-    on_behalf_of: ID | None = None
-    # A person overturns the stage rule that blocks this owner (Owner on the team); a bot's is refused all the same.
-    set_anyway: bool = False
-
-
-class TaskSnooze(Contract):
-    # An ISO-8601 date (the start of that day in the team's zone) or a date-time; none is On ice.
-    until: str | None = Field(default=None, min_length=10, max_length=40)
-    why: Why | None = None
-    version: Version | None = None
-    wait_thread_id: ID | None = None
-    wait_sender: ID | None = None
-    wait_after_seq: int | None = Field(default=None, strict=True, gt=0, le=2**63 - 1)
-    wait_provider_reply_id: ID | None = None
-
-    def model_dump(self, **kwargs: Any) -> dict[str, Any]:
-        """Keep the request hash of a snooze retried across the upgrade that adds the wait fields."""
-        out = super().model_dump(**kwargs)
-        for name in ("wait_thread_id", "wait_sender", "wait_after_seq", "wait_provider_reply_id"):
-            if out.get(name) is None:
-                out.pop(name, None)
-        return out
-
-    @model_validator(mode="after")
-    def customer_wait(self):
-        if any((self.wait_thread_id, self.wait_sender, self.wait_after_seq, self.wait_provider_reply_id)) and (
-            not (self.wait_thread_id and self.wait_sender and self.until)
-            or bool(self.wait_after_seq) == bool(self.wait_provider_reply_id)
-        ):
-            raise ValueError("A customer wait needs a thread, sender, fallback date, and one outbound message anchor")
-        return self
-
-
-class TaskWhy(Contract):
-    """Unsnooze, try again, or withdraw an ask: why, in a sentence."""
-
-    why: Why | None = None
-
-
-class TaskAsk(Contract):
-    """Ask a person on the task for an OK of what it `show`s (H.task_ask). `answer`, a question, is a message marked ❓
-    now (backend/question_marks.py): a bot's is asked as one, its line first and the older fields below as words in it,
-    so a `tico` from before ❓ marks (one a computer runs until it updates) still asks; anyone else's is refused."""
-
-    to: ID
-    line: Annotated[str, Field(min_length=1, max_length=300)]
-    kind: Literal["answer", "ok"] = "answer"
-    show: list[Annotated[str, Field(min_length=1, max_length=400)]] = Field(default_factory=list, max_length=10)
-    version: Version | None = None
-    # A question's parts as clients before ❓ marks sent them, as words in its ❓. An OK refuses choices and leaves out
-    # `why` and `title`, which those clients sent with every ask.
-    choices: list[Annotated[str, Field(min_length=1, max_length=60)]] | None = Field(default=None, max_length=6)
-    why: Annotated[str, Field(max_length=200)] | None = None
-    details: list[Annotated[str, Field(max_length=160)]] | None = Field(default=None, max_length=6)
-    recommend: Annotated[str, Field(max_length=60)] | None = None
-    title: Annotated[str, Field(max_length=60)] | None = None
-
-
-class TaskOkGive(Contract):
-    """A person's own OK of exactly what they were shown: the `shown_hash` of the preview they opened."""
-
-    shown_hash: Annotated[str, Field(min_length=64, max_length=64, pattern="^[0-9a-f]{64}$")]
-
-
-class TaskOkAsk(Contract):
-    """A bot asks a person to OK exactly `content` before it does `subject` ("<kind>:<id>", task_asks.generic)."""
-
-    to: ID
-    line: Annotated[str, Field(min_length=1, max_length=300)]
-    subject: Annotated[str, Field(min_length=3, max_length=200)]
-    content: Any
-    show: list[Annotated[str, Field(min_length=1, max_length=400)]] = Field(default_factory=list, max_length=10)
-    version: Version | None = None
-
-
-class OkUse(Contract):
-    """Use an OK once, for the same subject and exactly the same content it was given for."""
-
-    subject: Annotated[str, Field(min_length=3, max_length=200)]
-    content: Any
-    note: Annotated[str, Field(max_length=300)] = ""
-
-
-class TaskAskAnswer(Contract):
-    """ok, or no (send it back, with a note) (H.task_answer).
-    `page_version`: on a page, the `<file id>@<version>` the person was shown; refused when another is attached now.
-    `visit_id`: on a document approval, the visit it was asked on: with `page_version`, the approval's key. A stale key
-    is refused (`task_changed`) with the version submitted now in `approval`."""
-
-    value: Annotated[str, Field(min_length=1, max_length=20_000)]
-    note: str | None = Field(default=None, max_length=20_000)
-    version: Version | None = None
-    page_version: (
-        Annotated[str, Field(pattern=r"^[^@,\s]+@[1-9][0-9]{0,8}(?:,[^@,\s]+@[1-9][0-9]{0,8})*$", max_length=8192)]
-        | None
-    ) = None
-    visit_id: ID | None = None
-    on_behalf_of: ID | None = None
-
-
-class TaskPageAttach(Contract):
-    """Attach a page to a page requirement of the task's stage (task_pages.attach). `requirement` is its id or name;
-    `page` is page:<file id> (its newest version) or page:<file id>@<version>. `version` is the task's, as on every
-    task write. `note`, `changed` (up to 5 one-line bullets) and `answered` (up to 12 "<point>: done|not done, <why>")
-    are what the bot says with this version (backend/page_rounds.py); all optional. On a document approval a different
-    page replaces the pages submitted to it on this visit; `add` keeps them, judged together."""
-
-    requirement: Annotated[str, Field(min_length=1, max_length=500)]
-    page: Annotated[str, Field(min_length=1, max_length=200)]
-    add: bool = False
-    note: str | None = Field(default=None, max_length=2000)
-    changed: list[Annotated[str, Field(max_length=2000)]] | None = Field(default=None, max_length=50)
-    answered: list[Annotated[str, Field(max_length=2000)]] | None = Field(default=None, max_length=50)
-    version: Version | None = None
-    on_behalf_of: ID | None = None
-
-
-class TaskAskGive(Contract):
-    """Give an ask to another person (H.task_give)."""
-
-    to: ID
-    version: Version | None = None
-    on_behalf_of: ID | None = None
-
-
-class TaskFilter(Contract):
-    """The tasks a bulk change applies to: the filters `GET /api/v2/tasks` takes, with the same meanings."""
-
-    owner: ID | None = None
-    # Everything not this one's: the tasks whose owner is anyone else (a bot or a person), the caller's own included
-    # only when named here. Refused when it names nobody (task_bulk_routes.bulk_select).
-    exclude_owner: ID | None = None
-    requester: ID | None = None
-    status: str | None = Field(default=None, max_length=200)  # comma-separated, as the list takes it
-    lane: Lane | None = None
-    label: str | None = Field(default=None, max_length=200)  # a tag's key
-    number: TaskNumber | None = None
-    updated_since: str | None = Field(default=None, max_length=100)
-    member: ID | None = None
-    role: str | None = Field(default=None, max_length=100)
-    snoozed: Literal["hide", "only", "all"] | None = None
-    ids: list[ID] | None = Field(default=None, min_length=1, max_length=100)
-
-
-class TaskBulk(Contract):
-    """One change to every task `filter` selects (`POST /api/v2/task-bulk`, people only): `action` names it and its one
-    field carries the value: `to` for `move` (next, done, closed, reopen, or a stage), `owner` for `owner`, `add` or
-    `remove` (tags) for `tags`, none for `close`. `why` goes with each task's move, close or reassign."""
-
-    filter: TaskFilter
-    action: Literal["move", "owner", "tags", "close"]
-    to: str | None = Field(default=None, min_length=1, max_length=200)
-    owner: ID | None = None
-    add: list[Annotated[str, Field(min_length=1, max_length=100)]] = Field(default_factory=list, max_length=20)
-    remove: list[Annotated[str, Field(min_length=1, max_length=100)]] = Field(default_factory=list, max_length=20)
-    why: str | None = Field(default=None, max_length=20_000)
-    dry_run: bool = False
-
-    @model_validator(mode="after")
-    def one_change(self):
-        given = {name for name in ("to", "owner") if getattr(self, name) is not None}
-        if self.add or self.remove:
-            given.add("tags")
-        wants = {"move": {"to"}, "owner": {"owner"}, "tags": {"tags"}, "close": set()}[self.action]
-        if given != wants:
-            takes = {"move": "to", "owner": "owner", "tags": "add or remove", "close": "no value"}
-            raise ValueError(f"action {self.action} takes {takes[self.action]} and nothing else")
-        return self
-
-
-class PipelineRecord(Contract):
-    """A pipeline's settings record, as GET /api/v2/pipelines/{id} gives it (backend/pipeline_settings.py). It is
-    checked there, whole: this model only carries it."""
-
-    model_config = ConfigDict(extra="allow")
-    settings_version: int | None = None
-
-
-class PipelineRetire(Contract):
-    settings_version: int | None = None
-    # Where its open tasks go first (another pipeline's stage); without it a pipeline that holds one is refused.
-    move_tasks_to: TaskMovePlace | None = None
-
-
-class PipelineFromPreset(Contract):
-    """Add a preset the company does not have (pipeline_settings.add_preset): Product beside the pair it replaced.
-    `name` and `prefix` default to the preset's; give others while a pipeline in use has them."""
-
-    preset: str
-    name: str | None = None
-    prefix: str | None = None
-
-
-class ReleaseScheduleUpdate(Contract):
-    """The team's release schedule (backend/release_schedule_routes.py); only what is sent changes. `bot` and `writer`
-    name the Release Owner and Technical Writer ("" finds them by starter template)."""
-
-    on: bool | None = None
-    times: list[Annotated[str, Field(max_length=5)]] | None = Field(default=None, max_length=2)
-    bot: str | None = Field(default=None, max_length=100)
-    writer: str | None = Field(default=None, max_length=100)
-
-
-class ReleaseNow(Contract):
-    """Ask the Release Owner for a release now; `note` goes in its task."""
-
-    note: str | None = Field(default=None, max_length=1000)
-
-
-class FactoryNew(Contract):
-    """A new factory (S12): a name, unique among the live ones, and what it is for."""
-
-    name: Annotated[StrictStr, Field(min_length=1, max_length=60)]
-    goal: Annotated[StrictStr, Field(max_length=200)] = ""
-
-
-class FileReview(Contract):
-    """A verdict given directly on one file version (`tico file review`, backend/file_reviews.py): by file id, or by a
-    path and the SHA-256 of its bytes."""
-
-    file: ID | None = None
-    version: Annotated[int, Field(strict=True, ge=1)] | None = None
-    path: Annotated[str, Field(max_length=1000)] | None = None
-    digest: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")] | None = None
-    task: ID
-    verdict: Literal["approve", "changes"]
-    note: Annotated[str, Field(max_length=4000)] = ""
-
-
-class FileVersionEdit(Contract):
-    note: Annotated[StrictStr, Field(max_length=500)] | None = None
-
-
-class TaskComment(Contract):
-    public: bool = False
-    # As MessageCreate.needs_action: a bot's comment to a bot wakes it now only when this is set.
-    needs_action: bool = False
-    approval_id: ID | None = None
-    text: Text
-    attachments: list[Attachment] = Field(default_factory=list, max_length=10)
-    # How the comment reaches the task's followers and whom it @mentions (docs/tasks.md): steer into each bot's
-    # running turn, queue right after it, defer to its next turn on the task (at the latest `defer_for`, 24h), or goal:
-    # the task session's goal becomes the text. Omitted, it steers (D13), or defers with no deadline for a reader who
-    # may not direct the task's bots.
-    delivery: Literal["steer", "queue", "defer", "goal"] | None = None
-    defer_for: DeferFor | None = None
-    # A reply to a bot's question on this task (the ask's requirement id): written to the bot that asked, whom it
-    # wakes, and the question stays open (the decision view's "Write to <bot>").
-    ask: ID | None = None
-    # Reply: the message on this task it answers. A person's Reply reaches its author as an @mention would (notified,
-    # or an agent woken in its session); it shows under that comment.
-    in_reply_to: ID | None = None
-    # An agent on the task: the comment is a message in that agent's session (its session view), and wakes it.
-    to: ID | None = None
-
-
-class Question(Contract):
-    """A bot's ❓ (backend/question_marks.py): its message to one named person, marked "needs your reply". No task is
-    filed and nothing is sent for it; Needs you lists it until they reply in the chat."""
-
-    to: ID
-    text: Text
-    # A question Tico answered itself (backend/ask_known.py), sent again because the answer did not cover it.
-    not_known: bool = False
-    # Up to three suggested answers: the person taps one (sent as their reply) or types their own.
-    choices: list[Annotated[StrictStr, Field(min_length=1, max_length=60)]] = Field(default_factory=list, max_length=3)
-
-    def model_dump(self, **kwargs: Any) -> dict[str, Any]:
-        """As the request's idempotency hash reads it: no `choices` left out, so a question retried across the upgrade
-        that added them hashes as it did."""
-        out = super().model_dump(**kwargs)
-        if not out.get("choices"):
-            out.pop("choices", None)
-        return out
-
-
-class ChatQuestion(Question):
-    """A ❓ in a direct chat: the bot's chat with the person unless `conversation_id` names another it is in."""
-
-    conversation_id: ID | None = None
-
-
-class QuestionGive(Contract):
-    """Give to: the person an open ❓ is for."""
-
-    to: ID
-
-
-class TaskReaders(Contract):
-    """Who else sees a private task (hubdb.set_task_readers): add and remove people, bots and group:<id>s."""
-
-    add: list[ReaderName] = Field(default_factory=list, max_length=50)
-    remove: list[ReaderName] = Field(default_factory=list, max_length=50)
-
-
-class TaskReaderList(Contract):
-    """The whole reader list of a private task, replacing what it had. `shared_with` is its newer name."""
-
-    readers: list[ReaderName] = Field(default_factory=list, max_length=50)
-    # `readers` by its newer name (one_reader_list); never dumped.
-    shared_with: list[ReaderName] = Field(default_factory=list, exclude=True, max_length=50)
-
-    @model_validator(mode="after")
-    def same_readers(self):
-        return one_reader_list(self)
-
-
-class TaskFollower(Contract):
-    """Follow or unfollow a task (backend/task_followers.py): yourself, or `actor` when you may change the task."""
-
-    actor: ReaderName | None = None
-    following: StrictBool = True
-    notify: Literal["live", "mentions", "digest", "muted"] | None = None
-
-
-class TaskLink(Contract):
-    url: str | None = Field(default=None, max_length=2000)
-    title: str | None = Field(default=None, max_length=200)
-    remove: ID | None = None
-    # Only a session link is asked for by kind: its value may be a resume command, not a URL. Tico sets
-    # which session is primary; a client never does.
-    kind: Literal["session"] | None = None
-    # A pull request link: true wakes the owner once when its checks finish, it is reviewed or it ships; false disarms.
-    wake_once: bool | None = None
-    # A link to a Jira issue or Close opportunity: the connection (a tool's id) it came through, so the same key in two
-    # connections is two items (backend/item_sources).
-    connection_id: str | None = Field(default=None, max_length=200)
-
-
-class TaskRelation(Contract):
-    """`{id} kind {task}`: related, duplicate_of, follow_up (it was split off or followed up from task), after (it
-    merges after task: in Merge its PRs are not queued until task has merged), depends_on (it is blocked until task
-    ends; with until released, until production runs the release that holds task's merged PRs). The others are
-    notes."""
-
-    task: ID
-    kind: RelationKind = "related"
-    remove: bool = False
-    # depends_on only: it stays blocked after task is Done, until production runs a release that holds task's merged
-    # PRs (backend/task_depends.py).
-    until: Literal["released"] | None = None
-
-
-class TaskMerge(Contract):
-    """Merge `{id}` into `into` as its duplicate (docs/tasks.md, "Merge and make a subtask"). `owner`, one of the two
-    owners, keeps the merged task; by default `into`'s owner keeps it."""
-
-    into: ID
-    owner: ID | None = None
-
-
-class TaskParent(Contract):
-    """Put `{id}` under `parent` as its subtask, after it was filed."""
-
-    parent: ID
-
-
 class Preference(Contract):
     value: dict | list | str | int | float | bool | None = None
 
@@ -854,150 +307,6 @@ class GettingStartedState(Contract):
 
 class GettingStartedMarket(Contract):
     text: str = Field(min_length=1, max_length=8000)
-
-
-# Goals (backend/goals.py). `owner` is a bot slug, a person id,
-# `me` or `company`; the colour is the owner's word with one sentence; a reading is a fact with an author.
-class GoalCreate(Contract):
-    title: str = Field(min_length=1, max_length=300)
-    owner: ID
-    parent_id: ID | None = None
-    body: str = Field(default="", max_length=100_000)
-    top: bool = False
-    bet_id: ID | None = None  # the strategy bet this goal serves (backend/strategy.py)
-
-
-class GoalStatus(Contract):
-    status: Literal["red", "yellow", "green", "done", "dropped"]
-    note: str = Field(default="", max_length=2000)
-
-
-class GoalReopen(Contract):
-    status: Literal["red", "yellow", "green", "auto"] | None = None
-    note: str = Field(default="", max_length=300)
-    undo: bool = False
-
-
-class GoalUpdate(Contract):
-    title: str | None = Field(default=None, min_length=1, max_length=300)
-    body: str | None = Field(default=None, max_length=100_000)
-    parent_id: str | None = Field(default=None, max_length=200)  # "" unlinks it
-    owner: ID | None = None
-    rank: int | None = None
-    top: bool = False
-    bet_id: str | None = Field(default=None, max_length=200)  # "" unlinks it from its strategy bet
-
-
-class GoalRefresh(Contract):
-    goal_ids: list[ID] | None = Field(default=None, max_length=500)
-
-
-class GoalCheckin(Contract):
-    body: str = Field(min_length=1, max_length=4000)
-    signal: Literal["on_track", "at_risk", "off_track"] | None = None
-    from_actor: str | None = Field(default=None, max_length=200)  # whose words these are, when recorded for them
-    kpi_id: str | None = Field(default=None, max_length=200)
-
-
-# KPIs (backend/kpis.py). A target lives on the link between a goal and a KPI: `kind` improve wants a
-# target and a deadline (and may name a baseline), `kind` maintain wants a min, a max or both.
-class KpiTarget(Contract):
-    kind: Literal["none", "improve", "maintain"] = "none"
-    baseline: float | None = None
-    baseline_at: str | None = Field(default=None, max_length=40)
-    target: float | None = None
-    deadline: str | None = Field(default=None, max_length=40)
-    min: float | None = None
-    max: float | None = None
-
-
-class KpiCreate(KpiTarget):
-    name: str = Field(min_length=1, max_length=300)
-    definition: str = Field(default="", max_length=2000)
-    unit: str = Field(default="", max_length=40)
-    direction: Literal["up", "down", "range"] = "up"
-    cadence: Literal["daily", "weekly", "monthly"] = "weekly"
-    source_note: str = Field(default="", max_length=2000)
-    owner: str | None = Field(default=None, max_length=200)  # me, company, a bot slug or a person id
-    goal_id: str | None = Field(default=None, max_length=200)  # link it to this goal, with the target above
-
-
-class KpiUpdate(Contract):
-    name: str | None = Field(default=None, min_length=1, max_length=300)
-    definition: str | None = Field(default=None, max_length=2000)
-    unit: str | None = Field(default=None, max_length=40)
-    direction: Literal["up", "down", "range"] | None = None
-    cadence: Literal["daily", "weekly", "monthly"] | None = None
-    source_note: str | None = Field(default=None, max_length=2000)
-    owner: str | None = Field(default=None, max_length=200)
-    # The KPI tree (backend/growth.py): sent as null, a field is cleared. At most one KPI is the North Star.
-    parent_kpi_id: str | None = Field(default=None, max_length=200)
-    growth_role: (
-        Literal["north_star", "input", "guardrail", "check_signups", "check_new_customers", "check_cost"] | None
-    ) = None
-    stage: Literal["reach", "acquire", "activate", "retain", "refer"] | None = None
-    loop_name: str | None = Field(default=None, max_length=80)
-    loop_step: int | None = Field(default=None, ge=1, le=50)
-
-
-class GoalKpiLink(KpiTarget):
-    kpi_id: str | None = Field(default=None, max_length=200)  # an existing KPI, or leave it out and name a new one
-    name: str | None = Field(default=None, min_length=1, max_length=300)
-    definition: str = Field(default="", max_length=2000)
-    unit: str = Field(default="", max_length=40)
-    direction: Literal["up", "down", "range"] = "up"
-    cadence: Literal["daily", "weekly", "monthly"] = "weekly"
-    source_note: str = Field(default="", max_length=2000)
-    owner: str | None = Field(default=None, max_length=200)
-
-
-class KpiReading(Contract):
-    value: float
-    period_start: str | None = Field(default=None, max_length=40)
-    period_end: str | None = Field(default=None, max_length=40)
-    collected_at: str | None = Field(default=None, max_length=40)
-    evidence: str = Field(default="", max_length=2000)
-    quality: Literal["measured", "estimate", "partial"] | None = None
-    source: str = Field(default="", max_length=40)
-    note: str = Field(default="", max_length=2000)
-    definition_version: int | None = Field(default=None, ge=1)
-    supersedes: str | None = Field(default=None, max_length=200)
-    at: str | None = Field(default=None, max_length=40)  # the old name of period_end
-
-
-class GoalProposalCreate(Contract):
-    kind: Literal[
-        "goal_wording",
-        "goal_kpi",
-        "kpi_definition",
-        "kpi_target",
-        "flag",
-        "goal_why",
-        "recovery",
-        "strategy_draft",
-        "brand_draft",
-    ]
-    goal_id: str | None = Field(default=None, max_length=200)
-    kpi_id: str | None = Field(default=None, max_length=200)
-    payload: dict = Field(default_factory=dict)
-    reason: str = Field(default="", max_length=1000)
-
-
-GoalProposal = GoalProposalCreate
-
-
-class GoalProposalDecision(Contract):
-    decision: Literal["confirm", "reject"]
-    note: str = Field(default="", max_length=1000)
-    why: str | None = Field(default=None, max_length=1000)  # a Why proposal confirmed as edited
-    option: int | None = Field(default=None, ge=0, le=9)  # the option a recovery is confirmed with (its pick if none)
-    # A strategy realignment, per goal on the card: keep (the default), retire, or the id of the bet it moves to.
-    moves: dict[str, str] | None = Field(default=None, max_length=200)
-    target: KpiTarget | None = None  # an Add a KPI suggestion confirmed with the person's own target on the link
-
-
-class GoalProposalReason(Contract):
-    note: str = Field(max_length=1000)  # one line; backend/goals.py add_reason caps it at REASON_MAX after trimming
 
 
 # The company at the top of Goals (backend/company.py): only the fields sent change.
@@ -1024,205 +333,10 @@ class AssistantViewerLearned(Contract):
     include_learned: bool
 
 
-class GoalReadBack(Contract):
-    """The whole plan the owner's Assistant reads back in their chat (backend/goal_read_back.py): each change an object
-    with a `kind` (goal_create, goal_update, measure_add, target_set, measure_remove, suggestion) and its fields. The
-    bound is against runaway input, not a plan size (goal_read_back.MOST)."""
+class AssistantOkSettings(Contract):
+    """Whether your Assistant gives OKs for you when you tell it to (backend/assistant_oks.py)."""
 
-    changes: list[dict] = Field(min_length=1, max_length=500)
-
-
-class GoalWhy(Contract):
-    why: str = Field(default="", max_length=1000)  # "" clears it: the goal is not tied to the vision
-
-
-# Market (backend/market.py). Reporters send prose. The Librarian (the curator) and the owner write the graph.
-class MarketReport(Contract):
-    kind: Literal["new-entity", "edge", "property-change", "correction", "question", "other"]
-    about: str = Field(default="", max_length=300)
-    claim: str = Field(min_length=1, max_length=20_000)
-    source_url: str = Field(default="", max_length=2000)
-    quote: str = Field(default="", max_length=20_000)
-    confidence: Literal["high", "medium", "low"] = "medium"
-    urgent: bool = False
-    source_ref: str | None = Field(default=None, max_length=200)
-
-
-class MarketAsk(Contract):
-    question: str = Field(min_length=1, max_length=2000)
-
-
-# The team's strategy (backend/strategy.py): it is edited a field at a time against the revision the writer read, the
-# bets one by one, and every save is live. Lengths and shapes are checked there, where the refusal is recorded.
-class StrategyDraft(Contract):
-    revision: int
-    guide: str | None = Field(default=None, max_length=40)
-    summary: str | None = Field(default=None, max_length=2000)
-    vision: str | None = Field(default=None, max_length=2000)
-    sections: dict | None = None  # {serve, sell, proof, now, know, how, not, extra: {key: {title, body}}}, any
-    task: str | None = Field(default=None, max_length=128)  # the Strategy Owner's: the task holding the owner's words
-
-
-class StrategyVision(Contract):
-    """The Strategy Owner saves the vision the owner sent on its vision question (backend/strategy.py
-    save_asked_vision): the task that asks it and the vision, in the owner's words."""
-
-    task: str = Field(min_length=1, max_length=128)
-    vision: str = Field(min_length=1, max_length=2000)
-
-
-class StrategyPublish(Contract):
-    """Kept for older callers (backend/strategy.py publish): every save is live already."""
-
-    note: str = Field(default="", max_length=2000)
-    revision: int | None = None
-    task: str | None = Field(default=None, max_length=128)  # the Strategy Owner's: the task holding the owner's words
-
-
-class StrategyDraftFrom(Contract):
-    """Setup's research job: the team's website, the owner's own words, or both (backend/strategy_setup.py)."""
-
-    url: str = Field(default="", max_length=2000)
-    text: str = Field(default="", max_length=4000)
-
-
-class LensRun(Contract):
-    """Start a lens run (backend/lenses.py): the answers by step key, on the published version or the owner's draft."""
-
-    answers: dict[str, Any] = Field(default_factory=dict)
-    on: Literal["published", "draft"] = "published"
-
-
-class LensApply(Contract):
-    """Add one change of a lens run to the draft, against the draft revision the page showed."""
-
-    index: Annotated[int, Field(strict=True, ge=0, le=100)]
-    revision: Annotated[int, Field(strict=True, ge=0)]
-
-
-class StrategyBetCreate(Contract):
-    statement: str = Field(min_length=1, max_length=2000)
-    why: str = Field(default="", max_length=20_000)
-    rules_out: str = Field(default="", max_length=20_000)
-    wrong_if: dict | None = (
-        None  # {kind: kpi|thesis|text, kpi_id?, direction?, threshold?, market_id?, text?, check_by?}
-    )
-    cites: list[str] | None = Field(default=None, max_length=100)
-    status: Literal["proposed", "active", "retired"] = "proposed"
-    rank: int | None = None
-    revision: int | None = None  # the draft's, when the writer wants a stale page refused
-    task: str | None = Field(default=None, max_length=128)  # the Strategy Owner's: the task holding the owner's words
-
-
-class StrategyBetUpdate(Contract):
-    statement: str | None = Field(default=None, max_length=2000)
-    why: str | None = Field(default=None, max_length=20_000)
-    rules_out: str | None = Field(default=None, max_length=20_000)
-    wrong_if: dict | None = None  # {} clears it
-    cites: list[str] | None = Field(default=None, max_length=100)
-    status: Literal["proposed", "active", "retired"] | None = None
-    rank: int | None = None
-    revision: int | None = None
-    task: str | None = Field(default=None, max_length=128)  # the Strategy Owner's: the task holding the owner's words
-
-
-class MarketEvidenceCreate(Contract):
-    source_url: str = Field(default="", max_length=2000)
-    source_kind: str = Field(default="other", max_length=40)
-    captured_at: str | None = None
-    quote: str = Field(default="", max_length=100_000)
-    our_read: str = Field(default="", max_length=20_000)
-    insight_id: str | None = Field(default=None, max_length=80)
-
-
-class MarketEntityCreate(Contract):
-    id: str | None = Field(default=None, max_length=200)
-    type: Literal["organization", "product", "person", "segment", "channel", "place", "document", "event"]
-    name: str = Field(min_length=1, max_length=300)
-    aliases: list[str] = Field(default_factory=list, max_length=50)
-    external_ids: dict = Field(default_factory=dict)
-    tier: Literal["core", "lookalike", "phrase-stealer", "secondary"] | None = None
-    summary: str = Field(default="", max_length=20_000)
-    properties: dict = Field(default_factory=dict)
-    last_verified_at: str | None = None
-    evidence_ids: list[str] = Field(default_factory=list, max_length=20)
-    force: bool = False
-    insight_id: str | None = Field(default=None, max_length=80)
-
-
-class MarketEntityWrite(Contract):
-    name: str | None = Field(default=None, max_length=300)
-    aliases: list[str] | None = None
-    external_ids: dict | None = None
-    tier: Literal["core", "lookalike", "phrase-stealer", "secondary"] | None = None
-    clear_tier: bool = False
-    summary: str | None = Field(default=None, max_length=20_000)
-    properties: dict | None = None
-    last_verified_at: str | None = None
-    status: Literal["active", "retired", "merged"] | None = None
-    evidence_ids: list[str] | None = None
-    insight_id: str | None = Field(default=None, max_length=80)
-    into: str | None = Field(default=None, max_length=200)
-
-
-class MarketEdgeCreate(Contract):
-    id: str | None = Field(default=None, max_length=200)
-    src: str = Field(min_length=1, max_length=200)
-    rel: str = Field(min_length=1, max_length=40)
-    dst: str = Field(min_length=1, max_length=200)
-    since: str | None = None
-    until: str | None = None
-    confidence: Literal["high", "medium", "low"] = "medium"
-    properties: dict = Field(default_factory=dict)
-    evidence_ids: list[str] = Field(default_factory=list, max_length=20)
-    insight_id: str | None = Field(default=None, max_length=80)
-
-
-class MarketResolve(Contract):
-    status: Literal["applied", "merged", "rejected", "needs-human"]
-    resolution: str = Field(default="", max_length=2000)
-    applied_events: list[str] = Field(default_factory=list, max_length=50)
-
-
-class MarketApply(Contract):
-    evidence: MarketEvidenceCreate
-    entity: MarketEntityCreate | None = None
-    edge: MarketEdgeCreate | None = None
-    entity_id: str | None = Field(default=None, max_length=200)
-    summary: str | None = Field(default=None, max_length=20_000)
-    properties: dict | None = None
-    tier: Literal["core", "lookalike", "phrase-stealer", "secondary"] | None = None
-    aliases: list[str] | None = None
-    last_verified_at: str | None = None
-
-
-class MarketImport(Contract):
-    """A verified batch, one JSON object per line (backend/market.py `import_batch`)."""
-
-    name: str = Field(default="", max_length=300)
-    lines: str = Field(min_length=1, max_length=20_000_000)
-    note: str = Field(default="", max_length=2000)
-    dry_run: bool = False
-
-
-class MarketUnverified(Contract):
-    id: str = Field(min_length=1, max_length=200)
-    look_for: str = Field(default="", max_length=2000)
-
-
-class MarketSweep(Contract):
-    today: str | None = None
-    unverified: list[MarketUnverified] = Field(default_factory=list, max_length=100)
-
-
-class MarketRefresh(Contract):
-    today: str | None = None
-
-
-class MarketPage(Contract):
-    """A market page rewritten by the Librarian, the curator (backend/market.py `PAGES`), whole, in Markdown."""
-
-    body: str = Field(min_length=1, max_length=100_000)
+    gives_oks: bool
 
 
 class StatusUpdate(Contract):
@@ -1501,14 +615,14 @@ class BotToolGuideNote(Contract):
 
 class MailRequest(Contract):
     """What a bot's bot.yaml says of its mail, as its computer still reports it (runner-rs/src/declared_access.rs
-    `mail_request`). Accepted and ignored: sending is the server's sending policy alone (backend/email_sending.py)."""
+    `mail_request`). Accepted and ignored: sending is the server's sending policy alone (backend/modules/channels/mail/email_sending.py)."""
 
     outbound_send: bool = False
     forward_to: list[Annotated[str, Field(max_length=320)]] = Field(default_factory=list, max_length=20)
 
 
 class MailSettingsUpdate(Contract):
-    """A person's change to a bot's mail sending (backend/mail_settings.py): its sending policy mode. `forward_to` is
+    """A person's change to a bot's mail sending (backend/modules/channels/mail/mail_settings.py): its sending policy mode. `forward_to` is
     accepted empty only, for older callers: forward targets are retired."""
 
     outbound_send: bool | None = None
@@ -1554,7 +668,7 @@ class DiskReadiness(Contract):
 
 
 class DiskCleanupClass(Contract):
-    # tmp, finished_task_cache, idle_task_worktree or git (runner-rs/src/disk_clean.rs Class)
+    # tmp, finished_task_cache, git or idle_session_worktree (runner-rs/src/disk_clean.rs Class)
     kind: str = Field(max_length=40)
     count: int = Field(ge=0)
     bytes: int = Field(ge=0)
@@ -1570,6 +684,33 @@ class DiskCleanupReadiness(Contract):
     freed_bytes: int = Field(ge=0)
     classes: list[DiskCleanupClass] = Field(default_factory=list, max_length=10)
     still_low: StrictBool = False
+
+
+# Bounds that keep Health's arithmetic finite: a count and a size no real computer reaches (8 EiB).
+SESSION_WORKTREES_MOST = 1_000_000
+SESSION_WORKTREE_BYTES_MOST = 2**63 - 1
+
+
+class SessionWorktreesBot(Contract):
+    """One bot's session worktrees on the computer: how many and their size on disk."""
+
+    count: int = Field(ge=0, le=SESSION_WORKTREES_MOST)
+    bytes: int = Field(ge=0, le=SESSION_WORKTREE_BYTES_MOST)
+
+
+SESSION_WORKTREE_BOTS = 200
+
+
+class SessionWorktreesReadiness(Contract):
+    """Each bot's session worktrees (sessions/bot-<bot>/<task>) and their size, measured at `at`
+    (runner-rs/src/session_sizes.rs), so Health shows a pile-up before the disk fills."""
+
+    at: str = Field(max_length=40)
+    bots: Annotated[
+        # A bot id as the runner's session folders take it (runner-rs/src/sessions.rs slug_ok).
+        dict[Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$")], SessionWorktreesBot],
+        BeforeValidator(lambda v: dict(list(v.items())[:SESSION_WORKTREE_BOTS]) if isinstance(v, dict) else v),
+    ] = Field(default_factory=dict)
 
 
 class ContainerExecReadiness(Contract):
@@ -1656,6 +797,8 @@ class StructuredReadiness(Contract):
     disk: DiskReadiness | None = None
     # Sent once the computer has cleaned up a low disk by itself; an older server's 422 drops it for ten minutes.
     disk_cleanup: DiskCleanupReadiness | None = None
+    # Each bot's session worktrees and their size; an older server's 422 drops it for ten minutes.
+    session_worktrees: SessionWorktreesReadiness | None = None
     # Bots run as their own user here (runner-rs/src/isolation.rs), so a Tico model may run (backend/models_preset.py).
     isolated: bool | None = None
     relationship_lanes: bool | None = None
@@ -1689,6 +832,7 @@ class StructuredReadiness(Contract):
             data.pop("disk", None)
         for field in (
             "disk_cleanup",
+            "session_worktrees",
             "container_exec",
             "github_auth",
             "browser_launch",
@@ -1768,6 +912,9 @@ class WorktreeStatus(Contract):
     last_commit: str | None = Field(default=None, max_length=100)
     size_mb: float = Field(default=0, ge=0)
     error: str | None = Field(default=None, max_length=300)
+    # The head the computer last copied to the checkout's wip/ branch, and why its latest copy failed (task #3448).
+    backed_up: str | None = Field(default=None, pattern=r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+    backup_error: str | None = Field(default=None, max_length=300)
     # The record's `updated_at` stamp this report was built from; a report older than the record is stale.
     record_updated: str | None = Field(default=None, max_length=40)
 
@@ -1861,6 +1008,9 @@ class Heartbeat(Contract):
     # The commit it runs: an image's release-manifest.json, else its checkout's HEAD; "" when it cannot say.
     commit: str | None = Field(default=None, pattern=r"^([0-9a-f]{40}|[0-9a-f]{64})?$")
     kind: Literal["mac", "linux", "docker"] | None = None
+    # Which package started it: "runner" through the legacy runner/ package (runner/cloud_machine.py; runner/__main__.py
+    # is deleted), else "runner_support". Sent once runners/desired says runner_entry; None from an older runner.
+    entry: Literal["runner", "runner_support"] | None = None
     update: "RunnerUpdate | None" = None
     # A restart a person asked for that has not happened yet (runner-rs runner.rs): sent until the runner restarts.
     restart: "RunnerRestart | None" = None
@@ -1958,581 +1108,6 @@ class AgentHeartbeat(Contract):
     profile: str = Field(default="", max_length=100)
     detail: str = Field(default="", max_length=500)
     tools: list[ToolRegister] | None = None
-
-
-class BotOwners(Contract):
-    owners: list[ID] = Field(min_length=1, max_length=50)
-    expected_revision: int = Field(ge=1)
-
-
-class AccessAudience(Contract):
-    """One level of a bot's access: everyone, or these people, teams and bots."""
-
-    everyone: bool = False
-    people: list[ID] = Field(default_factory=list, max_length=500)
-    teams: list[ID] = Field(default_factory=list, max_length=500)
-    bots: list[Slug] = Field(default_factory=list, max_length=500)
-
-
-class BotAccess(Contract):
-    see: AccessAudience
-    read: AccessAudience
-    write: AccessAudience
-    revision: int = Field(ge=1)
-    # Agent Ops making the change the requester asked for in chat ("turn", or their message's id).
-    on_behalf_of: ID | None = None
-
-
-class TeammateAccess(Contract):
-    """A person's or a group's See, Read and Write (backend/teammate_access.py), in a bot's shape. `revision` is the
-    one the editor read: 0 while they still have the defaults."""
-
-    see: AccessAudience
-    read: AccessAudience
-    write: AccessAudience
-    revision: int = Field(ge=0)
-    on_behalf_of: ID | None = None
-
-
-# A bot's instructions (its AGENTS.md) as a person reviewed them, one limit wherever they are sent: registering a bot,
-# adding one from the catalog and the first-run wizard. The longest shipped template is about half of it, and
-# backend/tests/test_onboarding.py checks every one against it.
-INSTRUCTIONS_MAX = 50_000
-
-
-class BotRegister(Contract):
-    """Register a bot with the server, planned, before Agent Ops builds its repository. Left out, the slug is
-    picked from the name (or the template's name)."""
-
-    slug: Slug | None = None
-    display_name: str = Field(default="", max_length=100)
-    description: str = Field(default="", max_length=2000)
-    reports_to: ID | None = None
-    template: str = Field(default="", max_length=80)
-    instructions: str = Field(default="", max_length=INSTRUCTIONS_MAX)
-    title_prefix: str = Field(default="", max_length=100)
-    model: ID | None = None
-    build: bool = False
-    on_behalf_of: ID | None = None
-
-
-class CopiedTool(Contract):
-    """What the original's `tools:` names about a credential it needs: the variable's name, never a value."""
-
-    service: str = Field(default="", max_length=100)
-    env: str = Field(pattern=r"^[A-Z_][A-Z0-9_]*$", max_length=100)
-
-
-class BotCopy(Contract):
-    """Copy a bot into a new, independent one the requester owns (backend/bot_copy.py). `sha` and `tools` are what the computer
-    that holds the original's repository read from it; the new repository is made on that computer."""
-
-    slug: Slug | None = None
-    display_name: str = Field(default="", max_length=100)
-    with_memory: bool = False
-    computer: str = Field(default="", max_length=200)
-    sha: str = Field(default="", pattern=r"^([0-9a-f]{40})?$")
-    tools: list[CopiedTool] = Field(default_factory=list, max_length=50)
-
-
-class BotUpdateFromOriginal(Contract):
-    """Without `applied_sha`: what a copy was copied from. With it: the original's commit the copy is now up to date with."""
-
-    applied_sha: str = Field(default="", pattern=r"^([0-9a-f]{40})?$")
-
-
-class SuggestedFile(Contract):
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=False)  # a file's own whitespace is its content
-    path: str = Field(min_length=1, max_length=300)
-    content: str | None = Field(default=None, max_length=200_000)  # None: the copy deleted it
-
-
-class BotSuggest(Contract):
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=False)
-    files: list[SuggestedFile] = Field(min_length=1, max_length=50)
-    diff: str = Field(default="", max_length=100_000)
-    held_back: list[str] = Field(default_factory=list, max_length=100)
-    title: str = Field(default="", max_length=200)
-
-
-class SkillCopy(Contract):
-    skill: str = Field(pattern=r"^[a-z0-9][a-z0-9._-]{0,79}$")
-    to: list[Slug] = Field(min_length=1, max_length=20)
-
-
-class SkillFile(Contract):
-    """One text file of a skill folder. Its path and size are checked by the rules in clients/skills.py, not here."""
-
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=False)  # a file's own whitespace is its content
-    path: str
-    content: str
-
-
-class SkillSource(Contract):
-    """Where a proposal came from, as the proposer names it; the server says who proposed it (backend/skills.py)."""
-
-    repo_path: str | None = Field(default=None, max_length=300)
-    url: str | None = Field(default=None, max_length=500)
-
-
-class SkillPropose(Contract):
-    name: str
-    files: list[SkillFile]
-    source: SkillSource | None = None
-    note: str = Field(default="", max_length=200)
-    base_version: int | None = Field(default=None, ge=1)
-    task_id: str | None = Field(default=None, max_length=200)
-
-
-class SkillApprove(Contract):
-    acknowledged: bool = False
-
-
-class SkillDecline(Contract):
-    reason: str = Field(min_length=1, max_length=300)
-
-
-class SkillInstall(Contract):
-    target_type: Literal["Bot", "Human"]
-    target_id: ID
-    version_policy: Literal["latest", "pinned"] = "latest"
-    pinned_version: int | None = Field(default=None, ge=1)
-
-
-class SkillTarget(Contract):
-    target_type: Literal["Bot", "Human"]
-    target_id: ID
-
-
-class SkillInstallBulk(Contract):
-    targets: list[SkillTarget] = Field(min_length=1, max_length=200)
-    version_policy: Literal["latest", "pinned"] = "latest"
-    pinned_version: int | None = Field(default=None, ge=1)
-
-
-class BotCoOwners(Contract):
-    """Add or remove people who own a bot (its creator is the first)."""
-
-    add: list[ID] = Field(default_factory=list, max_length=50)
-    remove: list[ID] = Field(default_factory=list, max_length=50)
-    on_behalf_of: ID | None = None
-
-    @model_validator(mode="after")
-    def has_change(self):
-        if not (self.add or self.remove):
-            raise ValueError("Name someone to add or remove")
-        return self
-
-
-class GroupMembers(Contract):
-    """Teammates of a group: humans by id, bots by slug."""
-
-    people: list[ID] = Field(default_factory=list, max_length=200)
-    bots: list[ID] = Field(default_factory=list, max_length=200)
-
-
-class GroupCreate(Contract):
-    """A new group: a name, where it nests (a group id; none = top level) and who is in it from the start."""
-
-    name: str = Field(min_length=1, max_length=60)
-    parent: ID | None = None
-    add: GroupMembers = Field(default_factory=GroupMembers)
-    bet_id: ID | None = None  # the strategy bet the group serves (owner only)
-    lead: str | None = Field(default=None, max_length=200)  # `bot:<slug>` or `person:<id>`, a teammate of the group
-
-
-class GroupUpdate(Contract):
-    """Rename a group, move it under another (`parent`; "" = top level), and add or remove teammates. A teammate
-    added to a group leaves the one it was in."""
-
-    name: str | None = Field(default=None, min_length=1, max_length=60)
-    parent: str | None = Field(default=None, max_length=200)
-    add: GroupMembers = Field(default_factory=GroupMembers)
-    remove: GroupMembers = Field(default_factory=GroupMembers)
-    bet_id: str | None = Field(default=None, max_length=200)  # "" unlinks it from its bet (owner only)
-    lead: str | None = Field(default=None, max_length=200)  # `bot:<slug>` or `person:<id>`; "" = no lead
-
-
-class ReportOrder(Contract):
-    """A manager's direct reports in the order the team chart shows them: bot slugs and human ids (`bot:` or `human:`
-    in front when one could be either). Reports left out keep their places."""
-
-    reports: list[ID] = Field(min_length=1, max_length=200)
-
-
-class BotDefinitionCreate(Contract):
-    private_tasks_default: StrictBool = False
-    slug: Slug | None = None  # left out, picked from the display name
-    display_name: str = Field(min_length=1, max_length=100)
-    description: str = Field(default="", max_length=2000)
-    reports_to: ID | None = None
-    status: Literal["active", "paused", "planned"] = "planned"
-    repo: Repo = ""
-    thread_mode: Literal["personal", "shared"] = "personal"
-    shared: bool = False
-    model: str = Field(default="", max_length=200)
-    effort: str = Field(default="", max_length=200)
-    harness: ID | None = None
-    # Where its conversation compacts; left out, it follows its model's default (backend/providers.py compact_default).
-    compact_at: CompactAt | None = None
-    operator: ID | None = None
-    # Who the bot works for (shared-room members). Left out, that is its operator; who may use it is
-    # its access (docs/permissions.md), which starts Open.
-    owners: list[ID] = Field(default_factory=list, max_length=50)
-    runner_id: ID | None = None
-    # "Add from catalog": the template this bot is built from and the instructions a person
-    # reviewed for it. Both are empty for a bot typed in by hand.
-    template: str = Field(default="", max_length=80)
-    instructions: str = Field(default="", max_length=INSTRUCTIONS_MAX)
-    # A bot moving here from another server (its address or name): its repository, made there long before this bot,
-    # is this company's own from the start, whatever its name (backend/repositories.py, Homes).
-    moved_from: str = Field(default="", max_length=200)
-
-
-class BotBranch(Contract):
-    runner_id: ID | None = None
-
-
-class OnboardingComplete(Contract):
-    """Mark onboarding complete (a person above the bot), or the bot's own "I'm ready" with what it learned."""
-
-    summary: Annotated[str, Field(max_length=2000)] = ""
-
-
-class SeatCreate(Contract):
-    """A Recruiting seat: a role on the org chart with its job description and reporting line, and no bot."""
-
-    title: Annotated[str, Field(min_length=1, max_length=120)]
-    description: Annotated[str, Field(max_length=8000)] = ""
-    reports_to: Annotated[str, Field(max_length=200)] = (
-        ""  # `human:<id>`, a bot's slug or `seat:<id>`; the caller by default
-    )
-    team: Annotated[str, Field(max_length=100)] = ""
-
-
-class SeatBatchCreate(Contract):
-    """A single confirmed group of Recruiting seats."""
-
-    seats: Annotated[list[SeatCreate], Field(min_length=1, max_length=50)]
-
-
-class SeatUpdate(Contract):
-    title: Annotated[str, Field(min_length=1, max_length=120)] | None = None
-    description: Annotated[str, Field(max_length=8000)] | None = None
-    reports_to: Annotated[str, Field(min_length=1, max_length=200)] | None = None
-    team: Annotated[str, Field(max_length=100)] | None = None
-
-
-class SeatDraft(Contract):
-    """A job description for a seat not posted yet, drafted from its title (backend/recruiting.py `draft`)."""
-
-    title: Annotated[str, Field(min_length=1, max_length=120)]
-    reports_to: Annotated[str, Field(max_length=200)] = ""
-    team: Annotated[str, Field(max_length=100)] = ""
-    redraft: bool = False  # one model rewrite, when the server has a key
-
-
-class SeatHire(Contract):
-    """The candidate picked for a seat: a Tico template, on its suggested model unless `model` names another, named
-    after the seat unless `name` says otherwise, and on `runner_id`'s computer when one is chosen."""
-
-    template: Annotated[str, Field(min_length=1, max_length=80)]
-    model: Annotated[str, Field(max_length=200)] = ""
-    name: Annotated[str, Field(max_length=100)] = ""
-    runner_id: ID | None = None
-    # With `model`: the harness and effort picked with it, and where its conversation compacts (left out, the model's default).
-    harness: ID | None = None
-    effort: Annotated[str, Field(max_length=200)] = ""
-    compact_at: CompactAt | None = None
-
-
-class BotArchive(Contract):
-    successor: ID | None = None  # a bot that takes its open tasks and any team it roots
-    expected_revision: int = Field(ge=1)
-    # A Hermes bot's agent keeps its credential after the bot is archived and keeps reporting in to a bot that
-    # no longer answers; revoking it with the archive is the default (backend/agents.py).
-    revoke_agent: bool = True
-    # Agent Ops applying a person's own request, as for a definition change (backend/app.py).
-    on_behalf_of: ID | None = None
-
-
-class BotDefinitionUpdate(Contract):
-    private_tasks_default: StrictBool | None = None
-    # A new slug: the label people type (@slug) and read. The bot's id, its history and every reference keep as they are.
-    slug: Slug | None = None
-    template: str | None = Field(default=None, max_length=80)
-    display_name: str | None = Field(default=None, min_length=1, max_length=100)
-    description: str | None = Field(default=None, max_length=2000)
-    reports_to: ID | None = None
-    bot_contact: Literal["open", "replies", "tasks"] | None = None
-    status: Literal["active", "paused", "planned"] | None = None
-    repo: Annotated[str, Field(min_length=1, max_length=200), AfterValidator(repo_reference)] | None = None
-    thread_mode: Literal["personal", "shared"] | None = None
-    # Temporary work expected to end: a flag, not "Project"/"Temp" in the name.
-    temp: bool | None = None
-    shared: bool | None = None
-    session: Literal["bot", "task"] | None = None
-    # Unset or `parent`: a subtask continues its parent task's session (hubdb.session_root); `own`: its own session.
-    subtask_session: Literal["parent", "own"] | None = None
-    # `on`: each task the bot owns is worked as a goal (execution.task_goal); unset or `off`: not.
-    task_goal: Literal["on", "off"] | None = None
-    # `check`: a subtask it is handed under another's task runs on the company's check model
-    # (check_models.review_default); unset or `own`: its own model.
-    review_model: Literal["check", "own"] | None = None
-    # `on`: each run's raw provider stream is kept a week for replay fixtures (backend/stream_capture.py); owner only.
-    capture_stream: Literal["on", "off"] | None = None
-    # Subscribe to updates: which feeds it hears about as quiet notes (backend/update_feeds.py); empty is none.
-    update_subscriptions: list[Literal["templates", "tico"]] | None = Field(default=None, max_length=2)
-    expected_revision: int = Field(ge=1)
-    # Agent Ops applying a person's own request: the id of that person's message to Agent Ops. The
-    # change is checked as that person, never as Agent Ops (backend/bot_status_routes.py update_bot).
-    on_behalf_of: ID | None = None
-
-    @model_validator(mode="after")
-    def has_change(self):
-        if not (self.model_fields_set - {"expected_revision", "on_behalf_of"}):
-            raise ValueError("Provide at least one bot definition field to change")
-        return self
-
-
-class BotGoals(Contract):
-    goals: str = Field(default="", max_length=8000)
-
-
-RoutineKey = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$")]
-
-
-class RoutineCreate(Contract):
-    """A routine: what a bot is told, and when (backend/routines.py). `cron` (five fields, in
-    `timezone`) or `on` (an event the hub emits), never both. `key` names the routine stably so
-    creating it again updates it instead of adding a twin."""
-
-    title: str = Field(min_length=1, max_length=300)
-    text: str = Field(default="", max_length=100_000)
-    cron: str = Field(default="", max_length=100)
-    on: str = Field(default="", max_length=100)
-    timezone: str = Field(default="", max_length=100)
-    enabled: bool = True
-    key: RoutineKey | None = None
-
-
-class RoutineUpdate(Contract):
-    title: str | None = Field(default=None, min_length=1, max_length=300)
-    text: str | None = Field(default=None, max_length=100_000)
-    cron: str | None = Field(default=None, max_length=100)
-    on: str | None = Field(default=None, max_length=100)
-    timezone: str | None = Field(default=None, max_length=100)
-    enabled: bool | None = None
-
-
-class PersonUpdate(Contract):
-    # The line under their name and the description under that.
-    title: str | None = Field(default=None, max_length=120)
-    about: str | None = Field(default=None, max_length=2000)
-    goals: str | None = Field(default=None, max_length=8000)
-    notes: str | None = Field(default=None, max_length=20_000)
-    # Their GitHub login ("" clears it): a review request naming it puts them on the linked task.
-    github: str | None = Field(default=None, pattern=r"^@?[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})?$|^$")
-    notify_slack_bot_messages: bool | None = None
-    # Whether the Assistant drafts their daily update (on unless turned off).
-    update_draft: bool | None = None
-    # Browser notifications for Needs you while the page is in the background (off unless turned on).
-    notify_browser: bool | None = None
-    # Email digests of the threads they follow on digest (off unless turned on by the person; on by default).
-    email_digest: bool | None = None
-    # Bots whose messages to this person stay in Tico even while bot messages in Slack are on.
-    slack_muted_bots: list[Slug] | None = Field(default=None, max_length=200)
-    # Where this person sits on the org chart: another person's id, or "" for the top.
-    reports_to: str | None = Field(default=None, max_length=80)
-    # Someone who no longer works here is removed from the org chart. The
-    # owner takes someone off the org chart; their history stays, they drop out of every list.
-    left: bool | None = None
-    # Agent Ops making the change a person asked for in chat, as that person (app.delegated_identity).
-    on_behalf_of: ID | None = None
-
-    @model_validator(mode="after")
-    def has_change(self):
-        if not (self.model_fields_set - {"on_behalf_of"}):
-            raise ValueError(
-                "Provide title, about, goals, notes, notify_slack_bot_messages, update_draft, notify_browser, email_digest, slack_muted_bots, github, reports_to or left"
-            )
-        return self
-
-
-class BotPlacement(Contract):
-    runner_id: ID
-    expected_generation: int = Field(ge=0)
-    expected_revision: int = Field(ge=1)
-    on_behalf_of: ID | None = None
-
-
-class BotModel(Contract):
-    model: ID
-    effort: ID | None = None
-    harness: ID | None = None
-    expected_revision: int = Field(ge=1)
-
-
-class BotFallbackChoice(Contract):
-    harness: ID
-    model: ID
-    effort: ID | None = None
-    # Where it compacts while on the fallback; none is "Same as bot", lowered to fit its model (providers.with_compact_default).
-    compact_at: CompactAt | None = None
-
-
-class BotFallback(Contract):
-    fallback: BotFallbackChoice | None = None
-    expected_revision: int = Field(ge=1)
-
-
-class BotTurnsAtOnce(Contract):
-    # Required, as for a computer: omission is refused; null is no limit.
-    turns_at_once: int | None = Field(
-        ...,
-        ge=1,
-        le=256,
-        strict=True,
-        description="Most turns this bot runs at once across all computers. Null is no limit.",
-    )
-    expected_revision: int
-
-
-class BotManagesReports(Contract):
-    """Whether this bot changes its direct reports' model, task model, name and description (backend/report_managers.py).
-    A person who manages the bot sets it; the team rule `managers_manage_reports` is the owner's."""
-
-    manages_reports: StrictBool
-    expected_revision: int = Field(ge=1)
-
-
-class BotTaskChoice(Contract):
-    """What a bot's tasks run on. Each part is optional on its own: no model is the bot's own model, so this can set
-    only the task effort or only the task context length (backend/task_models.py)."""
-
-    harness: ID | None = None
-    model: ID | None = None
-    effort: ID | None = None
-    compact_at: CompactAt | None = None
-
-
-class BotTaskModel(Contract):
-    task_model: BotTaskChoice | None = Field(
-        None,
-        description="Harness, model, effort and context length for the "
-        "bot's tasks; a missing model is the bot's own, and null clears all of it",
-    )
-    expected_revision: int = Field(ge=1)
-
-
-class BotCompactAt(Contract):
-    # Required: null clears the saved size, and the bot follows its model's default again (providers.compact_default).
-    compact_at: CompactAt | None = Field(
-        description="Where the bot's conversation compacts, in tokens; null puts it back on its model's default"
-    )
-    expected_revision: int = Field(ge=1)
-
-
-class BotOutputStyle(Contract):
-    # Required: null or "Default" clears it, back to Claude Code's own. Kept on any harness; only a Claude Code turn
-    # uses it (backend/harnesses.py output_style).
-    output_style: OutputStyle | None = Field(
-        description="Claude Code's output style for the bot's turns; null or Default is Claude Code's own"
-    )
-    expected_revision: int = Field(ge=1)
-
-
-class BotVerbosity(Contract):
-    # Required: null clears it, back to the model's own. Kept on any harness; only a Codex turn uses it.
-    verbosity: Verbosity | None = Field(
-        description="Codex's model_verbosity for the bot's turns; null is the model's own"
-    )
-    expected_revision: int = Field(ge=1)
-
-
-class BotTaskCondition(Contract):
-    """One row of a filter tab (backend/bot_task_tabs.py FIELDS): a task must match every row. A list value is "any
-    of"; days are whole numbers. bot_task_tabs.condition checks each value against the field."""
-
-    field: Literal[
-        "status",
-        "stage",
-        "pipeline",
-        "assigned_to",
-        "asked_by",
-        "waiting_on",
-        "needs",
-        "created_within",
-        "updated_within",
-        "done_within",
-        "due",
-        "label",
-    ]
-    value: int | str | list[str]
-
-
-class BotTaskTab(Contract):
-    """One tab over a bot's task list (backend/bot_task_tabs.py): an editable default filter, Done recently, or a
-    custom filter of rows that a task must all match. `types`, `states` and `waiting_on` are Task-list tabs 2/3's
-    filter, still accepted and stored as rows."""
-
-    name: str = Field(min_length=1, max_length=40)
-    builtin: Literal["needs", "active", "blocked", "done"] | None = None
-    show_count: bool = True
-    conditions: list[BotTaskCondition] = Field(default_factory=list, max_length=20)
-    types: list[str] = Field(default_factory=list, max_length=50)
-    states: list[Literal["open", "done", "closed"]] = Field(default_factory=list, max_length=3)
-    waiting_on: Literal["", "me", "person", "bot"] = ""
-
-
-SIDEBAR_ITEMS = 60  # pages and cards on one bot's sidebar (backend/cards.py PLACE_MAX)
-SIDEBAR_WIDGETS = 5 + SIDEBAR_ITEMS  # widgets on one saved sidebar layout, its built-ins with them; a position <= this
-
-
-class BotSidebarWidget(Contract):
-    """One widget of a bot's sidebar: hidden, and a height in pixels it grows to at most (none: its natural height;
-    Tasks: 500)."""
-
-    id: str = Field(
-        pattern=r"^(tasks|updates|files|tools|routines|(page|card):[A-Za-z0-9_.-]{1,100})$",
-        description="A built-in widget, or a pinned page (page:<file id>) or card (card:<id>)",
-    )
-    hidden: bool = False
-    height: int | None = Field(default=None, ge=80, le=2000)
-
-
-class BotSidebarWidgetEdit(Contract):
-    """One widget hidden or shown, or moved: a position counts every widget on the sidebar, 0 the top."""
-
-    hidden: bool | None = None
-    position: int | None = Field(default=None, ge=0, le=SIDEBAR_WIDGETS)
-
-
-class BotTaskTabs(Contract):
-    # No cap on how many tabs (Task-list tabs spec): the request body limit bounds one write. Leaving widgets out keeps
-    # the saved ones.
-    tabs: list[BotTaskTab] | None
-    widgets: list[BotSidebarWidget] | None = Field(default=None, max_length=SIDEBAR_WIDGETS)
-
-
-class BotTransitionCreate(Contract):
-    kind: Literal["model", "machine"]
-    model: ID | None = None
-    effort: ID | None = None
-    harness: ID | None = None
-    runner_id: ID | None = None
-    expected_revision: int = Field(ge=1)
-    expected_generation: int = Field(default=0, ge=0)
-    # Agent Ops applying a person's own request, as for a definition change (backend/app.py).
-    on_behalf_of: ID | None = None
-
-    @model_validator(mode="after")
-    def exact_target(self):
-        if self.kind == "model" and (not self.model or self.runner_id):
-            raise ValueError("A model transition requires a model and optional effort")
-        if self.kind == "machine" and (not self.runner_id or self.model or self.effort or self.harness):
-            raise ValueError("A machine transition requires only runner_id")
-        return self
 
 
 class SettingsUndo(Contract):
@@ -2689,153 +1264,6 @@ class StrategyBotDecision(Contract):
 
 class UsageCountNotice(Contract):
     state: Literal["shown", "dismissed"]
-
-
-class AccessPersonAdd(Contract):
-    name: str = Field(default="", max_length=120)
-    email: str = Field(min_length=3, max_length=320)
-    title: str = Field(default="", max_length=120)
-    team: str = Field(default="", max_length=80)
-    reports_to: str = Field(default="", max_length=80)
-    # Agent Ops adding the person the requester asked for: "turn" or the id of their message to it. A
-    # Confirm card comes back instead of a person until the requester clicks it.
-    on_behalf_of: ID | None = None
-
-
-class AccessPersonEdit(Contract):
-    """The owner's edits to one person. `left: false` brings back someone marked as left."""
-
-    name: str | None = Field(default=None, max_length=120)
-    email: str | None = Field(default=None, max_length=320)
-    title: str | None = Field(default=None, max_length=120)
-    team: str | None = Field(default=None, max_length=80)
-    left: bool | None = None
-    sign_in: bool | None = None  # off keeps them on the roster but refuses their sign-in and tokens
-    bot_admin: bool | None = None  # the old name for role: admin
-    # Owners set roles; owners and admins set what a member may do (docs/permissions.md).
-    role: Literal["admin", "member"] | None = None
-    create_bots: bool | None = None
-    add_people: bool | Literal["default"] | None = None
-    # Who this person's message bot is ("" takes it away), and the address it reads for them when that is not
-    # their sign-in email (the Google Workspace may be on another domain). Together they are what lets the bot's
-    # runs ask their computer for a mail token: only owners and admins set them (docs/mail.md).
-    inbox_bot: str | None = Field(default=None, max_length=80)
-    mailbox: str | None = Field(default=None, max_length=320)
-    # Agent Ops making the change a person asked for in chat (a Confirm card for the risky ones).
-    on_behalf_of: ID | None = None
-
-
-class AccessLimits(Contract):
-    """How many active bots one member may have."""
-
-    member_bot_limit: int = Field(ge=0, le=1000)
-    on_behalf_of: ID | None = None
-
-
-class PageOwnerSet(Contract):
-    """A page's owner (backend/page_owners.py): a bot's id or slug, or null for no owner (the page has no Chat)."""
-
-    bot: str | None = None
-
-
-class KeyGrantRow(Contract):
-    """One row of the Tools owner's proposal (backend/key_grants.py): a key saved in the Tools chat, by name; a tool,
-    by id or name; read or read_write; the bots, by slug or id."""
-
-    key: str = Field(min_length=1, max_length=150)
-    tool: str = Field(min_length=1, max_length=200)
-    level: Literal["read", "read_write"] = "read"
-    bots: list[str] = Field(min_length=1, max_length=10)
-
-
-class KeyGrantProposal(Contract):
-    """The Tools owner's proposal in its chat with a person (`thread_id`); the server builds the card from it."""
-
-    thread_id: str = Field(min_length=1, max_length=200)
-    rows: list[KeyGrantRow] = Field(min_length=1, max_length=20)
-    note: str = Field(default="", max_length=500)
-
-
-class PageChatCardRow(Contract):
-    """One goal on a page chat's card: its title, and optionally its owner (a person or bot; the person by default) and
-    the goal it serves."""
-
-    title: str = Field(min_length=1, max_length=300)
-    owner: ID | None = None
-    parent_id: ID | None = None
-
-
-class PageChatCard(Contract):
-    """A page owner bot's card for a person who just wrote to it from that page (backend/page_chat_cards.py)."""
-
-    page: str = Field(min_length=1, max_length=40)
-    for_person: ID
-    rows: list[PageChatCardRow] = Field(min_length=1, max_length=50)
-
-
-class KeyGrantGrant(Contract):
-    """Grant on the card: the positions of the rows kept (null: all)."""
-
-    keep: list[int] | None = Field(default=None, max_length=20)
-    # The loss preview the card showed (Needs you's `losses`): a 409 when who keeps and loses access moved since.
-    seen: str | None = Field(default=None, max_length=40)
-    # "original": `keep` names places on the card as it was proposed (Needs you's `at`), which a deleted tool's row
-    # does not shift. Without it, a card with a row gone answers 409: read it again.
-    positions: Literal["original"] | None = None
-
-
-class AccessRules(Contract):
-    """Team rules the owner tightens (backend/team_rules.py); only what is sent changes."""
-
-    assistant_direct: bool | None = None
-    assistant_approvals: bool | None = None
-    # A Confirm card saved before the rename (#4863) still sends the rules' old names.
-    agent_ops_direct: bool | None = Field(
-        default=None, validation_alias=AliasChoices("agent_ops_direct", "botops_direct")
-    )
-    agent_ops_manages_bots: bool | None = Field(
-        default=None, validation_alias=AliasChoices("agent_ops_manages_bots", "botops_manages_bots")
-    )
-    admin_credentials: bool | None = None
-    members_store_credentials: bool | None = None
-    admin_sql: bool | None = None
-    member_tokens: bool | None = None
-    health_monitor_reports: bool | None = None
-    bot_reports_direct: bool | None = None
-    bots_go_ahead: bool | None = None
-    support_access: bool | None = None
-    topic_fresh: bool | None = None
-    managers_manage_reports: bool | None = None
-    org_rule_checks: bool | None = None
-    go_ahead_days: Annotated[int, Field(strict=True, ge=1, le=14)] | None = None
-    report_creates_per_week: Annotated[int, Field(strict=True, ge=0, le=50)] | None = None
-    report_archives_per_week: Annotated[int, Field(strict=True, ge=0, le=50)] | None = None
-
-
-class AccessAllowUpdate(Contract):
-    """Who may join by signing in. `expected_revision` is the revision the editor read."""
-
-    allowed: list[str] = Field(max_length=500)
-    allowed_domains: list[str] = Field(max_length=100)
-    expected_revision: int = Field(default=0, ge=0)
-
-
-class OwnerTransfer(Contract):
-    person: ID
-    previous_owner_bot_admin: bool = False
-    expected_revision: int = Field(default=0, ge=0)
-    # The client only sends this after its confirm dialog.
-    confirm: Literal[True]
-
-
-class OwnerEmailChange(Contract):
-    """The owner's own new sign-in address, typed twice (backend/access.py change_owner_email)."""
-
-    email: str = Field(max_length=320)
-    confirm_email: str = Field(max_length=320)
-    expected_revision: int = Field(default=0, ge=0)
-    # The client only sends this after its confirm dialog.
-    confirm: Literal[True]
 
 
 # The org builder's departments (templates/groups.yaml, backend/recruit_rank.py DEPARTMENT_IDS).
@@ -3042,6 +1470,20 @@ class BackgroundDone(Contract):
     commands: list[BackgroundCommand] = Field(min_length=1, max_length=20)
 
 
+class LateReply(Contract):
+    """What a kept Antigravity process said after its attempt's turn ended: its reply, and the permissions it asked for
+    then, held for the next turn to give (runner-rs/src/hosts/antigravity.rs `between`, afterwatch.rs `late_reply`)."""
+
+    text: str = Field(default="", max_length=8000)
+    asked: list[Annotated[str, Field(max_length=300)]] = Field(default_factory=list, max_length=10)
+
+    @model_validator(mode="after")
+    def said_something(self):
+        if not self.text.strip() and not any(a.strip() for a in self.asked):
+            raise ValueError("A late reply carries its text or what it asked")
+        return self
+
+
 class StreamCapture(Contract):
     """A run's raw provider stream, one JSON record per line (runner-rs/src/capture.rs)."""
 
@@ -3049,6 +1491,18 @@ class StreamCapture(Contract):
     frames: str = Field(min_length=1, max_length=5_200_000)
     truncated: bool = False
     dropped_bytes: int = Field(default=0, ge=0, le=10**12)
+
+
+class RunFailure(Contract):
+    """What kind of failure ended the turn, as the harness's own fields showed it (runner-rs/src/hosts/failure.rs,
+    feature `run_failure`): it decides over the words of its error. `retryable` false is a request that fails the same
+    way again (an HTTP 413, an unsupported CLI version, a lost sign-in); `capacity` a busy model rather than the login's
+    quota."""
+
+    kind: Literal["usage_limit", "provider_error", "transport_error", "permission_error", "validation_error"]
+    code: str | None = Field(default=None, max_length=80)
+    retryable: bool | None = None
+    capacity: bool = False
 
 
 class AuthRejected(Contract):
@@ -3141,6 +1595,15 @@ class RunSession(Contract):
     detail: str | None = Field(default=None, max_length=500)
 
 
+class RunNotes(Contract):
+    """What the turn's prompt did with each notes list its claim offered (backend/pipeline_notes.py, runner-rs/src/prompt.rs
+    notes_sent): `given` in full, `held` left out because the session already holds it, `retracted` an earlier list
+    said to no longer apply. A list neither offered nor retracted is left out."""
+
+    pipeline: Literal["given", "held", "retracted"] | None = None
+    stage: Literal["given", "held", "retracted"] | None = None
+
+
 class RunTimings(Contract):
     """Where a turn's time went on its computer, up to its result (runner-rs/src/flight.rs timings, feature
     `run_timings`): when the runner claimed it on its own clock (Unix seconds), each mark's milliseconds since then, and
@@ -3188,6 +1651,7 @@ class Completion(Contract):
     )
     primary_held: bool = False  # the claim held the bot's own login (config `primary_held`): the runner never tried it
     auth_rejected: AuthRejected | None = None  # the provider refused this computer's key or sign-in
+    failure: RunFailure | None = None  # feature `run_failure`: the typed failure, over its error's words
     usage: RunUsage | None = None  # the run's token counts and the model that ran it
     # Inputs this run took from `attempts/{aid}/inputs` but never gave the runtime (the turn ended between
     # the poll and the steer). They go back to the queue whatever the outcome, not settled with the run.
@@ -3200,6 +1664,8 @@ class Completion(Contract):
     rotated: RunRotation | None = None
     # Whether the run resumed the thread's session or started a new one, and why (feature `run_session`).
     session: RunSession | None = None
+    # What the prompt did with the task's notes lists (feature `run_notes`): how anyone checks they reached the bot.
+    notes: RunNotes | None = None
     timings: RunTimings | None = None  # feature `run_timings`
 
 
@@ -3820,7 +2286,7 @@ class PageCheck(Contract):
     text: str = Field(max_length=200_000)
 
 
-# Growth (backend/growth.py)
+# Growth (backend/modules/growth/growth.py)
 class GrowthChannelCreate(Contract):
     slug: Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9-]{0,39}$")]
     name: Annotated[str, Field(min_length=1, max_length=80)]
@@ -3852,7 +2318,7 @@ class GrowthChannelUpdate(Contract):
     segment: str | None = Field(default=None, max_length=80)  # a segment's slug or name; "" or null is company-wide
 
 
-# A segment (backend/growth_segments.py): who the team sells to. Blank money and minimum fall back to the settings.
+# A segment (backend/modules/growth/growth_segments.py): who the team sells to. Blank money and minimum fall back to the settings.
 class GrowthSegmentCreate(Contract):
     slug: Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9-]{0,39}$")]
     name: Annotated[str, Field(min_length=1, max_length=80)]
@@ -3882,13 +2348,13 @@ class GrowthLineUse(Contract):
     use: Literal["trace", "source"]
 
 
-# A synced source's kind (backend/growth_sync.py): file import, database query, Finance ad spend
-# (backend/growth_finance.py) and bot cost.
+# A synced source's kind (backend/modules/growth/growth_sync.py): file import, database query, Finance ad spend
+# (backend/modules/growth/growth_finance.py) and bot cost.
 GrowthSyncKind = Literal["file", "db_query", "finance_ad_spend", "bot_cost"]
 
 
 class GrowthSyncMap(Contract):
-    # "customers": each run posts customer rows (backend/growth_customers.py) and maps no numbers.
+    # "customers": each run posts customer rows (backend/modules/growth/growth_customers.py) and maps no numbers.
     shape: Literal["numbers", "customers"] | None = None
     month: str | None = Field(default=None, min_length=1, max_length=80)
     channel: str | None = Field(default=None, min_length=1, max_length=80)
@@ -3917,7 +2383,7 @@ class GrowthSourceCreate(Contract):
 
 
 class GrowthProposal(Contract):
-    """A bot's channel, source or both, that it will own, for the owner or an admin to OK (backend/growth_proposals.py)."""
+    """A bot's channel, source or both, that it will own, for the owner or an admin to OK (backend/modules/growth/growth_proposals.py)."""
 
     channel: GrowthChannelCreate | None = None
     source: GrowthSourceCreate | None = None
@@ -3982,7 +2448,7 @@ class GrowthSettingsUpdate(Contract):
     key_readers: list[Annotated[str, Field(max_length=200)]] | None = Field(default=None, max_length=50)
 
 
-# Customer facts (backend/growth_customers.py): CSV text, or rows as objects. The cells are checked by the load itself,
+# Customer facts (backend/modules/growth/growth_customers.py): CSV text, or rows as objects. The cells are checked by the load itself,
 # whose refusals never echo a value; nothing here constrains a cell, so the contract's 422 has none to echo either.
 class GrowthCustomersLoad(Contract):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=False, defer_build=True)
@@ -3996,7 +2462,7 @@ class GrowthCustomersLoad(Contract):
         return self
 
 
-# Growth core pushes (backend/growth_core.py): cohort rows or costs of one source, as CSV text or rows as objects. The
+# Growth core pushes (backend/modules/growth/growth_core.py): cohort rows or costs of one source, as CSV text or rows as objects. The
 # cells are checked by the push itself, so a refusal names the column and row, never a value.
 class GrowthCorePush(Contract):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=False, defer_build=True)
@@ -4011,7 +2477,7 @@ class GrowthCorePush(Contract):
         return self
 
 
-# Tools (backend/mailboxes.py): connect a mailbox, and who can use it.
+# Tools (backend/modules/channels/mail/mailboxes.py): connect a mailbox, and who can use it.
 MailboxLevel = Literal["read", "read_write"]
 
 

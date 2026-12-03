@@ -1,0 +1,25 @@
+{
+  "version": 0,
+  "files": {
+    "backend/blobs.py": [
+      {
+        "rule": "missing-union-attribute",
+        "startColumn": 20,
+        "endColumn": 45,
+        "lineCount": 1
+      },
+      {
+        "rule": "unsupported-operator",
+        "startColumn": 16,
+        "endColumn": 45,
+        "lineCount": 1
+      },
+      {
+        "rule": "unsupported-operator",
+        "startColumn": 16,
+        "endColumn": 47,
+        "lineCount": 1
+      }
+    ]
+  }
+}

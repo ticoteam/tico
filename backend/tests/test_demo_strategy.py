@@ -11,11 +11,11 @@ import pytest
 import time_machine
 from fastapi.testclient import TestClient
 
-from backend import demo
+from backend.modules.demo import demo
 from backend import hubdb as H
 from backend import strategy
 from backend.app import create_app
-from backend.market_briefing import this_week
+from backend.modules.market.market_briefing import this_week
 
 NOW = datetime(2026, 9, 25, 18, 30, tzinfo=timezone.utc)
 FIXED_SECTIONS = ("serve", "sell", "know", "how", "not")

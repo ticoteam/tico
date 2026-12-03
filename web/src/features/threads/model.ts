@@ -10,7 +10,7 @@ export interface Member {
 }
 
 /** The viewer's own side of a thread (backend threads.py `_me`). */
-export interface Mine {
+export type Mine = {
   member?: boolean;
   following?: boolean;
   notify?: 'live' | 'mentions' | 'digest' | 'muted' | string;
@@ -20,7 +20,7 @@ export interface Mine {
   can_post?: boolean;
   can_manage?: boolean;
   pinned?: boolean;
-}
+};
 
 /** A thread as the list and the head read it: the view plus what the server adds (`name`, `dm_with`). */
 export type Thread = Omit<ThreadView, 'me' | 'members'> & {
@@ -112,14 +112,21 @@ export interface Asks {
 /** A root Catch up's count names as mentioning you: `with` is the other member of a 1:1 DM, never a name. */
 export type Mention = Pick<Thread, 'id' | 'audience'> & Partial<Pick<Thread, 'kind' | 'task_id'>> & { with?: string };
 
+/** A DM Catch up's count names (`dms`) as one from a person with something you have not read: `with` is its first other
+    member, a person, never a name. */
+export interface DmAsk {
+  id: string;
+  with: string;
+}
+
 /**
  * A conversation asks you when Catch up's count names it among `mentions` (an @mention, an ask, an assignment, or a
- * person's reply to you, past your read mark), or when it is a DM from a person with something you have not read. An
- * agent's DM counts only through the mention: its unread status lines ask nothing. `catchUp` is Catch up's count (its
- * mentions are every one among its first 99 threads); `rows` the loaded list. A task's thread is the task's, not a
- * conversation's.
+ * person's reply to you, past your read mark), or among `dms`: a DM you follow (muted too) whose first other member is a
+ * person, with something you have not read. An agent's DM counts only through the mention: its unread status lines ask
+ * nothing. Both come from Catch up's count alone, so the menu never reads the ranked thread list for its Dots. A task's
+ * thread is the task's, not a conversation's.
  */
-export function asksOf(catchUp: { mentions?: readonly Mention[] } | undefined, rows: readonly Thread[], me: string | undefined): Asks {
+export function asksOf(catchUp: { mentions?: readonly Mention[]; dms?: readonly DmAsk[] } | undefined): Asks {
   const threads = new Set<string>();
   const mates = new Set<string>();
   const add = (id: string, other: string | undefined) => {
@@ -127,11 +134,7 @@ export function asksOf(catchUp: { mentions?: readonly Mention[] } | undefined, r
     if (other) mates.add(other);
   };
   for (const m of catchUp?.mentions ?? []) if (!isTaskThread(m)) add(m.id, m.audience === 'personal' ? m.with : undefined);
-  for (const t of rows) {
-    if (isTaskThread(t) || t.audience !== 'personal' || unreadOf(t) <= 0) continue;
-    const other = othersOf(t, me)[0];
-    if (other?.startsWith('human:')) add(t.id, other);
-  }
+  for (const d of catchUp?.dms ?? []) if (d.with.startsWith('human:')) add(d.id, d.with);
   return { threads, mates };
 }
 
@@ -150,8 +153,23 @@ export function agentOf(t: Thread | undefined, me: string | undefined): string |
   return others.length === 1 && others[0]!.startsWith('bot:') ? others[0] : undefined;
 }
 
+/** The agent whose own chat this is (your DM with it, its Home): a root thread, never a reply branch or a task's chat.
+    Its tasks are the head's dots and its finished ones the chat's ✓ lines. */
+export const tasksAgentOf = (t: Thread | undefined, me: string | undefined) => (t && !t.parent_id && !isTaskThread(t) ? agentOf(t, me) : undefined);
+
 /** The agent of the viewer's 1:1 chat with one (a DM of the two of them, no task's), where its ❓s are cards. */
 export const dmAgentOf = (t: Thread | undefined, me: string | undefined): string | undefined => (isDm(t) && !t?.task_id ? agentOf(t, me) : undefined);
+
+/** Why the viewer may read `t` but not write in it, as the line in the box's place says it (P17): an archived thread,
+    an agent's room only its manager may direct (`agent`, its name), or plainly read only. Null when they may post, or
+    before it is read. */
+export function readOnlyOf(t: Thread | undefined, agent?: string): string | null {
+  if (!t || t.me?.can_post !== false) return null;
+  if (t.archived_at) return 'Archived · read only';
+  const home = t.audience === 'home' && typeof t.home?.actor === 'string' ? t.home.actor : '';
+  if (home.startsWith('bot:')) return `Only its manager can direct ${agent || 'this agent'}`;
+  return 'Read only';
+}
 
 /** What the Team tab holds, not Threads: your DM with one teammate, and an agent's own Home (its room is the agent's,
     as your DM is). */

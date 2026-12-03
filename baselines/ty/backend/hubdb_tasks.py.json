@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "backend/hubdb_tasks.py": [
+      {
+        "rule": "redundant-cast",
+        "startColumn": 64,
+        "endColumn": 78,
+        "lineCount": 1
+      }
+    ]
+  }
+}

@@ -231,7 +231,7 @@ def _digest_hour(c, bot, cache):
     from . import profiles
 
     if bot not in cache:
-        row = c.execute(BS.ONE_SQL, (bot,)).fetchone()
+        row = BS.one(c, bot)
         cache[bot] = profiles.digest_hour(H._json(row[0], {}) if row else {})
     return cache[bot]
 
@@ -569,7 +569,7 @@ def _release(c, bot, jobs):
         lines.append(f"- and updates in {len(rooms) - DIGEST_ROOMS} more rooms; your open tasks list them")
     from . import profiles
 
-    row = c.execute(BS.ONE_SQL, (bot,)).fetchone()
+    row = BS.one(c, bot)
     digest = profiles.digest_hour(H._json(row[0], {}) if row else {}) is not None
     held_by = "for your daily digest" if digest else f"for the {_duration(NOTICE_SECONDS)} notice wait"
     sent = H.say(
@@ -585,8 +585,10 @@ def _release(c, bot, jobs):
     held_until = max(
         c.execute("SELECT hold_until FROM jobs WHERE id=?", (j["id"],)).fetchone()[0] or H.now() for j in jobs
     )
+    # Only while its job is still queued: a run that already took the digest owns it (formal/ExecutionSteerAndClaim.tla,
+    # NoLiveJobClobber), and holding it again would hide a turn under way.
     c.execute(
-        "UPDATE jobs SET wake_class='digest',hold_until=? WHERE message_id=?",
+        "UPDATE jobs SET wake_class='digest',hold_until=? WHERE message_id=? AND state='queued'",
         (held_until, (sent or {}).get("id")),
     )
     digest = c.execute("SELECT id FROM jobs WHERE message_id=?", ((sent or {}).get("id"),)).fetchone()

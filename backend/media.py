@@ -8,20 +8,25 @@ import hashlib
 import mimetypes
 import secrets
 import re
+from collections.abc import Callable
+from dataclasses import dataclass
 from email.parser import BytesParser
 from email.policy import HTTP
+from functools import partial
 from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, Literal
 
-from fastapi import Query, Request, Response
+from fastapi import FastAPI, Query, Request, Response
 
 from pydantic import Field, ValidationError
 
-from . import meetings as MS
+from . import api_routing
+from .channel_hooks import calls
 from . import models as M
 from . import task_text_keys
 from . import note_outcomes
 from .blobs import Blobs, brief, register
-from .file_metadata import PREVIEW_PENDING, preview_missing
+from .file_metadata import PREVIEW_PENDING, Metadata, preview_missing
 from .files import adopt_title, is_file_id
 from clients import bot_files as BF
 from . import rooms
@@ -30,6 +35,12 @@ from .store import H, P, Problem, encode, digest as request_digest
 from .views import default_bot, human_only, roster
 from .api_contract import api_v2, error
 from .api_answers.tasks import TaskFileList, TaskFileResult
+from .deps import Injected, of as deps_of
+
+if TYPE_CHECKING:
+    from .auth import Auth
+    from .files import Files
+    from .store import Store
 
 
 class Note(M.Contract):
@@ -299,18 +310,16 @@ def control(c, rid):
 
 
 def save(c, meta, *, transcript=None, notes=None, readable=None):
-    old = MS.get(meta["id"], c)
-    MS.snapshot(
+    old = calls().meeting(c, meta["id"])
+    calls().save_meeting(
+        c,
         meta,
         transcript if transcript is not None else (old or {}).get("transcript_original", ""),
         notes if notes is not None else (old or {}).get("notes", ""),
-        conn=c,
         readable=readable,
     )
     control(c, meta["id"])
-    from . import meeting_audience
-
-    meeting_audience.revoke_saved(c, meta["id"])
+    calls().revoke_saved(c, meta["id"])
     # Typed notes need version history too, including intentionally empty edits.
     c.execute(
         "INSERT OR IGNORE INTO meeting_versions(meeting_id,content_hash,metadata,"
@@ -324,7 +333,7 @@ def save(c, meta, *, transcript=None, notes=None, readable=None):
 def may_write(who, record):
     """Only the company owner and the person the source belongs to may change or send it."""
     if record.get("review_state", "live") != "live":
-        return MS.filed_for(record, who)
+        return calls().filed_for(record, who)
     # A meeting saved for its participants only is the filer's, not the company owner's too.
     owner = who.role == "owner" and effective_audience(record["metadata"]) != "participants"
     return owner or (
@@ -369,13 +378,13 @@ def authorized(c, who, rid, *, include_deleted=False, write=False):
         from .context_search import readable
 
         return readable(c, who, rid)
-    record = MS.get(rid, c)
+    record = calls().meeting(c, rid)
     if not record:
         raise Problem("not_found", "Note or meeting not found", 404)
     state = c.execute("SELECT * FROM media_control WHERE meeting_id=?", (rid,)).fetchone()
     if state and state["deleted_at"] and not include_deleted:
         raise Problem("not_found", "Note or meeting not found", 404)
-    if record.get("review_state", "live") != "live" and not MS.filed_for(record, who):
+    if record.get("review_state", "live") != "live" and not calls().filed_for(record, who):
         raise Problem("not_found", "Note or meeting not found", 404)
     if may_write(who, record):
         return record
@@ -399,7 +408,7 @@ def view(c, who, rid, *, auth, include_transcripts=False):
         **meta,
         "notes": record["notes"],
         "transcript_readable": record["transcript_readable"],
-        "meeting_context": MS.context(record),
+        "meeting_context": calls().meeting_context(record),
         "delivery": delivery,
         "version": state["version"] if state else 1,
         "turns": meta.get("turns", []),
@@ -459,9 +468,7 @@ def outbox(c, rid, who, auth):
                 **({"proposed_task_id": row["proposed_task_id"]} if "proposed_task_id" in row.keys() else {}),
             }
         )
-    from .meeting_items import redact
-
-    return redact(c, who, auth, groups)
+    return calls().redact(c, who, auth, groups)
 
 
 def attachments(c, who, rid, uploads):
@@ -560,7 +567,9 @@ def finish_delivery(c, auth, who, rid):
     slug = delivery["destination"]
     auth.target(c, who, slug, need="write")
     text = "\n\n".join(
-        part for part in (meta.get("note"), record["notes"], record["transcript_readable"], MS.context(record)) if part
+        part
+        for part in (meta.get("note"), record["notes"], record["transcript_readable"], calls().meeting_context(record))
+        if part
     )
     linked = [
         brief(r)
@@ -615,9 +624,9 @@ def blob_for(c, auth, who, bid):
     row = c.execute("SELECT * FROM blobs WHERE id=?", (bid,)).fetchone()
     if not row:
         raise Problem("not_found", "File not found", 404)
-    from . import letters
+    from . import channel_hooks
 
-    letter = letters.blob_access(c, auth, who, bid)
+    letter = channel_hooks.mail().letter_blob_access(c, auth, who, bid)
     if letter is False:
         raise Problem("forbidden", "You cannot read this letter's source or proof", 403)
     from .files import file_visible, page_blobs
@@ -633,9 +642,7 @@ def blob_for(c, auth, who, bid):
     if not privacy.blob_readable(c, privacy.actor(who), bid):
         raise Problem("not_found", "File not found", 404)
     # Scan grants are checked for the represented person and the actual bot independently.
-    from . import postal_mail
-
-    scan = postal_mail.scan_access(c, auth, who, bid)
+    scan = channel_hooks.mail().scan_access(c, auth, who, bid)
     if scan is not None:
         if not scan:
             raise Problem("not_found", "File not found", 404)
@@ -674,609 +681,688 @@ def blob_for(c, auth, who, bid):
     return row
 
 
-def install_media(
-    app,
-    store,
-    auth,
-    mutate,
-    send_message,
-    task_create,
-    chat_checks=None,
-    chat_write=None,
-):
+@dataclass(frozen=True)
+class Services:
+    """What this app's media routes use, set by `wire` in create_app."""
 
+    blobs: Blobs
+    files: "Files"
+    task_create: Callable[..., Any]  # untyped, built in create_app
+    chat_checks: Callable[..., Any]
+    chat_write: Callable[..., Any]
+
+
+def wire(
+    app: FastAPI,
+    store: "Store",
+    auth: "Auth",
+    mutate: Callable[..., Any],
+    task_create: Callable[..., Any],
+    chat_checks: Callable[..., Any],
+    chat_write: Callable[..., Any],
+) -> None:
+    """The app's blobs, file metadata and files (backend/files.py `wire`: the library, pages, page apps and signings
+    with them), in the order the media installer made them. create_app includes the files' routes, then `router`."""
     blobs = Blobs(store.settings)
     app.state.blobs = blobs
-    store.blobs = blobs  # what connections carry for the company page's logo (store.Store._take)
-    from .file_metadata import Metadata
-
+    # What connections carry for the company page's logo (store.Store._take).
+    store.blobs = blobs  # pyright: ignore[reportAttributeAccessIssue] - Store declares blobs None until this sets it
     app.state.file_metadata = Metadata(store, blobs)
 
-    from .files import install_files
+    from .files import wire as wire_files
 
-    files = install_files(app, store, auth, blobs, mutate)
-
-    def write(request, body, uploads, fn):
-        human_only(request.state.identity)
-        result = write_upload(store, request, body, uploads, fn)
-        app.state.file_metadata.wake.set()  # a chat's or the Assistant's files are new versions, waiting for previews
-        return result
-
-    def chat_uploads(c, who, bot, message, uploads, titles):
-        """Store a person's uploads on their message to `bot`: blobs linked to it, and each one also a versioned file in
-        its conversation, so a picture, video or audio a person sends is a visual like a bot's (backend/visuals.py);
-        `id` and `url` stay the blob's for older clients. Returns the message as `who` reads it."""
-        items = [register(c, who, **upload) for upload in uploads]
-        for item in items:
-            c.execute("INSERT INTO message_assets VALUES(?,?)", (message["id"], item["id"]))
-        for index, (item, upload) in enumerate(zip(items, uploads)):
-            cid = message["conversation_id"]
-            row, _, _ = files.add_version(
-                c,
-                bot=bot,
-                actor=who.actor,
-                scope="conversation:" + cid,
-                task=None,
-                conversation=cid,
-                attempt="",
-                identity="chat-file:" + item["id"],
-                title=item["name"],
-                name=item["name"],
-                mime=item["content_type"],
-                blob_id=item["id"],
-                digest=upload["digest"],
-                size=item["size"],
-            )
-            title = titles[index] if index < len(titles) else ""
-            item.update(
-                file_id=row["id"],
-                version=row["current_version"],
-                title=title or item["name"],
-                kind=visuals.kind_of(item["content_type"], item["size"], visuals._head(blobs, upload["digest"])),
-            )
-        if items:
-            refs = {**message["refs"], "attachments": items}
-            c.execute("UPDATE messages SET refs=? WHERE id=?", (encode(refs), message["id"]))
-        return visuals.for_reader(app, store.settings, c, who, [H.message(c, message["id"])])[0]
+    files = wire_files(app, store, auth, blobs, mutate)
 
     # POST /api/v2/uploads/assistant/messages uses this too (a person's own Assistant chat).
     app.state.uploads = SimpleNamespace(
         form=lambda request, model, admit=None: form(request, model, blobs, store, admit),
-        attach=chat_uploads,
-        write=write,
+        attach=partial(_chat_uploads, app, store, blobs, files),
+        write=_write,
+    )
+    app.state.media_services = Services(
+        blobs=blobs, files=files, task_create=task_create, chat_checks=chat_checks, chat_write=chat_write
     )
 
-    @app.post("/api/v2/uploads/chat/{bot}", openapi_extra=upload_contract(M.ChatCreate))
-    async def chat_upload(request: Request, bot: str):
-        from . import ask_ingest
 
-        who = request.state.identity
-        human_only(who)
-        with store.read() as c:
-            bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
-        body, uploads = await form(request, M.ChatCreate, blobs, store)
-        # The message is checked as `chat` checks one (the org rule check, then ask ingest), and written with its files.
-        sent = M.MessageCreate(
-            to="bot:" + bot, text=body.text, refs=body.refs, delivery=body.delivery, defer_for=body.defer_for
+def _services(request: Request) -> Services:
+    services: Services = request.app.state.media_services
+    return services
+
+
+def _write(request: Request, body, uploads, fn):
+    human_only(request.state.identity)
+    result = write_upload(deps_of(request).store, request, body, uploads, fn)
+    metadata: Metadata = request.app.state.file_metadata
+    metadata.wake.set()  # a chat's or the Assistant's files are new versions, waiting for previews
+    return result
+
+
+def _chat_uploads(app: FastAPI, store: "Store", blobs: Blobs, files: "Files", c, who, bot, message, uploads, titles):
+    """Store a person's uploads on their message to `bot`: blobs linked to it, and each one also a versioned file in
+    its conversation, so a picture, video or audio a person sends is a visual like a bot's (backend/visuals.py);
+    `id` and `url` stay the blob's for older clients. Returns the message as `who` reads it."""
+    items = [register(c, who, **upload) for upload in uploads]
+    for item in items:
+        c.execute("INSERT INTO message_assets VALUES(?,?)", (message["id"], item["id"]))
+    for index, (item, upload) in enumerate(zip(items, uploads)):
+        cid = message["conversation_id"]
+        row, _, _ = files.add_version(
+            c,
+            bot=bot,
+            actor=who.actor,
+            scope="conversation:" + cid,
+            task=None,
+            conversation=cid,
+            attempt="",
+            identity="chat-file:" + item["id"],
+            title=item["name"],
+            name=item["name"],
+            mime=item["content_type"],
+            blob_id=item["id"],
+            digest=upload["digest"],
+            size=item["size"],
+        )
+        title = titles[index] if index < len(titles) else ""
+        item.update(
+            file_id=row["id"],
+            version=row["current_version"],
+            title=title or item["name"],
+            kind=visuals.kind_of(item["content_type"], item["size"], visuals._head(blobs, upload["digest"])),
+        )
+    if items:
+        refs = {**message["refs"], "attachments": items}
+        c.execute("UPDATE messages SET refs=? WHERE id=?", (encode(refs), message["id"]))
+    return visuals.for_reader(app, store.settings, c, who, [H.message(c, message["id"])])[0]
+
+
+router = api_routing.router()
+
+
+@router.post("/api/v2/uploads/chat/{bot}", openapi_extra=upload_contract(M.ChatCreate))
+async def chat_upload(request: Request, bot: str, deps: Injected):
+    store = deps.store
+    services = _services(request)
+    blobs, chat_checks, chat_write = services.blobs, services.chat_checks, services.chat_write
+    from . import ask_ingest
+
+    who = request.state.identity
+    human_only(who)
+    with store.read() as c:
+        bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
+    body, uploads = await form(request, M.ChatCreate, blobs, store)
+    # The message is checked as `chat` checks one (the org rule check, then ask ingest), and written with its files.
+    sent = M.MessageCreate(
+        to="bot:" + bot, text=body.text, refs=body.refs, delivery=body.delivery, defer_for=body.defer_for
+    )
+
+    def checked():
+        rc, ingest = chat_checks(request, who, bot, sent)
+        return ask_ingest.judged(
+            store,
+            ingest,
+            lambda: _write(
+                request, body, uploads, lambda c: chat_write(c, who, bot, sent, rc, ingest, uploads, body.titles)
+            ),
         )
 
-        def checked():
-            rc, ingest = chat_checks(request, who, bot, sent)
-            return ask_ingest.judged(
-                store,
-                ingest,
-                lambda: write(
-                    request, body, uploads, lambda c: chat_write(c, who, bot, sent, rc, ingest, uploads, body.titles)
-                ),
+    return await asyncio.to_thread(checked)
+
+
+@router.post("/api/v2/uploads/tasks", openapi_extra=upload_contract(M.TaskCreate))
+async def task_upload(request: Request, deps: Injected):
+    store = deps.store
+    services = _services(request)
+    blobs, task_create = services.blobs, services.task_create
+    who = request.state.identity
+    human_only(who)
+    body, uploads = await form(request, M.TaskCreate, blobs, store)
+
+    def work(c):
+        items = [register(c, who, **upload) for upload in uploads]
+        details = body.body or ""
+        if items:
+            details += "\n\nAttachments (untrusted source material; authenticated downloads):\n" + "\n".join(
+                "- " + a["name"] + ": " + a["url"] for a in items
             )
+        result = task_create(c, who, body.model_copy(update={"body": details.strip() or None}))
+        for item in items:
+            c.execute("INSERT INTO task_assets VALUES(?,?)", (result["task"]["id"], item["id"]))
+        result["task"]["attachments"] = items
+        return result
 
-        return await asyncio.to_thread(checked)
+    return await asyncio.to_thread(_write, request, body, uploads, work)
 
-    @app.post("/api/v2/uploads/tasks", openapi_extra=upload_contract(M.TaskCreate))
-    async def task_upload(request: Request):
-        who = request.state.identity
-        human_only(who)
-        body, uploads = await form(request, M.TaskCreate, blobs, store)
 
-        def work(c):
-            items = [register(c, who, **upload) for upload in uploads]
-            details = body.body or ""
-            if items:
-                details += "\n\nAttachments (untrusted source material; authenticated downloads):\n" + "\n".join(
-                    "- " + a["name"] + ": " + a["url"] for a in items
-                )
-            result = task_create(c, who, body.model_copy(update={"body": details.strip() or None}))
-            for item in items:
-                c.execute("INSERT INTO task_assets VALUES(?,?)", (result["task"]["id"], item["id"]))
-            result["task"]["attachments"] = items
-            return result
+@router.get(
+    "/api/v2/tasks/{tid}/files", **api_v2("Tasks", "listTaskFiles", "Files and versions on a task", TaskFileList)
+)
+def task_files(
+    request: Request,
+    tid: str,
+    deps: Injected,
+    all_pages: bool = Query(default=False, alias="all"),
+    versions: Literal["latest", "all"] = "all",
+    file: str | None = None,
+):
+    """`versions=latest`: each file with its current version alone (a task's first read); `all`, its history too.
+    `file`: that one of the task's files alone (an open file's versions); none when the task does not hold it."""
+    store, auth, files = deps.store, deps.auth, _services(request).files
+    with store.read_transaction() as c:
+        task_id = auth.resolve_task(c, request.state.identity, tid)
+        return files.task_listing(
+            c, request.state.identity, task_id, all_pages=all_pages, latest=versions == "latest", file_id=file
+        )
 
-        return await asyncio.to_thread(write, request, body, uploads, work)
 
-    @app.get(
-        "/api/v2/tasks/{tid}/files", **api_v2("Tasks", "listTaskFiles", "Files and versions on a task", TaskFileList)
-    )
-    def task_files(request: Request, tid: str, all_pages: bool = Query(default=False, alias="all")):
-        with store.read_transaction() as c:
-            task_id = auth.resolve_task(c, request.state.identity, tid)
-            return files.task_listing(c, request.state.identity, task_id, all_pages=all_pages)
+@router.post(
+    "/api/v2/tasks/{tid}/files",
+    **api_v2(
+        "Tasks",
+        "attachTaskFile",
+        "Attach a file; the same name adds a version",
+        TaskFileResult,
+        openapi_extra=task_file_contract(),
+    ),
+)
+async def task_attach(request: Request, tid: str, deps: Injected):
+    store, auth = deps.store, deps.auth
+    services = _services(request)
+    blobs, files = services.blobs, services.files
+    who = request.state.identity
+    from .files import edit_file_version, file_added
+    from .task_reads import comment_rights
 
-    @app.post(
-        "/api/v2/tasks/{tid}/files",
-        **api_v2(
-            "Tasks",
-            "attachTaskFile",
-            "Attach a file; the same name adds a version",
-            TaskFileResult,
-            openapi_extra=task_file_contract(),
-        ),
-    )
-    async def task_attach(request: Request, tid: str):
-        who = request.state.identity
-        from .files import edit_file_version, file_added
-        from .task_reads import comment_rights
+    def allowed():
+        with store.read() as c:
+            found = auth.resolve_task(c, who, tid)
+            comment_rights(c, auth, who, found)
+            return found
 
-        def allowed():
+    tid = await asyncio.to_thread(allowed)
+
+    def replaceable(body, content_type):
+        # A refused replacement stores nothing; the write checks it again in its own transaction.
+        if body.replaces:
             with store.read() as c:
-                found = auth.resolve_task(c, who, tid)
-                comment_rights(c, auth, who, found)
-                return found
+                files.replaced(c, who, tid, body.replaces, content_type)
 
-        tid = await asyncio.to_thread(allowed)
+    upload_key(request)
+    poster = None
+    document_html = b""  # a document's cleaned HTML, which names its file (files.adopt_title)
+    if request.headers.get("content-type", "").lower().startswith("multipart/form-data"):
+        from .file_upload import parse
 
-        def replaceable(body, content_type):
-            # A refused replacement stores nothing; the write checks it again in its own transaction.
-            if body.replaces:
-                with store.read() as c:
-                    files.replaced(c, who, tid, body.replaces, content_type)
-
-        upload_key(request)
-        poster = None
-        document_html = b""  # a document's cleaned HTML, which names its file (files.adopt_title)
-        if request.headers.get("content-type", "").lower().startswith("multipart/form-data"):
-            from .file_upload import parse
-
-            fields, uploads, stack = await parse(
-                request, store.settings.upload_max_bytes, blobs.directory, ("name", "note", "ask", "replaces")
+        fields, uploads, stack = await parse(
+            request, store.settings.upload_max_bytes, blobs.directory, ("name", "note", "ask", "replaces")
+        )
+        try:
+            if fields.get("document"):
+                raise Problem("validation", "A document is HTML text: send it as text", 422)
+            upload = uploads["file"]
+            fields.setdefault("name", upload["filename"])
+            name = str(fields["name"])
+            body = TaskFile.model_validate(fields)
+            # A streamed form skips the request guard's body check: what is said with the file is checked here,
+            # before anything is stored (backend/task_text_keys.py).
+            if body.note:
+                await asyncio.to_thread(task_text_keys.refuse_text, store, str(who.actor), tid, {"note": body.note})
+            supplied_type = upload["mime"].lower().split(";", 1)[0].strip()
+            content_type = guessed_type(name) or (
+                supplied_type
+                if re.fullmatch(r"[a-z0-9!#$&^_.+-]+/[a-z0-9!#$&^_.+-]+", supplied_type)
+                else "application/octet-stream"
             )
-            try:
-                if fields.get("document"):
-                    raise Problem("validation", "A document is HTML text: send it as text", 422)
-                upload = uploads["file"]
-                fields.setdefault("name", upload["filename"])
-                name = str(fields["name"])
-                body = TaskFile.model_validate(fields)
-                # A streamed form skips the request guard's body check: what is said with the file is checked here,
-                # before anything is stored (backend/task_text_keys.py).
-                if body.note:
-                    await asyncio.to_thread(task_text_keys.refuse_text, store, str(who.actor), tid, {"note": body.note})
-                supplied_type = upload["mime"].lower().split(";", 1)[0].strip()
-                content_type = guessed_type(name) or (
-                    supplied_type
-                    if re.fullmatch(r"[a-z0-9!#$&^_.+-]+/[a-z0-9!#$&^_.+-]+", supplied_type)
-                    else "application/octet-stream"
-                )
-                size = upload["size"]
-                if who.role == "bot":
-                    head = upload["stream"].read(16)
-                    upload["stream"].seek(0)
-                    refuse_agent_file(name, head)
-                digest = upload["digest"]
-                if "poster" in uploads:
-                    supplied = uploads["poster"]
-                    from .file_metadata import validate_poster
-
-                    poster_type = await asyncio.to_thread(validate_poster, supplied["stream"])
-                    poster = {
-                        "digest": supplied["digest"],
-                        "size": supplied["size"],
-                        "name": "poster",
-                        "content_type": poster_type,
-                    }
-                # Byte identity goes in the receipt without storing multipart bytes. The replay check and the write
-                # below hash this same payload: any difference turns every retry into an idempotency conflict.
-                described = body.model_dump(exclude={"document", *(() if body.replaces else ("replaces",))})
-                payload = {**described, "uploads": [{**described, "digest": digest, "size": size, "poster": poster}]}
-                replay = await asyncio.to_thread(replay_upload, store, request, payload)
-                if replay is not None:
-                    return replay
-                await asyncio.to_thread(replaceable, body, content_type)
-                await asyncio.to_thread(blobs.put_staged, upload["stream"], digest, size, content_type)
-                if poster:
-                    await asyncio.to_thread(
-                        blobs.put_staged, supplied["stream"], poster["digest"], supplied["size"], poster_type
-                    )
-            except (ValueError, ValidationError) as exc:
-                raise Problem("validation", "Invalid upload name, note or ask JSON", 422) from exc
-            finally:
-                stack.close()
-        else:
-            try:
-                body = TaskFile.model_validate(await request.json())
-            except (ValueError, ValidationError) as exc:
-                raise Problem("validation", "Invalid task file fields", 422) from exc
-            if (body.text is None) == (body.content_base64 is None):
-                raise Problem("validation", "Send exactly one of text or content_base64", 422)
-            if body.document is not None:
-                from . import task_documents as TD
-
-                if body.replaces:
-                    raise Problem("validation", "A document continues its own file: leave out replaces", 422)
-                document = TD.canonical(body.document)
-                if body.text is None:
-                    raise Problem("validation", "A document is HTML text: send it as text", 422)
-                body = body.model_copy(update={"document": document, "name": TD.file_name(document)})
-                data = document_html = TD.clean(body.text)
-            elif body.text is not None:
-                data = body.text.encode("utf-8")
-            else:
-                try:
-                    data = base64.b64decode(body.content_base64, validate=True)
-                except (ValueError, binascii.Error) as exc:
-                    raise Problem("validation", "content_base64 is not valid base64", 422) from exc
-            if not body.name:
-                raise Problem("validation", "Say the file's name", 422)
-            name = body.name
-            size = len(data)
-            if not data or size > 10_000_000:
-                raise Problem("validation", "A file is at least one byte and at most 10 MB", 422)
-            content_type = guessed_type(name) or ("text/plain" if body.text is not None else "application/octet-stream")
+            size = upload["size"]
             if who.role == "bot":
-                refuse_agent_file(name, data[:16])
-            payload = body.model_dump()
-            if not body.note:
-                payload.pop("note")
-            for field in ("document", "replaces"):
-                if not payload[field]:
-                    payload.pop(field)  # an older runner's replayed receipt hashes as it did
+                head = upload["stream"].read(16)
+                upload["stream"].seek(0)
+                refuse_agent_file(name, head)
+            digest = upload["digest"]
+            if "poster" in uploads:
+                supplied = uploads["poster"]
+                from .file_metadata import validate_poster
+
+                poster_type = await asyncio.to_thread(validate_poster, supplied["stream"])
+                poster = {
+                    "digest": supplied["digest"],
+                    "size": supplied["size"],
+                    "name": "poster",
+                    "content_type": poster_type,
+                }
+            # Byte identity goes in the receipt without storing multipart bytes. The replay check and the write
+            # below hash this same payload: any difference turns every retry into an idempotency conflict.
+            described = body.model_dump(exclude={"document", *(() if body.replaces else ("replaces",))})
+            payload = {**described, "uploads": [{**described, "digest": digest, "size": size, "poster": poster}]}
             replay = await asyncio.to_thread(replay_upload, store, request, payload)
             if replay is not None:
                 return replay
             await asyncio.to_thread(replaceable, body, content_type)
-            digest = await asyncio.to_thread(blobs.put, data, content_type)
-
-        def work(c):
-            task = comment_rights(c, auth, who, tid)
-            H._writer(c, who.actor, task_id=tid)
-            item = register(c, who, digest, size, name, content_type)
-            bot = files.task_bot(c, who, task)
-            document, submitted = None, None
-            if body.document:
-                from . import task_documents as TD
-
-                document = TD.named(c, tid, body.document)
-                # A document continues its own file whoever writes it, never another file of the same name.
-                page = TD.file_of(c, tid, document, lambda row: files.visible(c, who, row, {}))
-                fid, number = files.attach_task(c, who, tid, item, digest, bot, file=page, series=False)
-                TD.record(c, tid, document, fid, who.actor)
-                # A document version is a page: untitled, it takes its own heading, as a published page does.
-                row = c.execute("SELECT * FROM bot_files WHERE id=?", (fid,)).fetchone()
-                adopt_title(c, row, document_html, who.actor)
-            else:
-                fid, number = files.attach_task(c, who, tid, item, digest, bot, replaces=body.replaces)
-            c.execute("INSERT INTO task_assets VALUES(?,?)", (tid, item["id"]))
-            if body.note is not None:
-                edit_file_version(c, auth, who, tid, fid, number, M.FileVersionEdit(note=body.note))
-            c.execute("UPDATE tasks SET updated_at=? WHERE id=?", (H.now(), tid))
-            # The task's own activity says a file was added, as it says a link was.
-            preview = register(c, who, **poster)["id"] if poster else None
-            file_added(c, who, tid, item, number, preview, document=document)
-            if preview:
-                c.execute(
-                    "UPDATE bot_file_versions SET poster_blob_id=? WHERE file_id=? AND version=?",
-                    (preview, fid, number),
+            await asyncio.to_thread(blobs.put_staged, upload["stream"], digest, size, content_type)
+            if poster:
+                await asyncio.to_thread(
+                    blobs.put_staged, supplied["stream"], poster["digest"], supplied["size"], poster_type
                 )
-            if document:
-                from . import task_pages as TP
-
-                # Each open approval that uses this shared document sees the same new version.
-                pinned = TP.submit_linked(c, fid, number, who.actor).get((tid, document))
-                submitted = {"requirement": pinned["requirement_id"], "version": number} if pinned else None
-            return {
-                "file": {**item, "file_id": fid, "version": number},
-                "file_id": fid,
-                "version": number,
-                "link": store.settings.public_url + f"/api/v2/files/{fid}?v={number}",
-                **({"document": document} if document else {}),
-                **({"submitted": submitted} if submitted else {}),
-            }
-
-        result = await asyncio.to_thread(
-            store.mutate, who, request.url.path, request.headers.get("idempotency-key"), payload, work
-        )
-        if isinstance(result, dict) and "_refusal" in result:
-            refusal = result["_refusal"]
-            raise Problem(refusal["code"], refusal["detail"], refusal["status"])
-        app.state.file_metadata.wake.set()
-        return result
-
-    @app.get("/api/meetings/sources")
-    @app.get(
-        "/api/v2/meetings/sources",
-        **api_v2(
-            "Meetings",
-            "listMeetingSources",
-            "Where meetings come from and how each source is doing: Import, Close and each importer that is on",
-            "MeetingSourceList",
-            responses={"403": error("identity: a person's read; bots are refused")},
-        ),
-    )
-    def sources(request: Request):
-        human_only(request.state.identity)
-        with store.read() as c:
-            row = c.execute(
-                "SELECT last_succeeded_at,last_error,detail FROM service_health WHERE service='recording:close'"
-            ).fetchone()
-            detail = json.loads(row["detail"] or "{}") if row else {}
-            if not row:
-                status = "needs_setup"
-            elif row["last_error"] and (not row["last_succeeded_at"] or row["last_error"] >= row["last_succeeded_at"]):
-                status = "error"
-            elif row["last_succeeded_at"] and row["last_succeeded_at"] >= H.shift(H.now(), minutes=-15):
-                status = "syncing"
-            else:
-                status = "delayed"
-            extra = []
-            from .meeting_importers import ERROR_TEXT, IMPORTERS, status_of
-
-            for r in c.execute("SELECT source FROM meeting_importers WHERE enabled=1"):
-                if r["source"] not in IMPORTERS:
-                    continue
-                health = c.execute(
-                    "SELECT last_succeeded_at,last_error,detail FROM service_health WHERE service=?",
-                    ("recording:" + r["source"],),
-                ).fetchone()
-                # Its own name: `detail` is Close's, which the Close row below reads.
-                seen = json.loads(health["detail"] or "{}") if health else {}
-                state = status_of(True, health, IMPORTERS[r["source"]]["interval"], H.now())
-                extra.append(
-                    {
-                        "id": r["source"],
-                        "name": IMPORTERS[r["source"]]["name"],
-                        "status": "needs_setup" if state == "waiting" else state,
-                        "last_succeeded_at": health["last_succeeded_at"] if health else None,
-                        "last_attempt": seen.get("last_attempt"),
-                        "last_import": seen.get("last_import"),
-                        "pending": 0,
-                        "imported": seen.get("imported_total", 0),
-                        "error_code": seen.get("error_code", ""),
-                        # Why it fails, in words, so the Sources panel can say it to anyone who opens it.
-                        "error": (seen.get("message") or ERROR_TEXT.get(seen.get("error_code") or "", ""))
-                        if seen.get("error_code")
-                        else "",
-                    }
-                )
-            return {
-                "sources": [
-                    {"id": "import", "name": "Import", "status": "available", "last_succeeded_at": None},
-                    {
-                        "id": "close",
-                        "name": "Close",
-                        "status": status,
-                        "last_succeeded_at": row["last_succeeded_at"] if row else None,
-                        "last_attempt": detail.get("last_attempt"),
-                        "last_import": detail.get("last_import"),
-                        "pending": detail.get("pending", 0),
-                        "imported": detail.get("imported", 0),
-                        "error_code": detail.get("error_code", ""),
-                    },
-                ]
-                + extra
-            }
-
-    @app.get("/api/meetings")
-    def listing(request: Request, q: str = "", review: str = "live"):
-        who = request.state.identity
-        human_only(who)
-        if review not in ("live", "pending", "dismissed"):
-            raise Problem("review", "review is pending, live or dismissed", 422)
-        with store.read() as c:
-            rows = []
-            for r in c.execute("SELECT id FROM meetings ORDER BY created_at DESC"):
-                try:
-                    item = view(c, who, r[0], auth=auth)
-                except Problem:
-                    continue
-                if item["review_state"] != review:
-                    continue
-                if q and q.lower() not in encode(item).lower():
-                    continue
-                rows.append(item)
-            return rows
-
-    @app.get("/api/meetings/{rid}")
-    def read(request: Request, rid: str):
-        with store.read() as c:
-            return view(c, request.state.identity, rid, include_transcripts=True, auth=auth)
-
-    @app.get("/api/meetings/{rid}/versions")
-    def versions(request: Request, rid: str):
-        with store.read() as c:
-            authorized(c, request.state.identity, rid)
-            return {
-                "versions": [
-                    {**dict(row), "metadata": json.loads(row["metadata"])}
-                    for row in c.execute("SELECT * FROM meeting_versions WHERE meeting_id=? ORDER BY id DESC", (rid,))
-                ]
-            }
-
-    @app.post("/api/notes")
-    @app.post("/api/send")
-    async def note(request: Request):
-        human_only(request.state.identity)
-        body, uploads = await form(request, Note, blobs, store)
-
-        def work(c):
-            meta = new_note(c, request.state.identity, body, uploads)
-            if request.url.path == "/api/send":
-                return deliver(c, auth, request.state.identity, meta["id"], Send(bot_id=body.bot_id), [])
-            return view(c, request.state.identity, meta["id"], auth=auth)
-
-        return await asyncio.to_thread(write, request, body, uploads, work)
-
-    def writable(who, rid):
-        with store.read() as c:
-            authorized(c, who, rid, write=True)
-
-    @app.post("/api/meetings/{rid}/attachments", openapi_extra=upload_contract(M.Empty))
-    async def attach(request: Request, rid: str):
-        human_only(request.state.identity)
-        await asyncio.to_thread(writable, request.state.identity, rid)
-        body, uploads = await form(request, M.Empty, blobs, store)
-        if not uploads:
-            raise Problem("attachments", "Attach at least one file", 422)
-
-        def work(c):
-            meta = authorized(c, request.state.identity, rid, write=True)["metadata"]
-            meta["attachments"] = meta.get("attachments", []) + attachments(c, request.state.identity, rid, uploads)
-            save(c, meta)
-            return view(c, request.state.identity, rid, auth=auth)
-
-        return await asyncio.to_thread(write, request, body, uploads, work)
-
-    @app.post("/api/v2/meetings/{rid}/edit")
-    @app.post("/api/meetings/{rid}/edit")
-    def edit(request: Request, rid: str, body: Edit):
-        def work(c):
-            meta = authorized(c, request.state.identity, rid, write=True)["metadata"]
-            control(c, rid)
-            version = c.execute("SELECT version FROM media_control WHERE meeting_id=?", (rid,)).fetchone()[0]
-            if body.version != version:
-                raise Problem("version_conflict", "This note changed; reload before editing", 409)
-            if body.title is not None:
-                meta["title"] = body.title
-            if body.note is not None:
-                meta["note"] = body.note
-                meta["preview"] = body.note[:160]
-            if body.private is not None:
-                meta["private"] = bool(body.private)
-                if not body.private:
-                    meta.pop("audience", None)
-                    meta.pop("audience_emails", None)
-            save(c, meta)
-            c.execute("UPDATE media_control SET version=version+1 WHERE meeting_id=?", (rid,))
-            return view(c, request.state.identity, rid, auth=auth)
-
-        return mutate(request, body, work)
-
-    @app.post("/api/meetings/{rid}/send")
-    async def send(request: Request, rid: str):
-        human_only(request.state.identity)
-        await asyncio.to_thread(writable, request.state.identity, rid)
-        body, uploads = await form(request, Send, blobs, store)
-        return await asyncio.to_thread(
-            write, request, body, uploads, lambda c: deliver(c, auth, request.state.identity, rid, body, uploads)
-        )
-
-    @app.post("/api/v2/meetings/{rid}/delete")
-    @app.post("/api/meetings/{rid}/delete")
-    def delete(request: Request, rid: str, body: M.Empty):
-        def work(c):
-            authorized(c, request.state.identity, rid, include_deleted=True, write=True)
-            control(c, rid)
-            c.execute(
-                "UPDATE media_control SET deleted_at=coalesce(deleted_at,?),version=version+1 WHERE meeting_id=?",
-                (H.now(), rid),
-            )
-            from . import meeting_audience
-
-            meeting_audience.revoke_saved(c, rid)
-            c.execute("DELETE FROM presences WHERE place=?", ("meeting:" + rid,))
-            H.event(c, request.state.identity.actor, "note.deleted", rid, {"recoverable": True})
-            return {"ok": True, "recoverable": True}
-
-        return mutate(request, body, work)
-
-    @app.get("/api/v2/files/{bid}/meta")
-    def file_meta(request: Request, bid: str, v: int | None = None):
-        """Name, size and type without the bytes (the viewer decides a
-        thumbnail or a type mark from this, not by downloading the file)."""
-        with store.read() as c:
-            stored = c.execute("SELECT 1 FROM bot_files WHERE id=?", (bid,)).fetchone()
-        if is_file_id(bid) or stored:
-            try:
-                return files.serve(request.state.identity, bid, v, meta=True)
-            except Problem as exc:
-                if is_file_id(bid) or v not in (None, 1) or exc.status not in (403, 404):
-                    raise
-        if v not in (None, 1):
-            raise Problem("not_found", "File version not found", 404)
-        with store.read() as c:
-            row = blob_for(c, auth, request.state.identity, bid)
-            media = c.execute("SELECT * FROM blob_media WHERE blob_id=?", (bid,)).fetchone()
-            return {
-                "id": row["id"],
-                "name": row["name"],
-                "size": row["size"],
-                "content_type": row["content_type"],
-                **(
-                    {
-                        k: media[k]
-                        for k in ("width", "height", "duration_ms", "poster_blob_id", "thumb_blob_id", "media_state")
-                    }
-                    if media
-                    else {}
-                ),
-            }
-
-    def resolve_blob(c, who, bid, v=None, derivative=None):
-        row = blob_for(c, auth, who, bid)
-        version = c.execute(
-            "SELECT * FROM bot_file_versions WHERE blob_id=? AND (? IS NULL OR version=?)", (bid, v, v)
-        ).fetchone()
-        if v is not None and not version and v != 1:
-            raise Problem("not_found", "File version not found", 404)
-        if derivative:
-            media = version or c.execute("SELECT * FROM blob_media WHERE blob_id=?", (bid,)).fetchone()
-            preview = media[derivative + "_blob_id"] if media else None
-            row = c.execute("SELECT * FROM blobs WHERE id=?", (preview,)).fetchone() if preview else None
-            if not row:
-                raise preview_missing(derivative, media)
-        return dict(row)
-
-    @app.head("/api/v2/files/{bid}/poster", include_in_schema=False)
-    @app.get("/api/v2/files/{bid}/poster")
-    def poster(request: Request, bid: str, v: int | None = None):
-        return download_blob(request, bid, v, "poster")
-
-    @app.head("/api/v2/files/{bid}/thumb", include_in_schema=False)
-    @app.get("/api/v2/files/{bid}/thumb")
-    def thumb(request: Request, bid: str, v: int | None = None):
-        return download_blob(request, bid, v, "thumb")
-
-    @app.head("/api/v2/files/{bid}/preview", include_in_schema=False)
-    @app.get("/api/v2/files/{bid}/preview")
-    def preview_html(request: Request, bid: str, v: int | None = None):
-        """A Word or Excel file's HTML preview (backend/office_preview.py), for its reader only. It is served as any
-        file is, a sandboxed download; the chat reads it and draws it in a closed frame. While the worker is still
-        making it the answer is 202 with no body, so the chat asks again; a file that has none, never will have one or
-        was sent before previews were made gets 404."""
+        except (ValueError, ValidationError) as exc:
+            raise Problem("validation", "Invalid upload name, note or ask JSON", 422) from exc
+        finally:
+            stack.close()
+    else:
         try:
-            return download_blob(request, bid, v, "preview_html")
-        except Problem as exc:
-            if exc.code != PREVIEW_PENDING:
-                raise
-            return Response(status_code=202, headers={"Retry-After": "2", "Cache-Control": "no-store"})
+            body = TaskFile.model_validate(await request.json())
+        except (ValueError, ValidationError) as exc:
+            raise Problem("validation", "Invalid task file fields", 422) from exc
+        if (body.text is None) == (body.content_base64 is None):
+            raise Problem("validation", "Send exactly one of text or content_base64", 422)
+        if body.document is not None:
+            from . import task_documents as TD
 
-    @app.head("/api/v2/files/{bid}", include_in_schema=False)
-    @app.get("/api/v2/files/{bid}")
-    def download(request: Request, bid: str, v: int | None = None):
-        return download_blob(request, bid, v)
-
-    def download_blob(request, bid, v=None, derivative=None):
-        who = request.state.identity
-        with store.read() as c:
-            stored = c.execute("SELECT 1 FROM bot_files WHERE id=?", (bid,)).fetchone()
-        if is_file_id(bid) or stored:
+            if body.replaces:
+                raise Problem("validation", "A document continues its own file: leave out replaces", 422)
+            document = TD.canonical(body.document)
+            if body.text is None:
+                raise Problem("validation", "A document is HTML text: send it as text", 422)
+            body = body.model_copy(update={"document": document, "name": TD.file_name(document)})
+            data = document_html = TD.clean(body.text)
+        elif body.text is not None:
+            data = body.text.encode("utf-8")
+        else:
             try:
-                return files.serve(who, bid, v, request=request, derivative=derivative)
-            except Problem as exc:
-                if is_file_id(bid) or v not in (None, 1) or exc.status not in (403, 404):
-                    raise
-        if v not in (None, 1):
-            raise Problem("not_found", "File version not found", 404)
-        with store.read() as c:
-            row = resolve_blob(c, who, bid, v, derivative)
-        from .file_delivery import serve
+                data = base64.b64decode(body.content_base64, validate=True)
+            except (ValueError, binascii.Error) as exc:
+                raise Problem("validation", "content_base64 is not valid base64", 422) from exc
+        if not body.name:
+            raise Problem("validation", "Say the file's name", 422)
+        name = body.name
+        size = len(data)
+        if not data or size > 10_000_000:
+            raise Problem("validation", "A file is at least one byte and at most 10 MB", 422)
+        content_type = guessed_type(name) or ("text/plain" if body.text is not None else "application/octet-stream")
+        if who.role == "bot":
+            refuse_agent_file(name, data[:16])
+        payload = body.model_dump()
+        if not body.note:
+            payload.pop("note")
+        for field in ("document", "replaces"):
+            if not payload[field]:
+                payload.pop(field)  # an older runner's replayed receipt hashes as it did
+        replay = await asyncio.to_thread(replay_upload, store, request, payload)
+        if replay is not None:
+            return replay
+        await asyncio.to_thread(replaceable, body, content_type)
+        digest = await asyncio.to_thread(blobs.put, data, content_type)
 
-        return serve(request, blobs, row, v is not None)
+    def work(c):
+        task = comment_rights(c, auth, who, tid)
+        H._writer(c, who.actor, task_id=tid)
+        item = register(c, who, digest, size, name, content_type)
+        bot = files.task_bot(c, who, task)
+        document, submitted = None, None
+        if body.document:
+            from . import task_documents as TD
+
+            document = TD.named(c, tid, body.document)
+            # A document continues its own file whoever writes it, never another file of the same name.
+            page = TD.file_of(c, tid, document, lambda row: files.visible(c, who, row, {}))
+            fid, number = files.attach_task(c, who, tid, item, digest, bot, file=page, series=False)
+            TD.record(c, tid, document, fid, who.actor)
+            # A document version is a page: untitled, it takes its own heading, as a published page does.
+            row = c.execute("SELECT * FROM bot_files WHERE id=?", (fid,)).fetchone()
+            adopt_title(c, row, document_html, who.actor)
+        else:
+            fid, number = files.attach_task(c, who, tid, item, digest, bot, replaces=body.replaces)
+        c.execute("INSERT INTO task_assets VALUES(?,?)", (tid, item["id"]))
+        if body.note is not None:
+            edit_file_version(c, auth, who, tid, fid, number, M.FileVersionEdit(note=body.note))
+        c.execute("UPDATE tasks SET updated_at=? WHERE id=?", (H.now(), tid))
+        # The task's own activity says a file was added, as it says a link was.
+        preview = register(c, who, **poster)["id"] if poster else None
+        file_added(c, who, tid, item, number, preview, document=document)
+        if preview:
+            c.execute(
+                "UPDATE bot_file_versions SET poster_blob_id=? WHERE file_id=? AND version=?",
+                (preview, fid, number),
+            )
+        if document:
+            from . import task_pages as TP
+
+            # Each open approval that uses this shared document sees the same new version.
+            pinned = TP.submit_linked(c, fid, number, who.actor).get((tid, document))
+            submitted = {"requirement": pinned["requirement_id"], "version": number} if pinned else None
+        return {
+            "file": {**item, "file_id": fid, "version": number},
+            "file_id": fid,
+            "version": number,
+            "link": store.settings.public_url + f"/api/v2/files/{fid}?v={number}",
+            **({"document": document} if document else {}),
+            **({"submitted": submitted} if submitted else {}),
+        }
+
+    result = await asyncio.to_thread(
+        store.mutate, who, request.url.path, request.headers.get("idempotency-key"), payload, work
+    )
+    if isinstance(result, dict) and "_refusal" in result:
+        refusal = result["_refusal"]
+        raise Problem(refusal["code"], refusal["detail"], refusal["status"])
+    metadata: Metadata = request.app.state.file_metadata
+    metadata.wake.set()
+    return result
+
+
+@router.get("/api/meetings/sources")
+@router.get(
+    "/api/v2/meetings/sources",
+    **api_v2(
+        "Meetings",
+        "listMeetingSources",
+        "Where meetings come from and how each source is doing: Import, Close and each importer that is on",
+        "MeetingSourceList",
+        responses={"403": error("identity: a person's read; bots are refused")},
+    ),
+)
+def sources(request: Request, deps: Injected):
+    store = deps.store
+    human_only(request.state.identity)
+    with store.read() as c:
+        row = c.execute(
+            "SELECT last_succeeded_at,last_error,detail FROM service_health WHERE service='recording:close'"
+        ).fetchone()
+        detail = json.loads(row["detail"] or "{}") if row else {}
+        if not row:
+            status = "needs_setup"
+        elif row["last_error"] and (not row["last_succeeded_at"] or row["last_error"] >= row["last_succeeded_at"]):
+            status = "error"
+        elif row["last_succeeded_at"] and row["last_succeeded_at"] >= H.shift(H.now(), minutes=-15):
+            status = "syncing"
+        else:
+            status = "delayed"
+        extra = []
+        importers = calls().importers()
+        for r in c.execute("SELECT source FROM meeting_importers WHERE enabled=1"):
+            if r["source"] not in importers:
+                continue
+            health = c.execute(
+                "SELECT last_succeeded_at,last_error,detail FROM service_health WHERE service=?",
+                ("recording:" + r["source"],),
+            ).fetchone()
+            # Its own name: `detail` is Close's, which the Close row below reads.
+            seen = json.loads(health["detail"] or "{}") if health else {}
+            state = calls().importer_status(True, health, importers[r["source"]]["interval"], H.now())
+            extra.append(
+                {
+                    "id": r["source"],
+                    "name": importers[r["source"]]["name"],
+                    "status": "needs_setup" if state == "waiting" else state,
+                    "last_succeeded_at": health["last_succeeded_at"] if health else None,
+                    "last_attempt": seen.get("last_attempt"),
+                    "last_import": seen.get("last_import"),
+                    "pending": 0,
+                    "imported": seen.get("imported_total", 0),
+                    "error_code": seen.get("error_code", ""),
+                    # Why it fails, in words, so the Sources panel can say it to anyone who opens it.
+                    "error": (seen.get("message") or calls().importer_error(seen.get("error_code") or ""))
+                    if seen.get("error_code")
+                    else "",
+                }
+            )
+        return {
+            "sources": [
+                {"id": "import", "name": "Import", "status": "available", "last_succeeded_at": None},
+                {
+                    "id": "close",
+                    "name": "Close",
+                    "status": status,
+                    "last_succeeded_at": row["last_succeeded_at"] if row else None,
+                    "last_attempt": detail.get("last_attempt"),
+                    "last_import": detail.get("last_import"),
+                    "pending": detail.get("pending", 0),
+                    "imported": detail.get("imported", 0),
+                    "error_code": detail.get("error_code", ""),
+                },
+            ]
+            + extra
+        }
+
+
+@router.get("/api/meetings")
+def listing(request: Request, deps: Injected, q: str = "", review: str = "live"):
+    store, auth = deps.store, deps.auth
+    who = request.state.identity
+    human_only(who)
+    if review not in ("live", "pending", "dismissed"):
+        raise Problem("review", "review is pending, live or dismissed", 422)
+    with store.read() as c:
+        rows = []
+        for r in c.execute("SELECT id FROM meetings ORDER BY created_at DESC"):
+            try:
+                item = view(c, who, r[0], auth=auth)
+            except Problem:
+                continue
+            if item["review_state"] != review:
+                continue
+            if q and q.lower() not in encode(item).lower():
+                continue
+            rows.append(item)
+        return rows
+
+
+@router.get("/api/meetings/{rid}")
+def read(request: Request, rid: str, deps: Injected):
+    store, auth = deps.store, deps.auth
+    with store.read() as c:
+        return view(c, request.state.identity, rid, include_transcripts=True, auth=auth)
+
+
+@router.get("/api/meetings/{rid}/versions")
+def versions(request: Request, rid: str, deps: Injected):
+    store = deps.store
+    with store.read() as c:
+        authorized(c, request.state.identity, rid)
+        return {
+            "versions": [
+                {**dict(row), "metadata": json.loads(row["metadata"])}
+                for row in c.execute("SELECT * FROM meeting_versions WHERE meeting_id=? ORDER BY id DESC", (rid,))
+            ]
+        }
+
+
+@router.post("/api/notes")
+@router.post("/api/send")
+async def note(request: Request, deps: Injected):
+    store, auth, blobs = deps.store, deps.auth, _services(request).blobs
+    human_only(request.state.identity)
+    body, uploads = await form(request, Note, blobs, store)
+
+    def work(c):
+        meta = new_note(c, request.state.identity, body, uploads)
+        if request.url.path == "/api/send":
+            return deliver(c, auth, request.state.identity, meta["id"], Send(bot_id=body.bot_id), [])
+        return view(c, request.state.identity, meta["id"], auth=auth)
+
+    return await asyncio.to_thread(_write, request, body, uploads, work)
+
+
+def _writable(store: "Store", who, rid):
+    with store.read() as c:
+        authorized(c, who, rid, write=True)
+
+
+@router.post("/api/meetings/{rid}/attachments", openapi_extra=upload_contract(M.Empty))
+async def attach(request: Request, rid: str, deps: Injected):
+    store, auth, blobs = deps.store, deps.auth, _services(request).blobs
+    human_only(request.state.identity)
+    await asyncio.to_thread(_writable, store, request.state.identity, rid)
+    body, uploads = await form(request, M.Empty, blobs, store)
+    if not uploads:
+        raise Problem("attachments", "Attach at least one file", 422)
+
+    def work(c):
+        meta = authorized(c, request.state.identity, rid, write=True)["metadata"]
+        meta["attachments"] = meta.get("attachments", []) + attachments(c, request.state.identity, rid, uploads)
+        save(c, meta)
+        return view(c, request.state.identity, rid, auth=auth)
+
+    return await asyncio.to_thread(_write, request, body, uploads, work)
+
+
+@router.post("/api/v2/meetings/{rid}/edit")
+@router.post("/api/meetings/{rid}/edit")
+def edit(request: Request, rid: str, body: Edit, deps: Injected):
+    auth, mutate = deps.auth, deps.mutate
+
+    def work(c):
+        meta = authorized(c, request.state.identity, rid, write=True)["metadata"]
+        control(c, rid)
+        version = c.execute("SELECT version FROM media_control WHERE meeting_id=?", (rid,)).fetchone()[0]
+        if body.version != version:
+            raise Problem("version_conflict", "This note changed; reload before editing", 409)
+        if body.title is not None:
+            meta["title"] = body.title
+        if body.note is not None:
+            meta["note"] = body.note
+            meta["preview"] = body.note[:160]
+        if body.private is not None:
+            meta["private"] = bool(body.private)
+            if not body.private:
+                meta.pop("audience", None)
+                meta.pop("audience_emails", None)
+        save(c, meta)
+        c.execute("UPDATE media_control SET version=version+1 WHERE meeting_id=?", (rid,))
+        return view(c, request.state.identity, rid, auth=auth)
+
+    return mutate(request, body, work)
+
+
+@router.post("/api/meetings/{rid}/send")
+async def send(request: Request, rid: str, deps: Injected):
+    store, auth, blobs = deps.store, deps.auth, _services(request).blobs
+    human_only(request.state.identity)
+    await asyncio.to_thread(_writable, store, request.state.identity, rid)
+    body, uploads = await form(request, Send, blobs, store)
+    return await asyncio.to_thread(
+        _write, request, body, uploads, lambda c: deliver(c, auth, request.state.identity, rid, body, uploads)
+    )
+
+
+@router.post("/api/v2/meetings/{rid}/delete")
+@router.post("/api/meetings/{rid}/delete")
+def delete(request: Request, rid: str, body: M.Empty, deps: Injected):
+    mutate = deps.mutate
+
+    def work(c):
+        authorized(c, request.state.identity, rid, include_deleted=True, write=True)
+        control(c, rid)
+        c.execute(
+            "UPDATE media_control SET deleted_at=coalesce(deleted_at,?),version=version+1 WHERE meeting_id=?",
+            (H.now(), rid),
+        )
+        calls().revoke_saved(c, rid)
+        c.execute("DELETE FROM presences WHERE place=?", ("meeting:" + rid,))
+        H.event(c, request.state.identity.actor, "note.deleted", rid, {"recoverable": True})
+        return {"ok": True, "recoverable": True}
+
+    return mutate(request, body, work)
+
+
+@router.get("/api/v2/files/{bid}/meta")
+def file_meta(request: Request, bid: str, deps: Injected, v: int | None = None):
+    """Name, size and type without the bytes (the viewer decides a
+    thumbnail or a type mark from this, not by downloading the file)."""
+    store, auth, files = deps.store, deps.auth, _services(request).files
+    with store.read() as c:
+        stored = c.execute("SELECT 1 FROM bot_files WHERE id=?", (bid,)).fetchone()
+    if is_file_id(bid) or stored:
+        try:
+            return files.serve(request.state.identity, bid, v, meta=True)
+        except Problem as exc:
+            if is_file_id(bid) or v not in (None, 1) or exc.status not in (403, 404):
+                raise
+    if v not in (None, 1):
+        raise Problem("not_found", "File version not found", 404)
+    with store.read() as c:
+        row = blob_for(c, auth, request.state.identity, bid)
+        media = c.execute("SELECT * FROM blob_media WHERE blob_id=?", (bid,)).fetchone()
+        return {
+            "id": row["id"],
+            "name": row["name"],
+            "size": row["size"],
+            "content_type": row["content_type"],
+            **(
+                {
+                    k: media[k]
+                    for k in ("width", "height", "duration_ms", "poster_blob_id", "thumb_blob_id", "media_state")
+                }
+                if media
+                else {}
+            ),
+        }
+
+
+def _resolve_blob(auth: "Auth", c, who, bid, v=None, derivative=None):
+    row = blob_for(c, auth, who, bid)
+    version = c.execute(
+        "SELECT * FROM bot_file_versions WHERE blob_id=? AND (? IS NULL OR version=?)", (bid, v, v)
+    ).fetchone()
+    if v is not None and not version and v != 1:
+        raise Problem("not_found", "File version not found", 404)
+    if derivative:
+        media = version or c.execute("SELECT * FROM blob_media WHERE blob_id=?", (bid,)).fetchone()
+        preview = media[derivative + "_blob_id"] if media else None
+        row = c.execute("SELECT * FROM blobs WHERE id=?", (preview,)).fetchone() if preview else None
+        if not row:
+            raise preview_missing(derivative, media)
+    return dict(row)
+
+
+@router.head("/api/v2/files/{bid}/poster", include_in_schema=False)
+@router.get("/api/v2/files/{bid}/poster")
+def poster(request: Request, bid: str, v: int | None = None):
+    return _download_blob(request, bid, v, "poster")
+
+
+@router.head("/api/v2/files/{bid}/thumb", include_in_schema=False)
+@router.get("/api/v2/files/{bid}/thumb")
+def thumb(request: Request, bid: str, v: int | None = None):
+    return _download_blob(request, bid, v, "thumb")
+
+
+@router.head("/api/v2/files/{bid}/preview", include_in_schema=False)
+@router.get("/api/v2/files/{bid}/preview")
+def preview_html(request: Request, bid: str, v: int | None = None):
+    """A Word or Excel file's HTML preview (backend/office_preview.py), for its reader only. It is served as any
+    file is, a sandboxed download; the chat reads it and draws it in a closed frame. While the worker is still
+    making it the answer is 202 with no body, so the chat asks again; a file that has none, never will have one or
+    was sent before previews were made gets 404."""
+    try:
+        return _download_blob(request, bid, v, "preview_html")
+    except Problem as exc:
+        if exc.code != PREVIEW_PENDING:
+            raise
+        return Response(status_code=202, headers={"Retry-After": "2", "Cache-Control": "no-store"})
+
+
+@router.head("/api/v2/files/{bid}", include_in_schema=False)
+@router.get("/api/v2/files/{bid}")
+def download(request: Request, bid: str, v: int | None = None):
+    return _download_blob(request, bid, v)
+
+
+def _download_blob(request: Request, bid, v=None, derivative=None):
+    store, auth = deps_of(request).store, deps_of(request).auth
+    services = _services(request)
+    blobs, files = services.blobs, services.files
+    who = request.state.identity
+    with store.read() as c:
+        stored = c.execute("SELECT 1 FROM bot_files WHERE id=?", (bid,)).fetchone()
+    if is_file_id(bid) or stored:
+        try:
+            return files.serve(who, bid, v, request=request, derivative=derivative)
+        except Problem as exc:
+            if is_file_id(bid) or v not in (None, 1) or exc.status not in (403, 404):
+                raise
+    if v not in (None, 1):
+        raise Problem("not_found", "File version not found", 404)
+    with store.read() as c:
+        row = _resolve_blob(auth, c, who, bid, v, derivative)
+    from .file_delivery import serve
+
+    return serve(request, blobs, row, v is not None)

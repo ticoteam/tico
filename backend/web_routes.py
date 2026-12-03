@@ -19,7 +19,7 @@ request.
 The service worker browsers installed for this origin (scope /) asks /sw.js for its updates: it is the build's
 sw.js (web/public/sw.js), which shows Web Push.
 
-`register` goes before any route that could answer /next; `register_page` goes after every other route and mount.
+`router` goes before any route that could answer /next; `page_router` goes after every other route and mount.
 """
 
 import hashlib
@@ -28,11 +28,13 @@ import mimetypes
 from typing import cast
 from pathlib import Path
 
-from fastapi import FastAPI, Request
+from fastapi import Request
 from fastapi.responses import RedirectResponse, Response
 from starlette.exceptions import HTTPException
 
+from . import api_routing
 from .config import Settings
+from .deps import Injected
 from .store import Problem
 
 OLD_PREFIX = "/next"
@@ -81,9 +83,11 @@ def file_reply(request: Request, path: Path, media_type: str, cache_control: str
         stat = source.stat()
     except OSError:
         raise Problem("not_found", "Not found", 404) from None
-    raw = source.read_bytes()
+    # A known file unchanged on disk answers its 304 and its HEAD from the stat alone; its bytes are read to send them.
+    raw: bytes | None = None
     entry = _ETAGS.get(source)
     if not entry or entry[0] != (stat.st_mtime_ns, stat.st_size):
+        raw = source.read_bytes()
         entry = _ETAGS[source] = ((stat.st_mtime_ns, stat.st_size), f'"{hashlib.sha256(raw).hexdigest()[:32]}"')
     etag = entry[1]
     headers = {"ETag": etag}
@@ -92,8 +96,8 @@ def file_reply(request: Request, path: Path, media_type: str, cache_control: str
     if etag in [t.strip().removeprefix("W/") for t in request.headers.get("if-none-match", "").split(",")]:
         return Response(status_code=304, headers=headers)
     if request.method == "HEAD":
-        return Response(None, media_type=media_type, headers={**headers, "Content-Length": str(len(raw))})
-    return Response(raw, media_type=media_type, headers=headers)
+        return Response(None, media_type=media_type, headers={**headers, "Content-Length": str(stat.st_size)})
+    return Response(source.read_bytes() if raw is None else raw, media_type=media_type, headers=headers)
 
 
 # The diagram frame's files, by manifest, while its size and modified time stay the same.
@@ -192,44 +196,51 @@ def moved(request: Request) -> str:
     return "/" + path.lstrip("/\\") + ("?" + query if query else "")
 
 
-def register(app: FastAPI, settings: Settings) -> None:
-    @app.api_route(OLD_PREFIX, methods=["GET", "HEAD"], include_in_schema=False)
-    @app.api_route(OLD_PREFIX + "/{rest:path}", methods=["GET", "HEAD"], include_in_schema=False)
-    def web_file(request: Request, rest: str = "") -> Response:
-        root = Path(settings.web_dir).resolve()
-        path = (root / rest).resolve()
-        if rest and root in path.parents and path.is_file():
-            hashed = request.url.path.startswith(ASSETS_PREFIX)
-            media_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
-            if rest not in sandbox_files(root):
-                return file_reply(request, path, media_type, IMMUTABLE if hashed else None)
-            # Sent past the app's own middleware headers (backend/app.py request_guard), so it sets its own.
-            reply = file_reply(request, path, media_type, IMMUTABLE if hashed else "no-cache")
-            reply.headers["X-Content-Type-Options"] = "nosniff"
-            reply.headers["Referrer-Policy"] = "no-referrer"
-            if rest == SANDBOX_PAGE:
-                reply.headers["Content-Security-Policy"] = SANDBOX_POLICY
-            else:
-                reply.headers["Access-Control-Allow-Origin"] = "*"
-            return reply
-        if request.url.path.startswith(ASSETS_PREFIX):
-            # An older build's file is gone: never the page under a script's name.
-            raise Problem("not_found", "Not found", 404)
-        return RedirectResponse(moved(request), status_code=308)
-
-    @app.api_route("/sw.js", methods=["GET", "HEAD"], include_in_schema=False)
-    def service_worker(request: Request) -> Response:
-        # Revalidated on every update check (the middleware's private, no-cache), whatever its ?v=.
-        worker = Path(settings.web_dir).resolve() / "sw.js"
-        if not worker.is_file():
-            raise Problem("not_found", "Not found", 404)
-        return file_reply(request, worker, "text/javascript; charset=utf-8")
+# Before any route that could answer /next.
+router = api_routing.router()
 
 
-def register_page(app: FastAPI, settings: Settings) -> None:
-    @app.api_route("/{rest:path}", methods=["GET", "HEAD"], include_in_schema=False)
-    def web_page(request: Request, rest: str = "") -> Response:
-        if rest.split("/", 1)[0] in SERVER:
-            # The plain 404 an address no route answers gets, as before this route existed (the CLI and MCP read it so).
-            raise HTTPException(404)
-        return file_reply(request, page_file(settings), PAGE_TYPE)
+@router.api_route(OLD_PREFIX, methods=["GET", "HEAD"], include_in_schema=False)
+@router.api_route(OLD_PREFIX + "/{rest:path}", methods=["GET", "HEAD"], include_in_schema=False)
+def web_file(request: Request, deps: Injected, rest: str = "") -> Response:
+    root = Path(deps.settings.web_dir).resolve()
+    path = (root / rest).resolve()
+    if rest and root in path.parents and path.is_file():
+        hashed = request.url.path.startswith(ASSETS_PREFIX)
+        media_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+        if rest not in sandbox_files(root):
+            return file_reply(request, path, media_type, IMMUTABLE if hashed else None)
+        # Sent past the app's own middleware headers (backend/app.py request_guard), so it sets its own.
+        reply = file_reply(request, path, media_type, IMMUTABLE if hashed else "no-cache")
+        reply.headers["X-Content-Type-Options"] = "nosniff"
+        reply.headers["Referrer-Policy"] = "no-referrer"
+        if rest == SANDBOX_PAGE:
+            reply.headers["Content-Security-Policy"] = SANDBOX_POLICY
+        else:
+            reply.headers["Access-Control-Allow-Origin"] = "*"
+        return reply
+    if request.url.path.startswith(ASSETS_PREFIX):
+        # An older build's file is gone: never the page under a script's name.
+        raise Problem("not_found", "Not found", 404)
+    return RedirectResponse(moved(request), status_code=308)
+
+
+@router.api_route("/sw.js", methods=["GET", "HEAD"], include_in_schema=False)
+def service_worker(request: Request, deps: Injected) -> Response:
+    # Revalidated on every update check (the middleware's private, no-cache), whatever its ?v=.
+    worker = Path(deps.settings.web_dir).resolve() / "sw.js"
+    if not worker.is_file():
+        raise Problem("not_found", "Not found", 404)
+    return file_reply(request, worker, "text/javascript; charset=utf-8")
+
+
+# After every other route and mount: every address nothing above answered.
+page_router = api_routing.router()
+
+
+@page_router.api_route("/{rest:path}", methods=["GET", "HEAD"], include_in_schema=False)
+def web_page(request: Request, deps: Injected, rest: str = "") -> Response:
+    if rest.split("/", 1)[0] in SERVER:
+        # The plain 404 an address no route answers gets, as before this route existed (the CLI and MCP read it so).
+        raise HTTPException(404)
+    return file_reply(request, page_file(deps.settings), PAGE_TYPE)

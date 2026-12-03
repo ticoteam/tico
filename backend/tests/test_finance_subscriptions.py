@@ -8,13 +8,13 @@ import sqlite3
 from datetime import date
 from typing import Any
 
-from backend.finance import actions as FA
-from backend.finance import brief as BR
-from backend.finance import reads as RD
-from backend.finance import subscriptions as SUB
-from backend.finance.core import watch as W
-from backend.finance.store import ledger as SL
-from backend.finance.store import subscriptions as SS
+from backend.modules.finance.finance import actions as FA
+from backend.modules.finance.finance import brief as BR
+from backend.modules.finance.finance import reads as RD
+from backend.modules.finance.finance import subscriptions as SUB
+from backend.modules.finance.finance.core import watch as W
+from backend.modules.finance.finance.store import ledger as SL
+from backend.modules.finance.finance.store import subscriptions as SS
 from backend.store import Store
 from backend.tests.helpers.finance_fixtures import AT, OWNER, account, act, books, finance_template, store  # noqa: F401
 from backend.tests.helpers.finance_watch import PRIOR_MONTHS, WATCH_AT, _bot_card_charges
@@ -433,3 +433,21 @@ def test_the_attribution_of_the_latest_charge_decides_who_sees_a_subscription(bo
         assert act(c, OWNER, "attribute", {"line_id": line, "splits": [to_team]}, at=WATCH_AT).status == "committed"
         assert [r["attribution"] for r in seen("human:eve")] == [[{"to": "web", "share": 100.0}]]
         assert seen("bot:seller") == []
+
+
+def test_the_subscription_read_looks_up_every_latest_charge_in_one_pass(books: Store):
+    _two_subscriptions(books)
+    with books.transaction() as c:
+        for r in rows_of(c):  # the latest charges posted, so each has an entry and an expense line to read
+            got = act(c, OWNER, "categorize", {"feed_id": r["last_charge_id"], "account_id": account(c, "6100")})
+            assert got.status == "committed", got.reason
+        reads: list[str] = []
+        c.set_trace_callback(reads.append)
+        try:
+            for who in (OWNER, "human:eve"):
+                SUB.read(c, who, at=WATCH_AT)
+        finally:
+            c.set_trace_callback(None)
+    for table in ("fin_feed_txns", "fin_attributions"):
+        # one read of each for both subscriptions, per reader: not one per subscription
+        assert sum(1 for s in reads if f"FROM {table}" in s) == 2, [s for s in reads if f"FROM {table}" in s]

@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 import pytest
 import time_machine
 
-from backend import demo
+from backend.modules.demo import demo
 from backend.tests.helpers.demo_finance import CHECKS
 
 EARLY_MONTH = datetime(2026, 11, 2, 18, 30, tzinfo=timezone.utc)

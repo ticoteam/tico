@@ -213,6 +213,8 @@ def own_colours(css):
 def problems_in(text, kind):
     out = []
     low = text.lower()
+    if not text.lstrip("\ufeff").lstrip().lower().startswith("<!doctype html>"):
+        out.append("the page must start with <!doctype html> (nothing before it)")
     if len(text.encode()) > MAX_BYTES:
         out.append(
             f"the page is {len(text.encode()) // 1024} KB; the limit is 8 MB: crop the pictures or save them as JPEG"
@@ -239,10 +241,13 @@ def problems_in(text, kind):
     if re.search(r"class=\"[^\"]*\bmock", text, re.I):
         out.append("a drawn mock-up: show the real app instead")
     css = own_css(text)
-    if own_colours(css) and not re.search(r"prefers-color-scheme", css, re.I):
-        out.append(
-            "colours are light-only: use the template's tokens (var(--ink)...) or add dark values under prefers-color-scheme"
-        )
+    if own_colours(css):
+        out.append("colours are hardcoded: use the template's tokens (var(--ink)...)")
+    defined_vars = set(re.findall(r"(--[a-zA-Z0-9_-]+)\s*:", css))
+    used_vars = set(re.findall(r"var\(\s*(--[a-zA-Z0-9_-]+)", css))
+    missing_vars = sorted(used_vars - defined_vars)
+    if missing_vars:
+        out.append("undefined CSS tokens: " + ", ".join(missing_vars))
     if kind == "change-spec":
         behaviour = section(text, "behaviour")
         if behaviour and len(re.findall(r"<pre\b", behaviour, re.I)) < 2:
@@ -481,21 +486,25 @@ def render(file_id, kind, out):
     if browser:
         for width, height in ((390, 3000), (1280, 2400)):
             shot = out / f"published-{width}.png"
-            subprocess.run(
-                [
-                    browser,
-                    "--headless=new",
-                    "--disable-gpu",
-                    "--hide-scrollbars",
-                    f"--window-size={width},{height}",
-                    f"--screenshot={shot}",
-                    page.as_uri(),
-                ],
-                capture_output=True,
-                check=False,
-                timeout=90,
-            )
-            if shot.is_file() and shot.stat().st_size > 2000:
+            shot.unlink(missing_ok=True)
+            try:
+                done = subprocess.run(
+                    [
+                        browser,
+                        "--headless=new",
+                        "--disable-gpu",
+                        "--hide-scrollbars",
+                        f"--window-size={width},{height}",
+                        f"--screenshot={shot}",
+                        page.as_uri(),
+                    ],
+                    capture_output=True,
+                    check=False,
+                    timeout=90,
+                )
+            except subprocess.TimeoutExpired:
+                done = None
+            if done and done.returncode == 0 and shot.is_file() and shot.stat().st_size > 2000:
                 shots.append(str(shot))
             else:
                 found.append(f"it did not draw at {width} px")

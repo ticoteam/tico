@@ -1994,6 +1994,24 @@ def undo_moot(conn: "sqlite3.Connection", effect: Row) -> bool:
     return queued_by_tico(conn, *_pr_of(effect), str(effect["pinned"]), states=("done",))
 
 
+def carried_before(conn: "sqlite3.Connection", effect: Row) -> bool:
+    """Whether a queue still owed was carried out before on its head (`source_actions.undo`): `_wanted_again` owes a
+    done queue again after an old undo took the PR out, and its `tico/merge-ok` success still stands on that head. Mooted
+    unrun, it owes its undo, so the success is failed and the PR is counted tracked until it is. Read from the task's
+    `pr_queued` history since the queue was first owed."""
+    if effect["action"] != QUEUE or not effect.get("pinned"):
+        return False
+    return (
+        conn.execute(
+            "SELECT 1 FROM history_events h JOIN visits v ON v.task_id = h.subject_id WHERE v.id=? "
+            "AND h.subject_type='task' AND h.kind='pr_queued' AND h.created_at >= ? AND json_valid(h.data) "
+            "AND lower(json_extract(h.data, '$.ref'))=lower(?) AND json_extract(h.data, '$.head')=? LIMIT 1",
+            (effect["visit_id"], effect["created_at"], pr_ref(*_pr_of(effect)), effect["pinned"]),
+        ).fetchone()
+        is not None
+    )
+
+
 def _wanted_again(conn: "sqlite3.Connection", effect: Row) -> None:
     """An old visit's `undo` took the PR out of the queue: each `queue` an open visit had carried out on it (and not
     taken back) is owed again, so the queue holds what the stage wants now. Only after Tico's own dequeue: a PR GitHub
@@ -2035,7 +2053,8 @@ def carry_out(github: "GitHub", effect: Row) -> Row:
     Queueing reads the pinned head's checks first and refuses (not ok, `NEEDS_APPROVAL`) while they need approval;
     then it posts `tico/merge-ok` = success on exactly the pinned head, the one `enqueue` is about to queue;
     a post that fails raises, so nothing is queued and the call is tried again like any failed call (then the owner's,
-    `gave_up`). Taking it out posts failure on that head after the dequeue, so neither a bot nor GitHub queues it
+    `gave_up`). When GitHub then does not queue it (says no, or the call fails), the success is failed again at once
+    (`_take_back`). Taking it out posts failure on that head before the dequeue, so neither a bot nor GitHub queues it
     again with Tico's success. A release asked for: github_release.carry_out."""
     if effect["action"] == RELEASE:
         return GR.carry_out(github, effect)
@@ -2049,21 +2068,77 @@ def carry_out(github: "GitHub", effect: Row) -> Row:
             return {"ok": False, "reason": NEEDS_APPROVAL.format(ref=pr_ref(repo, number))}
         github.ready(repo, number)  # a Builder's draft reaches Merge: GitHub queues no draft
         github.post_check(repo, head, True, merge_ok_line(effect, True))
-        said = github.enqueue(repo, number, head)
+        try:
+            said = github.enqueue(repo, number, head)
+        except Exception:
+            _take_back(github, repo, head, effect)
+            raise
+        if not said.get("ok"):
+            _take_back(github, repo, head, effect)
     else:
-        said = github.dequeue(repo, number)
-        if head:
-            github.post_check(repo, head, False, merge_ok_line(effect, False))
+        # The failure first: a post that fails then leaves the PR as it was, and the retry carries out both. After the
+        # dequeue, a failed post made the retry's dequeue find it `absent`, and `recorded` never owed again what an
+        # open visit still wants (FV-14). Once a try has called the dequeue, every later failure says so
+        # (`DEQUEUE_TRIED`): only then may Tico's own dequeue have taken the PR out.
+        tried = dequeue_tried(effect)
+        try:
+            if head:
+                github.post_check(repo, head, False, merge_ok_line(effect, False))
+        except Exception as exc:
+            if tried:
+                raise DequeueTried(str(exc) or type(exc).__name__) from exc
+            raise
+        try:
+            said = github.dequeue(repo, number)
+        except Exception as exc:
+            raise DequeueTried(str(exc) or type(exc).__name__) from exc
+        if not said.get("ok"):
+            reason = str(said.get("reason") or "GitHub said no")
+            return {**said, "reason": DEQUEUE_TRIED + reason if tried else reason}
     return said if said.get("ok") or said.get("reason") else {**said, "reason": "GitHub said no"}
 
 
+DEQUEUE_TRIED = "dequeue tried: "  # the start of an undo's error once a try of it has called the dequeue
+
+
+class DequeueTried(Exception):
+    """An undo's call failed after a try of it called the dequeue: GitHub may have taken the PR out."""
+
+    def __str__(self) -> str:
+        return DEQUEUE_TRIED + super().__str__()
+
+
+def dequeue_tried(effect: Row) -> bool:
+    """Whether an earlier try of this undo called the dequeue (its saved error says so): only then can a PR found out
+    of the queue, or an undo given up, be Tico's own doing, and only then is an open visit's queue owed again. A PR a
+    person or GitHub took out stays out until someone queues it (`removed`)."""
+    return str(effect.get("last_error") or "").startswith(DEQUEUE_TRIED)
+
+
+def _take_back(github: "GitHub", repo: str, head: str, effect: Row) -> None:
+    """The queue posted success on the head and GitHub did not queue it (it said no, or the call failed): the success
+    stands for nothing, so it is failed again at once, best effort, before a bot or a person queues the head with it."""
+    if not head:
+        return
+    try:
+        github.post_check(repo, head, False, merge_ok_line(effect, False))
+    except Exception:  # noqa: BLE001 - best effort: the retry posts success again first, or `gave_up` tells the owner
+        LOG.warning("Taking back %s on %s of %s failed", MERGE_OK, head, repo, exc_info=True)
+
+
 def gave_up(conn: "sqlite3.Connection", effect: Row, reason: str) -> None:
-    """A `queue` failed for good: "PR merged" says GitHub refused, on the stage owner, told once. A release refused:
+    """A `queue` failed for good: "PR merged" says GitHub refused, on the stage owner, told once. An `undo` failed for
+    good after a try called the dequeue owes an open visit's queue again (`_wanted_again`). A release refused:
     github_release.gave_up."""
     if effect["action"] == RELEASE:
         GR.gave_up(conn, effect, reason)
         return
     if effect["kind"] != SA.ACT:
+        # An undo given up after a try called the dequeue may have taken the PR out: what an open visit still wants is
+        # owed again (`enqueue` answers ok for a PR already queued). One that never reached the dequeue took nothing
+        # out, so a PR out of the queue was taken out by someone else and stays out. formal/MergeQueueSourceActions.tla
+        if reason.startswith(DEQUEUE_TRIED):
+            _wanted_again(conn, effect)
         return
     E = _engine()
     row: Row | None = E.task(conn, str(effect["task_id"]))
@@ -2115,6 +2190,10 @@ def recorded(conn: "sqlite3.Connection", effect: Row, said: Row, state: str, ver
     elif how == "dequeued":
         save_and_settle(conn, repo, number, {"queue_state": "none"}, version)
         E._event(conn, task_id, E.SYSTEM, "pr_dequeued", ref, None, None, {"ref": ref})
+        _wanted_again(conn, effect)
+    elif how == "absent" and dequeue_tried(effect):
+        # A retry after a try that called the dequeue: that try may have taken the PR out before its call failed, so
+        # what an open visit still wants is owed again, as after a dequeue. Otherwise someone else took it out.
         _wanted_again(conn, effect)
     return False
 
@@ -2175,8 +2254,19 @@ GROUP_READ_WAITS = (1.0, 2.0)  # seconds between reads of a group GitHub does no
 
 
 def tracked(conn: "sqlite3.Connection", repo: str, number: int) -> bool:
-    """Whether a PR is a Tico task's: an open task on the engine links it (`linked_tasks`)."""
-    return bool(linked_tasks(conn, repo, number))
+    """Whether a PR is a Tico task's: an open task on the engine links it (`linked_tasks`), or Tico owes taking it out
+    of the queue or gave up on that (an `undo` owed or failed: its task left Merge, or was deleted). Such a PR in a merge
+    group fails it rather than passing as nobody's (formal/MergeQueueSourceActions.tla)."""
+    if linked_tasks(conn, repo, number):
+        return True
+    return (
+        conn.execute(
+            "SELECT 1 FROM effects WHERE source=? AND action=? AND kind=? AND state IN ('owed', 'failed') "
+            "AND lower(item_key)=lower(?)",
+            (SOURCE, QUEUE, SA.UNDO, pr_key(repo, number)),
+        ).fetchone()
+        is not None
+    )
 
 
 def answer_merge_group(store: Any, github: "GitHub", payload: Row) -> Row:

@@ -231,7 +231,7 @@ def test_a_row_a_contact_default_put_on_other_expenses_on_purpose_stays(books):
 
 
 def test_a_debit_carrying_a_canceled_payments_key_in_its_note_is_left_for_a_person(books, monkeypatch):
-    from backend.finance import banking
+    from backend.modules.finance.finance import banking
 
     monkeypatch.setattr(
         banking, "_canceled", lambda ctx, money, t: {"id": "pay-made-up"} if "tico:key-1" in t.note else None
@@ -263,7 +263,7 @@ def test_a_reversed_row_and_a_zero_row_are_left_alone(books):
 
 
 def test_a_row_that_raises_is_undone_alone_and_the_others_post(books, monkeypatch):
-    from backend.finance import banking
+    from backend.modules.finance.finance import banking
 
     _past(
         books,
@@ -307,7 +307,7 @@ def _brex_charge(books, line_code=""):
 
 
 def _card_use(c):
-    from backend.finance.store import budgets as SB
+    from backend.modules.finance.finance.store import budgets as SB
 
     card_id, b = c.execute("SELECT id, budget_id FROM fin_cards").fetchone()
     return SB.card_used(c, [b], card_id, "2026-10-01", "2026-12-31")

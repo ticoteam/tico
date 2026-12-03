@@ -1,15 +1,17 @@
-import { isCancelledError, type FetchQueryOptions, type QueryClient } from '@tanstack/react-query';
+import type { FetchQueryOptions, QueryClient } from '@tanstack/react-query';
 import { lazyRouteComponent, type AsyncRouteComponent } from '@tanstack/react-router';
 import { configQuery, meQuery } from '@/data';
 import { agentsQuery, computersQuery } from '@/features/team/routing';
+import { modulesQuery } from '@/features/modules/routing';
+import { syncConnectionsQuery } from '@/features/sync/routing';
 import {
   accessQuery,
+  askQuery,
   billingQuery,
   changelogQuery,
   contactTypesQuery,
   healthQuery,
   historyQuery,
-  roadmapQuery,
   screeningQuery,
   subscriptionsQuery,
 } from './queries';
@@ -30,27 +32,12 @@ const fleetParts: Partial<Record<SectionId, readonly Pick<AsyncRouteComponent<ob
 /** The server said this read is for owners and admins. */
 export const isForbidden = (e: unknown) => (e as { status?: number } | null)?.status === 403;
 
-/** For the route's loader: the person and the section's read before the first paint. A fault is the router's to show;
-    a 403 is not thrown, since the section says it beside the section list. A section read before draws from the cache
-    at once; one gone stale (the quiet reads) is read again behind it. */
-export const loadSection = (qc: QueryClient, section: SectionId) => {
-  const read = () => Promise.all([
-    qc.ensureQueryData(meQuery),
-    qc.ensureQueryData({ ...(mainQuery(section) as FetchQueryOptions<unknown, Error, unknown, readonly unknown[]>), revalidateIfStale: true }),
-    ...(fleetParts[section] ?? []).map((part) => part.preload?.()),
-  ]);
-  return read()
-    .catch((error: unknown) => {
-      // A shell observer can detach during mount while the route is waiting for the same read.
-      if (isCancelledError(error)) return read();
-      throw error;
-    })
-    .then(
-      () => undefined,
-      (e: unknown) => {
-        if (!isForbidden(e)) throw e;
-      },
-    );
+/** Warm the section's read and lazy code on hover or entry without blocking the route transition: Settings keeps its
+    header, search and section list mounted while only the section body loads or shows a fault. */
+export const loadSection = (qc: QueryClient, section: SectionId): void => {
+  void qc.prefetchQuery(meQuery);
+  void qc.prefetchQuery(mainQuery(section) as FetchQueryOptions<unknown, Error, unknown, readonly unknown[]>);
+  for (const part of fleetParts[section] ?? []) void part.preload?.();
 };
 
 /** The one read a section cannot draw without: the route loads it first, and its state is the page's state. */
@@ -67,7 +54,11 @@ export function mainQuery(section: SectionId) {
     case 'providers':
       return subscriptionsQuery;
     case 'tasks':
-      return roadmapQuery;
+      return askQuery;
+    case 'issue-sync':
+      return syncConnectionsQuery;
+    case 'modules':
+      return modulesQuery;
     case 'contacts':
       return contactTypesQuery;
     case 'security':

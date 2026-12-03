@@ -1,4 +1,7 @@
+import type { ReactNode } from 'react';
+import type { IconName } from '@/kit/Icon';
 import type { FromPage } from '@/shell/pageOwner';
+import type { Resend } from './queries';
 
 /** Where the conversation sits: Tico's sheet, the 320 second chat, an agent's page (stretching), a task's chat. */
 export type Variant = 'tico' | 'side' | 'page' | 'task';
@@ -30,6 +33,8 @@ export interface Refs {
   turn_id?: string;
   /** What Tico did on the page, one line each ("Opened Agents"). */
   did?: string | string[];
+  /** A finished task's ✓ line among the messages (doneLines): the tick in the done green. */
+  done?: boolean;
   /** Tico could not do something: shown as a fault line. */
   fault?: string;
   attachments?: Attachment[];
@@ -72,12 +77,43 @@ export interface ChatMessage {
   pending?: 'sending' | 'failed' | 'held';
   /** Local only: the files a pending send carries, kept for Retry. */
   files?: File[];
+  /** Local only: the request a pending send was sent as, its Idempotency-Key, and whether it went on as the plain one
+      (its ❓ answered meanwhile): Retry sends exactly that again. Gone with the row. */
+  resend?: Resend;
+  /** Each Warn rule this bot's message broke, as its reader reads it (backend/rule_breaks.py view): the question
+      "Yes, block" or "Don't block" on the message, or its answer. */
+  rule_breaks?: RuleBreak[];
+}
+
+/** A Warn rule's break, saved on the rule (backend/rule_breaks.py view). The first line, note and where it was are
+    empty for a reader who may not read that message now. */
+export interface RuleBreak {
+  id: string;
+  rule_id: string;
+  rule_text: string;
+  bot: string;
+  bot_name: string;
+  first_line: string;
+  message_id: string | null;
+  task_id: string | null;
+  conversation_id: string | null;
+  created_at: string;
+  answer: 'block' | 'pass' | null;
+  answered_by: string | null;
+  answered_by_name: string | null;
+  answered_at: string | null;
+  note: string | null;
+  bot_told: boolean | null;
+  may_answer: boolean;
+  may_undo: boolean;
 }
 
 export interface TimelinePage {
   messages: ChatMessage[];
   next_cursor?: string | number | null;
   read_marks?: Record<string, number>;
+  /** First page only: the thread it reads, whose root's bot status `bot_status` is (a sub-thread's root is another). */
+  thread?: { root_id?: string | null } | null;
   /** First page only: the bots the thread waits on, and the version of that read (a later read is never older). */
   bot_status?: BotWait[];
   bot_status_version?: number;
@@ -96,17 +132,27 @@ export interface LiveRun {
   /** Its newest tool call in a few words ("Reading Finance"), from the `runs` topic's step `label`; while it waits, what
       it finishes first ("Busy with other work"). */
   label?: string;
+  /** Since when it has worked on the message (its status row's `since`): its line counts the minutes past two. */
+  since?: string;
   ended: boolean;
 }
 
 /** A person's message that woke a bot here, and what became of it (GET /api/v2/threads/{id}/bot-status,
     backend/thread_bot_status.py): the timeline's first page brings them and the `threads` topic's `bot_status` keeps
     them current. */
+/** A wait's one fix: a page to open (`href`, an old-app "#/" address), or an action to run (`post`, e.g. Wake now). */
+export interface BotFix {
+  label: string;
+  href: string | null;
+  post?: string;
+}
+
 export interface BotWait {
   actor: string;
   name: string;
   /** 'up_next': it got the message and finishes other work first; 'cant_reply': something stops it (`detail` says
-      what); 'working': a run took it; 'replied', 'no_reply', 'stopped': how that run ended, for a minute. */
+      what); 'working': a run took it; 'replied', 'no_reply': how that run ended, for a minute; 'stopped': its run
+      stopped before replying, kept until it is retried, a newer message or turn supersedes it, or its task ends. */
   state: 'up_next' | 'cant_reply' | 'working' | 'replied' | 'no_reply' | 'stopped';
   detail: string;
   since: string;
@@ -114,4 +160,58 @@ export interface BotWait {
   run_id: string | null;
   /** The message that woke it (the newest, when several did). */
   message_id: string;
+  /** Where a person fixes what stops it ('cant_reply' only): the server's label and page (an old-app "#/" address). */
+  fix?: BotFix | null;
+  /** The claim's code for what stops it ('cant_reply' only), e.g. 'payer_wait' (backend/wait_reasons.py). */
+  code?: string | null;
+  /** When a plan's usage limit resets (a usage limit's 'cant_reply' only, ISO): the line says it in the reader's time. */
+  until?: string | null;
+  /** The wake of `message_id`: what a Retry names (POST /api/v2/wakes/{wake_id}/retry). */
+  wake_id?: string;
+  /** 'stopped' only: this reader may Retry it now (running it again repeats nothing, and they may wake the agent here). */
+  retryable?: boolean;
+  /** 'stopped' and `retryable` only: the stopped run, which a Retry claims. */
+  retry_id?: string | null;
+}
+
+/** A row of a task's Comments that is not a message, drawn among the messages by its time: one muted event line at the
+    avatar edge (R3: Builder to QA Owner, Done), or a bundle of an agent's stored activity between two messages that
+    opens in place (R4: Builder, 6 files & links). Only lines inside the loaded messages' time are drawn. */
+export interface StreamLine {
+  key: string;
+  /** When it happened (ISO). */
+  at: string;
+  /** Its mark, a stroke icon (check, close, refresh, arrow, file, link, tasks, alert, chevron). */
+  icon: IconName;
+  /** Who it names in bold, then the rest; `said`: what they said follows straight on ("You: Approved"). `to`: whom it
+      went to from `who` (a handoff), drawn after an arrow. */
+  who?: string;
+  to?: string;
+  said?: boolean;
+  text: string;
+  /** Who did it by another's hand ("Slack"), said apart after the line as "via Slack". */
+  via?: string;
+  /** Where one line goes when tapped (a link, a merge-queue failure). */
+  href?: string;
+  /** R4: what it holds, each a line that may open what it names. */
+  items?: { key: string; text: string; href?: string }[];
+}
+
+/** Something that waits on the person, drawn where it was asked (R2): under the message that asks it (`message`), with
+    the amber dot before the asker's name; else a row of its own, by `who` at `at`. `again`: an older ask with the same
+    question as a newer one still open, folded to "Asked again below". */
+export interface StreamAsk {
+  key: string;
+  message?: string;
+  who?: string | null;
+  at?: string | null;
+  /** What answering takes: its buttons, or its Review ›. Nothing for a free-text question (the box answers it). */
+  node?: ReactNode;
+  /** A row of its own: the question's words, under who asked. */
+  text?: string;
+  /** A row of its own that is its card alone (an approval, a rule's hold, a stopped agent): its card names who asks. */
+  bare?: boolean;
+  again?: boolean;
+  /** A ❓ to the person: a reply to its message (↩) answers it by name, its key the `ask`. */
+  answers?: boolean;
 }

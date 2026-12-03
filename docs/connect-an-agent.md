@@ -21,7 +21,7 @@ make a personal token, and it sees what they see; the owner may limit tokens to 
    for 5 minutes; **Check again** starts another 5 minutes.
 
 Connected external agents are listed under the tiles with when each was last used. **Revoke** stops one at
-once. The same tokens are under **Settings > Computers > API tokens**, where the owner and the Admins also see everyone's
+once. The same tokens are under **Settings > Account > API tokens**, where the owner and the Admins also see everyone's
 tokens and revoke any of them.
 
 ## The server
@@ -134,7 +134,7 @@ For an agent that cannot send a header (Dots, ChatGPT, the Claude app), the serv
 4. The agent gets an access token (an hour) and a refresh token (90 days from its last use).
 
 The result is a personal token: the agent is you, with your rights, and nothing more. It is one line in **Settings >
-Computers > API tokens** named after the agent and the day; **Revoke** there stops it and its refresh at once. The
+Account > API tokens** named after the agent and the day; **Revoke** there stops it and its refresh at once. The
 owner's rule that limits personal tokens to admins limits this too. Every machine-facing path is under `/api/v2/`, so a
 runner hostname that passes only `/api/v2` needs nothing more; `/oauth/authorize` is on the team's own address.
 
@@ -154,7 +154,7 @@ POST <team URL>/api/v2/setup/handoff        (no sign-in; the secret is the crede
 ```
 
 Then it connects as [any other agent](#the-server) with `Authorization: Bearer <token>`. The token is the owner's own: it
-is named `Setup agent · <date>`, lasts 90 days, is listed under **Settings > Computers > API tokens**, and **Revoke**
+is named `Setup agent · <date>`, lasts 90 days, is listed under **Settings > Account > API tokens**, and **Revoke**
 there stops it at once. It has the owner's rights and the limits of every personal token (it cannot make or revoke
 tokens). The owner's person row exists from the server's first start, so this works before the owner has ever signed in.
 
@@ -238,8 +238,8 @@ to the next stage, done, closed or back open; `tico_task_ask` asks a person for 
 
 ## Reach someone: @mentions, replies and sessions
 
-A task's comments are a log: a plain comment wakes and notifies nobody, not even the agent holding the task. It does
-answer your own open ❓s on that task, and each agent that asked one hears it ([(d)](#examples)). To reach anyone else,
+A task's comments are a log: a plain comment wakes and notifies nobody, not even the agent holding the task, and
+answers none of your open ❓s there: answer one by name ([(d)](#examples)). To reach anyone else,
 @mention them, Reply to what they wrote, or write to an agent's session. All three are one route,
 `POST /api/v2/tasks/{id}/comments`, with an optional `in_reply_to` or `to`. (One exception: on a task filed into a
 shared chat, which has no thread of its own, every comment goes to the agent holding it.)
@@ -361,9 +361,11 @@ curl -X POST "$TICO/api/v2/tasks/<task_id>/comments" -H "Authorization: Bearer $
   -H "Content-Type: application/json" -d '{"text": "Use the main bank feed.", "ask": "qmark:<id>"}'
 ```
 
-Any other comment of yours on that task answers too: it settles all your open ❓s there and reaches each agent that
-asked (with `to`, only that agent's). Only the person asked answers, by their own hand; a personal token counts, Agent
-Ops or an automation writing as them does not. A ❓ in a direct chat (`task_id` null) is answered by replying in that
+A Reply to the ❓'s own message (`in_reply_to`) answers that ❓ the same way; `ask` with a Reply to another message is a
+422, and `no_answer: true` sends a Reply that answers nothing (to send words again after their ❓ was answered). Any
+other comment answers none: several ❓s can wait on one task. A message in an agent's session (`to`) answers that
+agent's, and a reply from Slack or through your Assistant answers each of yours there. Only the person asked answers,
+by their own hand; a personal token counts, Agent Ops or an automation writing as them does not. A ❓ in a direct chat (`task_id` null) is answered by replying in that
 chat (`POST /api/v2/threads/{conversation_id}/messages`, `tico_thread_post`, `tico thread post`).
 
 - MCP: `tico_needs_you_show` lists it; `tico_task_comment` with
@@ -388,7 +390,7 @@ chat (`POST /api/v2/threads/{conversation_id}/messages`, `tico_thread_post`, `ti
 - A comment's answer says whom it reached. `woke` is true when it queued an agent's turn and `delivered` when it
   reached a person; `sent_as` (`{"delivery": "steer", "until": null}`) is how it reached the agent, and
   `comment.recipient_id` is the first agent it was addressed to (it can be null when an @mention woke one). A plain
-  comment answers `"woke": false, "delivered": false`, unless it answered your open ❓ there: then its asker is woken.
+  comment answers `"woke": false, "delivered": false`; an answer to a ❓ (`ask`, or a Reply to it) wakes its asker.
   `held` means an agent's comment to an agent waits for that agent's next run (`needs_action: true` wakes it now).
 - To check first, `GET /api/v2/threads/{conversation_id}/reach?text=...&in_reply_to=...` (the task's
   `conversation_id` is on its read) lists whom it would reach (`reaches`: `actor`, `reason`, `mode`, `adds_reader`)

@@ -1,0 +1,52 @@
+[
+ {
+  "kind": "status",
+  "state": "active"
+ },
+ {
+  "kind": "delta",
+  "text": "Checking.",
+  "delta_kind": "text"
+ },
+ {
+  "kind": "tool",
+  "tool": "execute",
+  "status": "started",
+  "item_id": "t1"
+ },
+ {
+  "kind": "delta",
+  "text": "\n\nAntigravity asked a question during the run that no one could answer, so it was cancelled: Which branch should I use? (choices: main, dev). Ask it on the task to get an answer.",
+  "delta_kind": "text"
+ },
+ {
+  "kind": "delta",
+  "text": "\n\nDone.",
+  "delta_kind": "text"
+ },
+ {
+  "kind": "tokens",
+  "input": 184,
+  "output": 8,
+  "cached": 64,
+  "total": 192,
+  "usage": {
+   "input": 184,
+   "cached": 64,
+   "output": 8
+  }
+ },
+ {
+  "kind": "message",
+  "text": "Checking.\n\nAntigravity asked a question during the run that no one could answer, so it was cancelled: Which branch should I use? (choices: main, dev). Ask it on the task to get an answer.\n\nDone.",
+  "final": true
+ },
+ {
+  "kind": "turn_completed",
+  "status": "completed"
+ },
+ {
+  "kind": "status",
+  "state": "idle"
+ }
+]

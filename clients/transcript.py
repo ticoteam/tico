@@ -2,7 +2,7 @@
 
 `raw_transcript` writes one line per turn; `readable_transcript` is formatting only: every
 spoken word is preserved and long turns are broken into paragraphs at sentence boundaries. The
-cloud keeps both (`backend/meetings.py`). Pure: no files, no clock, no network.
+cloud keeps both (`backend/modules/channels/calls/meetings.py`). Pure: no files, no clock, no network.
 """
 
 import re

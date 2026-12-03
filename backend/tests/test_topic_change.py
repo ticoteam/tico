@@ -186,6 +186,7 @@ def test_the_lifetimes_are_the_documented_ones_and_are_read_per_harness(chat, mo
         "pi": 300,
         "cursor": 300,
         "musecode": 300,
+        "copilot": 300,
     }
     api, _, _, _, usage = chat
     usage(15_000, 12_000, 600)
@@ -456,6 +457,9 @@ def test_a_clear_between_admission_and_history_is_not_cleared_again(chat, monkey
     """A Clear that commits after the gate admitted the old three-turn session but before history and the marker are
     read: the check reads the chat as admitted, so its decision no longer matches and nothing is cleared twice."""
     api, machine, conversation, _, _ = chat
+    # The budget is how long a send may wait, which this test does not measure. The gate here also commits a Clear, so
+    # on a loaded computer the check can pass BUDGET before it asks; the send then goes on undecided and nothing is kept.
+    monkeypatch.setattr(T, "BUDGET", 30)
     store = api.app.state.store
     real = T.gate
 

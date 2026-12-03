@@ -17,7 +17,6 @@ import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from threading import Thread
-from unittest import mock
 
 import pytest
 
@@ -944,15 +943,10 @@ class BotSetup(unittest.TestCase):
                 ),
             }
         )
-        with (
-            mock.patch.object(
-                self.remotecli, "Client", lambda url, token, **options: hub.client(token, **options)
-            ),  # double: the HTTP transport only; the client is real
-            mock.patch.dict(
-                os.environ, {"HUB_API_URL": BASE}
-            ),  # double: the OS environment; main() reads the hub URL from it
-            contextlib.redirect_stdout(out),
-        ):
+        with pytest.MonkeyPatch.context() as patch, contextlib.redirect_stdout(out):
+            # double: the HTTP transport only; the client is real
+            patch.setattr(self.remotecli, "Client", lambda url, token, **options: hub.client(token, **options))
+            patch.setenv("HUB_API_URL", BASE)  # double: the OS environment; main() reads the hub URL from it
             code = self.remotecli.main(args)
         self.assertNotEqual(code, 0)
         said = json.loads(out.getvalue())

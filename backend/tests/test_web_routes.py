@@ -40,6 +40,34 @@ def test_a_built_file_is_sent_and_hashed_assets_are_kept_for_a_year(web):
     assert web.get("/next/assets/index-1a2b3c.js").status_code == 401
 
 
+def test_an_unchanged_file_answers_its_304_and_head_without_reading_it(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from starlette.requests import Request
+
+    asset = tmp_path / "index-9f9f9f.js"
+    asset.write_text("export const big = 1;\n")
+
+    def ask(method, *headers):
+        scope = {"type": "http", "method": method, "path": "/x", "query_string": b"", "headers": list(headers)}
+        return web_routes.file_reply(Request(scope), asset, "text/javascript")
+
+    first = ask("GET")
+    assert first.status_code == 200 and first.body == b"export const big = 1;\n"
+    reads = []
+    real = Path.read_bytes
+    monkeypatch.setattr(Path, "read_bytes", lambda self: reads.append(self) or real(self))
+    assert ask("GET", (b"if-none-match", ("W/" + first.headers["etag"]).encode())).status_code == 304
+    head = ask("HEAD")
+    assert head.status_code == 200 and head.headers["content-length"] == str(asset.stat().st_size)
+    assert reads == []
+    # A changed file is read again and gets a new tag; the old tag is a 200 with the new bytes.
+    asset.write_text("export const big = 2; // longer\n")
+    changed = ask("GET", (b"if-none-match", first.headers["etag"].encode()))
+    assert changed.status_code == 200 and changed.body.startswith(b"export const big = 2")
+    assert changed.headers["etag"] != first.headers["etag"] and reads == [asset]
+
+
 def test_every_app_address_is_the_page_revalidated_under_the_page_policy(web):
     for path in ("/", "/tasks", "/tasks/engineering/12/chat", "/library/skills", "/no-such-page"):
         r = web.get(path, headers=AUTH)

@@ -3,7 +3,7 @@ commitment id. A bill's holds carry the bill's id; a card charge carries one id 
 authorization; and the bank or card row that pays a bill takes the bill's id, with the hold and authorization it came
 with."""
 
-from backend.finance import reads as FR
+from backend.modules.finance.finance import reads as FR
 from backend.tests.helpers.finance_ap import _bill, _ingest, _txn, _vendor
 from backend.tests.helpers.finance_ap_review import _approved, _mark
 from backend.tests.helpers.finance_banking import _arrives, _card_for_eve

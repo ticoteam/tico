@@ -1,0 +1,124 @@
+import { QueryClientProvider } from '@tanstack/react-query';
+import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider } from '@tanstack/react-router';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import type { ReactNode } from 'react';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { configQuery, queryClient } from '@/data';
+import { pageVersionQuery } from '@/features/task/routing';
+import { LibraryPage } from './LibraryPage';
+import { fileVersionsQuery, libraryPageQuery } from './queries';
+
+vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
+
+beforeAll(() => queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } }));
+beforeEach(() => {
+  queryClient.clear();
+  queryClient.setQueryData(['me'], { id: 'human:me', email: '', role: 'person', slug: null });
+  queryClient.setQueryData(['directory'], { actors: [], byId: {} });
+  queryClient.setQueryData(configQuery.queryKey, {} as never);
+});
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+function at(path: string, node: ReactNode) {
+  const root = createRootRoute({ component: Outlet });
+  const page = createRoute({ getParentRoute: () => root, path: path.split('?')[0] ?? '/', component: () => node });
+  const any = createRoute({ getParentRoute: () => root, path: '$', component: () => null });
+  const router = createRouter({ routeTree: root.addChildren([page, any]), history: createMemoryHistory({ initialEntries: [path] }) });
+  render(
+    <QueryClientProvider client={queryClient}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+  return router;
+}
+
+describe('LibraryPage sandbox', () => {
+  const seedPage = () => {
+    queryClient.setQueryData(libraryPageQuery('p1').queryKey, {
+      page: {
+        id: 'p1',
+        title: 'Launch report',
+        version: 2,
+        archived: false,
+        src: null,
+        app: false,
+        updated_at: '2026-11-01T00:00:00Z',
+        may_write: true,
+      },
+      can_manage: true,
+      can_delete: true,
+    } as never);
+    queryClient.setQueryData(fileVersionsQuery('p1').queryKey, [
+      { version: 2, current: true, name: 'report.html', size: 50, mime: 'text/html', actor: null, created_at: '2026-11-02T00:00:00Z', url: '' },
+      { version: 1, current: false, name: 'report.html', size: 40, mime: 'text/html', actor: null, created_at: '2026-11-01T00:00:00Z', url: '' },
+    ]);
+    queryClient.setQueryData(pageVersionQuery('p1', 2).queryKey, '<p>Updated report</p>');
+    queryClient.setQueryData(pageVersionQuery('p1', 1).queryKey, '<p>Initial report</p>');
+  };
+
+  it('omits allow-scripts from sandbox when rendering an unmarked srcDoc page, and keeps it only when marked (comparing versions)', async () => {
+    seedPage();
+    at('/library/pages?file=p1', <LibraryPage id="p1" search={{ file: 'p1' }} />);
+    await waitFor(() => expect(document.querySelector('iframe[title="Launch report"]')).toBeTruthy());
+    const unmarked = document.querySelector('iframe[title="Launch report"]')!;
+    expect(unmarked.getAttribute('sandbox')).not.toContain('allow-scripts');
+    expect(unmarked.getAttribute('sandbox')).toContain('allow-popups');
+    expect(unmarked.getAttribute('srcdoc')).not.toContain('<script');
+    expect(unmarked.getAttribute('srcdoc')).toContain("script-src 'none'");
+    cleanup();
+
+    at('/library/pages?file=p1&vs=1', <LibraryPage id="p1" search={{ file: 'p1', vs: 1 }} />);
+    await waitFor(() => expect(document.querySelector('iframe[title="Launch report"]')).toBeTruthy());
+    const marked = document.querySelector('iframe[title="Launch report"]')!;
+    expect(marked.getAttribute('sandbox')).toContain('allow-scripts');
+    expect(marked.getAttribute('srcdoc')).toMatch(/<script nonce="[a-z0-9]+">/);
+  });
+
+  it('says when without middle dots, offers its versions in the head, and marks an archived page', async () => {
+    seedPage();
+    const shown = queryClient.getQueryData(libraryPageQuery('p1').queryKey) as { page: Record<string, unknown> };
+    queryClient.setQueryData(libraryPageQuery('p1').queryKey, { ...shown, page: { ...shown.page, archived: true } } as never);
+    const router = at('/library/pages?file=p1', <LibraryPage id="p1" search={{ file: 'p1' }} />);
+    const pick = await screen.findByRole('button', { name: 'v2, versions' });
+    const head = pick.closest('header')!;
+    expect(head.textContent).not.toContain('·');
+    expect(pick.textContent).toBe('v2');
+    expect(head.querySelector('time')?.getAttribute('datetime')).toBe('2026-11-02T00:00:00.000Z');
+    expect(screen.getByText('Archived').classList.contains('pill')).toBe(true);
+
+    fireEvent.click(pick);
+    fireEvent.click(await screen.findByRole('menuitem', { name: /v1/ }));
+    await waitFor(() => expect(router.state.location.search).toMatchObject({ file: 'p1', v: 1 }));
+  });
+
+  it('draws a page whose times a Date cannot read (an import\'s compact ISO) without an age instead of failing', async () => {
+    seedPage();
+    const shown = queryClient.getQueryData(libraryPageQuery('p1').queryKey) as { page: Record<string, unknown> };
+    queryClient.setQueryData(libraryPageQuery('p1').queryKey, { ...shown, page: { ...shown.page, updated_at: '20261130T100000Z' } } as never);
+    const versions = queryClient.getQueryData(fileVersionsQuery('p1').queryKey)!;
+    queryClient.setQueryData(fileVersionsQuery('p1').queryKey, versions.map((v) => ({ ...v, created_at: '20261130T100000Z' })));
+    at('/library/pages?file=p1', <LibraryPage id="p1" search={{ file: 'p1' }} />);
+    const pick = await screen.findByRole('button', { name: 'v2, versions' });
+    expect(pick.closest('header')!.querySelector('time')).toBeNull();
+    fireEvent.click(pick);
+    expect(await screen.findByRole('menuitem', { name: /v1/ })).toBeTruthy();
+  });
+
+  describe('on a phone', () => {
+    beforeEach(() => { document.documentElement.dataset.layout = 'cards'; });
+    afterEach(() => { delete document.documentElement.dataset.layout; });
+
+    it('keeps Latest and Close changes in Page actions, so the head has room for the menu', async () => {
+      seedPage();
+      const router = at('/library/pages?file=p1&v=1', <LibraryPage id="p1" search={{ file: 'p1', v: 1 }} />);
+      const menu = await screen.findByRole('button', { name: 'Page actions' });
+      expect(screen.queryByRole('button', { name: 'Latest' })).toBeNull();
+      fireEvent.click(menu);
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Latest' }));
+      await waitFor(() => expect(router.state.location.search).toEqual({ file: 'p1' }));
+    });
+  });
+});

@@ -1,4 +1,4 @@
-"""A held email goes out only on an OK bound to its exact frozen copy (backend/email_sending.py, backend/task_asks.py),
+"""A held email goes out only on an OK bound to its exact frozen copy (backend/modules/channels/mail/email_sending.py, backend/task_asks.py),
 on a store with no app: asked of someone who may approve it, given from the preview by their own click, still theirs
 to give at the send, used once. A push past, a send back and a redraft send nothing."""
 
@@ -6,8 +6,8 @@ import json
 
 import pytest
 
-from backend import email_sending as S
-from backend import mailbox_access as MA
+from backend.modules.channels.mail import email_sending as S
+from backend.modules.channels.mail import mailbox_access as MA
 from backend import task_asks as K
 from backend.auth import Auth, Identity
 from backend.store import H, Problem

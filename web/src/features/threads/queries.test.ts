@@ -30,10 +30,16 @@ describe("Catch up's count", () => {
       count: 3,
       ids: ['t1', 't2', 't3'],
       mentions: [{ id: 't1', audience: 'members' }, { id: 't3', audience: 'members' }],
+      dms: [{ id: 't2', with: 'human:ana' }, { id: 't3', with: 'human:jo' }],
     });
     const done = readAll(['t1', 't2']);
     await vi.waitFor(() => expect(queryClient.getQueryData<CatchUpCount>(catchUpQuery.queryKey)?.count).toBe(1));
-    expect(queryClient.getQueryData(catchUpQuery.queryKey)).toEqual({ count: 1, ids: ['t3'], mentions: [{ id: 't3', audience: 'members' }] });
+    expect(queryClient.getQueryData(catchUpQuery.queryKey)).toEqual({
+      count: 1,
+      ids: ['t3'],
+      mentions: [{ id: 't3', audience: 'members' }],
+      dms: [{ id: 't3', with: 'human:jo' }],
+    });
     release();
     await done;
   });

@@ -32,7 +32,7 @@ def _card_for_eve(store, fake):
 
 def _card_use(c, card_id, month):
     """What a card used in a month, as the allocation reserve reads it (the ledger, plus authorizations held)."""
-    from backend.finance.store import budgets as SB
+    from backend.modules.finance.finance.store import budgets as SB
 
     budget = str(c.execute("SELECT budget_id FROM fin_cards WHERE id=?", (card_id,)).fetchone()[0])
     return SB.target_used(c, [budget], f"{month}-01", f"{month}-31", f"card:{card_id}", True)

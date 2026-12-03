@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Link, useRouter } from '@tanstack/react-router';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { CalendarOccurrence } from '@/api/schema';
+import { copyText } from '@/lib/clipboard';
 import { useActor, useActors } from '@/data';
 import { useFollow } from '@/live/follow';
 import { Avatar } from '@/kit/Avatar';
@@ -155,29 +156,27 @@ export function EventPanel({
         </RailSec>
       )}
       {booked ? <EventDialog open={editing} onOpenChange={setEditing} call={booked} /> : <EventDialog open={editing} onOpenChange={setEditing} event={o} />}
-      {booked && (
-        <Dialog
-          open={removing}
-          onOpenChange={setRemoving}
-          alert
-          title={`Cancel ${o.title}?`}
-          description="Everyone invited is told."
-          actions={
-            <>
-              <Button onClick={() => setRemoving(false)}>Keep it</Button>
-              <Button
-                variant="primary"
-                onClick={() => {
-                  setRemoving(false);
-                  void press('calls.cancel', { id: booked.id });
-                }}
-              >
-                Cancel call
-              </Button>
-            </>
-          }
-        />
-      )}
+      <Dialog
+        open={Boolean(booked) && removing}
+        onOpenChange={setRemoving}
+        alert
+        title={`Cancel ${o.title}?`}
+        description="Everyone invited is told."
+        actions={
+          <>
+            <Button onClick={() => setRemoving(false)}>Keep it</Button>
+            <Button
+              variant="primary"
+              onClick={() => {
+                setRemoving(false);
+                if (booked) void press('calls.cancel', { id: booked.id });
+              }}
+            >
+              Cancel call
+            </Button>
+          </>
+        }
+      />
       <Dialog
         open={removing && !booked}
         onOpenChange={setRemoving}
@@ -325,7 +324,7 @@ export function MeetingPanel({ id, onClose }: { id: string; onClose: () => void 
           )}
           {mm && (mm.can_edit || mm.note || mm.notes) && (
             <RailSec name="Notes">
-              {mm.can_edit ? <Notes m={mm} /> : mm.note && <p className="mv-notes">{mm.note}</p>}
+              {mm.can_edit ? <Notes key={mm.id} m={mm} /> : mm.note && <p className="mv-notes">{mm.note}</p>}
               {mm.notes && (
                 <div className="mv-notes">
                   {mm.notes
@@ -345,28 +344,26 @@ export function MeetingPanel({ id, onClose }: { id: string; onClose: () => void 
           )}
         </>
       )}
-      {mm && (
-        <Dialog
-          open={deleting}
-          onOpenChange={setDeleting}
-          alert
-          title={`Delete ${mm.title}?`}
-          actions={
-            <>
-              <Button onClick={() => setDeleting(false)}>Cancel</Button>
-              <Button
-                variant="primary"
-                onClick={() => {
-                  setDeleting(false);
-                  void press('calls.deleteMeeting', { meeting: id });
-                }}
-              >
-                Delete
-              </Button>
-            </>
-          }
-        />
-      )}
+      <Dialog
+        open={Boolean(mm) && deleting}
+        onOpenChange={setDeleting}
+        alert
+        title={mm ? `Delete ${mm.title}?` : ''}
+        actions={
+          <>
+            <Button onClick={() => setDeleting(false)}>Cancel</Button>
+            <Button
+              variant="primary"
+              onClick={() => {
+                setDeleting(false);
+                void press('calls.deleteMeeting', { meeting: id });
+              }}
+            >
+              Delete
+            </Button>
+          </>
+        }
+      />
     </SidePanel>
   );
 }
@@ -380,9 +377,8 @@ function MeetingMenu({ m, canSend, onDelete }: { m: MeetingMore; canSend: boolea
   const sent = m.sent?.bot;
   const copy = () => {
     const { publicHref } = router.buildLocation({ to: '/calendar', search: { view: 'list', panel: `meeting:${m.id}` } });
-    void navigator.clipboard?.writeText(new URL(publicHref, location.origin).href).then(
-      () => toast({ text: 'Link copied' }),
-      () => toast({ text: "Couldn't copy", kind: 'failed' }),
+    void copyText(new URL(publicHref, location.origin).href).then((ok) =>
+      ok ? toast({ text: 'Link copied' }) : toast({ text: "Couldn't copy", kind: 'failed' }),
     );
   };
   return (
@@ -508,9 +504,8 @@ function Said({ rows, what }: { rows: readonly Line[]; what: 'transcript' | 'cha
     box.current?.querySelector('mark.is-on')?.scrollIntoView?.({ block: 'center' });
   }, [now, needle]);
   const copy = () =>
-    void navigator.clipboard?.writeText(named.map((r) => `${r.who ? `${r.who}${r.time ? ` [${r.time}]` : ''}: ` : ''}${r.text}`).join('\n')).then(
-      () => toast({ text: 'Copied' }),
-      () => toast({ text: "Couldn't copy", kind: 'failed' }),
+    void copyText(named.map((r) => `${r.who ? `${r.who}${r.time ? ` [${r.time}]` : ''}: ` : ''}${r.text}`).join('\n')).then((ok) =>
+      ok ? toast({ text: 'Copied' }) : toast({ text: "Couldn't copy", kind: 'failed' }),
     );
   // Each row's words with its hits marked; the hits are counted across rows so Enter steps through them all.
   const bodies: ReactNode[] = [];
@@ -573,13 +568,14 @@ function Notes({ m }: { m: Meeting }) {
   const [text, setText] = useState(m.note ?? '');
   const latest = useRef(m.note ?? '');
   const saved = useRef(m.note ?? '');
+  const inFlight = useRef<string | null>(null);
   const wait = useRef<ReturnType<typeof setTimeout>>(undefined);
   useEffect(() => {
     const id = m.id;
     const timer = wait;
     return () => {
       clearTimeout(timer.current);
-      saveNote(id, latest, saved);
+      saveNote(id, latest, saved, inFlight);
     };
   }, [m.id]);
   return (
@@ -594,17 +590,26 @@ function Notes({ m }: { m: Meeting }) {
         setText(v);
         latest.current = v;
         clearTimeout(wait.current);
-        wait.current = setTimeout(() => saveNote(m.id, latest, saved), 900);
+        wait.current = setTimeout(() => saveNote(m.id, latest, saved, inFlight), 900);
       }}
     />
   );
 }
 
-function saveNote(meeting: string, latest: { current: string }, saved: { current: string }) {
+// One save at a time: an edit made while one is on its way (an undo back to the saved text included) is saved when
+// it lands, so the newest text is what the server keeps.
+function saveNote(meeting: string, latest: { current: string }, saved: { current: string }, inFlight: { current: string | null }) {
+  if (inFlight.current !== null) return;
   const v = latest.current.trim();
   if (v === saved.current.trim()) return;
-  saved.current = v;
-  void press('calls.editNote', { meeting, note: v });
+  inFlight.current = v;
+  void press('calls.editNote', { meeting, note: v }).then((ok) => {
+    inFlight.current = null;
+    if (ok) saved.current = v;
+    // A newer edit waited for this one: send it now. A failed text that is still the newest is not resent here
+    // (the next edit or closing the panel sends it), so a refusal never loops.
+    if (ok || latest.current.trim() !== v) saveNote(meeting, latest, saved, inFlight);
+  });
 }
 
 /** The meeting's recording (calls.css .call-rec): play, how far, the time, download. */

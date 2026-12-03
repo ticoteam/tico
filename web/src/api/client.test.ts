@@ -1,5 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { api, ApiError, RETRY_FOR_MS } from './client';
+import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
+import { api, ApiError, forgetTagged, operation, type OperationAnswer, RETRY_FOR_MS } from './client';
+import type { Group, SkillProposalResult } from './schema';
 
 // The proxies' answer while the server restarts (backend/caddy_assets.py HOLD_BODY).
 const starting = () => new Response('Tico is starting. Try again in a few seconds.', { status: 503, headers: { 'Retry-After': '5' } });
@@ -7,12 +8,19 @@ const ok = (body: unknown) => new Response(JSON.stringify(body), { status: 200, 
 
 let answers: (() => Response | Promise<Response>)[];
 let keys: (string | null)[];
+let tags: (string | null)[];
+let sent: { url: string; method: string; body: unknown }[];
 
 beforeEach(() => {
   vi.useFakeTimers();
   keys = [];
-  vi.stubGlobal('fetch', async (_url: string, init?: RequestInit) => {
+  tags = [];
+  sent = [];
+  forgetTagged();
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
     keys.push(new Headers(init?.headers).get('Idempotency-Key'));
+    tags.push(new Headers(init?.headers).get('If-None-Match'));
+    sent.push({ url, method: init?.method ?? 'GET', body: typeof init?.body === 'string' ? JSON.parse(init.body) : init?.body });
     const next = answers.length > 1 ? answers.shift() : answers[0];
     return (next as () => Response)();
   });
@@ -107,5 +115,153 @@ describe('the client through a restart', () => {
     await called;
     await vi.advanceTimersByTimeAsync(RETRY_FOR_MS);
     expect(keys).toHaveLength(1);
+  });
+});
+
+describe('typed operations (operation)', () => {
+  const group: Group = { id: 'g 1', name: 'Sales', order: 1, parent: '', people: ['lee'], bots: [], bot_slugs: [] };
+
+  it('fills the path, sends the body and keeps the caller\'s Idempotency-Key through a restart', async () => {
+    answers = [starting, () => ok(group)];
+    const saved = operation('PATCH /api/v2/groups/{gid}', { path: { gid: 'g 1' }, body: { lead: 'person:lee' } }, { idempotencyKey: 'k1' });
+    await vi.advanceTimersByTimeAsync(10_000);
+    await expect(saved).resolves.toEqual(group);
+    expect(sent).toEqual([
+      { url: '/api/v2/groups/g%201', method: 'PATCH', body: { lead: 'person:lee' } },
+      { url: '/api/v2/groups/g%201', method: 'PATCH', body: { lead: 'person:lee' } },
+    ]);
+    expect(keys).toEqual(['k1', 'k1']);
+  });
+
+  it('reads with no input, and writes the query from what is set, in order', async () => {
+    answers = [() => ok([group])];
+    await expect(operation('GET /api/v2/groups')).resolves.toEqual([group]);
+    answers = [() => ok({})];
+    await operation('GET /api/v2/bots/{bot}/rules', { path: { bot: 'bot:a/b' }, query: { external_cursor: 'c 1', limit: 5, internal_cursor: null } });
+    expect(sent.map((s) => s.url)).toEqual(['/api/v2/groups', '/api/v2/bots/bot%3Aa%2Fb/rules?external_cursor=c+1&limit=5']);
+    expect(keys).toEqual([null, null]);
+  });
+
+  it('sends a route whose body is optional without one', async () => {
+    answers = [() => ok({ deleted: true })];
+    await operation('DELETE /api/v2/automations/{aid}', { path: { aid: 'a1' } }, { idempotencyKey: 'k3' });
+    expect(sent).toEqual([{ url: '/api/v2/automations/a1', method: 'DELETE', body: null }]);
+    expect(keys).toEqual(['k3']);
+  });
+
+  it('stops when its read is called off', async () => {
+    answers = [starting];
+    const stop = new AbortController();
+    const read = operation('GET /api/v2/groups', {}, { signal: stop.signal });
+    const called = expect(read).rejects.toMatchObject({ name: 'AbortError' });
+    await vi.advanceTimersByTimeAsync(0);
+    stop.abort();
+    await called;
+    expect(sent).toHaveLength(1);
+  });
+
+  it('refuses at build time a call the API does not have (tsc runs this file)', () => {
+    // Each line below is a compile error under `npm run typecheck`; at run time none of them is sent.
+    const never = () => {
+      // @ts-expect-error: no such path
+      void operation('GET /api/v2/groupz', {});
+      // @ts-expect-error: the path is PATCH, not PUT
+      void operation('PUT /api/v2/groups/{gid}', { path: { gid: 'g1' }, body: {} });
+      // @ts-expect-error: the path needs its gid
+      void operation('PATCH /api/v2/groups/{gid}', { body: { lead: 'person:lee' } });
+      // @ts-expect-error: GroupUpdate has no `leader`
+      void operation('PATCH /api/v2/groups/{gid}', { path: { gid: 'g1' }, body: { leader: 'person:lee' } });
+      // @ts-expect-error: `limit` is a number
+      void operation('GET /api/v2/bots/{bot}/rules', { path: { bot: 'a' }, query: { limit: 'five' } });
+      // @ts-expect-error: a read takes no body
+      void operation('GET /api/v2/groups', { body: { name: 'x' } });
+      // @ts-expect-error: Empty is closed, so no field fits
+      void operation('POST /api/v2/kpis/{kid}/archive', { path: { kid: 'k1' }, body: { why: 'old' } });
+      // @ts-expect-error: an event stream is read by src/live, not as one JSON answer
+      void operation('GET /api/v2/events', {});
+      // @ts-expect-error: file bytes are not JSON or text
+      void operation('GET /api/v2/files/{fid}/versions/{number}', { path: { fid: 'f1', number: 1 } });
+      const either = 'GET /api/v2/groups' as 'GET /api/v2/groups' | 'PATCH /api/v2/groups/{gid}';
+      // @ts-expect-error: one call names one operation, or PATCH's input could go out as a GET
+      void operation(either, { path: { gid: 'g1' }, body: { lead: '' } });
+      void (async () => {
+        const groups = await operation('GET /api/v2/groups');
+        // @ts-expect-error: the answer is a list of Group, which has no `title`
+        void groups[0]?.title;
+      })();
+    };
+    expect(typeof never).toBe('function');
+    // A 201 answer is the spec's (a proposal answers the proposal it made), not void.
+    expectTypeOf<OperationAnswer<'POST /api/v2/skills/proposals'>>().toEqualTypeOf<SkillProposalResult>();
+    // A team chart change answers the whole Group, its bots' labels and its lead included.
+    expectTypeOf<OperationAnswer<'PATCH /api/v2/groups/{gid}'>>().toEqualTypeOf<Group>();
+    expectTypeOf<Group['lead']>().toEqualTypeOf<string | undefined>();
+  });
+});
+
+describe('tagged reads (If-None-Match)', () => {
+  const tagged = (body: unknown, etag: string) => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json', ETag: etag } });
+  const unchanged = () => new Response(null, { status: 304 });
+
+  it('sends the kept tag and answers a 304 with its own copy of the kept answer', async () => {
+    answers = [() => tagged({ people: [{ id: 'ana' }] }, '"j1"'), unchanged, unchanged];
+    const first = await api.get<{ people: { id: string }[] }>('/api/v2/org');
+    first.people.push({ id: 'changed by a caller' });
+    const second = await api.get<{ people: { id: string }[] }>('/api/v2/org');
+    const third = await api.get<{ people: { id: string }[] }>('/api/v2/org');
+    expect(second).toEqual({ people: [{ id: 'ana' }] });
+    expect(third).not.toBe(second);
+    expect(tags).toEqual([null, '"j1"', '"j1"']);
+  });
+
+  it('keeps a new answer under its new tag, and never tags a write or another URL', async () => {
+    answers = [() => tagged({ n: 1 }, '"a"'), () => tagged({ n: 2 }, '"b"'), unchanged, () => ok({}), () => ok({})];
+    await api.get('/api/v2/org');
+    await expect(api.get('/api/v2/org')).resolves.toEqual({ n: 2 });
+    await expect(api.get('/api/v2/org')).resolves.toEqual({ n: 2 });
+    await api.post('/api/v2/org', {});
+    await api.get('/api/v2/org?can=write');
+    expect(tags).toEqual([null, '"a"', '"b"', null, null]);
+  });
+
+  it('forgets every kept answer on a sign-out and on a 401', async () => {
+    answers = [() => tagged({ n: 1 }, '"a"'), () => tagged({ n: 1 }, '"a"'), () => new Response('{}', { status: 401 }), () => tagged({ n: 1 }, '"a"')];
+    await api.get('/api/v2/org');
+    forgetTagged();
+    await api.get('/api/v2/org');
+    await expect(api.get('/api/v2/org')).rejects.toMatchObject({ status: 401 });
+    await api.get('/api/v2/org');
+    expect(tags).toEqual([null, null, '"a"', null]);
+  });
+
+  it("keeps a 304's newer tag for the same answer, so the next read sends it", async () => {
+    const moved = () => new Response(null, { status: 304, headers: { ETag: 'W/"f2.c1"' } });
+    answers = [() => tagged({ tasks: [] }, 'W/"f1.c1"'), moved, unchanged, unchanged];
+    await api.get('/api/v2/tasks');
+    await expect(api.get('/api/v2/tasks')).resolves.toEqual({ tasks: [] });
+    await expect(api.get('/api/v2/tasks')).resolves.toEqual({ tasks: [] });
+    await api.get('/api/v2/tasks');
+    expect(tags).toEqual([null, 'W/"f1.c1"', 'W/"f2.c1"', 'W/"f2.c1"']);
+  });
+
+  it('keeps an answer as big as a full task board', async () => {
+    const board = { tasks: 'x'.repeat(2_500_000) };
+    answers = [() => tagged(board, '"big"'), unchanged];
+    await api.get('/api/v2/tasks');
+    await expect(api.get('/api/v2/tasks')).resolves.toEqual(board);
+    expect(tags).toEqual([null, '"big"']);
+  });
+
+  it('keeps no answer that lands after a sign-out', async () => {
+    let land!: (res: Response) => void;
+    answers = [() => tagged({ n: 1 }, '"a"'), () => new Promise<Response>((done) => (land = done)), () => tagged({ n: 2 }, '"b"')];
+    await api.get('/api/v2/org');
+    const late = api.get('/api/v2/org');
+    await vi.advanceTimersByTimeAsync(0);
+    forgetTagged();
+    land(new Response(null, { status: 304, headers: { ETag: '"a"' } }));
+    await expect(late).resolves.toEqual({ n: 1 });
+    await api.get('/api/v2/org');
+    expect(tags).toEqual([null, '"a"', null]);
   });
 });

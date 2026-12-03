@@ -1,7 +1,8 @@
 import { useQuery } from '@tanstack/react-query';
-import { lazy, Suspense, useState, type MouseEvent, type ReactElement, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useState, type MouseEvent, type ReactElement, type ReactNode } from 'react';
 import { useAction } from '@/actions';
 import { meQuery, useActor } from '@/data';
+import { copyText } from '@/lib/clipboard';
 import { Avatar, type AvatarKind, type AvatarSize } from '@/kit/Avatar';
 import { Button } from '@/kit/Button';
 import { ConfirmCard } from '@/kit/ConfirmCard';
@@ -14,6 +15,10 @@ import { useCards } from '@/kit/Popover';
 import { SkeletonRows } from '@/kit/Skeleton';
 import { toast } from '@/kit/Toast';
 import { DidLine } from '@/kit/DidLine';
+import { FlowMark } from '@/kit/FlowMark';
+import { Link } from '@/kit/Link';
+import { fmtWhen } from '@/lib/format';
+import { newAddressFor } from '@/oldAddress/map';
 import { Dot } from '@/tico/dot';
 import { clock, took } from './dates';
 import { Markdown } from '@/kit/Markdown';
@@ -22,8 +27,11 @@ import { Viewer } from '@/kit/Viewer';
 import { faultHides, ReadFault } from '@/pagekinds';
 import { agentWords, Quote } from './Quote';
 import { isPicture, linkRender, ownFile, richText, Shelf } from './Rich';
-import { fromSlack, proposalQuery, slackPlaceOf, slackThreadQuery, type SlackPlace } from './queries';
-import type { ChatMessage, LiveRun, ReplyQuote, Variant } from './types';
+import { unwarned, useRuleBreaks } from './RuleBreaks';
+import { fromSlack, proposalQuery, retryWake, slackPlaceOf, slackThreadQuery, type SlackPlace } from './queries';
+import type { WakeRetry } from './replying';
+import type { BotFix, ChatMessage, LiveRun, ReplyQuote, Variant } from './types';
+import { api, ApiError, type ApiPath } from '@/api/client';
 
 export interface Who {
   name: string;
@@ -100,8 +108,61 @@ function usePictures(m: ChatMessage) {
   return { openAt, onClick, viewer };
 }
 
-/** Past this many characters a message is a report: Read shows it full screen as a page (never cut in the chat). */
+/** Past this many characters a message is a report: Read shows it full screen as a page. */
 const LONG = 1500;
+/** Past this many lines, as drawn, a message folds at that height, with "Read all ›" opening it full screen (R1). */
+export const FOLD_LINES = 40;
+
+/** How tall FOLD_LINES lines of the element's own text are, in px (its line height; 1.5 × its size when it says
+    "normal"). */
+function foldHeight(el: HTMLElement): number {
+  const style = getComputedStyle(el);
+  const line = parseFloat(style.lineHeight);
+  return FOLD_LINES * (Number.isFinite(line) ? line : (parseFloat(style.fontSize) || 16) * 1.5);
+}
+
+/** The fewest characters a drawn line holds, in the narrowest column (a phone's bubble). */
+const NARROW_LINE = 24;
+/** Under this many lines counted that way, words cannot reach FOLD_LINES as drawn, headings and paragraph gaps
+    included. */
+const SURE_SHORT = 24;
+
+/** Whether the words could be drawn past FOLD_LINES lines, by their text alone: most messages are a few short lines
+    and are never measured. A picture, a table or a code block may be taller than its text says, so it is measured. */
+export function mayFold(words: string): boolean {
+  if (!words) return false;
+  if (/!\[|```|~~~|^\s*\|/m.test(words)) return true;
+  let lines = 0;
+  for (const line of words.split('\n')) {
+    lines += Math.max(1, Math.ceil(line.length / NARROW_LINE));
+    if (lines >= SURE_SHORT) return true;
+  }
+  return false;
+}
+
+/** Whether the words as drawn are past FOLD_LINES lines: measured once drawn, and again as the column's width or the
+    words change (a phone turned, a message edited, a picture loaded). Words too short to fold (mayFold) take no ref,
+    no measuring and no observer: a chat's scroll mounts rows without a style read or a second draw each. */
+function useOverflow(words: string): [((el: HTMLDivElement | null) => void) | undefined, boolean] {
+  const can = mayFold(words);
+  const [el, setEl] = useState<HTMLDivElement | null>(null);
+  const [over, setOver] = useState(false);
+  useLayoutEffect(() => {
+    if (!el || !can) return;
+    const measure = () => setOver(el.scrollHeight > foldHeight(el) + 1);
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    // the words' own box grows with them while the fold holds the frame's height still: both are watched
+    const watch = new ResizeObserver(measure);
+    watch.observe(el);
+    if (el.firstElementChild) watch.observe(el.firstElementChild);
+    return () => watch.disconnect();
+  }, [el, words, can]);
+  return [can ? setEl : undefined, can && over];
+}
+
+/** The first web address the words name, for Open link on a long press. */
+const firstLink = (text: string): string | null => /https?:\/\/[^\s)>\]]+/.exec(text)?.[0] ?? null;
 
 /** A long message as a page of its own, in the full-screen layer: its words at a reading measure. */
 function Reading({ text, title, onClose }: { text: string; title: string; onClose: () => void }) {
@@ -125,7 +186,7 @@ const slackHref = (m: ChatMessage) => {
 const slackChannel = (m: ChatMessage) => (m.refs?.slack?.channel_name ? `#${m.refs.slack.channel_name.replace(/^#/, '')}` : '');
 
 /** Said in Slack: where, as a link to the message there. The owner reads the whole Slack thread here instead. A message
-    carried by a linked Slack channel keeps only its channel and time there (backend/slack_threads.py): the mark then
+    carried by a linked Slack channel keeps only its channel and time there (backend/modules/channels/slack/slack_threads.py): the mark then
     stands without a link. */
 function FromSlack({ m, onRead }: { m: ChatMessage; onRead: () => void }) {
   const { data: me } = useQuery(meQuery);
@@ -260,6 +321,27 @@ function Browsers({ m, me }: { m: ChatMessage; me: string | undefined }) {
   );
 }
 
+/** Whether a message shows its reader the live Connect Google card (`refs.shows`, `connect:google`,
+    backend/connect_cards.py): to any person who reads it but its sender, question or not, until it is deleted. The
+    card reads the reader's own Google state, so it never offers a button that does not work for them. */
+export function connectsGoogle(m: Pick<ChatMessage, 'refs' | 'deleted' | 'sender_id'>, me: string | undefined): boolean {
+  const shows: unknown = m.refs?.shows;
+  return !m.deleted && !!me?.startsWith('human:') && m.sender_id !== me && Array.isArray(shows) && shows.includes('connect:google');
+}
+
+// Loaded when first shown: the card is the library feature's, and the chat never imports a feature up front.
+const InlineGoogleConnect = lazy(() => import('@/features/library/exports').then((m) => ({ default: m.InlineGoogleConnect })));
+
+/** The Connect Google card a message shows, in place. */
+function ConnectCards({ m, me }: { m: ChatMessage; me: string | undefined }) {
+  if (!connectsGoogle(m, me)) return null;
+  return (
+    <Suspense fallback={null}>
+      <InlineGoogleConnect />
+    </Suspense>
+  );
+}
+
 const ASKED: Record<string, string> = { done: 'Done', running: 'Doing it now', failed: 'Did not work', canceled: 'Turned down', expired: 'Expired' };
 
 /** An agent asks first: the filled button names the act, "Not now" turns it down. Answered, one quiet line. */
@@ -303,12 +385,15 @@ export interface MessageProps {
   quote?: ReplyQuote | null;
   /** Go to the message a quote names. */
   onQuote?: (id: string) => void;
+  /** It asks the person something still open (R2): the amber dot before the name. */
+  turn?: boolean;
+  /** Under its words, whoever wrote it: what answering its ask takes (R2). */
+  ask?: ReactNode;
 }
 
 const copy = (text: string) =>
-  void (navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject(new Error('no clipboard'))).then(
-    () => toast({ text: 'Copied' }),
-    () => toast({ text: "Couldn't copy", kind: 'failed' }),
+  void copyText(text).then((ok) =>
+    ok ? toast({ text: 'Copied' }) : toast({ text: "Couldn't copy", kind: 'failed' }),
   );
 
 /**
@@ -318,12 +403,14 @@ const copy = (text: string) =>
 function Held({ text, reply, read, children }: { text: string; reply: (() => void) | null; read: (() => void) | null; children: ReactElement }) {
   const cards = useCards();
   if (!cards || (!text && !reply)) return children;
+  const link = firstLink(text);
   return (
     <ContextMenu
       items={
         <>
           {text && <MenuItem icon="copy" label="Copy" onSelect={() => copy(text)} />}
           {reply && <MenuItem icon="reply" label="Reply" onSelect={reply} />}
+          {link && <MenuItem icon="popout" label="Open link" onSelect={() => void window.open(link, '_blank', 'noopener,noreferrer')} />}
           {read && <MenuItem icon="expand" label="Read" onSelect={read} />}
         </>
       }
@@ -344,22 +431,51 @@ function Acts({ reply, read }: { reply: (() => void) | null; read: (() => void) 
   );
 }
 
+/** ↩ beside a message's time: Reply, always in view, on a phone too (R1). */
+const ReplyAt = ({ reply }: { reply: (() => void) | null }) => (reply ? <IconButton className="msg-rpl" icon="reply" label="Reply" size="sm" quiet onClick={reply} /> : null);
+
+/** Its words in a frame measured as drawn: past FOLD_LINES lines it folds at that height, with "Read all ›", which
+    opens them full screen. */
+function Folded({ frame, fold, onRead, children }: { frame: ((el: HTMLDivElement | null) => void) | undefined; fold: boolean; onRead: () => void; children: ReactNode }) {
+  return (
+    <>
+      <div className={fold ? 'msg-body is-folded' : 'msg-body'} ref={frame}>
+        {children}
+      </div>
+      {fold && (
+        <button type="button" className="msg-readall" onClick={onRead}>
+          Read all ›
+        </button>
+      )}
+    </>
+  );
+}
+
 /** What someone said. Yours sits in a bubble at the right under "You" (and who wrote it for you, if not you); a failed
-    send says so and offers Retry. */
-export function Message({ m, variant, me, cont, onRetry, card, below, onReply, quote, onQuote }: MessageProps) {
+    send says so and offers Retry. In a task's chat ↩ sits beside the time of each. */
+export function Message({ m, variant, me, cont, onRetry, card, below, onReply, quote, onQuote, turn = false, ask }: MessageProps) {
   const [reading, setReading] = useState(false);
   const [full, setFull] = useState(false);
   const known = useActor(m.sender_name ? undefined : m.sender_id)?.name;
-  const text = m.deleted ? 'Deleted' : (m.body ?? '');
+  // a Warn rule's saved break asks its question in place of the warning line; a "Yes, block" folds the words away
+  const ruled = useRuleBreaks(m.deleted ? undefined : m.rule_breaks);
+  const body = m.body ?? '';
+  const text = m.deleted ? 'Deleted' : ruled.breaks.length ? unwarned(body) : body;
   const shown = m.deleted ? null : card?.(m);
   // What Copy takes: the words as written, not a card drawn in their place.
-  const words = m.deleted || m.pending || shown ? '' : text.trim();
+  // folded by a "Yes, block", nothing copies or reads the words until Show message
+  const words = m.deleted || m.pending || shown || ruled.folded ? '' : text.trim();
   const pics = usePictures(m);
   const place = reading ? slackPlaceOf(m) : null;
   const real = !m.pending && !m.deleted && !m.id.startsWith('tmp:');
   const reply = real && onReply ? () => onReply(m) : null;
   const quoted = quote && !m.deleted ? <Quote q={quote} me={me} onOpen={onQuote} /> : null;
-  const read = words.length > LONG ? () => setFull(true) : null;
+  const [frame, long] = useOverflow(words);
+  const fold = !!words && long;
+  const read = fold || words.length > LONG ? () => setFull(true) : null;
+  // In a task's chat ↩ is beside the time, never only on hover: the corner keeps Read alone.
+  const inline = variant === 'task';
+  const acts = inline ? null : reply;
   const md = <Markdown text={richText(text)} compact link={m.pending ? undefined : linkRender} />;
   // What opens over the page stays outside the long-pressed row: a press inside it is not a press on the message.
   const over = (
@@ -375,28 +491,35 @@ export function Message({ m, variant, me, cont, onRetry, card, below, onReply, q
     return (
       <>
         <Held text={words} reply={reply} read={read}>
-          <div className={['msg', 'is-mine', cont && 'is-cont', failed && 'is-failed'].filter(Boolean).join(' ')} data-target={`message:${m.id}`}>
-            <Acts reply={reply} read={read} />
+          <div className={['msg', 'is-mine', cont && 'is-cont', failed && 'is-failed', m.pending === 'sending' && 'is-sending'].filter(Boolean).join(' ')} data-target={`message:${m.id}`}>
+            <Acts reply={acts} read={read} />
             <div className="mine-col" onClick={pics.onClick}>
               {!cont && (
                 <div className="msg-meta">
                   <b>You</b>
                   {via && <span className="msg-via">via {via}</span>}
                   {m.created_at && <time dateTime={m.created_at}>{clock(m.created_at)}</time>}
+                  {inline && <ReplyAt reply={reply} />}
                 </div>
               )}
               {quoted}
               {shown ??
                 (text && (
-                  <div className="bubble">{md}</div>
+                  <div className="bubble">
+                    <Folded frame={frame} fold={fold} onRead={() => setFull(true)}>
+                      {md}
+                    </Folded>
+                  </div>
                 ))}
+              {ask}
               <Shelf m={m} onPicture={pics.openAt} />
+              {/* one muted line under the bubble: "Not sent · Retry" (Retry sends it again, under its first key), or
+                  "Held for a check" for a send a company rule holds */}
               {failed && (
-                <div className="msg-fail">
-                  <Icon name="alert" />
-                  <span>{m.pending === 'held' ? 'Held' : 'Not sent'}</span>
+                <div className="msg-fail" role="status">
+                  <span>{m.pending === 'held' ? 'Held for a check' : onRetry ? 'Not sent · ' : 'Not sent'}</span>
                   {m.pending === 'failed' && onRetry && (
-                    <button type="button" onClick={() => onRetry(m)}>
+                    <button type="button" className="line-act" onClick={() => onRetry(m)}>
                       Retry
                     </button>
                   )}
@@ -414,24 +537,39 @@ export function Message({ m, variant, me, cont, onRetry, card, below, onReply, q
   return (
     <>
       <Held text={words} reply={reply} read={read}>
-        <div className={['msg', cont && 'is-cont'].filter(Boolean).join(' ')} data-target={`message:${m.id}`}>
-          <Acts reply={reply} read={read} />
+        <div className={['msg', cont && 'is-cont', turn && 'is-turn'].filter(Boolean).join(' ')} data-target={`message:${m.id}`}>
+          <Acts reply={acts} read={read} />
           {cont ? <span className="av-gap av-22" /> : <Face who={who} size={22} />}
           <div className="msg-main" onClick={pics.onClick}>
             {!cont && (
               <div className="msg-meta">
+                {turn && <FlowMark size={8} className="msg-turn" label="Your turn" />}
                 <b>{who.name}</b>
                 <time dateTime={m.created_at}>{clock(m.created_at)}</time>
+                {inline && <ReplyAt reply={reply} />}
               </div>
             )}
             {quoted}
-            {shown ?? (text && md)}
-            {!m.deleted && below?.(m)}
-            <Steps run={m.run} />
-            <Shelf m={m} onPicture={pics.openAt} />
-            {aid && <Proposal aid={aid} />}
-            <Browsers m={m} me={me} />
-            {m.refs?.slack && <FromSlack m={m} onRead={() => setReading(true)} />}
+            {ruled.node}
+            {/* a "Yes, block" folds all the message holds, its files and asks too, until Show message */}
+            {!ruled.folded && (
+              <>
+                {shown ??
+                  (text && (
+                    <Folded frame={frame} fold={fold} onRead={() => setFull(true)}>
+                      {md}
+                    </Folded>
+                  ))}
+                {!m.deleted && below?.(m)}
+                {!m.deleted && ask}
+                <Steps run={m.run} />
+                <Shelf m={m} onPicture={pics.openAt} />
+                {aid && <Proposal aid={aid} />}
+                <Browsers m={m} me={me} />
+                <ConnectCards m={m} me={me} />
+                {m.refs?.slack && <FromSlack m={m} onRead={() => setReading(true)} />}
+              </>
+            )}
           </div>
         </div>
       </Held>
@@ -440,17 +578,37 @@ export function Message({ m, variant, me, cont, onRetry, card, below, onReply, q
   );
 }
 
+/** A run counts its time on its line only once it has gone this long (P17: "Working… 3 min"). */
+const SHOW_MINUTES_MS = 2 * 60_000;
+
 /** What a reply being written with no words yet says it is doing: that it got the message (and what it finishes
-    first), its tool step, or thinking. */
-function doingWords(r: LiveRun): string {
+    first), its tool step, or "Working…", with its minutes once it has gone two (`now`). */
+function doingWords(r: LiveRun, now: number): string {
   if (r.doing === 'wait') return r.label ? `Got it · ${r.label}` : 'Got it';
-  return r.doing === 'work' ? r.label || 'Working' : 'Thinking';
+  if (r.doing === 'work' && r.label && r.label !== 'Working') return r.label;
+  const gone = r.since ? now - Date.parse(r.since) : NaN;
+  return gone >= SHOW_MINUTES_MS ? `Working… ${Math.floor(gone / 60_000)} min` : 'Working…';
 }
 
 /** A reply being written: its text so far, or what it is doing, with the typing dots; from the moment the agent got
-    the message (`doing: 'wait'`). Heard once, when posted; a screen reader is told only that the agent got it. */
+    the message (`doing: 'wait'`). The streaming words are drawn only: a screen reader is told that the agent got the
+    message, or, while it works with no words yet, what it is doing and for how long ("QA: Working… 3 min"). */
 export function LiveRow({ r, variant, text }: { r: LiveRun; variant: Variant; text: string }) {
+  // a new start counts from a fresh now
+  return <Live key={r.since ?? ''} r={r} variant={variant} text={text} />;
+}
+
+function Live({ r, variant, text }: { r: LiveRun; variant: Variant; text: string }) {
   const who = whoOf({ sender_id: r.bot }, variant, undefined, useActor(r.bot)?.name);
+  // now, again each half minute while its minutes count
+  const [now, setNow] = useState(() => Date.now());
+  const counts = r.doing !== 'wait' && !!r.since && !text;
+  useEffect(() => {
+    if (!counts) return;
+    const t = setInterval(() => setNow(Date.now()), 30_000);
+    return () => clearInterval(t);
+  }, [counts]);
+  const doing = text ? '' : doingWords(r, now);
   const dots = (
     <span className="typing">
       <i />
@@ -466,22 +624,118 @@ export function LiveRow({ r, variant, text }: { r: LiveRun; variant: Variant; te
           <div className="msg-meta">
             <b>{who.name}</b>
           </div>
-          {text ? <Markdown text={text} compact streaming tail={r.ended ? null : dots} /> : <p>{doingWords(r)}{dots}</p>}
+          {text ? <Markdown text={text} compact streaming tail={r.ended ? null : dots} /> : <p>{doing}{dots}</p>}
         </div>
       </div>
       <span className="sr-only" role="status">
-        {r.doing === 'wait' && !text ? `${who.name} got your message` : ''}
+        {text ? '' : r.doing === 'wait' ? `${who.name} got your message` : `${who.name}: ${doing}`}
       </span>
     </>
   );
 }
 
+/** The waits a person may sit out (a plan's usage limit): the line offers Wait beside its fix. */
+const USAGE_LIMIT_CODES = new Set(['payer_wait', 'cooling_off']);
+
+/** A Retry refusal that says only that the wake moved on (retried, superseded, answered, its task ended): the status
+    read again says what it is now, so nothing more is said. */
+const MOVED_ON = new Set(['moved_on', 'superseded', 'answered', 'ended', 'not_stopped']);
+
+/**
+ * "Stopped before replying", with Retry while the server says this reader may retry it (`retry`). Busy from the press
+ * until the status moves on (the row goes when its wake is queued again); a refusal is said under the line, except one
+ * that says the wake already moved on, which the status read again shows. The line is one per wake (its key): a
+ * refusal stays while the status read again offers no Retry (a paused agent), and goes when another run of the wake can
+ * be retried.
+ */
+function Stopped({ who, thread, retry }: { who: Who; thread?: string; retry?: WakeRetry }) {
+  const [busy, setBusy] = useState<string | null>(null);
+  const [refused, setRefused] = useState<{ run: string; text: string } | null>(null);
+  const can = !!retry && !!thread;
+  const pressed = busy !== null && busy === retry?.run;
+  const error = refused && (!retry || retry.run === refused.run) ? refused.text : '';
+  const go = async () => {
+    if (!can || pressed) return;
+    setBusy(retry.run);
+    setRefused(null);
+    try {
+      await retryWake(thread, retry.wake, retry.run);
+    } catch (e) {
+      setBusy(null);
+      if (e instanceof ApiError && MOVED_ON.has(e.code)) return;
+      setRefused({ run: retry.run, text: e instanceof ApiError ? e.message : 'Not retried. Try again.' });
+    }
+  };
+  return (
+    <div className="reply-stopped">
+      <div className="did">
+        <Face who={who} size={22} />
+        <span className="did-words">
+          <span role="status">{can ? 'Stopped before replying · ' : 'Stopped before replying'}</span>
+          {can && (
+            <button type="button" className="line-act" disabled={pressed} aria-busy={pressed || undefined} onClick={() => void go()}>
+              Retry
+            </button>
+          )}
+        </span>
+      </div>
+      {error && (
+        <p className="reply-err" role="alert">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
 /** Where a reply ends without being one: something stops the agent (`stuck`, what), or its run ended with no reply
-    ('none': it finished; 'failed': it stopped). One line, so the person is never left waiting on nothing. */
-export function ReplyLine({ bot, name, variant, why, detail }: { bot: string; name?: string; variant: Variant; why: 'none' | 'failed' | 'stuck'; detail?: string }) {
+    ('none': it finished; 'failed': it stopped, its `wake`, with Retry while `retry` names the stopped run of `thread`).
+    One line, so the person is never left waiting on nothing. */
+export function ReplyLine({ bot, name, variant, why, detail, fix, code, until, thread, wake, retry }: { bot: string; name?: string; variant: Variant; why: 'none' | 'failed' | 'stuck'; detail?: string; fix?: BotFix | null; code?: string | null; until?: string | null; thread?: string; wake?: string; retry?: WakeRetry }) {
   // the server's name for it, where this page has not read the agent
   const who = whoOf({ sender_id: bot }, variant, undefined, useActor(bot)?.name ?? (name || undefined));
-  if (why === 'stuck') return <DidLine text={detail ? `${who.name} can't reply. ${detail}` : `${who.name} can't reply`} fault status />;
-  if (why === 'failed') return <DidLine text={`${who.name} stopped before replying`} fault status />;
+  const [waiting, setWaiting] = useState(false);
+  if (why === 'stuck') {
+    if (waiting) return null;
+    // The server writes the reset in UTC for agents; a person reads it in their own time.
+    const local = until ? fmtWhen(until) : '';
+    if (local && detail) detail = detail.replace(/\(resets [^)]*\)/, `(resets ${local})`);
+    const line = <DidLine text={detail ? `${who.name} can't reply. ${detail}` : `${who.name} can't reply`} fault status />;
+    // The one fix the server names (Switch model, Open Computers...), and Wait for a usage limit: it hides the line.
+    const href = fix?.href ? (fix.href.startsWith('#/') ? (newAddressFor(fix.href) ?? fix.href) : fix.href) : null;
+    const canWait = !!code && USAGE_LIMIT_CODES.has(code);
+    const post = fix?.post;
+    if (!href && !canWait && !post) return line;
+    return (
+      <div className="reply-stuck">
+        {line}
+        <div className="reply-fix">
+          {href && fix && (
+            <Link className="btn" href={href}>
+              {fix.label === 'Fix' ? 'Fix it' : fix.label}
+            </Link>
+          )}
+          {post && fix && (
+            <Button
+              onClick={() =>
+                void api.post(post as ApiPath, {}).then(
+                  () => setWaiting(true),
+                  () => toast({ text: `${fix.label} didn't go through`, kind: 'failed' }),
+                )
+              }
+            >
+              {fix.label}
+            </Button>
+          )}
+          {canWait && (
+            <Button variant="quiet" onClick={() => setWaiting(true)}>
+              Wait
+            </Button>
+          )}
+        </div>
+      </div>
+    );
+  }
+  if (why === 'failed') return <Stopped key={wake ?? retry?.wake ?? ''} who={who} thread={thread} retry={retry} />;
   return <DidLine text={`${who.name} finished without replying`} face={<Face who={who} size={22} />} status />;
 }

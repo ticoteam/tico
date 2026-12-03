@@ -1,0 +1,19 @@
+{
+  "version": 0,
+  "files": {
+    "backend/external_sync.py": [
+      {
+        "rule": "missing-union-attribute",
+        "startColumn": 42,
+        "endColumn": 58,
+        "lineCount": 1
+      },
+      {
+        "rule": "not-callable",
+        "startColumn": 15,
+        "endColumn": 45,
+        "lineCount": 1
+      }
+    ]
+  }
+}

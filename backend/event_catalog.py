@@ -265,7 +265,7 @@ def _build():
             "title": "A computer has not reported for an hour",
         },
     )
-    # A calendar event added, changed or cancelled, in Tico's own calendar or in Google (backend/calendar_events.py),
+    # A calendar event added, changed or cancelled, in Tico's own calendar or in Google (backend/modules/channels/calendar/calendar_events.py),
     # ids only: whoever acts reads the event through its own access. Automations hear them; no endpoint does.
     calendar = {
         "calendar_id": "google:ana@acme.example",
@@ -321,7 +321,7 @@ def _build():
         sourceless=True,
         outbound=False,
     )
-    # A Growth channel crossed a line the team set (backend/growth_brief.py): its KPI went red or came back, its
+    # A Growth channel crossed a line the team set (backend/modules/growth/growth_brief.py): its KPI went red or came back, its
     # guardrail went over or back under, or its source started or stopped failing. Ids only, as Finance's.
     add(
         "growth.channel.crossed",
@@ -331,7 +331,7 @@ def _build():
         sourceless=True,
         outbound=False,
     )
-    # Finance's budget crossings (backend/finance/jobs.py): ids only, so whoever acts reads the budget in their own view.
+    # Finance's budget crossings (backend/modules/finance/finance/jobs.py): ids only, so whoever acts reads the budget in their own view.
     add(
         "finance.budget.warn",
         "A Finance budget reached its warning level this period.",
@@ -348,7 +348,7 @@ def _build():
         sourceless=True,
         outbound=False,
     )
-    # Finance's bank feed, payments, cards and sync (backend/finance/banking.py, payments.py, sync.py): ids only too.
+    # Finance's bank feed, payments, cards and sync (backend/modules/finance/finance/banking.py, payments.py, sync.py): ids only too.
     add(
         "finance.feed.new",
         "A new bank or card transaction arrived in Finance.",
@@ -397,7 +397,7 @@ def _build():
         sourceless=True,
         outbound=False,
     )
-    # Finance's payables, receivables, cash alert and close (backend/finance/documents.py, jobs.py): ids only.
+    # Finance's payables, receivables, cash alert and close (backend/modules/finance/finance/documents.py, jobs.py): ids only.
     add(
         "finance.bill.received",
         "A bill was recorded in Finance (by hand, upload or the bills address).",

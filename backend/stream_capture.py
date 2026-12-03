@@ -97,7 +97,7 @@ def scrub_value(c, value, label, attempt_id="", conversation_id=""):
 def keep(c, row, body):
     """A runner hands in its attempt's stream (`row` is the attempt, already checked as that runner's)."""
     sweep(c)
-    found = c.execute(BS.ONE_SQL, (row["bot_id"],)).fetchone()
+    found = BS.one(c, row["bot_id"])
     if not wanted(json.loads(found[0] or "{}") if found else {}):
         # Turned off since the turn began, or never on: nothing is kept.
         raise Problem("capture_off", "This bot does not capture its provider stream", 409)
@@ -228,7 +228,7 @@ def export(c, who, auth, aid, full=True):
     message = (
         {"kind": msg["kind"], "from": msg["sender_id"], "body": mask(msg["body"] or "")} if msg else {"deleted": True}
     )
-    config = c.execute(BS.ONE_SQL, (attempt["bot_id"],)).fetchone()
+    config = BS.one(c, attempt["bot_id"])
     declared = json.loads(config[0] or "{}") if config else {}
     events = [
         {"seq": e["seq"], "kind": e["kind"], "payload": json.loads(e["payload"])}

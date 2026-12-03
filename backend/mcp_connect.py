@@ -37,20 +37,26 @@ import re
 import secrets
 import threading
 import time
-from typing import Any, NamedTuple, cast
+from typing import TYPE_CHECKING, Any, NamedTuple, cast
 from urllib.parse import SplitResult, quote, urlencode, urlsplit
+import sqlite3
+from contextlib import AbstractContextManager
 
 import httpx
 from fastapi import Request
 from fastapi.responses import RedirectResponse
 from pydantic import Field, SecretStr
 
-from . import egress, mcp_client, oauth_refresh, outbound_tls
+from . import api_routing, egress, mcp_client, oauth_refresh, outbound_tls
 from . import store as _store
 from . import tool_access as TA
 from . import tool_services as _tool_services
+from .deps import Injected
 from .models import Contract
-from .store import Problem, encode
+from .store import Problem, Store, encode
+
+if TYPE_CHECKING:
+    from .credentials import Vault
 
 Json = dict[str, Any]
 # Untyped helpers, held as Any so this strict module's own types stay checked.
@@ -82,6 +88,7 @@ REFRESH_EARLY = 60  # an access token this close to its end is refreshed before 
 STALE_TRIES = 3  # a refresh whose tokens were dropped (the sign-in changed under it) is read and tried again this often
 LIST_PAGES = 10
 NAMES_MAX = 500
+NAME_MAX = 200  # a tool name longer than this is left out of the listing (and so cannot be marked Only reads)
 SIGN_IN_AGAIN = "Sign in again"
 HEADER = r"^$|^[A-Za-z0-9][A-Za-z0-9-]{0,59}$"
 # Tests set this to an httpx transport: every request here then goes through it, its address still checked and pinned.
@@ -547,9 +554,11 @@ def list_tools(tool: Any, token: str) -> tuple[tuple[bool, int | None, str], lis
             for item in cast(list[object], page.get("tools") or []):
                 entry = _obj(item)
                 name = entry.get("name")
-                if isinstance(name, str) and len(names) < NAMES_MAX:
+                # A name longer than NAME_MAX is left out, never cut: a cut name is one the vendor never listed, and
+                # an administrator could mark it Only reads (set_only_reads trusts this listing).
+                if isinstance(name, str) and len(name) <= NAME_MAX and len(names) < NAMES_MAX:
                     hint = _obj(entry.get("annotations")).get("readOnlyHint")
-                    names.append({"name": name[:200], "read_only": hint is True})
+                    names.append({"name": name, "read_only": hint is True})
             following = page.get("nextCursor")
             if not isinstance(following, str) or not following:
                 break
@@ -611,12 +620,16 @@ def check(store: Any, vault: Any, tool_id: str) -> list[Json]:
             )
             rows.append(row | {"ok": ok})
         if listed is not None:
+            tool_names: list[str] = [t["name"] for t in listed]
+            listed_at: str = H.now()
             found = {
-                "names": [t["name"] for t in listed],
+                "names": tool_names,
                 "read_only": [t["name"] for t in listed if t["read_only"]],
-                "listed_at": H.now(),
+                "listed_at": listed_at,
+                "exact": True,  # names kept whole (NAME_MAX), never cut: set_only_reads trusts a long one only then
             }
             c.execute("UPDATE tools SET mcp_tools=? WHERE id=?", (encode(found), tool_id))
+            _suspend_dropped(c, tool_id, set(tool_names), listed_at)
     rows.sort(key=lambda r: r["ok"])
     return rows
 
@@ -635,18 +648,118 @@ def check_soon(store: Any, vault: Any, tool_id: str) -> threading.Thread:
     return thread
 
 
+# ---- Only reads: tools an administrator marked as only reading
+
+
+def only_reads(tool: Any) -> list[Json]:
+    """The tool's Only reads marks, [{name, by, at}]: names an administrator marked as only reading though the server
+    sends no readOnlyHint for them (docs/credential-vault.md#only-reads). [] for none or an unreadable column."""
+    try:
+        raw: object = json.loads(tool["mcp_only_reads"] or "null")
+    except (IndexError, KeyError, ValueError):
+        return []
+    marks = [_obj(m) for m in cast(list[object], raw)] if isinstance(raw, list) else []
+    return [m for m in marks if isinstance(m.get("name"), str)]
+
+
+def active(mark: Json, listed: set[str]) -> bool:
+    """A mark grants Read only while the last check lists its name and no check has dropped it since it was made: a
+    name the vendor drops and lists again needs a fresh mark (`suspended_at`, set by `check`)."""
+    return mark["name"] in listed and not mark.get("suspended_at")
+
+
+def marked(tool: Any) -> frozenset[str]:
+    """The names a bot at Read may call on this tool by an administrator's mark (backend/tool_proxy.py): only active
+    ones (`active`)."""
+    listed = set(_strs(_listed(tool).get("names")))
+    return frozenset(m["name"] for m in only_reads(tool) if active(m, listed))
+
+
+def _listed(tool: Any) -> Json:
+    try:
+        return _obj(json.loads(tool["mcp_tools"] or "null"))
+    except (IndexError, KeyError, ValueError):
+        return {}
+
+
+def _suspend_dropped(c: Any, tool_id: str, names: set[str], at: str) -> None:
+    """After a check that listed `names`: each mark whose name it no longer lists is suspended (kept, with who made it,
+    and shown, but never used again; marking it again after the vendor lists it again makes a fresh mark)."""
+    tool = c.execute("SELECT * FROM tools WHERE id=?", (tool_id,)).fetchone()
+    marks = only_reads(tool) if tool else []
+    dropped = [m["name"] for m in marks if m["name"] not in names and not m.get("suspended_at")]
+    if not dropped:
+        return
+    kept = [m | {"suspended_at": at} if m["name"] in dropped else m for m in marks]
+    c.execute("UPDATE tools SET mcp_only_reads=? WHERE id=?", (encode(kept), tool_id))
+    H.event(c, "system", "tool.only_reads_changed", tool_id, {"added": [], "removed": [], "suspended": dropped})
+
+
+def set_only_reads(
+    c: Any,
+    actor: str,
+    tool: Any,
+    names: list[str] | None = None,
+    on: list[str] | tuple[str, ...] = (),
+    off: list[str] | tuple[str, ...] = (),
+) -> None:
+    """Change the tool's Only reads (the caller checked the actor is a credential administrator): `names` replaces the
+    whole list (the CLI); else `on` and `off` mark and unmark just those names, so a page loaded before another
+    administrator's change never undoes it (the Tools switch). A new mark needs the name in the last check's listing; a
+    vendor-hinted name is already a read and is not stored. A suspended mark (`active`) kept in a whole list stays
+    suspended even once its name is listed again: only naming it in `on` marks it afresh, so no unrelated edit restores
+    it. One `tool.only_reads_changed` event with what was added and removed."""
+    if not tool["mcp_url"]:
+        raise Problem(
+            "only_reads", f"{tool['name']} is not an MCP server: only its tools can be marked Only reads", 422
+        )
+    listed = _listed(tool)
+    hinted = set(_strs(listed.get("read_only")))
+    known = set(_strs(listed.get("names")))
+    before = {m["name"]: m for m in only_reads(tool)}
+    if names is None:
+        names = [n for n in before if n not in off] + [n for n in on if n not in before and n not in off]
+    asked = set(on)  # a whole list reapproves nothing: a suspended mark it keeps stays suspended
+    after: dict[str, Json] = {}
+    now = H.now()
+    for name in names:
+        if name in after or name in hinted:
+            continue
+        prev = before.get(name)
+        if prev is not None and (active(prev, known) or name not in asked):
+            after[name] = prev  # unchanged (an unmentioned suspended mark stays suspended)
+            continue
+        if name not in known:
+            if prev is not None:  # suspended and still not listed: kept as it is
+                after[name] = prev
+                continue
+            raise Problem("only_reads", f"{tool['name']}'s last check did not list {name}", 422)
+        if len(name) >= NAME_MAX and not listed.get("exact"):
+            # A listing from before names were kept whole cut long ones to 200 characters: this may be a cut name.
+            raise Problem(
+                "only_reads", f"Check {tool['name']} again before marking {name}: its last check is too old", 422
+            )
+        after[name] = {"name": name, "by": actor, "at": now}
+    added = [n for n in after if after[n] is not before.get(n)]
+    removed = [n for n in before if n not in after]
+    if not added and not removed:
+        return
+    c.execute(
+        "UPDATE tools SET mcp_only_reads=?,updated_at=? WHERE id=?",
+        (encode(list(after.values())) if after else None, now, tool["id"]),
+    )
+    H.event(c, actor, "tool.only_reads_changed", tool["id"], {"added": added, "removed": removed})
+
+
 # ---- what pages and runs see
 
 
 def view(c: Any, tool: Any, keys: list[Any]) -> Json | None:
-    """The MCP part of a tool's page, or None for an API tool: its address, how it signs in, who signed in, and the
-    tools its last check found (names, and how many are read-only). Never a token."""
+    """The MCP part of a tool's page, or None for an API tool: its address, how it signs in, who signed in, the tools
+    its last check found (names, and which the server marks read-only) and the ones marked Only reads. Never a token."""
     if not tool["mcp_url"]:
         return None
-    try:
-        listed = _obj(json.loads(tool["mcp_tools"] or "null"))
-    except ValueError:
-        listed = {}
+    listed = _listed(tool)
     meta = _meta(tool)
     sign_in = next((k for k in keys if k["kind"] == OAUTH), None)
     names = _strs(listed.get("names"))
@@ -657,7 +770,20 @@ def view(c: Any, tool: Any, keys: list[Any]) -> Json | None:
         "header": tool["auth_scheme"][7:] if (tool["auth_scheme"] or "").startswith("header:") else "Authorization",
         "tools": len(names) if listed else None,
         "read_only": len(_strs(listed.get("read_only"))),
-        "names": names[:200],
+        "names": names[:NAMES_MAX],
+        "read_only_names": _strs(listed.get("read_only"))[:NAMES_MAX],
+        # Marked Only reads by an administrator, with who and when; `listed` is false once the vendor drops the name.
+        "only_reads": [
+            {
+                "name": m["name"],
+                "by": str(m.get("by") or ""),
+                "at": str(m.get("at") or ""),
+                "listed": m["name"] in names,
+                # Used for Read: listed, and not dropped by a check since it was made (`active`).
+                "active": active(m, set(names)),
+            }
+            for m in only_reads(tool)
+        ],
         "listed_at": listed.get("listed_at"),
         "signed_in_by": sign_in["updated_by"] if sign_in else None,
         "signed_in_at": sign_in["updated_at"] if sign_in else None,
@@ -898,83 +1024,104 @@ def finish(store: Any, vault: Any, settings: Any, code: str, state: str, error: 
     return tool["id"]
 
 
-def install(app: Any, store: Any) -> None:
-    def vault() -> Any:  # read at each call: a test swaps its cipher after start
-        return app.state.vault
+def _vault(request: Request) -> "Vault":  # read at each call: a test swaps its cipher after start
+    return request.app.state.vault
 
-    def admin(request: Request) -> Any:
-        validate_identity: Any = _auth().validate_identity
 
-        who = request.state.identity
-        with store.read() as c:
-            validate_identity(c, who)
-            TA.require(c, who, TA.tool(), action=TA.EDIT, admins=vault().admins, auth=vault().auth)
-        return who
+def _admin(request: Request, store: Store) -> Any:
+    validate_identity: Any = _auth().validate_identity
 
-    @app.post("/api/v2/mcp-tools/probe")
-    def probe_mcp_tool(request: Request, body: McpProbe) -> Json:
-        """What a remote MCP server offers: a token, an OAuth sign-in (with or without dynamic registration), or nothing
-        to sign in with. Credential administrators only; the server is asked from here, never from the browser."""
-        TA.catalog_only(admin(request), mcp_url=body.url)  # before anything reaches the address
-        found, _meta_ = probe(body.url)
-        return found
-
-    @app.post("/api/v2/mcp-tools")
-    def create_mcp_tool(request: Request, body: McpCreate) -> Json:
-        """Add a remote MCP server as a tool: with a token (checked at once), or ready for its OAuth sign-in."""
-        receipt: Any = _api()._Receipt
-
-        who = admin(request)
-        TA.catalog_only(who, mcp_url=body.url)  # before the probe reaches the address
-        found, meta = probe(body.url)
-        if body.auth == "token" and body.token is None:
-            raise Problem("token", "Paste the token", 422)
-        if body.auth == "oauth" and not meta:
-            raise Problem("auth", "This server offers no sign-in. Paste a token instead", 422)
-        if body.auth == "oauth" and not (meta or {}).get("registration_endpoint") and not body.client_id.strip():
-            raise Problem(
-                "client_id",
-                "This server's sign-in needs a client id: make an OAuth client for Tico there, with the redirect "
-                f"address {callback_url(store.settings)}",
-                422,
-            )
-
-        def nothing(c: Any, w: Any) -> None:  # create() checks the caller itself
-            return None
-
-        def made_by(c: Any) -> Json:
-            return create(c, who, vault(), body, found, meta)
-
-        made = vault().change(
+    who = request.state.identity
+    with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:
+        validate_identity(c, who)
+        vault = _vault(request)
+        TA.require(
+            c,
             who,
-            request.url.path,
-            request.headers.get("idempotency-key"),
-            receipt(body),
-            nothing,
-            made_by,
+            TA.tool(),
+            action=TA.EDIT,
+            admins=vault.admins,  # pyright: ignore[reportUnknownMemberType] - Vault (credentials.py) is untyped
+            auth=vault.auth,  # pyright: ignore[reportUnknownMemberType] - Vault (credentials.py) is untyped
         )
-        if body.auth == "token":
-            try:
-                check(store, vault(), made["id"])
-            except Problem:
-                pass  # the tool's status says what the check found
-        return made
+    return who
 
-    @app.post("/api/v2/api-tools/{tool_id}/sign-in")
-    def start_mcp_sign_in(request: Request, tool_id: str) -> dict[str, str]:
-        """Start (or redo) an MCP tool's OAuth sign-in: {authorize_url}, where the person signs in."""
-        return start(store, vault(), store.settings, request.state.identity, tool_id)
 
-    @app.get(CALLBACK_PATH, include_in_schema=False)
-    def finish_mcp_sign_in(code: str = "", state: str = "", error: str = "") -> RedirectResponse:
-        """The sign-in server sends the browser back here. The state, made for one sign-in, is the only right to it."""
-        tool_id = finish(store, vault(), store.settings, code[:4000], state[:200], error[:200])
-        if tool_id is None:
-            return RedirectResponse("/#/tools", status_code=302)
-        with store.read() as c:
-            signed = c.execute(
-                "SELECT 1 FROM credentials WHERE tool_id=? AND kind=? AND ciphertext IS NOT NULL", (tool_id, OAUTH)
-            ).fetchone()
-        if signed:
-            check_soon(store, vault(), tool_id)
-        return RedirectResponse("/#/tools/api/" + quote(tool_id, safe=""), status_code=302)
+router = api_routing.router()
+
+
+@router.post("/api/v2/mcp-tools/probe")
+def probe_mcp_tool(request: Request, body: McpProbe, deps: Injected) -> Json:
+    """What a remote MCP server offers: a token, an OAuth sign-in (with or without dynamic registration), or nothing
+    to sign in with. Credential administrators only; the server is asked from here, never from the browser."""
+    store = deps.store
+    TA.catalog_only(_admin(request, store), mcp_url=body.url)  # before anything reaches the address
+    found, _meta_ = probe(body.url)
+    return found
+
+
+@router.post("/api/v2/mcp-tools")
+def create_mcp_tool(request: Request, body: McpCreate, deps: Injected) -> Json:
+    """Add a remote MCP server as a tool: with a token (checked at once), or ready for its OAuth sign-in."""
+    store = deps.store
+    receipt: Any = _api()._Receipt
+
+    who = _admin(request, store)
+    TA.catalog_only(who, mcp_url=body.url)  # before the probe reaches the address
+    found, meta = probe(body.url)
+    if body.auth == "token" and body.token is None:
+        raise Problem("token", "Paste the token", 422)
+    if body.auth == "oauth" and not meta:
+        raise Problem("auth", "This server offers no sign-in. Paste a token instead", 422)
+    if body.auth == "oauth" and not (meta or {}).get("registration_endpoint") and not body.client_id.strip():
+        raise Problem(
+            "client_id",
+            "This server's sign-in needs a client id: make an OAuth client for Tico there, with the redirect "
+            f"address {callback_url(store.settings)}",
+            422,
+        )
+
+    def nothing(c: Any, w: Any) -> None:  # create() checks the caller itself
+        return None
+
+    def made_by(c: Any) -> Json:
+        return create(c, who, _vault(request), body, found, meta)
+
+    made = _vault(request).change(  # pyright: ignore[reportUnknownMemberType] - Vault.change is untyped
+        who,
+        request.url.path,
+        request.headers.get("idempotency-key"),
+        receipt(body),
+        nothing,
+        made_by,
+    )
+    if body.auth == "token":
+        try:
+            check(store, _vault(request), made["id"])
+        except Problem:
+            pass  # the tool's status says what the check found
+    return made
+
+
+@router.post("/api/v2/api-tools/{tool_id}/sign-in")
+def start_mcp_sign_in(request: Request, tool_id: str, deps: Injected) -> dict[str, str]:
+    """Start (or redo) an MCP tool's OAuth sign-in: {authorize_url}, where the person signs in."""
+    store = deps.store
+    return start(store, _vault(request), store.settings, request.state.identity, tool_id)
+
+
+@router.get(CALLBACK_PATH, include_in_schema=False)
+def finish_mcp_sign_in(
+    request: Request, deps: Injected, code: str = "", state: str = "", error: str = ""
+) -> RedirectResponse:
+    """The sign-in server sends the browser back here. The state, made for one sign-in, is the only right to it."""
+    store = deps.store
+    tool_id = finish(store, _vault(request), store.settings, code[:4000], state[:200], error[:200])
+    if tool_id is None:
+        return RedirectResponse("/#/tools", status_code=302)
+    with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:
+        signed = c.execute(
+            "SELECT 1 FROM credentials WHERE tool_id=? AND kind=? AND ciphertext IS NOT NULL", (tool_id, OAUTH)
+        ).fetchone()
+    if signed:
+        check_soon(store, _vault(request), tool_id)
+    return RedirectResponse("/#/tools/api/" + quote(tool_id, safe=""), status_code=302)

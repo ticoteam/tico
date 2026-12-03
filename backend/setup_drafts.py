@@ -3,16 +3,21 @@
 
 A draft is the agent's own words from before the company had an account, so the person decides, not the model:
 
-- `waiting`: the agent asked the person Send, Edit or Later (its ❓ on the task, with those choices). No run of the agent
-  starts on the task, a person's own message included (execution.job_refusal: `draft_wait`). One thing releases it:
-  the person who was asked taps Send on that card, in their own session (`answered`). That makes it `approved` and
-  wakes the agent once. It is refused with "Connect your plan first" while the company has no connected plan or API
-  key (`plan_connected`). Words never decide it: a comment, Edit or Later stays context for the agent's turn after
-  the Send. Edit asks what to change, and anything else asks again, so the card is there to tap; Later leaves it out
-  of Needs you until they write again.
+- `waiting`: the agent asked the person Approve, Edit or Drop (its ❓ on the task, with those choices). No run of the
+  agent starts on the task, a person's own message included (execution.job_refusal: `draft_wait`). One thing releases
+  it: the person who was asked taps Approve on that card, in their own session (`answered`). That makes it `approved`
+  and wakes the agent once. It is refused with "Connect your plan first" while the company has no connected plan or
+  API key (`plan_connected`). Words never decide it: a comment, Edit or Drop stays context for the agent's turn after
+  the Approve. Edit asks what to change, and anything else asks again, so the card is there to tap; Drop leaves it out
+  of Needs you until they write again. Cards asked before Approve offer Send, Edit or Later: Send there is Approve and
+  Later is Drop.
 - `approved`: the agent carries it out, only on a connected plan or API key. The handout resolves the turn's model as
   it would hand it out, with no Gateway fallback (`no_gateway`); a turn whose model is still the Gateway is not handed
   out and stays queued (execution.start_claimed: `draft_needs_plan`).
+
+Until the owner of a company a setup file made connects a plan (`plan_owed`), every agent's turn is held the same way
+(`needs_plan`): agents never run on Gateway credit before a plan. The assistant is not held: it walks the owner through
+setup.
 """
 
 import sqlite3
@@ -25,24 +30,27 @@ H: Any = _hubdb  # untyped module, through Any as in question_marks.py
 Row = dict[str, Any]
 
 WAITING, APPROVED = "waiting", "approved"
-SEND = "Send"
-CHOICES = (SEND, "Edit", "Later")  # a waiting draft's ❓: the setup page's Flow buttons
-ASK_WHY = "I drafted it in setup. Send, edit, or leave it for later."
-EDIT_LINE = "What should change? Write it here, then choose Send."
-EDIT_WHY = "Nothing goes out until you choose Send."
-AGAIN_LINE = "Send this {kind} now?"
+APPROVE = "Approve"
+CHOICES = (APPROVE, "Edit", "Drop")  # a waiting draft's ❓: the setup page's Flow buttons
+APPROVES = (APPROVE, "Send")  # Send: what cards asked before Approve, still on older tasks
+DROPS = ("drop", "later")
+ASK_WHY = "I drafted it in setup. Approve, edit, or drop it."
+EDIT_LINE = "What should change? Write it here, then choose Approve."
+EDIT_WHY = "Nothing goes out until you choose Approve."
+AGAIN_LINE = "Approve this {kind}?"
 NO_PLAN = "Connect your plan first"
 SENT = (
-    "The person chose Send on your draft from setup: carry it out now, as drafted and within the company's rules. "
+    "The person approved your draft from setup: carry it out now, as drafted and within the company's rules. "
     "Anything they wrote in this task's chat is context for it."
 )
 # The claim's reasons (backend/health.py HELD has their words).
 DRAFT_WAIT = "draft_wait"
 DRAFT_NEEDS_PLAN = "draft_needs_plan"
+NEEDS_PLAN = "needs_plan"
 
 
 def hold(c: sqlite3.Connection, task_id: str, bot: str, person: str, kind: str, status: str) -> None:
-    """Record a task made from a setup draft, waiting on `person`'s Send or approved already."""
+    """Record a task made from a setup draft, waiting on `person`'s Approve or approved already."""
     c.execute(
         "INSERT INTO setup_drafts (task_id, bot_id, person_id, kind, status, created_at) VALUES (?,?,?,?,?,?)",
         (task_id, bot, person, kind, status, H.now()),
@@ -93,7 +101,7 @@ def ask(
 
 def answered(c: sqlite3.Connection, task_id: str, actor: str, message: Row) -> None:
     """A person wrote in a task's chat (hubdb._write_message, after their reply cleared their ❓ there): when the task is
-    a setup draft waiting on them and they wrote it in their own hand, Send on its card releases it; anything else keeps
+    a setup draft waiting on them and they wrote it in their own hand, Approve on its card releases it; anything else keeps
     the card there to tap (see the module's docstring)."""
     found = get(c, task_id)
     if not found or found["status"] != WAITING or actor != found["person_id"] or not H.by_own_hand(actor):
@@ -103,7 +111,7 @@ def answered(c: sqlite3.Connection, task_id: str, actor: str, message: Row) -> N
     bot = str(found["bot_id"])
     body = str(message.get("body") or "").strip()
     card = question_marks.answering_now()
-    if body == SEND and card and _asked_here(c, card, task_id, bot):
+    if body in APPROVES and card and body in _choices_here(c, card, task_id, bot):
         if not plan_connected(c):
             raise Problem("no_plan", NO_PLAN, 409)  # the whole reply is refused: the card stays to tap once connected
         c.execute(
@@ -112,31 +120,33 @@ def answered(c: sqlite3.Connection, task_id: str, actor: str, message: Row) -> N
         )
         _wake(c, task_id, bot)
     elif (
-        body.lower() != "later"
+        body.lower() not in DROPS
         and not c.execute(
             "SELECT 1 FROM question_marks WHERE task_id=? AND bot_id=? AND cleared_at IS NULL", (task_id, bot)
         ).fetchone()
     ):
         if body.lower() == "edit":
-            ask(c, bot, task_id, actor, EDIT_LINE, EDIT_WHY, choices=(SEND, "Later"))
+            ask(c, bot, task_id, actor, EDIT_LINE, EDIT_WHY, choices=(APPROVE, "Drop"))
         else:
             ask(c, bot, task_id, actor, AGAIN_LINE.format(kind=str(found["kind"])), ASK_WHY)
     H._recount(c, bot)
 
 
-def _asked_here(c: sqlite3.Connection, mark_id: str, task_id: str, bot: str) -> bool:
-    """Whether the ❓ the reply answered by its card is this draft's: its agent's, on its task, offering Send."""
+def _choices_here(c: sqlite3.Connection, mark_id: str, task_id: str, bot: str) -> list[str]:
+    """The choices of the ❓ the reply answered by its card when it is this draft's (its agent's, on its task); none
+    otherwise."""
     from . import question_marks
 
     row: Any = c.execute("SELECT task_id, bot_id, choices FROM question_marks WHERE id=?", (mark_id,)).fetchone()
     if not row or row[0] != task_id or row[1] != bot:
-        return False
-    return SEND in question_marks.choices_of({"choices": row[2]})
+        return []
+    return list(question_marks.choices_of({"choices": row[2]}))
 
 
 def plan_connected(c: sqlite3.Connection) -> bool:
     """Whether the company can run work on its own plan or key: a connected plan or API key (model_subscriptions, one
-    not waiting to be reconnected), or a computer signed in to a runtime itself."""
+    not waiting to be reconnected), or a computer signed in to a runtime itself. Not the Gateway's own runtime: pi
+    reads signed in whenever none of its bots needs an OpenRouter key, which is no plan."""
     from . import models_preset as _models_preset
     from . import store as _store
 
@@ -151,9 +161,31 @@ def plan_connected(c: sqlite3.Connection) -> bool:
     for found in c.execute("SELECT readiness FROM runners_with_state WHERE revoked_at IS NULL"):
         ready: Any = store.readiness_document(found[0])
         runtimes: Any = ready.get("runtimes") or {}
-        if any(preset.signed_in(ready, runtime) for runtime in runtimes):
+        if any(preset.signed_in(ready, runtime) for runtime in runtimes if runtime != preset.GATEWAY_RUNTIME):
             return True
     return False
+
+
+def plan_owed(c: sqlite3.Connection, loads: Any = None) -> bool:
+    """Whether a company a setup file made still owes its owner's setup in the app (onboarding.load `live_owed`) and
+    has no plan connected yet. Any other company is never held here. Read on every claim: the one flag, not the
+    whole onboarding record, and once per claim or Health read with `loads` (claim_loads.Loads)."""
+    if loads is not None and loads.plan_owed is not None:
+        return loads.plan_owed
+    row: Any = c.execute(
+        "SELECT json_extract(value,'$.live_owed') FROM registry_metadata WHERE key='onboarding' AND json_valid(value)"
+    ).fetchone()
+    owed = bool(row and row[0]) and not plan_connected(c)
+    if loads is not None:
+        loads.plan_owed = owed
+    return owed
+
+
+def waits_for_plan(c: sqlite3.Connection, settings: Any, bot: str, loads: Any = None) -> bool:
+    """Whether `bot`'s turn on the Gateway waits for a plan (`needs_plan`): any agent but the assistant, which runs
+    setup itself, in a company that owes its setup with no plan connected. Asked only of a turn already known to be
+    on the Gateway."""
+    return settings is not None and bot != settings.assistant_bot and plan_owed(c, loads)
 
 
 def _wake(c: sqlite3.Connection, task_id: str, bot: str) -> None:

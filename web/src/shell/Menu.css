@@ -29,12 +29,10 @@
 .cat [role="tab"].is-on{color:var(--ink);font-weight:var(--w-strong)}
 .cat [role="tab"].is-on::after{content:"";position:absolute;left:0;right:0;bottom:-1px;height:2px;border-radius:var(--r-chip);background:var(--ink)}
 .cat [role="tab"]:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
-.cat .acts{margin-left:auto;display:flex}
+.cat .acts{margin:0 calc(var(--s-2) * -1) 0 auto;display:flex;gap:calc(var(--s-0) / 2)}
 .ca-panel{display:flex;flex:1;min-height:0;flex-direction:column}
 .ca :is(.ca-list,.ca-panel)[hidden]{display:none}
 .ca-list{flex:1;min-height:var(--s-18);overflow:auto;scrollbar-width:none;display:grid;grid-template-columns:minmax(0,1fr);gap:calc(var(--s-0) / 2);align-content:start;padding-bottom:var(--s-2);margin:0;border-top:0}
-/* stylelint-disable-next-line color-no-hex -- mask */
-.ca-list{-webkit-mask-image:linear-gradient(#000 calc(100% - 22px),transparent);mask-image:linear-gradient(#000 calc(100% - 22px),transparent)}
 .ca .tree-team{font-size:inherit;font-weight:var(--w-text)}
 .ca .tree-row.is-new,.ca .tree-team.is-new{color:var(--ink);font-weight:var(--w-strong)}
 .ca .tree-row{color:var(--ink-2)}
@@ -50,7 +48,7 @@
 .tree-line>:is(.tree-row,.tree-team){flex:1;min-width:0}
 .tree-line>.tree-row:hover,.tree-line>.tree-team:hover{background:none}
 @media (hover:hover){
-  .tree-line:hover{background:var(--well-2)}
+  .tree-line:hover{background:var(--nav-hover)}
 }
 .tree-line:has(>.tree-row.is-active){background:var(--selected)}
 .tree-line>.tree-row.is-active{background:none}
@@ -80,7 +78,9 @@
 .org>.tree-node>.tree-line::before{content:"";position:absolute;left:-8px;top:15px;width:7px;border-top:1px solid var(--line-strong)}
 .ca-src{flex:none;border-top:1px solid var(--line);padding:var(--s-1) 0 var(--s-1h);display:grid;gap:calc(var(--s-0) / 2)}
 /* a Threads row (pass 7): face, title, one quiet mark, then its age or the Dot; Archive on hover, or a swipe */
-.cr{position:relative;overflow:hidden;touch-action:pan-y}
+/* clip, not hidden: a scroll container's least height is 0, so in the Threads list's grid, once it runs past its sheet,
+   every row was squeezed below its 30px; a clip still keeps a swiped row and its Archive inside the line */
+.cr{position:relative;overflow:clip;touch-action:pan-y}
 .cr>.tree-row{transition:transform var(--dur-fast) var(--ease)}
 .cr .cr-mark{width:13px;height:13px;color:var(--faint);flex:none}
 .cr .cr-age{font-size:var(--t-xs);color:var(--muted);font-weight:var(--w-text);flex:none}
@@ -96,7 +96,7 @@
 .ca-src .grp .faces{margin-left:auto}
 .ca-arch{border:0;background:none;font:inherit;cursor:pointer;text-align:left;margin-top:var(--s-2)}
 .grp{height:var(--ctl-sm);display:flex;align-items:center;gap:var(--s-1h);padding:0 var(--s-2h) 0 var(--s-2);border-radius:var(--r-row);color:var(--ink-2);font-weight:var(--w-strong)}
-.grp:hover{background:var(--well-2)}
+.grp:hover{background:var(--nav-hover)}
 .grp.is-active{background:var(--selected);color:var(--ink)}
 .grp>.ico{width:13px;height:13px;color:var(--faint)}
 
@@ -107,9 +107,10 @@
 /* Tico's chips, over its box: what to ask about the open page. */
 .qchips{display:flex;flex-wrap:wrap;gap:var(--s-2);transition:opacity var(--dur-enter) var(--ease),display var(--dur-enter) allow-discrete}
 @starting-style{.qchips{opacity:0}}
-/* scrolled up in the chat (Conversation's data-up), the asks fade away; at the end they come back. Typing hides them at once. */
+/* scrolled up in the chat (Conversation's data-up), the asks fade away; at the end they come back. Typing, or the person's
+   own press or Tab into the box (Composer's data-in), hides them at once; leaving the box empty brings them back. */
 .chat-foot[data-up] .qchips{display:none;opacity:0;transition:opacity var(--dur-leave) var(--ease-in),display var(--dur-leave) allow-discrete}
-.chat-foot:has(.composer.is-typing) .qchips{display:none;transition:none}
+.chat-foot:has(.composer:is(.is-typing,[data-in])) .qchips{display:none;transition:none}
 .qchip{align-self:start;display:inline-flex;align-items:center;gap:var(--s-1h);height:30px;padding:0 var(--s-3);border:0;border-radius:var(--r-pill);background:var(--well-2);color:var(--ink-2);font:inherit;font-size:var(--t-sm);cursor:pointer}
 .qchip .ico{width:14px;height:14px;color:var(--muted)}
 .qchip:hover{color:var(--ink)}

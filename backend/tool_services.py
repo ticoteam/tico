@@ -81,7 +81,7 @@ SERVICES = {
     ),
     "linear": _s("Linear", "https://api.linear.app", "", "header:Authorization", "LINEAR_API_KEY"),
     "calendly": _s("Calendly", "https://api.calendly.com", "/users/me", env="CALENDLY_API_KEY"),
-    # The host and variable Finance's Brex sync uses (backend/finance/brex.py BASE; TIDY stores BREX_TOKEN), so a tool's
+    # The host and variable Finance's Brex sync uses (backend/modules/finance/finance/brex.py BASE; TIDY stores BREX_TOKEN), so a tool's
     # check and Finance call the same API. A key stored as BREX_API_KEY still lands here by its name's first word.
     "brex": _s("Brex", "https://api.brex.com", "/v2/users/me", env="BREX_TOKEN"),
     "mercury": _s("Mercury", "https://api.mercury.com/api/v1", "/accounts", env="MERCURY_API_KEY"),
@@ -153,7 +153,7 @@ SERVICES = {
     ),
     # OAuth (client id and secret, refresh token, developer token, login customer id): no single key goes on a call, so
     # there is no proxy address or check. Bots use it from their computers; Finance's ad spend import
-    # (backend/finance/ad_import.py) exchanges the refresh token itself.
+    # (backend/modules/finance/finance/ad_import.py) exchanges the refresh token itself.
     "google-ads": _s("Google Ads", "", env="GOOGLE_ADS_DEVELOPER_TOKEN", aliases=("adwords",)),
 }
 

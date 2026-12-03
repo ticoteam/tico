@@ -1,0 +1,25 @@
+{
+  "version": 0,
+  "files": {
+    "backend/screen_relay.py": [
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 15,
+        "endColumn": 18,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 15,
+        "endColumn": 18,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 15,
+        "endColumn": 20,
+        "lineCount": 1
+      }
+    ]
+  }
+}

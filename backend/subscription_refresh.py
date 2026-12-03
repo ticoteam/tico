@@ -9,11 +9,13 @@ from pydantic import Field
 
 from clients.harness_manifests import caps
 
+from . import api_routing
 from . import hubdb as H, models as M
 from . import plan_exits, runner_online
 from .repositories import metadata, save_metadata
 from .store import Problem
 from .api_contract import api_v2
+from .deps import Injected
 
 LIFETIME = 120
 COOLDOWN = 60
@@ -389,50 +391,65 @@ def plan_report(c, runner, rid, body):
         }
     value['request'] = {**request, 'state': body.state, 'updated_at': now}
     save_metadata(c, storage, value)
+    if body.state == 'succeeded':
+        from . import login_holds
+
+        # A week with room again ends a weekly hold for one probe turn (login_holds.after_reading).
+        login_holds.after_reading(
+            c, body.subscription, 'claude', request['requested_at'], body.plan.used_percent, weekly_only=True, now=now
+        )
     return plan_view(value)
 
 
-def install(app, store, auth, mutate):
-    @app.post(
-        '/api/v2/subscriptions/refresh',
-        **api_v2(
-            "Subscriptions",
-            "refreshSubscriptionWeekly",
-            "Request a bounded weekly allowance read on its computer",
-            "SubscriptionRefreshResult",
-        ),
+router = api_routing.router()
+
+
+@router.post(
+    '/api/v2/subscriptions/refresh',
+    **api_v2(
+        "Subscriptions",
+        "refreshSubscriptionWeekly",
+        "Request a bounded weekly allowance read on its computer",
+        "SubscriptionRefreshResult",
+    ),
+)
+def refresh_subscription(request: Request, body: Refresh, deps: Injected):
+    auth = deps.auth
+    mutate = deps.mutate
+    return mutate(request, body, lambda c: request_refresh(c, auth, request.state.identity, body))
+
+
+@router.get('/api/v2/runner-subscription-refreshes')
+def runner_refreshes(request: Request, deps: Injected):
+    store = deps.store
+    who = request.state.identity
+
+    def refreshes(c):
+        request.app.state.execution.runner(c, who)
+        vault = request.app.state.vault
+        exits = plan_exits.selections(c)
+        # A plan's read gets its token here, for this poll only (`plan_with_value`); nothing stores it.
+        return {
+            'refreshes': [
+                plan_with_value(c, vault, who.runner_id, item, exits) if item.get('subscription') else item
+                for item in pending(c, who.runner_id, exits)
+            ]
+        }
+
+    with store.read_plan_upkeep() as c:
+        answer = refreshes(c)
+        if store.plan_exit_current(c):
+            return answer
+    with store.transaction() as c:
+        return refreshes(c)
+
+
+@router.post('/api/v2/runner-subscription-refreshes/{rid}/report')
+def report_refresh(request: Request, rid: str, body: Report, deps: Injected):
+    mutate = deps.mutate
+    who = request.state.identity
+    return mutate(
+        request,
+        body,
+        lambda c: (request.app.state.execution.runner(c, who), report(c, who.runner_id, rid, body))[1],
     )
-    def refresh_subscription(request: Request, body: Refresh):
-        return mutate(request, body, lambda c: request_refresh(c, auth, request.state.identity, body))
-
-    @app.get('/api/v2/runner-subscription-refreshes')
-    def runner_refreshes(request: Request):
-        who = request.state.identity
-
-        def refreshes(c):
-            request.app.state.execution.runner(c, who)
-            vault = request.app.state.vault
-            exits = plan_exits.selections(c)
-            # A plan's read gets its token here, for this poll only (`plan_with_value`); nothing stores it.
-            return {
-                'refreshes': [
-                    plan_with_value(c, vault, who.runner_id, item, exits) if item.get('subscription') else item
-                    for item in pending(c, who.runner_id, exits)
-                ]
-            }
-
-        with store.read_plan_upkeep() as c:
-            answer = refreshes(c)
-            if store.plan_exit_current(c):
-                return answer
-        with store.transaction() as c:
-            return refreshes(c)
-
-    @app.post('/api/v2/runner-subscription-refreshes/{rid}/report')
-    def report_refresh(request: Request, rid: str, body: Report):
-        who = request.state.identity
-        return mutate(
-            request,
-            body,
-            lambda c: (request.app.state.execution.runner(c, who), report(c, who.runner_id, rid, body))[1],
-        )

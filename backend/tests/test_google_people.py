@@ -1,19 +1,22 @@
-"""Tools' team list (GET /api/v2/google/people, backend/google_workspace.py team_statuses): admins only,
-people and never bots, and each mailbox's state by the same rule the server uses to pick a credential: a live personal
-grant, then the Workspace key's domain, then a Connect Google attempt. Google is never asked (`google_call` replaced);
-the key is a throwaway RSA key and the domain is acme.example."""
+"""Tools' team list (GET /api/v2/google/people, backend/google_workspace.py team_statuses): an admin, Agent Ops and
+the Tools Owner only, people and never bots, and each mailbox's state by the same rule the server uses to pick a
+credential: a live personal grant, then the Workspace key's domain, then a Connect Google attempt. Google is never asked
+(`google_call` replaced); the key is a throwaway RSA key and the domain is acme.example."""
 
 import contextlib
 import json
 
 from backend import bot_settings as BS
 from backend import google_workspace as W
-from backend import routines
+from backend import page_owners, routines
+from backend.auth import Identity
 from backend.store import H, encode
 from backend.tests.helpers.api import headers  # noqa: F401
+from backend.tests.helpers.company import bot
 from backend.tests.helpers.google_workspace import MAILBOX, connected, fresh_state, google, keys, personal, private
 
 PEOPLE = "/api/v2/google/people"
+AGENT_OPS = H.FLEET_MAINTAINER
 
 
 def set_roster(api, people):
@@ -32,11 +35,23 @@ def bot_mailboxes(monkeypatch, *boxes):
     )
 
 
-def test_only_an_admin_reads_the_team_list(api):
-    assert api.get(PEOPLE, headers=headers("cara-test")).status_code == 403
-    answer = api.get(PEOPLE, headers=headers("ana-test"))
-    assert answer.status_code == 200, answer.text
-    assert {p["person_id"] for p in answer.json()["people"]} == {"ana", "ben", "cara"}
+def test_an_admin_agent_ops_and_the_tools_owner_read_the_team_list_and_no_one_else(api):
+    # The built-ins that look after people's connections read the statuses too, on their own or acting for a person.
+    api.app.state.store.settings.test_identities["cara-ops-test"] = Identity("human:cara", "human", via="botops")
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT INTO bots(id,slug,display_name,state) VALUES(?,?,'Agent Ops','active')", (AGENT_OPS, AGENT_OPS)
+        )
+        page_owners.save(c, "human:ana", "tools", "ops")  # ops looks after Tools here
+    for reader in ("ana-test", bot(api, AGENT_OPS), "cara-ops-test", bot(api, "ops")):
+        answer = api.get(PEOPLE, headers=headers(reader))
+        assert answer.status_code == 200, (reader, answer.text)
+        assert {p["person_id"] for p in answer.json()["people"]} == {"ana", "ben", "cara"}
+    for refused in ("cara-test", bot(api, "cpo")):
+        assert api.get(PEOPLE, headers=headers(refused)).status_code == 403
+    with api.app.state.store.transaction() as c:  # the Tools page moved on: its former owner reads no more
+        page_owners.save(c, "human:ana", "tools", "cpo")
+    assert api.get(PEOPLE, headers=headers("ops-test")).status_code == 403
 
 
 def test_each_person_has_one_state_and_bots_hidden_and_gone_people_are_left_out(api, private, google, monkeypatch):

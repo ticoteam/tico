@@ -8,6 +8,7 @@ import type * as conversations from '@/conversation';
 import { queryClient } from '@/data';
 import { Toasts } from '@/kit/Toast';
 import { forgetPlaces, notePlace, openOf, openTasksOver } from '@/lib';
+import { pressRow } from '@/test/pressRow';
 import { holdName } from './Held';
 import type { Hold } from './holds';
 import type { TaskData } from './queries';
@@ -17,7 +18,13 @@ import { TaskChat, TaskPage } from './TaskPage';
 function OnTask() {
   // the task over the page while the address names it, as the task modal draws it
   const open = useLocation({ select: (l) => openOf(l.search as Record<string, unknown>)?.task });
-  return open === '12' ? <TaskPage task="12" /> : null;
+  // Comments beside the page, as the task modal draws them: what waits on the person is answered there
+  return open === '12' ? (
+    <>
+      <TaskPage task="12" />
+      <TaskChat task="12" />
+    </>
+  ) : null;
 }
 
 /* A rule's review task ("Held by: <rule>"): the decision box shows what the rule held and is answered with Send anyway
@@ -84,14 +91,15 @@ let detail: Record<string, Hold | Reply> = { h1: opened() };
 
 function base(url: string): Reply {
   if (url.includes('/api/v2/tasks/%2312') || url.endsWith('/api/v2/tasks/t1')) return { body: { task: task(), runs: [], children: [], can_comment: true, mover: true } };
-  if (url.endsWith('/files?all=1')) return { body: { files: [] } };
+  if (url.endsWith('/files?all=true')) return { body: { files: [] } };
   if (url.endsWith('/api/v2/rule-holds?task=t1')) return { body: { holds, next_cursor: null } };
   const one = /\/api\/v2\/rule-holds\/(\w+)$/.exec(url)?.[1];
   if (one) {
     const d = detail[one];
     return d && 'body' in d ? (d as Reply) : { status: d ? 200 : 404, body: d ?? { error: { code: 'not_found', detail: `There is no hold ${one}` } } };
   }
-  if (url.includes('/needs-you')) return { body: { items: [{ task: { id: 't1', number: 12, pipeline_id: 'p1' } }, { task: { id: 't9', number: 13, pipeline_id: 'p1' } }] } };
+  // once no hold waits on the person, Needs you no longer lists the review
+  if (url.includes('/needs-you')) return { body: { items: holds.some((h) => h.state === 'held') ? [{ task: { id: 't1', number: 12, pipeline_id: 'p1' } }, { task: { id: 't9', number: 13, pipeline_id: 'p1' } }] : [] } };
   if (url.includes('/api/v2/pipelines')) return { body: { pipelines: [] } };
   return { body: {} };
 }
@@ -183,7 +191,7 @@ describe('a held message on its review task', () => {
     const row = { id: 't1', number: 12, pipeline_id: 'p1', title: 'Held by: Never name a customer to another customer' };
     queryClient.setQueryData(['flow'], { count: 1, items: [row], requests: [], task_ids: ['t1'], order: ['t1'], waits: { t1: ['h1'] } } as never);
     const router = show(<OnTask />, '/needs-you?view=all');
-    await act(() => router.navigate({ href: '/tasks/p1/12' }));
+    await act(() => pressRow(() => router.navigate({ href: '/tasks/p1/12' })));
     const box = await loaded();
     holds = [summary({ state: 'kept' })];
     fireEvent.click(within(box).getByRole('button', { name: 'Keep blocked' }));

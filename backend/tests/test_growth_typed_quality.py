@@ -5,7 +5,7 @@ came from its books is actual. Each test names the spec's criterion it checks.""
 import re
 from pathlib import Path
 
-from backend import growth_sync as GS
+from backend.modules.growth import growth_sync as GS
 from backend import hubdb as H
 from backend.tests.helpers.api import get, post, put
 

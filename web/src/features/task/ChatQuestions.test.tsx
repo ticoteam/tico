@@ -116,7 +116,9 @@ describe('ChatQuestions', () => {
     seed([asked('m1')]);
     show();
     expect(card()).toBeTruthy();
-    act(() => seed([{ ...asked('m1'), refs: {} }]));
+    act(() => {
+      seed([{ ...asked('m1'), refs: {} }]);
+    });
     await waitFor(() => expect(screen.queryByRole('region', { name: 'Question' })).toBeNull());
   });
 

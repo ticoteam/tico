@@ -1,0 +1,49 @@
+{
+  "version": 0,
+  "files": {
+    "backend/lenses.py": [
+      {
+        "rule": "not-subscriptable",
+        "startColumn": 15,
+        "endColumn": 28,
+        "lineCount": 1
+      },
+      {
+        "rule": "not-subscriptable",
+        "startColumn": 28,
+        "endColumn": 43,
+        "lineCount": 1
+      },
+      {
+        "rule": "not-subscriptable",
+        "startColumn": 50,
+        "endColumn": 65,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 64,
+        "endColumn": 69,
+        "lineCount": 1
+      },
+      {
+        "rule": "not-iterable",
+        "startColumn": 16,
+        "endColumn": 84,
+        "lineCount": 1
+      },
+      {
+        "rule": "not-iterable",
+        "startColumn": 16,
+        "endColumn": 84,
+        "lineCount": 1
+      },
+      {
+        "rule": "not-iterable",
+        "startColumn": 16,
+        "endColumn": 82,
+        "lineCount": 1
+      }
+    ]
+  }
+}

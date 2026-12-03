@@ -25,6 +25,7 @@ from datetime import datetime, timedelta, timezone
 from .store import H
 from . import task_relations as TR
 from . import task_depends
+from . import issue_sync
 from .migrations import renames
 
 
@@ -39,6 +40,7 @@ TASK_ROWS = (
     "task_delegations",
     "task_reminders",
     "service_key_tasks",
+    "automation_task_keys",  # a restored task keeps its reuse keys and the events it already took
     "task_roles",
     "task_assets",
     "task_documents",
@@ -344,8 +346,10 @@ def delete_tasks(c, ids, apply=False, actor=None, keep_work=False):
         )
     actor = actor or H.TICO_ACTOR
     now = H.now()
-    from . import outbound_slack, task_engine
+    from . import merge_order, outbound_slack, task_engine
 
+    # A task that went after one deleted unmerged is its owner's to queue, never Tico's (released once the rows go).
+    after_deleted = merge_order.deleting(c, ids, actor)
     task_engine.on_delete(c, ids, actor)  # a deleted task's snooze ends: nothing waits for its date
     relations = {tid: TR.snapshot_rows(c, tid) for tid in ids}
     for tid in ids:
@@ -389,6 +393,7 @@ def delete_tasks(c, ids, apply=False, actor=None, keep_work=False):
                 "SELECT task_id, blob_id FROM task_assets WHERE task_id=?",
                 (tid,),
             )
+        issue_sync.detach_task(c, tid, "task_deleted", actor)  # a restore never brings the sync back
         for table in TASK_ROWS:
             column, where = _task_key(table)
             _delete(c, table, column, [tid], where)
@@ -408,6 +413,8 @@ def delete_tasks(c, ids, apply=False, actor=None, keep_work=False):
         c.execute("UPDATE tasks SET conversation_id=NULL WHERE id=?", (tid,))
         _delete(c, "conversations", "id", convs)
     _delete(c, "tasks", "id", ids)
+    for later in after_deleted:
+        merge_order.release_one(c, later, actor)
     parties = []
     for tid in ids:
         t = c.execute("SELECT title,requester,owner,status FROM task_trash WHERE task_id=?", (tid,)).fetchone()

@@ -816,7 +816,7 @@ def _convert_one(c, who, mid, obj, group_done):
         _mark(c, "turn_budget", obj["id"], mid, None)
         return None
     if kind == "budget_bot":
-        row = c.execute(BS.ONE_SQL, (args["bot"],)).fetchone()
+        row = BS.one(c, args["bot"])
         declared = _json(row["config"] if row else None, {})
         declared.update(args["values"])
         BS.write(c, args["bot"], declared)
@@ -1765,6 +1765,9 @@ def main(argv=None):
     source = Path(args.db).expanduser().resolve()
     if not source.is_file():
         raise SystemExit(f"redesign_migration: no database at {source}")
+    from . import api_routing
+
+    api_routing.register_modules()  # the cutover checks automations as the server does: through the channels' hooks
     with tempfile.TemporaryDirectory(prefix="tico-cutover-") as directory:
         os_dir = Path(directory)
         copy = _copy(source, os_dir)

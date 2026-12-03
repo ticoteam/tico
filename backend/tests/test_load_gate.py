@@ -4,13 +4,13 @@ that cannot keep its schedule makes its level "not valid" (AC-3)."""
 
 import socket
 import threading
-import time
 
 import uvicorn
 from fastapi.testclient import TestClient
 
 from backend.app import create_app
 from backend.tests.live import block_outside_network
+from backend.tests.helpers.wait import wait_for
 from bench.load_gate import company, gate, report as R
 
 ROUTE_FIELDS = {
@@ -45,10 +45,7 @@ def test_a_smoke_run_reports_every_field_and_a_starved_sender_is_not_valid(tmp_p
         server = uvicorn.Server(uvicorn.Config(app, lifespan="off", log_level="error", access_log=False))
         thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
         thread.start()
-        deadline = time.monotonic() + 30
-        while not server.started and time.monotonic() < deadline:
-            time.sleep(0.01)
-        assert server.started
+        wait_for(lambda: server.started, "the load gate's server started", seconds=30)
         try:
             common = {"ramp": 1, "hold": 6, "workers": 2, "seed": 7, "folder": tmp_path, "align": False, "grace": 2}
             runs = gate.run_levels(target, manifest, [4], **common)
@@ -149,3 +146,8 @@ def test_a_lagging_sender_is_not_valid_even_when_its_chained_steps_show_no_laten
     short = R.level_report(300, [log(2.0, 0.1)], {"requests": {"n": 100, "routes": []}, "process": {}}, 100, 160)
     assert short["valid"] is True and short["server"]["seen_share"] == round(100 / 600, 3)
     assert len(short["warnings"]) == 1 and "minute may be missing" in short["warnings"][0]
+
+    # The server's recorder file was missing or unreadable: its sections read empty, so the window proves nothing.
+    blind = R.level_report(300, [log(2.0, 0.1)], dict(flight, flight_db="unreadable"), 100, 160)
+    assert blind["valid"] is False
+    assert "the server's flight recorder file was unreadable" in blind["not_valid_because"]

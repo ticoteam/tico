@@ -1,16 +1,17 @@
 # pyright: strict
 """The one read rule for the Directory (track 3): what a reader sees of an entity, a note and an attribute. Every read
 of the entity tables goes through it (backend/entities/store.py), and a lint test keeps it that way
-(backend/tests/test_entities_visible_lint.py), the way Finance's rule keeps vendor reads honest (backend/finance/visible.py).
+(backend/tests/test_entities_visible_lint.py), the way Finance's rule keeps vendor reads honest (backend/modules/finance/finance/visible.py).
 
 An entity shows to a reader when the reader can see at least one thing it is known from:
 
 - an entity with no source rows shows to everyone (an organization typed in by hand, and self);
 - a source with visibility company shows to everyone (a sync, a Market seed, a mail sender at company level);
 - a restricted source shows when its type's checker says the reader can read it (CHECKERS below): a mailbox the reader
-  holds a level on (backend/mailbox_access.py) and that feeds the Directory, a Finance book contact the reader sees a name
-  for (backend/finance/visible.py named_all_time), or the reader's own `me` note. A mailbox switched off stops counting, so
-  what came only from it hides from everyone, its owner included, until it is switched back on.
+  holds a level on (backend/modules/channels/mail/mailbox_access.py) and that feeds the Directory, a Finance book contact the reader sees a name
+  for (Finance's `reader`, backend/area_hooks.py; backend/modules/finance/finance/visible.py named_all_time), or the reader's own
+  `me` note. A mailbox switched off stops counting, so what came only from it hides from everyone, its owner included,
+  until it is switched back on.
 
 Sensitive attributes (tax, payment) show to Finance's owner and to the system only. A note with audience `me` shows to its
 author only. The system (jobs that run without a reader) sees everything; no other reader does.
@@ -24,10 +25,8 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, cast
 
-from backend import mailbox_access as MA
+from backend import area_hooks, channel_hooks
 from backend.hubdb_core import TICO_ACTOR
-from backend.finance import context as FC
-from backend.finance.visible import named_all_time
 
 SYSTEM = "system"
 
@@ -43,10 +42,8 @@ class Reader:
     ]  # source type -> None (every source of the type) or a tuple of the source ids the reader can read
 
 
-# mailbox_access is not in the strict set, so its functions are untyped at the call. These wrappers make the same calls
-# and give the result a type the strict checks can read.
 def _mailbox_rows(c: sqlite3.Connection, who: str) -> list[dict[str, object]]:
-    return cast(list[dict[str, object]], MA.mailboxes_for(c, who))  # pyright: ignore[reportUnknownMemberType]
+    return cast(list[dict[str, object]], channel_hooks.mail().mailboxes_for(c, who))
 
 
 def actor_key(c: sqlite3.Connection, who: object) -> str:
@@ -54,7 +51,7 @@ def actor_key(c: sqlite3.Connection, who: object) -> str:
     text = str(who or "").strip()
     if text == SYSTEM:
         return SYSTEM
-    p = MA.principal(c, text)  # pyright: ignore[reportUnknownMemberType]
+    p = channel_hooks.mail().principal(c, text)
     if p.kind == "person":
         return f"human:{p.id}"
     if p.kind == "bot":
@@ -62,32 +59,31 @@ def actor_key(c: sqlite3.Connection, who: object) -> str:
     return ""
 
 
-def _finance(c: sqlite3.Connection, actor: str) -> tuple[FC.Ctx, Any] | None:
-    """(ctx, view) for this reader when Finance is set up, else None."""
-    if not FC.is_set_up(c):
-        return None
-    ctx = FC.load(c)
-    return ctx, ctx.view(actor)
+def _finance(c: sqlite3.Connection, actor: str) -> area_hooks.FinanceReader | None:
+    """What this reader sees of Finance's book when Finance is set up, else None. None too where the company runs
+    Finance off (backend/area_hooks.py `FinanceOff`): `_finance_book` then grants nothing, so a contact a reader saw
+    only through Finance's book is hidden while Finance's records stay kept."""
+    return area_hooks.finance().reader(c, actor)
 
 
 def _feeds(c: sqlite3.Connection, mailbox_id: str) -> bool:
-    return bool(MA.feeds_directory(c, MA.row_by_id(c, mailbox_id)))  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType]
+    mail = channel_hooks.mail()
+    return mail.feeds_directory(c, mail.row_by_id(c, mailbox_id))
 
 
 def _mailboxes(c: sqlite3.Connection, r: Reader, fin: object, ids: Sequence[str] | None) -> tuple[str, ...]:
     if ids is not None:
-        return tuple(MA.directory_mailboxes(c, r.actor, ids)) if ids else ()
+        return tuple(channel_hooks.mail().directory_mailboxes(c, r.actor, ids)) if ids else ()
     feeding = [str(m["id"]) for m in _mailbox_rows(c, r.actor) if m.get("id") and _feeds(c, str(m["id"]))]
     return tuple(sorted(feeding))
 
 
 def _finance_book(
-    c: sqlite3.Connection, r: Reader, fin: tuple[FC.Ctx, Any] | None, ids: Sequence[str] | None
+    c: sqlite3.Connection, r: Reader, fin: area_hooks.FinanceReader | None, ids: Sequence[str] | None
 ) -> tuple[str, ...] | None:
     if fin is None:
         return ()
-    ctx, view = fin
-    if view.everything:
+    if fin.everything:
         return None
     if ids is None:
         ids = [
@@ -96,7 +92,7 @@ def _finance_book(
         ]
     if not ids:
         return ()
-    named = named_all_time(ctx, view, ids)
+    named = fin.names_shown(ids)
     return tuple(sorted(contact for contact, shown in named.items() if shown))
 
 
@@ -133,7 +129,7 @@ def reader(c: sqlite3.Connection, who: str, *, entity_ids: Sequence[str] | None 
         return Reader(actor, key, system=True, sensitive=True, grants={t: None for t in CHECKERS})
     sources = _restricted_sources(c, entity_ids) if entity_ids is not None else None
     fin = _finance(c, actor) if sources is None or sources.get("finance_book") else None
-    sensitive = bool(fin and fin[1].everything)
+    sensitive = bool(fin and fin.everything)
     subject = Reader(actor, key, False, sensitive, {})
     grants = {
         source_type: check(c, subject, fin, None if sources is None else sources.get(source_type, ()))

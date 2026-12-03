@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { Frame } from './Frame';
-import { Sheet } from './Sheet';
+import { Sheet, useSheet } from './Sheet';
 
 // the frame alone: no motion, a plain Dot, no phone cards
 vi.mock('@/motion', () => ({ motionLevel: () => 'off' }));
@@ -15,11 +15,25 @@ const resize = (w: number) =>
     Object.defineProperty(window, 'innerWidth', { value: w, configurable: true });
     window.dispatchEvent(new Event('resize'));
   });
+/* the menu as Menu.tsx draws it: folded, its rail, with the way back open at its foot */
+function FakeMenu() {
+  const sheet = useSheet();
+  return (
+    <nav className={sheet.folded ? 'pane nav is-rail' : 'pane nav'} aria-label="Main">
+      {sheet.folded ? (
+        <button type="button" onClick={sheet.toggleFold}>
+          Open the menu
+        </button>
+      ) : null}
+    </nav>
+  );
+}
 const slots = {
   tico: <Sheet kind="tico" label="Tico" />,
-  menu: <nav className="pane nav" aria-label="Main" />,
+  menu: <FakeMenu />,
   page: <Sheet kind="page" label="Tasks" />,
 };
+const bars = () => [...document.querySelectorAll<HTMLElement>('.shell-bar')].map(b => b.dataset.bar);
 const handle = (name: string) => screen.getByRole('separator', { name: `Resize ${name}` });
 
 describe('Frame', () => {
@@ -37,16 +51,96 @@ describe('Frame', () => {
     expect(place('tico').dataset.shut).toBe('true');
     expect(place('tico').hasAttribute('inert')).toBe(true);
     expect(screen.getByRole('button', { name: 'Open Tico' })).toBeTruthy();
-    expect(place('tico').dataset.cast).toBe('true');
-    resize(800); // then the menu
+    expect(bars()).toEqual(['tico']); // Tico alone: its own bar, in its place
+    // flat: no card steps back or casts a shadow on the one under it
+    expect(place('tico').dataset.cast).toBeUndefined();
+    expect(place('menu').style.getPropertyValue('--depth')).toBe('');
+    resize(800); // then the menu: Tico and the menu share one bar, the menu's part under Tico's
     expect(screen.getByRole('button', { name: 'Open the menu' })).toBeTruthy();
+    expect(bars()).toEqual(['tico menu']);
+    const bar = document.querySelector<HTMLElement>('.shell-bar')!;
+    expect(bar.querySelector('.shell-bar-tico + .shell-bar-rule + .shell-bar-menu')).toBeTruthy();
+    expect(bar.style.left).toBe(place('tico').style.left);
     expect([place('tico'), place('menu'), place('page')].map(el => el.style.zIndex)).toEqual(['3', '2', '1']);
 
     resize(1440);
     expect(handle('Tico').getAttribute('aria-valuenow')).toBe('300');
     expect(handle('the menu').getAttribute('aria-valuenow')).toBe('248');
     expect(screen.queryByRole('button', { name: /^Open / })).toBeNull();
+    expect(bars()).toEqual([]);
     expect(localStorage.getItem(KEY)).toBeNull();
+  });
+
+  it('draws the menu alone as its own bar beside an open Tico, and opens it from its rail', () => {
+    resize(1440);
+    render(<Frame {...slots} arrangement="page" />);
+    fireEvent.keyDown(document.body, { key: '[' });
+    expect(bars()).toEqual(['menu']);
+    expect(screen.queryByRole('button', { name: 'Open Tico' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Open the menu' }));
+    expect(bars()).toEqual([]);
+    expect(handle('the menu').getAttribute('aria-valuenow')).toBe('248');
+  });
+
+  it("opens Tico from the merged bar's Dot, leaving the menu its own bar", () => {
+    resize(800);
+    render(<Frame {...slots} arrangement="page" turns={<span>turns</span>} />);
+    expect(bars()).toEqual(['tico menu']);
+    expect(screen.getByText('turns').closest('.shell-bar-tico')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Open Tico' }));
+    const place = (id: string) => document.querySelector<HTMLElement>(`[data-sheet="${id}"]`)!;
+    expect(place('tico').dataset.shut).toBeUndefined();
+    expect(place('page').dataset.shut).toBe('true'); // opened by its edge for now: the page below follows the window
+  });
+
+  it('draws the menu once while it is tucked: the rail in its bar, only the bare card in its place', () => {
+    resize(800); // both tucked: one bar
+    render(<Frame {...slots} arrangement="page" />);
+    expect(document.querySelectorAll('nav[aria-label="Main"]')).toHaveLength(1);
+    expect(document.querySelector('nav[aria-label="Main"]')!.closest('.shell-bar-menu')).toBeTruthy();
+    const card = document.querySelector<HTMLElement>('[data-sheet="menu"]')!;
+    expect(card.children).toHaveLength(1);
+    expect(card.firstElementChild!.className).toBe('pane nav');
+    expect(card.firstElementChild!.childElementCount).toBe(0);
+    resize(1440); // open: in its place alone, with no bar
+    expect(document.querySelectorAll('nav[aria-label="Main"]')).toHaveLength(1);
+    expect(document.querySelector('nav[aria-label="Main"]')!.closest('[data-sheet="menu"]')).toBe(document.querySelector('[data-sheet="menu"]'));
+  });
+
+  it('is flat in its styles: no tucked card or seam casts a shadow, and a short bar scrolls its faces, never its foot', async () => {
+    // Read with node's fs (tests load no CSS), and web's types leave node out.
+    const fs = (await import(/* @vite-ignore */ 'node:' + 'fs')) as { readFileSync(file: URL, encoding: 'utf8'): string };
+    // the address in a variable: Vite rewrites `new URL('./x', import.meta.url)` written inline into an asset's URL
+    const here = import.meta.url;
+    const css = fs.readFileSync(new URL('./Frame.css', here), 'utf8');
+    expect(css).toContain('.shell-place:is([data-shut],[data-under])>.pane,.shell-place:is([data-shut],[data-under])>.pk-panel-host>.pane{box-shadow:none}');
+    // a one-line rule's body: what sits between `<sel>{` at a line's start and its closing brace
+    const rule = (sel: string) => css.split('\n').find(l => l.startsWith(`${sel}{`))?.slice(sel.length + 1).replace(/\}$/, '') ?? '';
+    expect(rule('.shell-bar-turns')).toMatch(/min-height:0;.*overflow-y:auto;scrollbar-width:none/);
+    expect(rule('.shell-bar[data-bar="tico menu"]>.shell-bar-tico')).toBe('max-height:50%');
+    expect(rule('.shell-bar-menu')).toContain('min-height:0');
+  });
+
+  it('wraps what waits on you in the part of the bar that scrolls', () => {
+    resize(800);
+    render(<Frame {...slots} arrangement="page" turns={<span>turns</span>} />);
+    expect(screen.getByText('turns').parentElement?.className).toBe('shell-bar-turns');
+    expect(screen.getByRole('button', { name: 'Open Tico' }).parentElement?.className).toBe('shell-bar-tico');
+  });
+
+  it('draws the title bar over the sheets: the trail first (root.test.tsx), then what the root puts beside it', () => {
+    resize(1440);
+    render(<Frame {...slots} arrangement="page" titleBar={<button type="button">Search Fernhill</button>} />);
+    const title = document.querySelector('.shell-frame.has-trail > .shell-title')!;
+    expect(title.children).toHaveLength(2);
+    expect(title.lastElementChild?.textContent).toBe('Search Fernhill');
+  });
+
+  it('draws no title bar on a phone', () => {
+    resize(390);
+    render(<Frame {...slots} arrangement="page" titleBar={<button type="button">Search Fernhill</button>} />);
+    expect(document.querySelector('.shell-title')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Search Fernhill' })).toBeNull();
   });
 
   it('a page with a second chat narrows from the right: the page goes under the thread first', () => {
@@ -108,5 +202,63 @@ describe('Frame', () => {
     rerender(<Frame {...slots} arrangement="agent" widgets={<Sheet kind="column" label="Widgets" />} />);
     expect(screen.getByRole('button', { name: 'Open the menu' })).toBeTruthy();
     expect(screen.queryByRole('separator', { name: 'Resize the menu' })).toBeNull();
+  });
+
+  it('clears body.is-dragging when unmounting mid-drag', () => {
+    resize(1440);
+    const { unmount } = render(<Frame {...slots} arrangement="page" />);
+    const h = handle('Tico');
+    h.setPointerCapture = vi.fn();
+    fireEvent.pointerDown(h, { button: 0, clientX: 300, pointerId: 1 });
+    expect(document.body.classList.contains('is-dragging')).toBe(true);
+    unmount();
+    expect(document.body.classList.contains('is-dragging')).toBe(false);
+  });
+
+  it('clears body.is-dragging when switching to cards mid-drag', () => {
+    resize(1440);
+    render(<Frame {...slots} arrangement="page" />);
+    const h = handle('Tico');
+    h.setPointerCapture = vi.fn();
+    fireEvent.pointerDown(h, { button: 0, clientX: 300, pointerId: 1 });
+    expect(document.body.classList.contains('is-dragging')).toBe(true);
+    resize(390);
+    expect(document.body.classList.contains('is-dragging')).toBe(false);
+  });
+
+  it('ignores shortcuts while any dialog or alertdialog is open and skips defaultPrevented Escape', () => {
+    resize(1280);
+    render(<Frame {...slots} arrangement="chat" chat={<Sheet kind="chat" label="Chat with Maya" />} />);
+    const place = (id: string) => document.querySelector<HTMLElement>(`[data-sheet="${id}"]`)!;
+    // Open the tucked page so Escape would otherwise collapse it
+    fireEvent.click(screen.getByRole('button', { name: 'Open the page' }));
+    expect(place('page').dataset.shut).toBeUndefined();
+
+    // A dialog open over the frame blocks Escape, [, and Cmd+J (inside dialog or on document.body)
+    const dlg = document.body.appendChild(document.createElement('div'));
+    dlg.setAttribute('role', 'dialog');
+    const inside = dlg.appendChild(document.createElement('button'));
+    fireEvent.keyDown(inside, { key: 'Escape' });
+    expect(place('page').dataset.shut).toBeUndefined();
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(place('page').dataset.shut).toBeUndefined();
+    fireEvent.keyDown(inside, { key: '[' });
+    expect(localStorage.getItem(KEY)).toBeNull();
+    fireEvent.keyDown(inside, { key: 'j', metaKey: true });
+    expect(place('tico').dataset.shut).toBe('true');
+    dlg.remove();
+
+    // An alertdialog also blocks shortcuts
+    const alert = document.body.appendChild(document.createElement('div'));
+    alert.setAttribute('role', 'alertdialog');
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(place('page').dataset.shut).toBeUndefined();
+    alert.remove();
+
+    // A defaultPrevented Escape (already handled inside a sheet) does not collapse the peeked sheet
+    const ev = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    ev.preventDefault();
+    document.body.dispatchEvent(ev);
+    expect(place('page').dataset.shut).toBeUndefined();
   });
 });

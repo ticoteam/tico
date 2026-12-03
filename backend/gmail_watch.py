@@ -60,6 +60,10 @@ def _now() -> str:
     return str(H.now())
 
 
+def _monotonic() -> float:
+    return time.monotonic()
+
+
 def _authority(c: Conn, mailbox: str) -> str:
     return cast("Callable[[Conn, str], str]", google_workspace.authority)(c, mailbox)
 
@@ -83,11 +87,14 @@ def due(c: Conn, now: str | None = None) -> list[Json]:
         "AND (checked_at IS NULL OR checked_at<=? OR catch_up IS NOT NULL) ORDER BY coalesce(checked_at,''), address",
         (stamp,),
     ).fetchall()
-    later = time.monotonic() - RETRY
+    later = _monotonic() - RETRY
     out: list[Json] = []
     for row in rows:
         box = cast("Json", dict(row))
-        if _TRIED.get(box["address"], 0.0) <= later and watched(c, box["address"]):
+        failed_at = _TRIED.get(box["address"])
+        if failed_at is not None and failed_at > later:
+            continue
+        if watched(c, box["address"]):
             out.append(box)
     return out
 
@@ -160,10 +167,10 @@ def _known(c: Conn, address: str, sender: str) -> bool | None:
         return None
     if outbound_email.reached(c, address, sender):
         return True
-    from . import mail_facts
+    from . import channel_hooks
 
     try:
-        return mail_facts.sent_to(c, address, sender)
+        return channel_hooks.mail().sent_to(c, address, sender)
     except Problem:
         return None
 
@@ -172,10 +179,10 @@ class Reader:
     """One check's reads under no write lock: each message once, with what hearing it needs."""
 
     def __init__(self, c: Conn, address: str, budget: Left | None) -> None:
-        from . import mailbox_access
+        from . import channel_hooks
 
         self.c, self.address, self.budget = c, address, budget
-        self.domains = cast("list[str]", cast("Callable[[Conn], Any]", mailbox_access.company_domains)(c))
+        self.domains = channel_hooks.mail().company_domains(c)
         self.labels: dict[str, str] | None = None
         self.known: dict[str, bool | None] = {}
         self.read = 0
@@ -186,9 +193,12 @@ class Reader:
         return drains.left(cast("Any", self.budget)) or self.read == 1
 
     def item(self, mid: str) -> Json | None:
-        """The message as Gmail has it now, or None when it was deleted meanwhile."""
+        """The message with Gmail's original headers for intake verification and suppression."""
         try:
-            return cast("Json", _gmail("message")(self.c, self.address, mid, include_provider_time=True))
+            return cast(
+                "Json",
+                _gmail("message")(self.c, self.address, mid, include_provider_time=True, require_original_headers=True),
+            )
         except Problem as gone:
             if gone.status == 404:
                 return None
@@ -283,7 +293,8 @@ def _gather(c: Conn, box: Json, now: str, budget: Left | None) -> tuple[list[Sim
 
 def check(store: Any, box: Json, budget: Left | None = None) -> int:
     """One mailbox's check: read Gmail, then hear each new message in one write. Returns the messages heard."""
-    from . import automations, email_sending, outside_intake, reconnects
+    from . import automations, outside_intake, reconnects
+    from . import channel_hooks
     from .entities import ingest
 
     address, now = str(box["address"]), _now()
@@ -309,7 +320,7 @@ def check(store: Any, box: Json, budget: Left | None = None) -> int:
         return 0
     _TRIED.pop(address, None)
     on_mail = cast("Callable[..., Any]", automations.on_mail)
-    bounces = cast("Callable[..., Any]", email_sending.record_bounces)
+    bounces = channel_hooks.mail().record_bounces
     with store.transaction(notify=True) as c:
         current = c.execute("SELECT * FROM mailboxes WHERE id=?", (box["id"],)).fetchone()
         if (
@@ -356,7 +367,7 @@ def _failed(store: Any, box: Json, failed: Problem) -> None:
     """Why the check failed, on the mailbox; a refused sign-in also to reconnects. Where it got to stays."""
     from . import reconnects
 
-    _TRIED[str(box["address"])] = time.monotonic()
+    _TRIED[str(box["address"])] = _monotonic()
     code, detail = str(cast("Any", failed).code), str(cast("Any", failed).detail)
     LOG.info("gmail watch of a mailbox failed: %s", code)
     refused = code in REFUSED and not cast("Any", failed).retryable

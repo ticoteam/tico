@@ -15,18 +15,25 @@ A user's SCIM `id` is the roster person id; `userName` is the email.
 """
 
 import hmac
+from dataclasses import dataclass
 from functools import wraps
 import json
 import re
 from datetime import datetime, timedelta, timezone
+from typing import TYPE_CHECKING
 
 from fastapi import Request
 from fastapi.responses import JSONResponse, Response
 
 from . import access as Access
+from . import api_routing
 from . import directory as D
 from . import hubdb as H
+from .deps import Injected, of as deps_of
 from .store import Problem, digest
+
+if TYPE_CHECKING:
+    from .deps import Deps
 
 USER = "urn:ietf:params:scim:schemas:core:2.0:User"
 ENTERPRISE = "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User"
@@ -188,295 +195,351 @@ def desired(body, current=None, ops=None):
 
 
 # ------------------------------------------------------------------------------------- routes
-def install_scim(app, settings, store):
-    base = settings.public_url + "/scim/v2"
-    lock_actor = "scim"
+# The audit actor of every SCIM write.
+LOCK_ACTOR = "scim"
 
-    def guard(request):
-        header = request.headers.get("authorization") or ""
-        # Some Okta templates send the header field verbatim, without the "Bearer " prefix.
-        token = (header[7:] if header.lower().startswith("bearer ") else header).strip()
-        with store.read() as c:
-            cfg = D.load(c)
-        stored = (cfg["scim"] or {}).get("token_hash") or ""
-        if cfg["source"] != "scim" or not stored or not token or not hmac.compare_digest(digest(token), stored):
-            raise ScimError(401, "Invalid or missing bearer token")
+
+@dataclass(frozen=True)
+class Services:
+    """What the routes below take besides Deps, set by `wire` where the old install call stood."""
+
+    base: str  # the SCIM address, read from the app's public URL once, at wiring
+
+
+def wire(app):
+    deps: Deps = app.state.deps
+    app.state.scim_services = Services(base=deps.settings.public_url + "/scim/v2")
+
+
+def _services(request) -> Services:
+    return request.app.state.scim_services
+
+
+router = api_routing.router()
+
+
+def _guard(request):
+    store = deps_of(request).store
+    header = request.headers.get("authorization") or ""
+    # Some Okta templates send the header field verbatim, without the "Bearer " prefix.
+    token = (header[7:] if header.lower().startswith("bearer ") else header).strip()
+    with store.read() as c:
+        cfg = D.load(c)
+    stored = (cfg["scim"] or {}).get("token_hash") or ""
+    if cfg["source"] != "scim" or not stored or not token or not hmac.compare_digest(digest(token), stored):
+        raise ScimError(401, "Invalid or missing bearer token")
+    try:
+        if int(request.headers.get("content-length") or 0) > MAX_BODY:
+            raise ScimError(413, "Request too large")
+    except ValueError:
+        raise ScimError(400, "Invalid Content-Length") from None
+    return cfg
+
+
+async def _body_of(request):
+    try:
+        body = json.loads(await request.body() or b"{}")
+    except ValueError:
+        raise ScimError(400, "The body is not valid JSON", "invalidSyntax") from None
+    if not isinstance(body, dict):
+        raise ScimError(400, "The body must be a JSON object", "invalidSyntax")
+    return body
+
+
+def _wrap(fn):
+    @wraps(fn)
+    async def handler(*args, **kw):
         try:
-            if int(request.headers.get("content-length") or 0) > MAX_BODY:
-                raise ScimError(413, "Request too large")
-        except ValueError:
-            raise ScimError(400, "Invalid Content-Length") from None
-        return cfg
-
-    async def body_of(request):
-        try:
-            body = json.loads(await request.body() or b"{}")
-        except ValueError:
-            raise ScimError(400, "The body is not valid JSON", "invalidSyntax") from None
-        if not isinstance(body, dict):
-            raise ScimError(400, "The body must be a JSON object", "invalidSyntax")
-        return body
-
-    def wrap(fn):
-        @wraps(fn)
-        async def handler(*args, **kw):
-            try:
-                guard(kw["request"])
-                return await fn(*args, **kw)
-            except ScimError as exc:
-                return _error(
-                    exc.status, exc.detail, exc.scim_type, {"WWW-Authenticate": "Bearer"} if exc.status == 401 else None
-                )
-            except Problem as exc:
-                return _error(exc.status, exc.detail, headers={"Retry-After": "3600"} if exc.status == 429 else None)
-
-        return handler
-
-    def roster_of(c):
-        from .views import roster
-
-        return roster(c)
-
-    def apply_one(state, current):
-        """Run one desired record through the engine; returns the person as stored afterwards."""
-        email = state["email"]
-        if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", email):
-            raise ScimError(400, "userName must be an email address", "invalidValue")
-        record = {
-            "email": email,
-            "name": state["name"],
-            "title": state["title"],
-            "active": state["active"],
-            "external_id": state["external_id"],
-            "manager": state["manager"],
-        }
-        blocked, person = False, None
-        with store.transaction() as c:
-            live = roster_of(c)
-            owner = Access.load_owner(c, settings)["email"]
-            found = D.plan(live, [record], "scim", owner, False, Access.retired_emails(c))
-            blocked = bool(found["leaves"]) and _recent_leaves(c) + len(found["leaves"]) > D.load(c)["mass_leave_limit"]
-            if not blocked:
-                for key in ("protected", "skipped"):
-                    for x in found[key]:
-                        H.event(
-                            c,
-                            lock_actor,
-                            "directory.person_protected",
-                            "",
-                            {"email": x["email"], "reason": x.get("reason")},
-                        )
-                D.apply(c, lock_actor, "scim", found, live, settings=settings)
-                person = next((p for p in roster_of(c)["people"] if p["email"] == email), None)
-                cfg = D.load(c)
-                cfg["last"] = {"at": H.now(), "ok": True, "auto": True, "source": "scim", "held": False}
-                D.save(c, cfg)
-        if blocked:
-            # Its own transaction: a refusal rolls back the one it is raised in.
-            with store.transaction() as c:
-                H.event(c, lock_actor, "directory.scim_guard", "", {"email": email})
-            raise Problem(
-                "too_many",
-                "Too many deactivations in the last hour; the owner's mass-leave limit stopped this one",
-                429,
+            _guard(kw["request"])
+            return await fn(*args, **kw)
+        except ScimError as exc:
+            return _error(
+                exc.status, exc.detail, exc.scim_type, {"WWW-Authenticate": "Bearer"} if exc.status == 401 else None
             )
-        return person
+        except Problem as exc:
+            return _error(exc.status, exc.detail, headers={"Retry-After": "3600"} if exc.status == 429 else None)
 
-    def _recent_leaves(c):
-        since = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
-        return c.execute(
-            "SELECT COUNT(*) FROM events INDEXED BY events_task_origin "
-            "WHERE action='directory.person_left' AND actor=? AND created_at>=?",
-            (lock_actor, since),
-        ).fetchone()[0]
+    return handler
 
-    def refresh():
-        with store.read() as c:
-            app.state.auth.sync_access(c)
 
-    def person_by(c, pid):
-        p = next((x for x in roster_of(c)["people"] if x["id"] == pid), None)
-        if not p:
-            raise ScimError(404, "User not found")
-        return p
+def _roster_of(c):
+    from .views import roster
 
-    @app.get("/scim/v2/ServiceProviderConfig")
-    @wrap
-    async def config(request: Request):
-        return _reply(
-            {
-                "schemas": ["urn:ietf:params:scim:schemas:core:2.0:ServiceProviderConfig"],
-                "patch": {"supported": True},
-                "bulk": {"supported": False, "maxOperations": 0, "maxPayloadSize": 0},
-                "filter": {"supported": True, "maxResults": MAX_COUNT},
-                "changePassword": {"supported": False},
-                "sort": {"supported": False},
-                "etag": {"supported": False},
-                "authenticationSchemes": [
-                    {
-                        "type": "oauthbearertoken",
-                        "name": "Bearer token",
-                        "description": "A token created in Settings > Humans",
-                    }
-                ],
-            }
+    return roster(c)
+
+
+def _apply_one(store, settings, state, current):
+    """Run one desired record through the engine; returns the person as stored afterwards."""
+    email = state["email"]
+    if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", email):
+        raise ScimError(400, "userName must be an email address", "invalidValue")
+    record = {
+        "email": email,
+        "name": state["name"],
+        "title": state["title"],
+        "active": state["active"],
+        "external_id": state["external_id"],
+        "manager": state["manager"],
+    }
+    blocked, person = False, None
+    with store.transaction() as c:
+        live = _roster_of(c)
+        owner = Access.load_owner(c, settings)["email"]
+        found = D.plan(live, [record], "scim", owner, False, Access.retired_emails(c))
+        blocked = bool(found["leaves"]) and _recent_leaves(c) + len(found["leaves"]) > D.load(c)["mass_leave_limit"]
+        if not blocked:
+            for key in ("protected", "skipped"):
+                for x in found[key]:
+                    H.event(
+                        c,
+                        LOCK_ACTOR,
+                        "directory.person_protected",
+                        "",
+                        {"email": x["email"], "reason": x.get("reason")},
+                    )
+            D.apply(c, LOCK_ACTOR, "scim", found, live, settings=settings)
+            person = next((p for p in _roster_of(c)["people"] if p["email"] == email), None)
+            cfg = D.load(c)
+            cfg["last"] = {"at": H.now(), "ok": True, "auto": True, "source": "scim", "held": False}
+            D.save(c, cfg)
+    if blocked:
+        # Its own transaction: a refusal rolls back the one it is raised in.
+        with store.transaction() as c:
+            H.event(c, LOCK_ACTOR, "directory.scim_guard", "", {"email": email})
+        raise Problem(
+            "too_many",
+            "Too many deactivations in the last hour; the owner's mass-leave limit stopped this one",
+            429,
         )
+    return person
 
-    @app.get("/scim/v2/ResourceTypes")
-    @wrap
-    async def resource_types(request: Request):
-        return _reply(
-            {
-                "schemas": [LIST],
-                "totalResults": 1,
-                "startIndex": 1,
-                "itemsPerPage": 1,
-                "Resources": [
-                    {
-                        "schemas": ["urn:ietf:params:scim:schemas:core:2.0:ResourceType"],
-                        "id": "User",
-                        "name": "User",
-                        "endpoint": "/Users",
-                        "schema": USER,
-                        "schemaExtensions": [{"schema": ENTERPRISE, "required": False}],
-                    }
-                ],
-            }
-        )
 
-    @app.get("/scim/v2/Schemas")
-    @wrap
-    async def schemas(request: Request):
-        return _reply(
-            {
-                "schemas": [LIST],
-                "totalResults": 2,
-                "startIndex": 1,
-                "itemsPerPage": 2,
-                "Resources": [
-                    {
-                        "id": USER,
-                        "name": "User",
-                        "description": "User account",
-                        "attributes": [
-                            {"name": n, "type": "string", "multiValued": False, "required": n == "userName"}
-                            for n in ("userName", "displayName", "title", "externalId")
-                        ],
-                    },
-                    {
-                        "id": ENTERPRISE,
-                        "name": "EnterpriseUser",
-                        "description": "Enterprise user",
-                        "attributes": [{"name": "manager", "type": "complex", "multiValued": False, "required": False}],
-                    },
-                ],
-            }
-        )
+def _recent_leaves(c):
+    since = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+    return c.execute(
+        "SELECT COUNT(*) FROM events INDEXED BY events_task_origin "
+        "WHERE action='directory.person_left' AND actor=? AND created_at>=?",
+        (LOCK_ACTOR, since),
+    ).fetchone()[0]
 
-    @app.get("/scim/v2/Groups")
-    @wrap
-    async def groups(request: Request):
-        return _reply({"schemas": [LIST], "totalResults": 0, "startIndex": 1, "itemsPerPage": 0, "Resources": []})
 
-    @app.get("/scim/v2/Groups/{gid}")
-    @wrap
-    async def group(request: Request, gid: str):
-        raise ScimError(404, "Group not found")
+def _refresh(app, store):
+    with store.read() as c:
+        app.state.auth.sync_access(c)
 
-    @app.post("/scim/v2/Groups")
-    @wrap
-    async def group_create(request: Request):
-        raise ScimError(501, "Groups are not supported; turn off group provisioning and provision users only")
 
-    @app.get("/scim/v2/Users")
-    @wrap
-    async def users(request: Request):
-        terms = parse_filter(request.query_params.get("filter", ""))
-        try:
-            start = max(1, int(request.query_params.get("startIndex", 1)))
-            count = min(MAX_COUNT, max(0, int(request.query_params.get("count", 100))))
-        except ValueError:
-            raise ScimError(400, "startIndex and count must be integers", "invalidValue") from None
-        with store.read() as c:
-            people = roster_of(c)["people"]
-        for field, value in terms:
-            people = [p for p in people if str(p[field]).lower() == value.lower()]
-        page = people[start - 1 : start - 1 + count]
-        return _reply(
-            {
-                "schemas": [LIST],
-                "totalResults": len(people),
-                "startIndex": start,
-                "itemsPerPage": len(page),
-                "Resources": [resource(p, base) for p in page],
-            }
-        )
+def _person_by(c, pid):
+    p = next((x for x in _roster_of(c)["people"] if x["id"] == pid), None)
+    if not p:
+        raise ScimError(404, "User not found")
+    return p
 
-    @app.post("/scim/v2/Users")
-    @wrap
-    async def create(request: Request):
-        state = desired(await body_of(request))
-        with store.read() as c:
-            existing = next((p for p in roster_of(c)["people"] if p["email"] == state["email"]), None)
-        if existing:
-            raise ScimError(409, "A user with that userName already exists", "uniqueness")
-        person = apply_one(state, None)
-        refresh()
-        if not person:
-            raise ScimError(400, "Nothing was created; an inactive user is not added", "invalidValue")
-        return _reply(resource(person, base), 201, {"Location": f"{base}/Users/{person['id']}"})
 
-    @app.get("/scim/v2/Users/{pid}")
-    @wrap
-    async def get_user(request: Request, pid: str):
-        with store.read() as c:
-            return _reply(resource(person_by(c, pid), base))
+@router.get("/scim/v2/ServiceProviderConfig")
+@_wrap
+async def config(request: Request):
+    return _reply(
+        {
+            "schemas": ["urn:ietf:params:scim:schemas:core:2.0:ServiceProviderConfig"],
+            "patch": {"supported": True},
+            "bulk": {"supported": False, "maxOperations": 0, "maxPayloadSize": 0},
+            "filter": {"supported": True, "maxResults": MAX_COUNT},
+            "changePassword": {"supported": False},
+            "sort": {"supported": False},
+            "etag": {"supported": False},
+            "authenticationSchemes": [
+                {
+                    "type": "oauthbearertoken",
+                    "name": "Bearer token",
+                    "description": "A token created in Settings > Humans",
+                }
+            ],
+        }
+    )
 
-    @app.put("/scim/v2/Users/{pid}")
-    @wrap
-    async def replace(request: Request, pid: str):
-        body = await body_of(request)
-        with store.read() as c:
-            current = person_by(c, pid)
-        state = desired(body)
-        state["email"] = state["email"] or current["email"]
-        if state["email"] != current["email"]:
-            raise ScimError(400, "Changing userName is not supported", "mutability")
-        person = apply_one(state, current)
-        refresh()
-        return _reply(resource(person or current, base))
 
-    @app.patch("/scim/v2/Users/{pid}")
-    @wrap
-    async def patch(request: Request, pid: str):
-        body = await body_of(request)
-        ops = body.get("Operations") or body.get("operations")
-        if not isinstance(ops, list):
-            raise ScimError(400, "Operations is required", "invalidSyntax")
-        with store.read() as c:
-            current = person_by(c, pid)
-        state = desired(body, current, ops)
-        if state["email"] != current["email"]:
-            raise ScimError(400, "Changing userName is not supported", "mutability")
-        person = apply_one(state, current)
-        refresh()
-        return _reply(resource(person or current, base))
+@router.get("/scim/v2/ResourceTypes")
+@_wrap
+async def resource_types(request: Request):
+    return _reply(
+        {
+            "schemas": [LIST],
+            "totalResults": 1,
+            "startIndex": 1,
+            "itemsPerPage": 1,
+            "Resources": [
+                {
+                    "schemas": ["urn:ietf:params:scim:schemas:core:2.0:ResourceType"],
+                    "id": "User",
+                    "name": "User",
+                    "endpoint": "/Users",
+                    "schema": USER,
+                    "schemaExtensions": [{"schema": ENTERPRISE, "required": False}],
+                }
+            ],
+        }
+    )
 
-    @app.delete("/scim/v2/Users/{pid}")
-    @wrap
-    async def delete(request: Request, pid: str):
-        with store.read() as c:
-            current = person_by(c, pid)
-        apply_one(
-            {
-                "email": current["email"],
-                "name": current["name"],
-                "title": current["title"],
-                "active": False,
-                "external_id": current["external_id"],
-                "manager": "",
-            },
-            current,
-        )
-        refresh()
-        return Response(status_code=204)
+
+@router.get("/scim/v2/Schemas")
+@_wrap
+async def schemas(request: Request):
+    return _reply(
+        {
+            "schemas": [LIST],
+            "totalResults": 2,
+            "startIndex": 1,
+            "itemsPerPage": 2,
+            "Resources": [
+                {
+                    "id": USER,
+                    "name": "User",
+                    "description": "User account",
+                    "attributes": [
+                        {"name": n, "type": "string", "multiValued": False, "required": n == "userName"}
+                        for n in ("userName", "displayName", "title", "externalId")
+                    ],
+                },
+                {
+                    "id": ENTERPRISE,
+                    "name": "EnterpriseUser",
+                    "description": "Enterprise user",
+                    "attributes": [{"name": "manager", "type": "complex", "multiValued": False, "required": False}],
+                },
+            ],
+        }
+    )
+
+
+@router.get("/scim/v2/Groups")
+@_wrap
+async def groups(request: Request):
+    return _reply({"schemas": [LIST], "totalResults": 0, "startIndex": 1, "itemsPerPage": 0, "Resources": []})
+
+
+@router.get("/scim/v2/Groups/{gid}")
+@_wrap
+async def group(request: Request, gid: str):
+    raise ScimError(404, "Group not found")
+
+
+@router.post("/scim/v2/Groups")
+@_wrap
+async def group_create(request: Request):
+    raise ScimError(501, "Groups are not supported; turn off group provisioning and provision users only")
+
+
+@router.get("/scim/v2/Users")
+@_wrap
+async def users(request: Request, deps: Injected):
+    store = deps.store
+    base = _services(request).base
+    terms = parse_filter(request.query_params.get("filter", ""))
+    try:
+        start = max(1, int(request.query_params.get("startIndex", 1)))
+        count = min(MAX_COUNT, max(0, int(request.query_params.get("count", 100))))
+    except ValueError:
+        raise ScimError(400, "startIndex and count must be integers", "invalidValue") from None
+    with store.read() as c:
+        people = _roster_of(c)["people"]
+    for field, value in terms:
+        people = [p for p in people if str(p[field]).lower() == value.lower()]
+    page = people[start - 1 : start - 1 + count]
+    return _reply(
+        {
+            "schemas": [LIST],
+            "totalResults": len(people),
+            "startIndex": start,
+            "itemsPerPage": len(page),
+            "Resources": [resource(p, base) for p in page],
+        }
+    )
+
+
+@router.post("/scim/v2/Users")
+@_wrap
+async def create(request: Request, deps: Injected):
+    store = deps.store
+    settings = deps.settings
+    base = _services(request).base
+    state = desired(await _body_of(request))
+    with store.read() as c:
+        existing = next((p for p in _roster_of(c)["people"] if p["email"] == state["email"]), None)
+    if existing:
+        raise ScimError(409, "A user with that userName already exists", "uniqueness")
+    person = _apply_one(store, settings, state, None)
+    _refresh(request.app, store)
+    if not person:
+        raise ScimError(400, "Nothing was created; an inactive user is not added", "invalidValue")
+    return _reply(resource(person, base), 201, {"Location": f"{base}/Users/{person['id']}"})
+
+
+@router.get("/scim/v2/Users/{pid}")
+@_wrap
+async def get_user(request: Request, pid: str, deps: Injected):
+    store = deps.store
+    base = _services(request).base
+    with store.read() as c:
+        return _reply(resource(_person_by(c, pid), base))
+
+
+@router.put("/scim/v2/Users/{pid}")
+@_wrap
+async def replace(request: Request, pid: str, deps: Injected):
+    store = deps.store
+    settings = deps.settings
+    base = _services(request).base
+    body = await _body_of(request)
+    with store.read() as c:
+        current = _person_by(c, pid)
+    state = desired(body)
+    state["email"] = state["email"] or current["email"]
+    if state["email"] != current["email"]:
+        raise ScimError(400, "Changing userName is not supported", "mutability")
+    person = _apply_one(store, settings, state, current)
+    _refresh(request.app, store)
+    return _reply(resource(person or current, base))
+
+
+@router.patch("/scim/v2/Users/{pid}")
+@_wrap
+async def patch(request: Request, pid: str, deps: Injected):
+    store = deps.store
+    settings = deps.settings
+    base = _services(request).base
+    body = await _body_of(request)
+    ops = body.get("Operations") or body.get("operations")
+    if not isinstance(ops, list):
+        raise ScimError(400, "Operations is required", "invalidSyntax")
+    with store.read() as c:
+        current = _person_by(c, pid)
+    state = desired(body, current, ops)
+    if state["email"] != current["email"]:
+        raise ScimError(400, "Changing userName is not supported", "mutability")
+    person = _apply_one(store, settings, state, current)
+    _refresh(request.app, store)
+    return _reply(resource(person or current, base))
+
+
+@router.delete("/scim/v2/Users/{pid}")
+@_wrap
+async def delete(request: Request, pid: str, deps: Injected):
+    store = deps.store
+    settings = deps.settings
+    with store.read() as c:
+        current = _person_by(c, pid)
+    _apply_one(
+        store,
+        settings,
+        {
+            "email": current["email"],
+            "name": current["name"],
+            "title": current["title"],
+            "active": False,
+            "external_id": current["external_id"],
+            "manager": "",
+        },
+        current,
+    )
+    _refresh(request.app, store)
+    return Response(status_code=204)

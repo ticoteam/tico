@@ -14,6 +14,7 @@ from . import team_rules, usage_limits
 from .auth import Identity
 from .onboarding import AGENT_OPS
 from . import rooms
+from .message_via import is_delegated
 from . import settings_catalog
 from clients import gateway as gateway_client
 from . import gateway_connection
@@ -249,7 +250,7 @@ def lend_lapsed(c, task):
     comment = c.execute(
         "SELECT max(m.created_at) FROM message_refs m WHERE m.ref_task_id=? "
         "AND m.sender_id=? AND json_extract(m.refs,'$.comment') IS NOT NULL "
-        "AND json_extract(m.refs,'$.via') IS NULL AND json_extract(m.refs,'$.assistant') IS NULL",
+        "AND coalesce(json_extract(m.refs,'$.via'),'') IN ('','token') AND json_extract(m.refs,'$.assistant') IS NULL",
         (task["id"], requester),
     ).fetchone()[0]
     if comment:
@@ -388,7 +389,7 @@ DO = _routes(
     ("POST", r"slack/channels"),
     ("POST", r"slack/channels/remove"),
     # Linking a thread to a Slack channel, taking the link away and checking a suspended one again: an owner's or an
-    # admin's call, which the route checks (backend/slack_threads.py).
+    # admin's call, which the route checks (backend/modules/channels/slack/slack_threads.py).
     ("POST", r"slack/links"),
     ("DELETE", rf"slack/links/{_S}"),
     ("POST", rf"slack/links/{_S}/resume"),
@@ -448,24 +449,6 @@ DO = _routes(
     ("PUT", rf"system-routines/{_S}"),
     ("POST", rf"system-routines/{_S}/run"),
     ("POST", r"general-manager/turn-(on|off)"),
-    # The Company page's drafts, sources, stats and logo: the route checks the person is an owner or an admin. An
-    # edition is only drafted here; publishing, approving, overriding, retracting and correcting are not listed, so they
-    # are refused for Agent Ops (editions.require_person, require_own_click). Removing an audience's reader or invite is
-    # a way out, so it is direct. Turning an audience on is a card (`enables_audience`), checked before this list.
-    ("POST", r"audiences"),
-    ("PATCH", rf"audiences/{_S}"),
-    ("POST", rf"audiences/{_S}/sources"),
-    ("DELETE", rf"audiences/{_S}/sources/{_S}"),
-    ("POST", r"company-page/stats"),
-    ("PATCH", rf"company-page/stats/{_S}"),
-    ("DELETE", rf"company-page/stats/{_S}"),
-    ("POST", r"company-page/logo"),
-    ("DELETE", r"company-page/logo"),
-    ("POST", r"editions"),
-    ("PATCH", rf"editions/{_S}"),
-    ("POST", rf"editions/{_S}/check"),
-    ("DELETE", rf"readers/{_S}"),
-    ("DELETE", rf"audiences/{_S}/invites/{_S}"),
 )
 
 # Cards again when the owner turned "Agent Ops changes providers and limits without asking" off. A limit lowered is
@@ -511,15 +494,6 @@ CONFIRM = _routes(
     ("POST", r"github/app/disconnect"),
     # Picking a seat's candidate makes a bot (recruiting._may_hire: only on the person's own confirmation).
     ("POST", rf"seats/{_S}/hire"),
-    # The Company page (backend/company_page): what the page or a reader can see is the owner's own tap. Taking a
-    # reader's access away is direct (below).
-    ("PATCH", r"company-page"),
-    ("DELETE", rf"audiences/{_S}"),
-    ("PUT", rf"audiences/{_S}/disclosure"),
-    ("POST", rf"audiences/{_S}/disclosure/preset"),
-    ("POST", r"readers"),
-    ("POST", r"readers/import"),
-    ("PATCH", rf"readers/{_S}"),
 )
 
 # The messages route is a card unless it names a bot (`classify`).
@@ -540,12 +514,6 @@ ADMIN_ONLY = _routes(
     ("POST", r"directory/(sync|preview)"),
     ("POST", r"(slack|github/app)/disconnect"),
     ("POST", rf"credentials/{_S}/grants/{_S}/revoke"),
-    ("PATCH", r"company-page"),
-    ("DELETE", rf"audiences/{_S}"),
-    ("PUT", rf"audiences/{_S}/disclosure"),
-    ("POST", r"readers"),
-    ("POST", r"readers/import"),
-    ("PATCH", rf"readers/{_S}"),
 )
 
 # Always the person's own tap when Agent Ops acts for them, whatever they said in chat: handing over the company, updating
@@ -571,12 +539,6 @@ PERSON_ONLY = [
     ),
     ("POST", re.compile(API + r"me/tokens"), "A person makes their own personal API token in Settings"),
     ("POST", re.compile(API + r"directory/scim-token"), "The owner makes a SCIM token in Settings > Humans"),
-    # The invite's link is the only copy of its token (readers.create_invite), so it goes to the person, not the chat.
-    (
-        "POST",
-        re.compile(API + rf"audiences/{_S}/invites"),
-        "A person makes a reader's invite link in Company page > Readers",
-    ),
     (
         "GET",
         re.compile(API + rf"website-tools/{_S}/accounts/{_S}/code"),
@@ -635,7 +597,7 @@ def classify(method, path, body=None, rules=None, to_bot=None):
     if method == "PUT" and path == API + "system/suggestions":
         # Outcome reporting follows the owner's words; sharing counts needs the owner's own consent in Settings.
         return "do" if isinstance(body, dict) and set(body) == {"report_suggestion_outcomes"} else None
-    if any(m == method and p.fullmatch(path) for m, p in CONFIRM) or enables_audience(method, path, body):
+    if any(m == method and p.fullmatch(path) for m, p in CONFIRM):
         return "confirm"
     if method == "POST" and MESSAGES.fullmatch(path):
         return "do" if to_bot and isinstance(body, dict) and to_bot(body.get("to")) else "confirm"
@@ -648,22 +610,6 @@ def classify(method, path, body=None, rules=None, to_bot=None):
     if any(m == method and p.fullmatch(path) for m, p in DO + THREADS):
         return "do"
     return None
-
-
-AUDIENCE = re.compile(API + rf"audiences/{_S}")
-
-
-def enables_audience(method, path, body=None):
-    """Turning an audience on (Public, or a reader's audience) serves what its approved content says, so it is the
-    owner's own tap. Turning one off is a way out and stays direct."""
-    path, method = normalize(path) or "", str(method or "").upper()
-    return (
-        method == "PATCH"
-        and bool(AUDIENCE.fullmatch(path))
-        and isinstance(body, dict)
-        and "enabled" in body
-        and bool(body["enabled"])
-    )
 
 
 def person_only(method, path):
@@ -710,7 +656,7 @@ def card_for_person(method, path, body=None, rules=None, lowers=None, *, force_c
     if force_confirm:
         return True
     match = lambda routes: any(m == method and p.fullmatch(path) for m, p in routes)
-    if match(ALWAYS) or match(CONFIRM) or enables_audience(method, path, body):
+    if match(ALWAYS) or match(CONFIRM):
         return True
     if method == "PUT" and RULES.fullmatch(path) and own_powers(body):
         return True
@@ -736,7 +682,6 @@ SUMMARIES = [
     ("DELETE", re.compile(API + r"providers/gateway"), "Turn off the Tico AI Gateway (its saved key is forgotten)"),
     ("POST", re.compile(API + r"providers/gateway/automatic"), "Connect the Tico AI Gateway automatically again"),
     ("PUT", re.compile(API + rf"usage/(limits(/{_S})?|pools/.+)"), "Change a spending limit"),
-    ("PATCH", AUDIENCE, "Turn on a Company page audience"),
     ("DELETE", re.compile(API + rf"automations/{_S}"), "Delete an automation"),
     ("POST", re.compile(API + rf"automations/{_S}/delete"), "Delete an automation"),
     ("POST", re.compile(API + r"support/tickets"), "Report a bug to Tico support"),
@@ -771,10 +716,6 @@ WHY_CARD = [
     ),
     (re.compile(API + r"files/.+"), "A file's listing, or deleting it for good, is yours to OK."),
     (re.compile(API + r"(letters|postal)/.+"), "Mail in the company's name is yours to OK."),
-    (
-        re.compile(API + r"(company-page|audiences/.+|readers(/.+)?)"),
-        "What the Company page shows, and to whom, is yours to OK.",
-    ),
     (re.compile(API + r"support/tickets"), "A message to Tico support goes out in your name, so it is yours to OK."),
     (re.compile(API + r"seats/.+"), "Hiring a bot is yours to OK."),
     (
@@ -1059,7 +1000,7 @@ def fix(path, code, status, acting, names, base=""):
     elif status != 403:
         return None
     elif slug and re.fullmatch(API + rf"bots/{_S}/mail-settings", normalize(path) or ""):
-        # Mail sending is a person's switch (backend/mail_settings.py): no request lends it to Agent Ops, so "go ahead"
+        # Mail sending is a person's switch (backend/modules/channels/mail/mail_settings.py): no request lends it to Agent Ops, so "go ahead"
         # in chat would not help. Say who sets it and where.
         text = mail_settings_hint(bot, slug)
         link = "#/settings"
@@ -1234,7 +1175,7 @@ def configure(app, assistant_valid, auth, create_proposal, settings, store):
             others_comment = False
             if task and task_id and initial:
                 refs = initial.get("refs") or {}
-                relayed = any(refs.get(key) for key in ("via", "assistant", "slack", "routing"))
+                relayed = is_delegated(refs) or any(refs.get(key) for key in ("assistant", "slack", "routing"))
                 if (
                     refs.get("comment")
                     and not relayed
@@ -1390,8 +1331,8 @@ def configure(app, assistant_valid, auth, create_proposal, settings, store):
         ):
             raise Problem("on_behalf_of", f"Cite a message a person sent {named} asking for this change", 403)
         refs = msg.get("refs") or {}
-        if refs.get("via") or refs.get("assistant"):
-            # The Assistant wrote this for the person: its writes never carry the person's authority on.
+        if is_delegated(refs) or refs.get("assistant"):
+            # A bot wrote this for the person (their own token is their own words): it never carries their authority on.
             raise Problem("on_behalf_of", "That message was written by the Assistant; ask the person to send it", 403)
         conversation = H.conversation(c, msg["conversation_id"]) or {}
         if conversation.get("task_id") or conversation.get("scope") == "task" or refs.get("task"):
@@ -1468,7 +1409,8 @@ def configure(app, assistant_valid, auth, create_proposal, settings, store):
                 start
                 and H.is_human(start["sender_id"])
                 and start["recipient_id"] == who.actor
-                and not any(refs.get(k) for k in ("via", "assistant", "routing"))
+                and not is_delegated(refs)
+                and not any(refs.get(k) for k in ("assistant", "routing"))
                 and (not refs.get("slack") or slack.get("kind") == "im")
             ):
                 return {
@@ -1497,7 +1439,7 @@ def configure(app, assistant_valid, auth, create_proposal, settings, store):
         own_dm = slack.get("kind") == "im" and not slack.get("recorded_only")
         if msg["recipient_id"] != who.actor or msg["kind"] not in ("say", "answer"):
             why = "That message was not sent to you"
-        elif refs.get("via") or refs.get("assistant"):
+        elif is_delegated(refs) or refs.get("assistant"):
             why = "The Assistant wrote that message"
         elif refs.get("routing") or (refs.get("slack") and not own_dm):
             why = "That message came from a channel others write in"
@@ -1594,7 +1536,8 @@ def configure(app, assistant_valid, auth, create_proposal, settings, store):
                 and said.get("comment")
                 and start
                 and H.is_human(start["sender_id"])
-                and not any(said.get(k) for k in ("via", "assistant", "slack", "routing"))
+                and not is_delegated(said)
+                and not any(said.get(k) for k in ("assistant", "slack", "routing"))
             )
             # The person whose comment started this run asked, ahead of whoever the bot's hand-off named.
             found = (

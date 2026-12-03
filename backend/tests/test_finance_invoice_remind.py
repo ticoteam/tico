@@ -1,12 +1,12 @@
-"""Invoice reminders (backend/finance/documents.py invoice_remind): an unpaid sent invoice is reminded once per stage (1, 7,
+"""Invoice reminders (backend/modules/finance/finance/documents.py invoice_remind): an unpaid sent invoice is reminded once per stage (1, 7,
 30, 60 or 90 days late), with fixed text to the customer's email. Recorded on commit under a send approval for that text
-(backend/finance/delivery.py); the Bookkeeper sends it. Paid, draft, emailless, out-of-list and no-mailbox cases are
+(backend/modules/finance/finance/delivery.py); the Bookkeeper sends it. Paid, draft, emailless, out-of-list and no-mailbox cases are
 refused with the reason. A stage is for an invoice that is that many days past its due date, judged on the action's own
 day: no due date, a due date not yet passed, and a stage not yet reached are each refused before any stage is used."""
 
 from backend import bot_settings as BS
-from backend import mailbox_access as MA
-from backend.finance.core.errors import CONFLICT
+from backend.modules.channels.mail import mailbox_access as MA
+from backend.modules.finance.finance.core.errors import CONFLICT
 from backend.tests.helpers.finance_fixtures import AT, OWNER, account, act, books, finance_template, store
 
 EMAIL = "ap@acme-retail.example"

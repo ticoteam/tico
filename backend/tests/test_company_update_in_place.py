@@ -149,8 +149,8 @@ def seen(path):
 def intended(before):
     """The company as this release means to leave it: the one change an update makes on purpose. The Finance Owner sees
     the books by default, so the owner's open "Let the Finance Owner see the books" to-do is closed for them
-    (backend/bookkeeper.py grant_view) and leaves their Needs you."""
-    from backend.bookkeeper import VIEW_TITLE
+    (backend/modules/finance/bookkeeper.py grant_view) and leaves their Needs you."""
+    from backend.modules.finance.bookkeeper import VIEW_TITLE
 
     after = copy.deepcopy(before)
     for task in after["tasks"].values():
@@ -302,7 +302,7 @@ class Company:
         self.expected = updated(intended(self.before))  # what the update may change on purpose
         # What the person had waiting on the last release, as its own page listed it.
         self.needs_you = set(json.loads((FIXTURES / f"company-{release}.json").read_text())["needs_you"])
-        from backend.bookkeeper import VIEW_TITLE
+        from backend.modules.finance.bookkeeper import VIEW_TITLE
 
         # Closed for the owner by the update (intended), and the pitches whose OK migration stage_approvals_documents
         # dropped when it moved them on to Spec.
@@ -605,7 +605,7 @@ def test_the_pending_migrations_apply_in_any_order(company, tmp_path, monkeypatc
 
 
 def test_email_cutover_keeps_operation_receipts_bound_to_the_original_request(company, tmp_path):
-    from backend import email_sending
+    from backend.modules.channels.mail import email_sending
     from backend.store import Problem
 
     path = tmp_path / "pre-email.db"

@@ -32,6 +32,7 @@ import math
 from datetime import datetime, timedelta, timezone
 from decimal import ROUND_HALF_EVEN, Decimal
 
+from . import area_hooks
 from .store import H
 
 log = logging.getLogger(__name__)
@@ -161,6 +162,16 @@ class Default(dict):
     def __init__(self, value):
         super().__init__(value)
         self.memo = {}
+
+
+def moment(at=None, default=None):
+    """The moment a read is made at: `at`, else the pass's own (kept on the Default the pass reads with, so every bot,
+    pool and period end of one pass is read at the same moment, its memos kept), else the clock now."""
+    if at is not None:
+        return at
+    if isinstance(default, Default):
+        return default.memo.setdefault("at", clock())
+    return clock()
 
 
 def company(c):
@@ -413,6 +424,80 @@ def prime_spent(c, windows, subscription, default):
         memo[("spent", *window, bool(subscription))] = amounts
 
 
+def bots_spent(c, bots, windows, subscription):
+    """{(start, end): {bot: estimate}} for only `bots`, in each [start, end) window, as by_bot reads every bot's: one
+    statement, which reads those bots' runs alone (the bot-and-start indexes of usage facts and attempts), not every
+    bot's in the widest window. A bot with no run in a window has no entry there."""
+    from .usage_records import RUNS
+
+    bots, wanted = sorted(set(bots)), list(dict.fromkeys(windows))
+    found = {window: {} for window in wanted}
+    if not bots or not wanted:
+        return found
+    sums = ", ".join("sum(coalesce(est_cost_usd, 0)) FILTER (WHERE started_at >= ? AND started_at < ?)" for _ in wanted)
+    for part in H.chunks(bots):
+        for row in c.execute(
+            f"SELECT bot, {sums} FROM {RUNS} WHERE bot IN ({','.join('?' * len(part))}) AND started_at >= ? "
+            "AND started_at < ? AND (? OR coalesce(billing, 'api') != 'subscription') GROUP BY bot",
+            (
+                *(bound for window in wanted for bound in window),
+                *part,
+                min(start for start, _ in wanted),
+                max(end for _, end in wanted),
+                1 if subscription else 0,
+            ),
+        ):
+            for window, amount in zip(wanted, row[1:], strict=True):
+                if amount is not None:
+                    found[window][row[0]] = float(amount)
+    return found
+
+
+def held_by_own(c, mine, default=None):
+    """{bot: over()'s answer} for each bot of `mine` ({bot: its own limits}, own_many) that its own limit holds now:
+    over() reads it with `scope` bot and `cap_source` bot. A bot's first limit met, in PERIODS order, holds it, as
+    state() reads it; so a default it inherits for an earlier window, met first, holds it instead (the company's, not
+    here), and a pool or Finance budget is read only when no limit of the bot's is met, never here. A bot's windows
+    end at its last limit of its own: a default for a later one cannot make this answer. Bots are read together by
+    that last window, each read only their runs in the windows they need, one statement a last window."""
+    default = default if default is not None else company(c)
+    at = moment(None, default)
+    when = bounds(at)
+    plans, groups = {}, {}
+    for bot, caps in mine.items():
+        limits, source = effective(c, bot, default, caps)
+        names = [name for name, _ in PERIODS if limits[name + "_usd"]]
+        own = [name for name in names if source.get(name) == "bot"]
+        if not own:
+            continue
+        names = names[: names.index(own[-1]) + 1]
+        plans[bot] = (limits, source, names)
+        groups.setdefault(own[-1], []).append(bot)
+    amounts = {}
+    for bots in groups.values():
+        names = [name for name, _ in PERIODS if any(name in plans[bot][2] for bot in bots)]
+        found = bots_spent(c, bots, [when[name][1:] for name in names], default["count_subscription"])
+        amounts.update({(bot, window): spend.get(bot, 0.0) for window, spend in found.items() for bot in bots})
+    out = {}
+    for bot, (limits, source, names) in plans.items():
+        for name in names:
+            cap = limits[name + "_usd"]
+            amount = amounts[(bot, when[name][1:])]
+            if amount < cap:
+                continue
+            if source.get(name) == "bot":
+                out[bot] = {
+                    "scope": "bot",
+                    "period": name,
+                    "spent": round(amount, 6),
+                    "limit": cap,
+                    "cap_source": "bot",
+                    "until": when[name][2] + "Z",
+                }
+            break
+    return out
+
+
 def spent(c, bot, start, end, subscription, default=None):
     """The estimate for the bot's runs that started in [start, end)."""
     return by_bot(c, start, end, subscription, default).get(bot, 0.0)
@@ -441,7 +526,7 @@ def pool_state(c, scope, at=None, default=None):
 
 def _pool_state(c, scope, at, default):
     caps = shown(c, pools(c, default).get(scope) or pool(c, scope))
-    when = bounds(at)
+    when = bounds(moment(at, default))
     result = {**caps, "percent": 0, "blocked": None}
     for name, label_ in PERIODS:
         result[label_ + "_spent"] = None
@@ -480,7 +565,7 @@ def state(c, bot, at=None, default=None, mine=None):
     reached, and `blocked` (the period) when a limit is met, its own or a pool's; `blocked_by` then says whose."""
     default = default if default is not None else company(c)
     limits, source = effective(c, bot, default, mine)
-    when = bounds(at)
+    when = bounds(moment(at, default))
     result = {
         **limits,
         "source": source,
@@ -531,9 +616,7 @@ def budget_cutoff(c, bot, at=None, default=None):
         if memo is not None and "finance_cutoffs" in memo:
             cuts = memo["finance_cutoffs"]
         else:
-            from .finance import reads as finance_reads
-
-            cuts = finance_reads.cutoffs(c, at.strftime("%Y-%m-%dT%H:%M:%S.%fZ") if at else None)
+            cuts = area_hooks.finance().cutoffs(c, at.strftime("%Y-%m-%dT%H:%M:%S.%fZ") if at else None)
             if memo is not None:
                 memo["finance_cutoffs"] = cuts
         cut = cuts.of(bot)
@@ -600,14 +683,18 @@ def why(met):
 def over(c, bot, at=None, default=None):
     """The limit a bot is held by, for the pages and the hub tools: {period, spent, limit, until, scope, name}, else
     None. `scope` is `bot`, `company`, `group:<id>` or `budget` (a Finance budget at its cutoff, with no amounts);
-    `name` names a pool or budget; `until` is when the period turns over (UTC; "" for a one-time budget)."""
-    found = state(c, bot, at, default)
+    `name` names a pool or budget; `until` is when the period turns over (UTC; "" for a one-time budget). A bot's own
+    scope says where its cap came from (`cap_source`: `bot` when set on the bot, `company` when it is the default it
+    inherits). Read at one moment: a call across a period's turn reads its spend and its end in the same period."""
+    default = default if default is not None else company(c)
+    found = state(c, bot, at, default)  # `at` None keeps the pass's memos; its moment is the pass's own
     met = found["blocked_by"]
     if not met:
         return None
     if met["scope"] == "budget":
         return dict(met)
-    return {**met, "until": bounds(at)[met["period"]][2] + "Z"}
+    source = {"cap_source": found["source"].get(met["period"])} if met["scope"] == "bot" else {}
+    return {**met, **source, "until": bounds(moment(at, default))[met["period"]][2] + "Z"}
 
 
 def resets(period, until):
@@ -701,7 +788,7 @@ def after_run(c, bot, owner_email="", at=None):
                         (who, period, reached, H.now()),
                     )
             if who == bot:
-                notify(c, bot, level, name, amount, cap, owner_email)
+                notify(c, bot, level, name, amount, cap, owner_email, window=start)
             else:
                 notify_pool(c, who[1:], level, name, amount, cap, owner_email, default)
 
@@ -716,7 +803,8 @@ def recipients(c, bot, owner_email=""):
     return person
 
 
-def notify(c, bot, level, label_, amount, cap, owner_email=""):
+def notify(c, bot, level, label_, amount, cap, owner_email="", window=""):
+    """Tell the bot's operator it reached `level`% of its `label_` limit in the period that began at `window`."""
     person = recipients(c, bot, owner_email)
     found = H.bot(c, bot) or {}
     name = found.get("display_name") or found.get("slug") or bot
@@ -728,7 +816,9 @@ def notify(c, bot, level, label_, amount, cap, owner_email=""):
         else f"{name} reached its {word} limit ({money}, estimated) and takes no new work until it resets or the limit is raised."
     )
     if person:
-        H.say(c, H.TICO_ACTOR, H.human_actor(person["id"]), text, kind="notice")
+        # what it is about, so Tico's chat draws only this period's 100% alert as the live hold (backend/tico_feed.py)
+        refs = {"notice": "usage_limit", "bot": bot, "level": level, "period": label_, "window": window}
+        H.say(c, H.TICO_ACTOR, H.human_actor(person["id"]), text, kind="notice", refs=refs)
     H.event(
         c,
         H.TICO_ACTOR,

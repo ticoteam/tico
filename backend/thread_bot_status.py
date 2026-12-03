@@ -13,7 +13,11 @@ reads) and one for its wakes no run took yet (naming the newest), in plain words
   the run as the `runs` stream would send it (events._runs: the bot's activity, the run's source thread, the run).
 - `replied`, `no_reply`, `stopped`: how it ended, for ENDED_S after the run ended. `replied` only when the run that took
   it posted after it: its reply (`refs.turn_id`) or a tool post the run made (`refs.by_run`, hubdb._write_message).
-  A run that answered with a tool post is `replied` while it is still going.
+  A run that answered with a tool post is `replied` while it is still going. `stopped` lasts past ENDED_S while the
+  wake still stands (backend/wake_retry.py: until it is retried, a newer wake or turn supersedes it, its run's answer
+  is posted, or its task ends; any of those clears it within the minute too), with whether the reader may Retry it
+  (`retryable`: wake_retry.refusal, and they may wake the bot in its thread) and, when they may, its run's id as
+  `retry_id`.
 
 At most MAX_BOTS bots, oldest wait first. Read for one root at a time, in a fixed number of queries plus a few per
 listed bot: the root's wakes with their job and run, the viewer's check of their messages, and the runs' replies.
@@ -21,7 +25,7 @@ listed bot: the root's wakes with their job and run, the viewer's check of their
 
 import json
 
-from . import runner_online
+from . import runner_online, wake_retry
 from .harnesses import EXTERNAL_HARNESSES
 from .store import H, bot_readiness, readiness_document
 
@@ -32,7 +36,7 @@ STEP_CHARS = 80
 LIVE_JOBS = ("queued", "leased", "running", "input")
 RUNNING = ("leased", "running")
 SIGN_IN_REASONS = ("not_ready", "readiness_unknown", "sign_in_rejected", "sign_in_missing", "login_upgrade", "profile")
-BUDGET_REASONS = ("limit", "out_of_credit", "cooling_off", "budget", "cloud_locked")
+BUDGET_REASONS = ("limit", "out_of_credit", "budget", "cloud_locked")
 BUSY_REASONS = ("bot_limit", "lane_held", "maintaining", "no_slot", "busy", "handed_back")
 SIGN_IN_STATES = ("missing", "failed", "rejected", "unknown")
 OFFLINE = "Its computer is offline"
@@ -45,7 +49,21 @@ CAPPED = "Waiting: too many bot turns this hour"
 BUSY = "Busy with other work"
 STARTING = "Starting"
 THINKING = "Thinking"
-KEYS = ("actor", "name", "state", "detail", "since", "run_id", "fix", "message_id")
+KEYS = (
+    "actor",
+    "name",
+    "state",
+    "detail",
+    "since",
+    "run_id",
+    "fix",
+    "message_id",
+    "code",
+    "until",
+    "wake_id",
+    "retry_id",
+    "retryable",
+)
 ENDED = ("replied", "no_reply", "stopped")
 
 _OPEN = (
@@ -59,9 +77,10 @@ _RUN_LIVE = "a.state IN ('leased','running')"
 _RUN_ENDED = "a.state IN ('input','completed','failed','interrupted','expired') AND a.finished_at>=?2"
 # The root's wakes that can still say something, read from the few rows that can: capped ones, those whose job is live
 # or whose run is going or ended in the last ENDED_S (the jobs it holds, or its inputs by the waking message),
-# and an outside agent's that it has not read yet (its carrier, read from the reader's unread index). A wake whose job
-# and run ended long ago is never read, however long the root's history. CROSS JOIN and INDEXED BY keep each lookup
-# going from the few live rows to the root's, never the other way.
+# and an outside agent's that it has not read yet (its carrier, read from the reader's unread index), and each bot's
+# newest wake here whose run stopped (?3: wake_retry.stopped_newest), which says `stopped` for as long as it stands.
+# A wake whose job and run ended long ago is never read otherwise, however long the root's history. CROSS JOIN and
+# INDEXED BY keep each lookup going from the few live rows to the root's, never the other way.
 _PICKED_SQL = (
     "SELECT d.id FROM message_deliveries d INDEXED BY message_deliveries_capped WHERE {open} AND d.state='capped' "
     "UNION SELECT d.id FROM jobs j CROSS JOIN message_deliveries d INDEXED BY message_deliveries_carrier "
@@ -78,38 +97,28 @@ _PICKED_SQL = (
     "UNION SELECT d.id FROM outside o CROSS JOIN messages m ON m.recipient_id=o.bot "
     "CROSS JOIN message_deliveries d INDEXED BY message_deliveries_carrier ON d.carrier_id=m.id "
     "WHERE (m.delivered_at IS NULL OR m.read_at IS NULL) "
-    "AND m.deleted_at IS NULL AND m.read_at IS NULL AND {open}"
+    "AND m.deleted_at IS NULL AND m.read_at IS NULL AND {open} "
+    "UNION SELECT d.id FROM json_each(?3) w CROSS JOIN message_deliveries d ON d.id=w.value WHERE {open}"
 ).format(open=_OPEN)
 # The bots run by an outside agent (enqueue.external_bot_sql): they take their work with no job here, when they read it.
 _OUTSIDE_SQL = "SELECT 'bot:'||bot_id AS bot FROM bot_settings WHERE harness IN ({})".format(
     ",".join("'" + h + "'" for h in EXTERNAL_HARNESSES)
 )
 # Those wakes with the job that carries each and the run that took it (its job's run, else the running turn it went
-# into as an input), and whether it waits on an outside agent's read.
+# into as an input) and that run's own job, and whether it waits on an outside agent's read.
 _WAKES_SQL = (
     f"WITH outside(bot) AS ({_OUTSIDE_SQL}), "
     f"took AS (SELECT a.id, a.bot_id FROM attempts a WHERE {_RUN_LIVE} "
     f"UNION ALL SELECT a.id, a.bot_id FROM attempts a WHERE {_RUN_ENDED}), "
     f"picked(id) AS ({_PICKED_SQL}) "
-    "SELECT d.recipient, d.state, d.message_id, d.created_at, j.state AS job, a.id AS run, a.state AS run_state, "
-    "COALESCE(a.started_at, a.created_at) AS started, a.finished_at, "
+    f"SELECT {wake_retry.WAKE_COLUMNS}, "
     "(SELECT m.conversation_id FROM jobs s JOIN messages m ON m.id=s.message_id WHERE s.id=a.job_id) AS run_thread, "
     "(d.recipient IN (SELECT bot FROM outside) AND EXISTS (SELECT 1 FROM messages c WHERE c.id=d.carrier_id "
     "AND c.read_at IS NULL)) AS outside_unread FROM message_deliveries d "
-    "LEFT JOIN jobs j ON j.message_id=COALESCE(d.carrier_id, d.message_id) AND 'bot:'||j.bot_id=d.recipient "
-    "LEFT JOIN attempts a ON a.id=COALESCE(j.attempt_id, "
-    "(SELECT i.attempt_id FROM attempt_inputs i WHERE i.message_id=d.message_id)) AND 'bot:'||a.bot_id=d.recipient "
-    "WHERE d.id IN (SELECT id FROM picked) ORDER BY d.created_at"
+    f"{wake_retry.WAKE_JOINS} WHERE d.id IN (SELECT id FROM picked) ORDER BY d.created_at"
 )
-# Each post of these runs in the root by the run's own bot: its reply or a tool post it made. The run a run-token
-# post names is its own (`by_run`, which the server stamps), whatever `turn_id` its caller wrote; another bot's post
-# naming the run is not its answer.
-_REPLIES_SQL = (
-    "SELECT run, id FROM (SELECT COALESCE(json_extract(refs,'$.by_run'), json_extract(refs,'$.turn_id')) AS run, "
-    "id, sender_id FROM messages WHERE conversation_id IN (SELECT id FROM conversations WHERE id=?1 OR root_id=?1) "
-    "AND seq>?2 AND sender_id LIKE 'bot:%' AND deleted_at IS NULL) p "
-    "WHERE run IN (SELECT value FROM json_each(?3)) AND sender_id=(SELECT 'bot:'||bot_id FROM attempts WHERE id=p.run)"
-)
+# Each post of these runs in the root by the run's own bot (wake_retry.REPLIES_SQL: read from the runs' own posts).
+_REPLIES_SQL = wake_retry.REPLIES_SQL
 # The root's newest `bot_status` change, the newest of its time first (the partial index changes_bot_status walked
 # back one step), its seq the read's version.
 _LAST_STATUS_SQL = (
@@ -170,6 +179,58 @@ def send_trailing(c, roots=None):
     return wrote
 
 
+# A stopped run on the task (`a`) this event may clear: no earlier completed turn of its bot on the task superseded it
+# already (wake_retry.moved_on's own test, on attempts_task_bot_state_started), and when the event is the completed turn
+# ?3, that turn started after the run ended.
+_STILL_STOPPED = (
+    "j.state IN ('failed','canceled','uncertain') AND a.finished_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM attempts p "
+    "WHERE p.task_id=a.task_id AND p.bot_id=a.bot_id AND p.state='completed' AND p.started_at>a.finished_at "
+    "AND p.id IS NOT ?3) AND (?3 IS NULL OR EXISTS (SELECT 1 FROM attempts n WHERE n.id=?3 "
+    "AND n.started_at>a.finished_at))"
+)
+# The roots that may hold a stopped wake on task ?1 this event clears, of bot ?2's runs only when it is given: each such
+# run's own job's message, and the messages steered into it (read from the task's runs, attempts_task), and with no bot
+# the task's own threads. A message on the task by its refs, in another chat, is found by its run, which carries the
+# task.
+_STOPPED_ROOTS_SQL = (
+    "SELECT COALESCE(t.root_id,t.id) AS r FROM attempts a INDEXED BY attempts_task JOIN jobs j ON j.id=a.job_id "
+    "AND j.attempt_id=a.id JOIN messages m ON m.id=j.message_id JOIN conversations t ON t.id=m.conversation_id "
+    f"WHERE a.task_id=?1 AND (?2 IS NULL OR a.bot_id=?2) AND {_STILL_STOPPED} "
+    "UNION SELECT COALESCE(t.root_id,t.id) FROM attempts a INDEXED BY attempts_task JOIN jobs j ON j.id=a.job_id "
+    "AND j.attempt_id=a.id JOIN attempt_inputs i ON i.attempt_id=a.id JOIN messages m ON m.id=i.message_id "
+    "JOIN conversations t ON t.id=m.conversation_id "
+    f"WHERE a.task_id=?1 AND (?2 IS NULL OR a.bot_id=?2) AND {_STILL_STOPPED} "
+    "UNION SELECT COALESCE(root_id,id) FROM conversations WHERE ?2 IS NULL AND task_id=?1"
+)
+
+
+def send_for_task(c, task_id, bot_id=None, attempt_id=None):
+    """One `bot_status` change for each root where the task's end (no `bot_id`) or `bot_id`'s turn `attempt_id` on it,
+    just completed, cleared a stopped wake (wake_retry.moved_on), which no wake, job or attempt change there says. Only
+    a wake that stood until this event and no longer does counts: one an earlier turn, reply or newer wake already
+    cleared changes nothing, and a run an earlier turn superseded is not read again, so a task with old stopped runs
+    writes no change, and reads little, on each later turn. Returns how many it wrote."""
+    before = {"ending": task_id} if bot_id is None else {"turn": attempt_id}
+    bot = None if bot_id is None else f"bot:{bot_id}"
+    wrote = 0
+    roots = c.execute(f"SELECT r FROM ({_STOPPED_ROOTS_SQL}) WHERE r IS NOT NULL", (task_id, bot_id, attempt_id))
+    for (root,) in roots.fetchall():
+        newest, wakes = wake_retry.stopped_wakes(c, root)
+        if not any(
+            (bot is None or w["recipient"] == bot)
+            and wake_retry.moved_on(c, w, newest) is not None
+            and wake_retry.moved_on(c, w, newest, **before) is None
+            for w in wakes
+        ):
+            continue
+        wrote += c.execute(
+            "INSERT INTO changes(topic,kind,subject_id,conversation_id,created_at) "
+            "VALUES ('threads','bot_status',?1,?1,strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
+            (root,),
+        ).rowcount
+    return wrote
+
+
 def _root(c, root):
     row = root if isinstance(root, dict) else H.conversation(c, root)
     return (row or {}).get("root_id") or (row or {}).get("id")
@@ -187,10 +248,12 @@ def version(c, root):
 
 def candidates(c, v, root_id):
     """The root's wakes that still say something to viewer `v`, oldest first: each a _WAKES_SQL row whose message `v`
-    reads, with `kind` (up_next, capped, working, replied, no_reply or stopped) and `run` (the run that took it, None
-    while none has). The viewer's check comes first: no wake `v` cannot read is counted or limited."""
+    reads, with `kind` (up_next, capped, working, replied, no_reply or stopped), `run` (the run that took it, None
+    while none has) and, when stopped, `retryable`. The viewer's check comes first: no wake `v` cannot read is counted
+    or limited."""
     since = H.shift(H.now(), seconds=-ENDED_S)
-    rows = [dict(r) for r in c.execute(_WAKES_SQL, (root_id, since))]
+    newest, stopped = wake_retry.stopped_newest(c, root_id)
+    rows = [dict(r) for r in c.execute(_WAKES_SQL, (root_id, since, json.dumps(sorted(stopped.values()))))]
     seqs = _readable(c, v, [r["message_id"] for r in rows])
     # Two wakes of the same instant keep the order of their messages: `status` says the newest ending first, and a
     # chat draws an agent's first row.
@@ -203,8 +266,8 @@ def candidates(c, v, root_id):
         first = min(seqs[r["message_id"]] for r in rows if r["run"])
         posts = c.execute(_REPLIES_SQL, (root_id, first, json.dumps(runs))).fetchall()
         # only a reply the viewer reads answers the wake for them (a post in a sub-thread hidden from them does not)
-        shown = _readable(c, v, [mid for _, mid in posts])
-        for run, mid in posts:
+        shown = _readable(c, v, [mid for _, mid, _ in posts])
+        for run, mid, _ in posts:
             if mid in shown:
                 replies[run] = max(replies.get(run, 0), shown[mid])
     out = []
@@ -212,6 +275,13 @@ def candidates(c, v, root_id):
         run, seq = r["run"], seqs[r["message_id"]]
         going = r["run_state"] in RUNNING
         recent = bool(run) and (going or (r["finished_at"] or "") >= since)
+        # Why a stopped run's wake moved on (backend/wake_retry.py), read only for a run that ended stopped: None while
+        # it stands. A newer wake, an answer or its task's end clears it at once, within the minute too.
+        ended_stopped = bool(run) and not going and r["run_state"] != "completed"
+        gone = (
+            wake_retry.moved_on(c, r, newest) if ended_stopped and (recent or r["wake_id"] in stopped.values()) else ""
+        )
+        stands = stopped.get(r["recipient"]) == r["wake_id"] and gone is None
         if r["state"] == "capped":
             kind = "capped"
         elif r["job"] == "queued":
@@ -222,13 +292,23 @@ def candidates(c, v, root_id):
             kind = "working"
         elif r["job"] in LIVE_JOBS:
             kind = "up_next"  # its job is live, and no run of it is going yet
+        elif recent and gone in wake_retry.GONE:
+            continue
         elif recent:
             kind = "no_reply" if r["run_state"] == "completed" else "stopped"
         elif r["outside_unread"]:
             kind = "up_next"  # an outside agent takes it with no job here, when it reads it
+        elif stands:
+            kind = "stopped"  # its run stopped before replying, and nothing has moved it on since
         else:
             continue
-        out.append({**r, "kind": kind, "run": run if kind in ("working", *ENDED) else None})
+        retryable = bool(
+            kind == "stopped"
+            and stands
+            and wake_retry.refusal(c, r) is None
+            and wake_retry.may_wake(c, v, H.conversation(c, r["message_thread"]), r["recipient"])
+        )
+        out.append({**r, "kind": kind, "run": run if kind in ("working", *ENDED) else None, "retryable": retryable})
     return out
 
 
@@ -414,15 +494,53 @@ def _elsewhere(c, v, bot_id, root_id):
     return BUSY
 
 
-def _fix(href):
-    return {"label": "Fix", "href": href} if href else None
+def _refusal_seen(c, v, refusal, root_id):
+    """The bot's recorded refusal as far as viewer `v` may read it. The refusal is the bot's oldest queued job, which
+    can be other, restricted work: where its checkout or saved session is and what its Paid by waits for are said only
+    when the viewer reads that job's own message, in its own thread (a message inside a readable root can still be
+    restricted, and a sub-thread narrower than its root). Otherwise only the code and its computer remain."""
+    from . import task_privacy, threads
+
+    if not refusal or not refusal.get("job"):
+        return refusal
+    row = c.execute(
+        "SELECT m.id, m.conversation_id FROM jobs j JOIN messages m ON m.id=j.message_id WHERE j.id=?",
+        (refusal["job"],),
+    ).fetchone()
+    bare = {"reason": refusal.get("reason"), "runner_id": refusal.get("runner_id")}
+    if not row or not row["conversation_id"]:
+        return bare
+    try:
+        seen = threads.thread_readable(c, v, row["conversation_id"]) and task_privacy.message_readable(
+            c, task_privacy.actor(v.who), {"id": row["id"]}
+        )
+    except Exception:  # noqa: BLE001 - work the viewer can't be shown to read is not theirs to see
+        seen = False
+    return refusal if seen else bare
+
+
+def _manages(c, v, bot):
+    """Whether viewer `v` may manage `bot`'s computer (cloud_machines.manage), as Wake now asks."""
+    from .auth import Auth
+
+    try:
+        policy = Auth.read_policy(c)
+        return bool(policy.operator(c, v.who, bot) or policy.bot_manager(c, v.who, bot))
+    except Exception:  # noqa: BLE001 - one who can't be shown to manage the bot gets no button
+        return False
+
+
+def _fix(href, label="Fix"):
+    return {"label": label, "href": href} if href else None
 
 
 def _blocked(c, bot, location, refusal):
-    """(detail, fix) when something stops the bot, else None; `refusal` is the claim's latest recorded refusal."""
-    from .health import BOT_SETTINGS, COMPUTERS, HELD
+    """(detail, fix, code) when something stops the bot, else None; `refusal` is the claim's latest recorded refusal.
+    The claim's refusal is read before "asleep": a stopped cloud machine is not woken for work a refusal holds, so the
+    refusal is the cause (#3967). Its words and fix come from backend/wait_reasons.py; a code with none shows itself."""
+    from . import wait_reasons
+    from .cloud_machines import OUT_OF_CREDIT_WAIT, STALE, WAKE_SPENT, resting
     from .models_preset import LOGIN_NAMES
-    from .cloud_machines import OUT_OF_CREDIT_WAIT, resting
 
     row = H.bot(c, bot) or {}
     slug = row.get("slug") or bot
@@ -434,9 +552,12 @@ def _blocked(c, bot, location, refusal):
         row.get("state") != "active"
         or c.execute("SELECT 1 FROM bot_control WHERE bot=? AND draining=1", (bot,)).fetchone()
     ):
-        return PAUSED, _fix("#/bot/" + slug + "/more")
+        return PAUSED, _fix("#/bot/" + slug + "/more"), "paused"
     if location.get("external"):
-        return None if location.get("online") else (OFFLINE, _fix("#/bot/" + slug + "/more"))
+        return None if location.get("online") else (OFFLINE, _fix("#/bot/" + slug + "/more"), "offline")
+    reason = (refusal or {}).get("reason")
+    if reason and (refusal or {}).get("runner_id") not in (None, computer):
+        reason = None
     asleep = computer in resting(c)
     if not computer or not location.get("online") or asleep:
         from .views import cloud_machine_wait
@@ -444,33 +565,84 @@ def _blocked(c, bot, location, refusal):
         cloud = cloud_machine_wait(c, bot)
         if cloud == OUT_OF_CREDIT_WAIT:
             # Not "starting for this turn": nothing starts until credit lands, so the chat says so.
-            return OUT_OF_CREDIT, _fix(BILLING)
+            return OUT_OF_CREDIT, _fix(BILLING), "out_of_credit"
         if computer and cloud:
-            if asleep:
-                return cloud[0].upper() + cloud[1:], None
-            return None  # its cloud machine is starting for this turn
-        return OFFLINE, _fix(computer_href or "#/bot/" + slug + "/more")
-    reason = (refusal or {}).get("reason")
-    if not reason or (refusal or {}).get("runner_id") not in (None, computer):
-        return None
-    if reason in BUSY_REASONS:
+            if not asleep and not cloud.startswith(WAKE_SPENT):
+                return None  # its cloud machine is starting for this turn (a stuck one whose wake ran nothing is not)
+            if not reason or reason in STALE or reason in BUSY_REASONS:
+                # Woken for this work: a stale report's refusal is what a wake clears.
+                if cloud.startswith(WAKE_SPENT):
+                    # A wake for this work ran nothing and none comes again by itself: Wake now (status() keeps it
+                    # for those who manage the bot).
+                    wake = {"label": "Wake now", "href": None, "post": f"/api/v2/bots/{bot}/cloud-machine/wake"}
+                    return cloud[0].upper() + cloud[1:], wake, "wake_spent"
+                return cloud[0].upper() + cloud[1:], None, "asleep"
+            # Else the refusal below holds the work, and the machine is not woken for it.
+        else:
+            return OFFLINE, _fix(computer_href or "#/bot/" + slug + "/more"), "offline"
+    if not reason or reason in BUSY_REASONS:
         return None
     if reason == "draining":
-        return PAUSED, _fix("#/bot/" + slug + "/more")
+        return PAUSED, _fix("#/bot/" + slug + "/more"), reason
     if reason == "out_of_credit":
-        return OUT_OF_CREDIT_MODELS, _fix(BILLING)
+        return OUT_OF_CREDIT_MODELS, _fix(BILLING), reason
+    if reason in ("payer_wait", "cooling_off"):
+        # A plan at its usage limit: name it and its reset, with Switch model (the chat adds Wait).
+        from .queue_refusals import limit_words
+
+        words = limit_words(refusal.get("payer")) or wait_reasons.say(reason)[0]
+        return words, _fix("#/bot/" + slug + "/model", "Switch model"), reason
     if reason in BUDGET_REASONS:
-        return OUT_OF_BUDGET, _fix("#/finance")
+        return OUT_OF_BUDGET, _fix("#/finance", "Open Finance"), reason
     label = machine.get("label") or "its computer"
     if reason in SIGN_IN_REASONS:
         check = location.get("readiness") or {}
         runtime = check.get("runtime") or ""
         if str(check.get("sign_in") or "") in SIGN_IN_STATES or reason in ("sign_in_rejected", "sign_in_missing"):
             name = LOGIN_NAMES.get(runtime) or str(runtime or "Model").title()
-            return f"{name} sign-in needed on {label}", _fix(computer_href)
-    words, where = HELD.get(reason, ("Its computer can't start it", COMPUTERS))
-    href = computer_href if where == COMPUTERS else "#/bot/" + slug + "/more" if where == BOT_SETTINGS else None
-    return words.format(computer=label), _fix(href)
+            return f"{name} sign-in needed on {label}", _fix(computer_href, "Open Computers"), reason
+    homes = _homes(c, refusal)
+    words, where = wait_reasons.say(reason, computer=label, home=", ".join(name for _, name in homes))
+    if len(homes) == 1:
+        # The checkout or saved session is on one computer: its fix opens that computer.
+        name, href, _ = wait_reasons.open_computer(*homes[0])
+        return words, _fix(href, name), reason
+    if where == wait_reasons.COMPUTERS:
+        return words, _fix(computer_href, where[0]), reason
+    if where == wait_reasons.BOT_SETTINGS:
+        return words, _fix("#/bot/" + slug + "/more", where[0]), reason
+    return words, _fix("#/" + "/".join(part for part in where[1:] if part).removeprefix("#/"), where[0]), reason
+
+
+def _homes(c, refusal):
+    """[(runner id, label)] of the computers that hold a refused task's checkout or a turn's saved session."""
+    from .wait_reasons import HOME_CODES
+
+    if (refusal or {}).get("reason") not in HOME_CODES:
+        return []
+    from .execution import continuation_run
+
+    job = c.execute("SELECT * FROM jobs WHERE id=?", ((refusal or {}).get("job"),)).fetchone()
+    if not job:
+        return []
+    homes = set()
+    if refusal["reason"] == "continuation_home":
+        saved = continuation_run(c, job["id"])
+        homes = {saved["runner_id"]} if saved else set()
+    else:
+        from .worktrees import worktree_homes
+
+        from .execution import work_task_id
+
+        message = H.message(c, job["message_id"])
+        task_id = work_task_id(message, H.conversation(c, message["conversation_id"])) if message else None
+        if task_id:
+            homes = worktree_homes(c, job["bot_id"], task_id, task_id, None) or set()
+    return [
+        (home, found["label"])
+        for home in sorted(homes)[:3]
+        if (found := c.execute("SELECT label FROM runners WHERE id=?", (home,)).fetchone())
+    ]
 
 
 def _location(c, bot):
@@ -493,6 +665,32 @@ def _location(c, bot):
         "online": online,
         "machine": {"runner_id": row["runner_id"], "label": row["label"]},
         "readiness": bot_readiness(readiness_document(row["readiness"]), bot),
+    }
+
+
+def own_wait(c, bot, detailed, manages=False):
+    """What stops the bot's queued work, as its chat line says it: {'detail', 'fix', 'code', 'until'}, or None when it
+    has no queued work or nothing stops it. For `tico bot show` and the bot page (#3967 AC-9). `detailed`: the reader
+    may change the bot, so the plan and the computer holding its work are said; else the code and plain words only, as
+    status() says them to one who doesn't read the refused work. `manages`: the reader passes Wake now's own check
+    (cloud_machines.manage, as _manages asks), so only then is Wake now offered."""
+    from . import queue_refusals
+
+    if not c.execute("SELECT 1 FROM jobs WHERE bot_id=? AND state='queued' LIMIT 1", (bot,)).fetchone():
+        return None
+    refusal = queue_refusals.state(c, bot) or None
+    if refusal and not detailed:
+        refusal = {"reason": refusal.get("reason"), "runner_id": refusal.get("runner_id")}
+    blocked = _blocked(c, bot, _location(c, bot), refusal)
+    if not blocked:
+        return None
+    detail, fix, code = blocked
+    until = ((refusal or {}).get("payer") or {}).get("until") if code in ("payer_wait", "cooling_off") else None
+    return {
+        "detail": detail,
+        "fix": None if code == "wake_spent" and not manages else fix,
+        "code": code,
+        "until": until,
     }
 
 
@@ -522,7 +720,16 @@ def status(c, v, root):
     out = []
     for actor, wakes in order:
         bot = H.actor_id(actor)
-        base = {"actor": actor, "name": names.get(actor) or H.actor_name(c, actor), "run_id": None, "fix": None}
+        base = {
+            "actor": actor,
+            "name": names.get(actor) or H.actor_name(c, actor),
+            "run_id": None,
+            "fix": None,
+            "code": None,
+            "until": None,
+            "retry_id": None,
+            "retryable": False,
+        }
         runs, waiting = {}, None
         for w in wakes:  # oldest first: each row names the newest wake it stands for
             if w["run"]:
@@ -535,7 +742,11 @@ def status(c, v, root):
                 waiting = waiting or {**base, "since": w["created_at"], "capped": False}
                 waiting["capped"] = waiting["capped"] or w["kind"] == "capped"
                 at = waiting
-            at["message_id"] = w["message_id"]
+            at["message_id"], at["wake_id"] = w["message_id"], w["wake_id"]
+            if w["run"] and w["kind"] == "stopped":
+                # The newest wake its run took names the run a Retry claims: its id only to one who may Retry it, as
+                # `run_id` is only for one who reads the run.
+                at.update(retry_id=w["run"] if w["retryable"] else None, retryable=w["retryable"])
         working = [r for r in runs.values() if r["state"] == "working"]
         for r in working:
             if r["run_id"]:
@@ -545,9 +756,15 @@ def status(c, v, root):
             if waiting["capped"]:
                 waiting.update(state="cant_reply", detail=CAPPED)
             else:
-                blocked = _blocked(c, bot, _location(c, bot), refusals.get(bot))
+                refusal = _refusal_seen(c, v, refusals.get(bot), root_id)
+                blocked = _blocked(c, bot, _location(c, bot), refusal)
                 if blocked:
-                    waiting.update(state="cant_reply", detail=blocked[0], fix=blocked[1])
+                    waiting.update(state="cant_reply", detail=blocked[0], fix=blocked[1], code=blocked[2])
+                    if blocked[2] == "wake_spent" and not _manages(c, v, bot):
+                        waiting["fix"] = None
+                    if blocked[2] in ("payer_wait", "cooling_off"):
+                        # The reset, so a person's screen says it in their own time (the detail says it in UTC).
+                        waiting["until"] = ((refusal or {}).get("payer") or {}).get("until")
                 else:
                     busy = BUSY if working else STARTING
                     waiting.update(state="up_next", detail=_elsewhere(c, v, bot, root_id) or busy)

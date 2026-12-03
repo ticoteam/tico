@@ -1,6 +1,6 @@
 import { Tabs } from '@base-ui/react/tabs';
 import { Link, useLocation, useNavigate, type LinkProps } from '@tanstack/react-router';
-import { useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { Avatar } from '@/kit/Avatar';
 import { Icon, type IconName } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
@@ -92,6 +92,9 @@ export interface MenuProps {
      With neither, the pick is a plain button that calls onPickCompany. */
   accountMenu?: ReactNode;
   onPickCompany?: () => void;
+  /* On a desktop the company and you are in the title bar (J1c, shell/TitleBar): the open menu's head keeps only the "?"
+     and its fold, and the folded rail has no head. A phone's menu card keeps its pick. */
+  titleBar?: boolean;
   onHelp?: () => void;
   /* the Threads tab's list: every conversation but your DMs, newest first, Archived folded at its foot */
   threads?: ReactNode;
@@ -118,9 +121,15 @@ const topOf = (path: string) => path.split('/')[1] ?? '';
 const to = (path: string) => path as LinkProps['to'];
 const ACTIVE = { className: 'is-active', 'aria-current': 'page' as const };
 
+/* Whether a mate runs a turn now, read by each face itself (the root passes data's useWorking): an agent's turn
+   starting or ending redraws its face alone, never the tree. Without one, a mate's own `live`. */
+export const MateLive = createContext<(id: string) => boolean>(() => false);
+
 /* the row or link already says the name */
 function Face({ m, size }: { m: MenuMate; size: 16 | 22 }) {
-  return <Avatar decorative kind={m.kind} name={m.name} initials={m.short} hue={m.hue} size={size} live={m.live} />;
+  const useLive = useContext(MateLive);
+  const live = useLive(m.id) || m.live;
+  return <Avatar decorative kind={m.kind} name={m.name} initials={m.short} hue={m.hue} size={size} live={live} />;
 }
 const Asks = () => <FlowMark label="Asks you" />;
 /* a folded row's hint: a person mark and how many are underneath */
@@ -233,16 +242,18 @@ export function Menu(p: MenuProps) {
     const faces = shownMates(p.org, isOpen);
     return (
       <nav className="pane nav is-rail" aria-label="Main">
-        <header className="nav-head">
-          {dropIf(
-            pickRows,
-            <button className="co-mark" type="button" aria-label={p.company.name} title={p.company.name} onClick={pickRows ? undefined : p.onPickCompany}>
-              {mark}
-            </button>,
-            'right',
-            'start',
-          )}
-        </header>
+        {p.titleBar ? null : (
+          <header className="nav-head">
+            {dropIf(
+              pickRows,
+              <button className="co-mark" type="button" aria-label={p.company.name} title={p.company.name} onClick={pickRows ? undefined : p.onPickCompany}>
+                {mark}
+              </button>,
+              'right',
+              'start',
+            )}
+          </header>
+        )}
         <div className="nav-scroll">
           <div className="nav-items">
             {rows.map(r => (
@@ -272,7 +283,8 @@ export function Menu(p: MenuProps) {
             </div>
           ) : null}
         </div>
-        {/* the strip's foot: Tico support and the way back open; you and Settings are in the mark's menu */}
+        {/* the strip's foot: Tico support and the way back open; you and Settings are in the mark's menu (on a desktop, the
+            title bar) */}
         <footer className="nav-foot">
           <Help n={c.support} quiet onClick={p.onHelp} />
           <IconButton icon="panel" label="Open the menu" quiet onClick={sheet.toggleFold} />
@@ -305,7 +317,13 @@ export function Menu(p: MenuProps) {
   // the head: the company over your name, then Tico support's "?" and the fold (the foot moved up here, concept D)
   const pick = dropIf(
     pickRows,
-    <button className="co-pick" type="button" aria-haspopup="menu" onClick={pickRows ? undefined : p.onPickCompany}>
+    <button
+      className="co-pick"
+      type="button"
+      aria-haspopup="menu"
+      aria-label={p.company.name ? `${p.company.name}${p.me.name ? `, ${p.me.name}` : ''}` : 'Account and company menu'}
+      onClick={pickRows ? undefined : p.onPickCompany}
+    >
       <span className="co-mark" aria-hidden="true">
         {mark}
       </span>
@@ -511,7 +529,7 @@ export function Menu(p: MenuProps) {
   return (
     <nav className="pane nav" aria-label="Main">
       <header className="nav-head">
-        {pick}
+        {p.titleBar ? null : pick}
         <span className="grow" />
         {help}
         {sheet.canFold ? <IconButton icon="panel" label="Fold the menu" quiet onClick={sheet.toggleFold} /> : null}

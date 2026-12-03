@@ -32,6 +32,7 @@ class Loads:
         self.worktree_links = {}  # {task id: {owner: computers that still own its linked trees}}
         self.queued_bots = set()  # bots whose whole queue Health has primed in this snapshot
         self.setup_drafts = None  # {task id: status} of every setup draft (backend/setup_drafts.py), read on first ask
+        self.plan_owed = None  # setup_drafts.plan_owed, read on first ask
 
     def runner_of(self, c, runner_id, live=False):
         """The runners row, or None; `live` leaves out a revoked computer (as the capability reads do)."""

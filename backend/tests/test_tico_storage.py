@@ -14,6 +14,7 @@ import urllib.parse
 import zipfile
 import zlib
 
+import time_machine
 
 from backend import tico_storage
 from backend.tests.helpers.api import headers, post  # noqa: F401
@@ -115,42 +116,46 @@ def test_new_keys_for_the_same_place_are_swapped_in_and_asked_for_before_they_en
     interrupted, and HQ is asked again every 5 minutes, or sooner when the keys end first."""
     made, hq, sync = tico
     tid = task(api)
-    sync(on())
-    blobs, store = api.app.state.blobs, api.app.state.store
-    generation, probes = blobs._generation, len(made[KEY].calls)
-    assert 240 < tico_storage._due[id(store)] - time.monotonic() <= tico_storage.REFRESH
+    # The clock stands still, on a whole second as HQ's expiry stamps are: one time for HQ, the plan and the checks.
+    with time_machine.travel(int(time.time()), tick=False):
+        sync(on())
+        blobs, store = api.app.state.blobs, api.app.state.store
+        generation, probes = blobs._generation, len(made[KEY].calls)
+        assert tico_storage._due[id(store)] - time.monotonic() == tico_storage.REFRESH, 'asked again in 5 minutes'
 
-    sync(on(key=KEY2, token=TOKEN + "-2", expires=12))
-    assert blobs._generation == generation, 'a move or copy under way carries on'
-    attach(api, tid, 'later.txt', b'signed with the new key')
-    assert hq.signed[-1] == TOKEN + "-2" and b'signed with the new key' in made[KEY].objects.values()
-    assert len(made[KEY].calls) == probes + 1, 'no new write check, only the upload'
-    assert tico_storage._due[id(store)] - time.monotonic() <= 120, '10 minutes before the keys end'
+        sync(on(key=KEY2, token=TOKEN + "-2", expires=12))
+        assert blobs._generation == generation, 'a move or copy under way carries on'
+        attach(api, tid, 'later.txt', b'signed with the new key')
+        assert hq.signed[-1] == TOKEN + "-2" and b'signed with the new key' in made[KEY].objects.values()
+        assert len(made[KEY].calls) == probes + 1, 'no new write check, only the upload'
+        assert tico_storage._due[id(store)] - time.monotonic() == 12 * 60 - tico_storage.EARLY, (
+            '10 minutes before the keys end'
+        )
 
-    # The scheduler asks only when due, one answer at a time.
-    with tico_storage._lock:
-        assert store.file_store == (api.app.state.vault, blobs)
-        tico_storage._due[id(store)] = time.monotonic() + 100
-    assert tico_storage.sync_later(store, due_only=True) is None
-    hq.answer = OFF
-    with tico_storage._lock:
-        tico_storage._due[id(store)] = time.monotonic() - 1
-    import backend.tico_storage as T
+        # The scheduler asks only when due, one answer at a time.
+        with tico_storage._lock:
+            assert store.file_store == (api.app.state.vault, blobs)
+            tico_storage._due[id(store)] = time.monotonic() + 100
+        assert tico_storage.sync_later(store, due_only=True) is None
+        hq.answer = OFF
+        with tico_storage._lock:
+            tico_storage._due[id(store)] = time.monotonic() - 1
+        import backend.tico_storage as T
 
-    asked = len(hq.asked)
-    original = T.ask
-    T.ask = lambda key, base, opener=None: original(key, base, hq)
-    try:
-        thread = tico_storage.sync_later(store, due_only=True)
-        assert thread is not None
-        thread.join(60)
-        assert not thread.is_alive()
-    finally:
-        T.ask = original
-    assert len(hq.asked) == asked + 1
-    # HQ keeps the files no longer: nothing is read from its bucket, and no more answers are due before the hour.
-    assert not blobs.bucket and blobs.place_at('tico-files-us/c/acme') is None and blobs.edge is None
-    assert tico_storage._due[id(store)] is None
+        asked = len(hq.asked)
+        original = T.ask
+        T.ask = lambda key, base, opener=None: original(key, base, hq)
+        try:
+            thread = tico_storage.sync_later(store, due_only=True)
+            assert thread is not None
+            thread.join(60)
+            assert not thread.is_alive()
+        finally:
+            T.ask = original
+        assert len(hq.asked) == asked + 1
+        # HQ keeps the files no longer: nothing is read from its bucket, and no more answers are due before the hour.
+        assert not blobs.bucket and blobs.place_at('tico-files-us/c/acme') is None and blobs.edge is None
+        assert tico_storage._due[id(store)] is None
 
 
 def test_hqs_answer_is_checked_before_anything_changes(api, tico):
@@ -227,12 +232,14 @@ def test_a_private_tasks_file_in_tico_storage_is_refused_to_a_person_without_acc
     refused = api.get("/visuals/" + forged, follow_redirects=False)
     assert refused.status_code == 404 and 'location' not in refused.headers, 'nor its visual link'
 
-    sent = api.get(f"/api/v2/files/{fid}", headers=headers("ben-test"), follow_redirects=False)
+    signed_at = int(time.time())
+    with time_machine.travel(signed_at, tick=False):  # the clock stands still while the link is signed
+        sent = api.get(f"/api/v2/files/{fid}", headers=headers("ben-test"), follow_redirects=False)
     assert sent.status_code == 302, sent.text
     link = urllib.parse.urlsplit(sent.headers['location'])
     query = dict(urllib.parse.parse_qsl(link.query))
     assert (link.scheme, link.netloc, link.path) == ("https", ADDRESS, f"/blobs/{digest[:2]}/{digest}")
-    assert 0 < int(query['e']) - time.time() <= tico_storage.LINK_SECONDS and query['k'] == 'k1'
+    assert int(query['e']) == signed_at + tico_storage.LINK_SECONDS and query['k'] == 'k1'
     mac = hmac.new(SIGNING.encode(), f"{ADDRESS}\n{link.path}\n{query['e']}".encode(), hashlib.sha256).digest()
     assert query['s'] == base64.urlsafe_b64encode(mac).rstrip(b'=').decode()
     assert sent.headers['cache-control'] == 'private, no-store'

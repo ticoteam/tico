@@ -618,16 +618,20 @@ def _prime(c, rows):
         task_privacy.meeting_sources(c).prime_conversations(rooms)
 
 
-def _readable_rows(c, v, rows):
-    """These message rows ({"id", "conversation_id", "plain", ...}) whose thread and message the reader may read."""
-    found, _ = T.read_threads(c, v, [r["conversation_id"] for r in rows])
-    rows = [
+def _readable_rows(c, v, rows, seen):
+    """These message rows ({"id", "conversation_id", "plain", ...}) whose thread and message the reader may read.
+    `seen` ({message id: readable}) holds the answers already given in this snapshot, to this reader: a message that
+    another of `_flags`' reads found too is not checked again."""
+    todo = list({r["id"]: r for r in rows if r["id"] not in seen}.values())
+    found, _ = T.read_threads(c, v, [r["conversation_id"] for r in todo])
+    threads_ok = [
         r
-        for r in rows
+        for r in todo
         if found.get(r["conversation_id"]) is not None and T.thread_readable(c, v, found[r["conversation_id"]])
     ]
-    ok = _readable_ids(c, v, rows)
-    return [r for r in rows if r["id"] in ok]
+    ok = _readable_ids(c, v, threads_ok)
+    seen.update((r["id"], r["id"] in ok) for r in todo)
+    return [r for r in rows if seen[r["id"]]]
 
 
 def _bot_home(cv):
@@ -647,7 +651,7 @@ def _flags(c, v):
     reading it clears it."""
     from . import thread_attention
 
-    me = v.actor
+    me, seen = v.actor, {}
     rows = [
         dict(r)
         for r in c.execute(
@@ -667,9 +671,9 @@ def _flags(c, v):
         )
     ]
     mentions = {}
-    for r in _readable_rows(c, v, rows):
+    for r in _readable_rows(c, v, rows, seen):
         mentions.setdefault(r["root"], []).append(r["id"])
-    for root in _mentioned(c, v):
+    for root in _mentioned(c, v, seen):
         mentions.setdefault(root, [])
     held = set()
     # Only a held native post or edit has a place in a thread (`_held_thread`), so only those are read: the reader's
@@ -679,13 +683,14 @@ def _flags(c, v):
         row = T.thread_row(c, place) if place else None
         if row is not None:
             held.add(row.get("root_id") or row["id"])
-    return mentions, held, _home_replies(c, v)
+    return mentions, held, _home_replies(c, v, seen)
 
 
-def _home_replies(c, v):
+def _home_replies(c, v, seen):
     """{root id: how many}: the bots' Homes (not the reader's) holding messages past the reader's mark that reply to them
     (`in_reply_to` one of their messages: delivery reason `reply`) or mention, ask or assign them, each through the thread
-    and per-message check. Only these count in a bot's Home: its unprompted posts are Updates. At most ATTENTION_SCAN."""
+    and per-message check (`seen`, as `_readable_rows`). Only these count in a bot's Home: its unprompted posts are
+    Updates. At most ATTENTION_SCAN."""
     mark = T._subtree_mark(c, v)
     rows = [
         dict(r)
@@ -701,14 +706,14 @@ def _home_replies(c, v):
         )
     ]
     out = {}
-    for r in _readable_rows(c, v, rows):
+    for r in _readable_rows(c, v, rows, seen):
         out[r["root"]] = out.get(r["root"], 0) + 1
     return out
 
 
-def _mentioned(c, v):
+def _mentioned(c, v, seen):
     """The roots with a new message past the reader's mark that names them (a mention, an ask or an assignment) and
-    that they may read: the thread and the per-message check, as `_flags`."""
+    that they may read: the thread and the per-message check, as `_flags` (`seen`, as `_readable_rows`)."""
     mark = T._subtree_mark(c, v)
     rows = [
         dict(r)
@@ -723,7 +728,7 @@ def _mentioned(c, v):
             (v.actor, v.actor, ATTENTION_SCAN),
         )
     ]
-    return {r["root"] for r in _readable_rows(c, v, rows)}
+    return {r["root"] for r in _readable_rows(c, v, rows, seen)}
 
 
 def _unread_groups(c, v, roots):
@@ -889,6 +894,9 @@ def _walk(c, v, flags, after=None):
     history = T._history_only_roots(c, v)
     extra, marks = _names(v, c)
     flagged = sorted(set(mentions) | held | set(homes))
+    # A root that mentions the reader or holds their review is an item whatever is new in it: the walk leaves its count
+    # to the page that shows it (`_count_exact`), so the badge's walk never counts it. A history-only root counts none.
+    uncounted = (set(mentions) | held) - set(history)
     args = {
         "me": v.actor,
         "flagged": json.dumps(flagged),
@@ -947,7 +955,8 @@ def _walk(c, v, flags, after=None):
             # per-message checks (and CATCH_UP_HIDDEN) on a number that is never used.
             bot_homes = {r["id"] for r in found if r and _is_bot_home(r, v)}
             later = max(0, CATCH_UP_SCAN - scanned - len(found))  # roots a later batch could still bring
-            counts = _readable_new(c, v, [i for i in readable if i not in history and i not in bot_homes], left, later)
+            skip = uncounted.union(history, bot_homes)
+            counts = _readable_new(c, v, [i for i in readable if i not in skip], left, later)
             for r in found:
                 scanned += 1
                 position = [int(r["activity"] or 0), r["id"]]
@@ -956,7 +965,10 @@ def _walk(c, v, flags, after=None):
                 mention = r["id"] in mentions
                 # In a bot's Home only its replies and mentions for the reader count (`_home_replies`).
                 rid = str(position[1])
-                unread, exact = (homes.get(rid, 0), True) if _is_bot_home(r, v) else counts.get(rid, (0, True))
+                if _is_bot_home(r, v):
+                    unread, exact = homes.get(rid, 0), True
+                else:
+                    unread, exact = counts.get(rid, (0, rid not in uncounted))
                 # An item has a new message the reader may read, or an open attention item they read.
                 if not unread and r["id"] not in held and not mention:
                     continue
@@ -986,13 +998,17 @@ def _rows_by_id(c, ids):
     return out
 
 
+WALK_FROM = "json_each(:maybe_new) nw CROSS JOIN conversations r ON r.id=nw.value"
+
+
 def _walk_where(c, v, rest, args):
     """(the walk's WHERE terms, its finished-task check, their args): open roots that pass `rest`, the check to be
     tested last, after every cheaper term. Only the finished-task roots this walk could list have their posts checked:
     the reader's, with something new (T.revival_scope, one read of every finished task's root). The batches then pass
     over every other finished-task root by its task's status, before any other per-row term: most of a company's roots
     are finished tasks', and only those `rest` admits could be listed."""
-    roots, revived = T.revival_scope(c, v, " AND ".join(rest), args)
+    # Its roots read by id from the list `rest` already names them by (`maybe_new`), never by scanning conversations.
+    roots, revived = T.revival_scope(c, v, " AND ".join(rest), args, source=WALK_FROM)
     finished = (
         "(r.task_id IS NULL OR r.id IN (SELECT value FROM json_each(:finished_in_scope)) OR NOT EXISTS (SELECT 1 "
         f"FROM tasks ft WHERE ft.id=r.task_id AND ft.status IN ({T.FINISHED_TASKS})))"
@@ -1030,6 +1046,41 @@ def catch_up_count(c, v):
     with flight.part("mentions"):
         mentions = _mention_roots(c, v, [it["row"] for it in found if it["mention"]])
     return len(found), [it["row"]["id"] for it in found], mentions
+
+
+def human_dm_asks(c, v):
+    """[{id, with}]: the reader's open DMs (audience personal) that they follow, muted or not, whose first other member
+    as `dm_with` lists them is a person and whose subtree has something unread for them, at most CATCH_UP_SHOWN, by id.
+    The menu's Dot on that DM and on that teammate (web asksOf), read with Catch up's count so the menu never reads the
+    ranked thread list for it. One read of the followed roots, their members and their subtree counts."""
+    v = _viewer(v)
+    if not v.is_person:
+        return []
+    ids = [
+        r[0]
+        for r in c.execute(
+            "SELECT cv.id FROM thread_followers f JOIN conversations cv ON cv.id=f.thread_id WHERE f.actor=? "
+            "AND f.following=1 AND cv.parent_id IS NULL AND cv.closed_at IS NULL AND cv.archived_at IS NULL "
+            f"AND (CASE WHEN COALESCE(cv.audience,'')='' THEN {T._derived_audience('cv')} ELSE cv.audience END)"
+            "='personal' ORDER BY cv.id",
+            (v.actor,),
+        )
+    ]
+    rows, _ = T.read_threads(c, v, ids)
+    roots = [
+        rows[i] for i in ids if i in rows and T.audience_of(rows[i]) == "personal" and T.thread_readable(c, v, rows[i])
+    ]
+    summaries = T.subtree_summaries(c, v, [r["id"] for r in roots])
+    unread = [r for r in roots if (summaries.get(r["id"]) or {}).get("unread")]
+    dms = T.dm_with(c, v, unread)
+    out = []
+    for r in unread:
+        others = [m["actor"] for m in (dms.get(r["id"]) or {}).get("dm_with") or [] if m.get("actor") != v.actor]
+        if others and str(others[0]).startswith("human:"):
+            out.append({"id": r["id"], "with": others[0]})
+            if len(out) >= CATCH_UP_SHOWN:
+                break
+    return out
 
 
 def _mention_roots(c, v, rows):

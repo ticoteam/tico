@@ -10,7 +10,7 @@ Notices from Tico Team ride the same queue (backend/tico_notices.py): HQ keeps a
 `_tico`, so a Gateway key alone is enough to receive them. The loop then pulls every minute instead of every 15
 seconds. That relay is recorded only from HQ's list of relays (`system: true`, asked at most hourly, and at once when a
 delivery names a relay not recorded yet); a delivery naming `_tico` from any other relay is dropped and acked. Physical
-mail (backend/postal_mail.py) and the QuickBooks and Xero calls (backend/finance/books_link.py) each have a system relay of
+mail (backend/modules/channels/mail/postal_mail.py) and the QuickBooks and Xero calls (backend/modules/finance/finance/books_link.py) each have a system relay of
 their own, for the triggers `_mail` and `_finance`, under the same rule.
 
 The pull follows the mail loop (backend/inbound.py): `wait=0`, a cursor kept here, an ack after the work is committed,
@@ -28,7 +28,6 @@ secret and shows it once; this server keeps only the address, who set it and whe
 (backend/sleep_idle.py), so this is for installs people run themselves.
 """
 
-import asyncio
 import base64
 import binascii
 import json
@@ -40,19 +39,23 @@ from datetime import timezone
 from typing import Any
 
 import httpx
-from fastapi import Request
+from fastapi import FastAPI, Request
 
 from clients import gateway as G
 from clients.gateway import user_agent
 
+from . import api_routing
 from . import gateway_connection as GC
 from . import hubdb as H
 from . import outbound_tls
-from . import postal_mail
+from . import channel_hooks
 from . import tico_notices
+from . import webhook_hooks
 from .auth import validate_identity
 from .models import Contract, Empty
+from .deps import Injected
 from .store import Problem
+from .store_hooks import NotRegistered
 from .api_contract import KEYLESS, api_v2
 
 TRANSPORT = None  # tests' fake HQ, never the live one
@@ -72,7 +75,7 @@ RELAY = re.compile(r"hr_[0-9a-f]{16}")
 # The system relays HQ makes per install, one for each trigger (hooks/store.py SYSTEM_RELAYS). Each is listed with
 # `system: true`, recorded from that list only, and fed only from the relay recorded for its own trigger.
 FINANCE_TRIGGER = "_finance"  # the books' calls: HQ's envelope, fed to the books connection it names (books_link)
-SYSTEM_TRIGGERS = (tico_notices.ID, postal_mail.TRIGGER, FINANCE_TRIGGER)
+SYSTEM_TRIGGERS = (tico_notices.ID, channel_hooks.POSTAL_TRIGGER, FINANCE_TRIGGER)
 
 
 def _prefix(address, relay_id):
@@ -463,6 +466,10 @@ class HookRelay:
             raise Failed("bad_answer")
         try:
             saved = self.deliver(item, seq)
+        except NotRegistered as error:
+            # This process never registered the module the delivery needs: not the delivery's fault, so it is never
+            # counted toward POISON and the cursor stays, to take it once the module is registered.
+            raise Failed("not_registered") from error
         except Exception as error:
             self.poison[seq] = self.poison.get(seq, 0) + 1
             if self.poison[seq] < POISON:
@@ -496,32 +503,43 @@ class HookRelay:
         headers = {str(k): str(v) for k, v in headers.items()}
         trigger_id, relay_id = str(item.get("trigger_id") or ""), str(item.get("relay_id") or "")
         kick = False
-        if trigger_id == postal_mail.TRIGGER:
-            # A letter (backend/postal_mail.py) rides the system relay too and is only kept here: the download and the
+        if trigger_id == channel_hooks.POSTAL_TRIGGER:
+            # A letter (backend/modules/channels/mail/postal_mail.py) rides the system relay too and is only kept here: the download and the
             # model calls run in the mail drain, never inside this transaction.
             with self.store.transaction() as c:
-                if system_accepts(c, postal_mail.TRIGGER, relay_id):
-                    kick = postal_mail.arrived(c, body, str(item.get("delivery_id") or ""))
+                if system_accepts(c, channel_hooks.POSTAL_TRIGGER, relay_id):
+                    kick = channel_hooks.mail().letter_arrived(c, body, str(item.get("delivery_id") or ""))
                 save(c, cursor=seq)
             mail = getattr(self.app.state, "postal_mail", None)
             if kick and mail:
                 mail.kick()
             return True
         if trigger_id == FINANCE_TRIGGER:
-            # HQ's envelope for a QuickBooks or Xero call (backend/finance/books_link.py): fed only from the relay recorded
-            # for `_finance`, to the books connection it names. Anything else from that relay is acked and not kept.
-            from .finance import actions as finance
-
+            # HQ's envelope for a QuickBooks or Xero call (backend/modules/finance/finance/books_link.py): fed only from the relay recorded
+            # for `_finance`, to what Finance registered for it (backend/webhook_hooks.py), which hands it to the books
+            # connection it names. Anything else from that relay is acked and not kept. Where the company runs Finance
+            # Off, the envelope is acked and recorded as "Finance is off", and nothing of it is kept.
             with self.store.transaction() as c:
                 if system_accepts(c, FINANCE_TRIGGER, relay_id):
-                    finance.books_relayed(
-                        c,
-                        body,
-                        delivery_id=str(item.get("delivery_id") or ""),
-                        received_at=received(item.get("received_at")),
-                        vault=self.vault(),
-                        auth=self.auth,
-                    )
+                    module, handlers = webhook_hooks.relay_handlers(c, trigger_id)
+                    delivery_id = str(item.get("delivery_id") or "")
+                    if handlers is None or handlers.relayed is None:
+                        H.event(
+                            c,
+                            H.TICO_ACTOR,
+                            "trigger.module_off",
+                            trigger_id,
+                            {"module": module, "delivery": delivery_id, "detail": webhook_hooks.off_words(module)},
+                        )
+                    else:
+                        handlers.relayed(
+                            c,
+                            body,
+                            delivery_id=delivery_id,
+                            received_at=received(item.get("received_at")),
+                            vault=self.vault(),
+                            auth=self.auth,
+                        )
                 save(c, cursor=seq)
             return True
         with self.store.transaction() as c:
@@ -645,18 +663,18 @@ class HookRelay:
                 pending_at=now(),
             )
 
-    async def loop(self, stop):
-        while not stop.is_set():
-            from . import system_routines as SR  # each pull is one run of Gateway webhooks (Settings > Routines)
+    def periodic(self):
+        """The pull loop (backend/loops.py): a pull at once, then after `interval`, which each pull sets (EVERY while a
+        relay or a deletion waits, else NOTICES_EVERY). A failed pull is dropped: the next one tries again, and the
+        error is in the state row."""
+        from .loops import Periodic
 
-            try:
-                await asyncio.to_thread(SR.pass_of, self.store, "gateway_webhooks", self.tick)
-            except Exception:
-                pass  # the next tick tries again; the error is in the state row
-            try:
-                await asyncio.wait_for(stop.wait(), self.interval)
-            except TimeoutError:
-                pass
+        return Periodic("hook_relay", self.one_pass, every=lambda: self.interval)
+
+    def one_pass(self):
+        from . import system_routines as SR  # each pull is one run of Gateway webhooks (Settings > Routines)
+
+        SR.pass_of(self.store, "gateway_webhooks", self.tick)
 
     # ------------------------------------------------------------------------- relays, for a person
     def gate(self, request, trigger_id, *, create=False):
@@ -920,106 +938,129 @@ def health(c, settings=None):
     return None
 
 
-def install(app, settings, store, auth):
-    service = HookRelay(store, settings, app, auth)
+def wire(app: FastAPI) -> None:
+    """The app's HookRelay, made where the old install stood (its lifespan loop and the routes below read it from
+    `app.state.hook_relay`), and Tico's notices."""
+    deps = app.state.deps
+    store = deps.store
+    service = HookRelay(store, deps.settings, app, deps.auth)
     app.state.hook_relay = service
-    tico_notices.install(app, store)
+    api_routing.include(app, tico_notices.router)
 
-    def readers(request):
-        if request.state.identity.role not in ("human", "owner", "bot"):
-            raise Problem("forbidden", "Only people and bots read triggers", 403)
 
-    @app.get(
-        "/api/v2/relay",
-        **api_v2(
-            "Webhook relay",
-            "getWebhookRelay",
-            "The Gateway key, how many relay addresses exist, the last pull, the last problem and what waits at the Gateway",
-            "WebhookRelayState",
-        ),
-    )
-    def relay_status(request: Request):
-        """Webhooks through Tico Gateway: the key, how many addresses, the last pull and what waits at the Gateway."""
-        readers(request)
-        with store.read() as c:
-            return {"relay": service.status(c)}
+def _readers(request):
+    if request.state.identity.role not in ("human", "owner", "bot"):
+        raise Problem("forbidden", "Only people and bots read triggers", 403)
 
-    @app.get(
-        "/api/v2/hooks/wake-url",
-        **api_v2(
-            "Webhook relay",
-            "getWebhookWakeUrl",
-            "The address Tico Gateway knocks on to start this server when a webhook waits for it, who set it and when (the owner)",
-            "WebhookWakeUrl",
-        ),
-    )
-    def wake_url_read(request: Request):
-        """The address Tico Gateway knocks on to start this server when a webhook waits for it, and who set it and when. Owner only."""
-        return service.wake_url(request)
 
-    @app.put(
-        "/api/v2/hooks/wake-url",
-        **api_v2(
-            "Webhook relay",
-            "setWebhookWakeUrl",
-            "Set the wake address (https) or turn it off (url null); the answer carries the signing secret once, for the receiver (the owner; needs the Gateway key)",
-            "WebhookWakeUrlSet",
-            idempotency=KEYLESS,
-        ),
-    )
-    def wake_url_set(request: Request, body: WakeUrl):
-        """Set the wake address (`url`, https) or turn it off (`url: null`). The answer carries the Standard Webhooks signing
-        `secret` once, for the receiver; this server does not keep it. Owner only; needs the Gateway key."""
-        return service.set_wake_url(request, body.url, request.headers.get("idempotency-key"))
+router = api_routing.router()
 
-    @app.post(
-        "/api/v2/triggers/{trigger_id}/relay",
-        **api_v2(
-            "Webhook relay",
-            "createWebhookRelay",
-            "Give a trigger an address through Tico Gateway; the answer carries the secret once (people who manage the trigger, and Agent Ops)",
-            "WebhookRelayAddress",
-        ),
-    )
-    def relay_create(request: Request, trigger_id: str, body: Empty):
-        """An address through Tico Gateway for this trigger. The answer's `address` carries the secret and is shown only now."""
-        return service.make(request, trigger_id, request.headers.get("idempotency-key"))
 
-    @app.post(
-        "/api/v2/triggers/{trigger_id}/relay/rotate",
-        **api_v2(
-            "Webhook relay",
-            "rotateWebhookRelay",
-            "Replace the Gateway address's secret; the old address stops at once and the new one is shown once",
-            "WebhookRelayAddress",
-        ),
-    )
-    def relay_rotate(request: Request, trigger_id: str, body: Empty):
-        """A new secret for the Gateway address; the old one stops working at once."""
-        return service.rotate(request, trigger_id, request.headers.get("idempotency-key"))
+@router.get(
+    "/api/v2/relay",
+    **api_v2(
+        "Webhook relay",
+        "getWebhookRelay",
+        "The Gateway key, how many relay addresses exist, the last pull, the last problem and what waits at the Gateway",
+        "WebhookRelayState",
+    ),
+)
+def relay_status(request: Request, deps: Injected):
+    """Webhooks through Tico Gateway: the key, how many addresses, the last pull and what waits at the Gateway."""
+    store = deps.store
+    service: HookRelay = request.app.state.hook_relay
+    _readers(request)
+    with store.read() as c:
+        return {"relay": service.status(c)}
 
-    @app.post(
-        "/api/v2/triggers/{trigger_id}/relay/wake",
-        **api_v2(
-            "Webhook relay",
-            "setWebhookRelayWake",
-            "Say whether a delivery to the Gateway address starts a sleeping server (people who manage the trigger, and Agent Ops)",
-            "WebhookRelayWake",
-        ),
-    )
-    def relay_wake(request: Request, trigger_id: str, body: RelayWake):
-        """Whether a delivery to the Gateway address starts a sleeping server. HQ keeps the switch."""
-        return service.wake(request, trigger_id, body.wake, request.headers.get("idempotency-key"))
 
-    @app.post(
-        "/api/v2/triggers/{trigger_id}/relay/delete",
-        **api_v2(
-            "Webhook relay",
-            "deleteWebhookRelay",
-            "Remove the Gateway address; the trigger and its own address stay",
-            "WebhookRelayDeleted",
-        ),
-    )
-    def relay_delete(request: Request, trigger_id: str, body: Empty):
-        """Remove the Gateway address. The trigger's own address is untouched."""
-        return service.remove(request, trigger_id)
+@router.get(
+    "/api/v2/hooks/wake-url",
+    **api_v2(
+        "Webhook relay",
+        "getWebhookWakeUrl",
+        "The address Tico Gateway knocks on to start this server when a webhook waits for it, who set it and when (the owner)",
+        "WebhookWakeUrl",
+    ),
+)
+def wake_url_read(request: Request):
+    """The address Tico Gateway knocks on to start this server when a webhook waits for it, and who set it and when. Owner only."""
+    service: HookRelay = request.app.state.hook_relay
+    return service.wake_url(request)
+
+
+@router.put(
+    "/api/v2/hooks/wake-url",
+    **api_v2(
+        "Webhook relay",
+        "setWebhookWakeUrl",
+        "Set the wake address (https) or turn it off (url null); the answer carries the signing secret once, for the receiver (the owner; needs the Gateway key)",
+        "WebhookWakeUrlSet",
+        idempotency=KEYLESS,
+    ),
+)
+def wake_url_set(request: Request, body: WakeUrl):
+    """Set the wake address (`url`, https) or turn it off (`url: null`). The answer carries the Standard Webhooks signing
+    `secret` once, for the receiver; this server does not keep it. Owner only; needs the Gateway key."""
+    service: HookRelay = request.app.state.hook_relay
+    return service.set_wake_url(request, body.url, request.headers.get("idempotency-key"))
+
+
+@router.post(
+    "/api/v2/triggers/{trigger_id}/relay",
+    **api_v2(
+        "Webhook relay",
+        "createWebhookRelay",
+        "Give a trigger an address through Tico Gateway; the answer carries the secret once (people who manage the trigger, and Agent Ops)",
+        "WebhookRelayAddress",
+    ),
+)
+def relay_create(request: Request, trigger_id: str, body: Empty):
+    """An address through Tico Gateway for this trigger. The answer's `address` carries the secret and is shown only now."""
+    service: HookRelay = request.app.state.hook_relay
+    return service.make(request, trigger_id, request.headers.get("idempotency-key"))
+
+
+@router.post(
+    "/api/v2/triggers/{trigger_id}/relay/rotate",
+    **api_v2(
+        "Webhook relay",
+        "rotateWebhookRelay",
+        "Replace the Gateway address's secret; the old address stops at once and the new one is shown once",
+        "WebhookRelayAddress",
+    ),
+)
+def relay_rotate(request: Request, trigger_id: str, body: Empty):
+    """A new secret for the Gateway address; the old one stops working at once."""
+    service: HookRelay = request.app.state.hook_relay
+    return service.rotate(request, trigger_id, request.headers.get("idempotency-key"))
+
+
+@router.post(
+    "/api/v2/triggers/{trigger_id}/relay/wake",
+    **api_v2(
+        "Webhook relay",
+        "setWebhookRelayWake",
+        "Say whether a delivery to the Gateway address starts a sleeping server (people who manage the trigger, and Agent Ops)",
+        "WebhookRelayWake",
+    ),
+)
+def relay_wake(request: Request, trigger_id: str, body: RelayWake):
+    """Whether a delivery to the Gateway address starts a sleeping server. HQ keeps the switch."""
+    service: HookRelay = request.app.state.hook_relay
+    return service.wake(request, trigger_id, body.wake, request.headers.get("idempotency-key"))
+
+
+@router.post(
+    "/api/v2/triggers/{trigger_id}/relay/delete",
+    **api_v2(
+        "Webhook relay",
+        "deleteWebhookRelay",
+        "Remove the Gateway address; the trigger and its own address stay",
+        "WebhookRelayDeleted",
+    ),
+)
+def relay_delete(request: Request, trigger_id: str, body: Empty):
+    """Remove the Gateway address. The trigger's own address is untouched."""
+    service: HookRelay = request.app.state.hook_relay
+    return service.remove(request, trigger_id)

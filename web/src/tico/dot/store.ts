@@ -58,8 +58,8 @@ const ALL_CLASSES = Object.values(CLASS).filter(Boolean);
 /** The CSS animation on `.dot i` in each shape: a change between them gets the 400ms blend (motion.md 4). */
 const ANIM: Partial<Record<DotShape, 'blob' | 'think'>> = { rest: 'blob', write: 'blob', cannot: 'blob', think: 'think' };
 const FIRST = {
-  blob: { borderRadius: '43% 57% 55% 45%/38% 44% 56% 62%', transform: 'none' },
-  think: { borderRadius: '38% 62% 57% 43%/35% 45% 55% 65%', transform: 'scale(1.02)' },
+  blob: { transform: 'scale(1) rotate(0deg)' },
+  think: { transform: 'scale(1.02) rotate(0deg)' },
 };
 
 const CANNOT_MS = 2400;
@@ -184,7 +184,7 @@ export function createDot(): DotController {
       const { i } = parts(w);
       if (!i?.isConnected) continue;
       const cs = getComputedStyle(i);
-      out.set(w, { borderRadius: cs.borderRadius, transform: cs.transform });
+      out.set(w, { transform: cs.transform });
     }
     return out;
   }
@@ -270,14 +270,26 @@ export function createDot(): DotController {
       const { i } = parts(w);
       if (i) i.style.borderRadius = br;
     }
-    if (!speak && !lean && !morph && painting) {
+    const leanMoving = lean !== null && level >= 2 && (lean.end !== Infinity || t - lean.start < LEAN_IN_MS);
+    if (!speak && !leanMoving && !morph && painting) {
       painting();
       painting = null;
     }
   }
 
   function paint(): void {
-    if (!painting) painting = onFrame(frame);
+    if (painting) return;
+    let stopFrame: (() => void) | null = null;
+    let done = false;
+    painting = () => {
+      done = true;
+      stopFrame?.();
+    };
+    stopFrame = onFrame(frame);
+    if (done) {
+      stopFrame();
+      painting = null;
+    }
   }
 
   /* ---------- one-shots ---------- */
@@ -343,6 +355,7 @@ export function createDot(): DotController {
       case 'type': {
         leanCancel();
         const t = now();
+        if (lean && lean.end === Infinity && t - lean.start >= LEAN_IN_MS) break;
         const r = lean ? clamp((lean.end - t) / LEAN_OUT_MS) : 0;
         lean = { start: t - r * LEAN_IN_MS, end: Infinity };
         paint();
@@ -406,7 +419,9 @@ export function createDot(): DotController {
         lean.end = now() + LEAN_OUT_MS;
         leanCancel = after(LEAN_OUT_MS, () => {
           lean = null;
+          frame(now());
         });
+        paint();
         return;
       case 'fold':
         if (!held.fold) return;
@@ -490,18 +505,29 @@ export function createDot(): DotController {
     const onLand = () => shot(SHOTS.pulse(1.1, 320));
     w.addEventListener('motion:launch', onLaunch);
     w.addEventListener('motion:land', onLand);
-    // A Dot off screen stands still (motion.md 7).
+    // A Dot off screen or in a hidden document stands still (motion.md 7).
+    let intersecting = true;
+    const syncIdle = () => w.classList.toggle('is-idle', !intersecting || (typeof document !== 'undefined' && document.hidden));
     const io =
       typeof IntersectionObserver === 'undefined'
         ? null
-        : new IntersectionObserver((es) => es.forEach((e) => w.classList.toggle('is-idle', !e.isIntersecting)));
+        : new IntersectionObserver((es) => {
+            for (const e of es) {
+              intersecting = e.isIntersecting;
+              syncIdle();
+            }
+          });
     io?.observe(w);
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', syncIdle);
+    syncIdle();
     setMorph(morphE);
     render();
+    if (lean && !painting) frame(now());
     if (shown === 'write') breathRate(true);
     return () => {
       wrappers.delete(w);
       io?.disconnect();
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', syncIdle);
       w.removeEventListener('motion:launch', onLaunch);
       w.removeEventListener('motion:land', onLand);
     };

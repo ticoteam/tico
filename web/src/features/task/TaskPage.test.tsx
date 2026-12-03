@@ -1,6 +1,6 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActionsRoot, run } from '@/actions';
@@ -11,6 +11,7 @@ import { answered, answering } from './answered';
 import { pageVersionQuery, taskFilesQuery, type TaskData } from './queries';
 import { loadTask } from './routing';
 import { TaskChat, TaskPage } from './TaskPage';
+import { plainTaskUrl } from '@/test/taskReads';
 
 vi.mock('@/live/follow', () => ({ useFollow: vi.fn() }));
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
@@ -25,13 +26,15 @@ function holdReply() {
 const calls: string[] = [];
 const sent: { method: string; url: string; body: Record<string, unknown> }[] = [];
 /** Anything `reply` leaves (undefined) gets `base`'s answer. */
-function serve(reply: (url: string, method: string, body: Record<string, unknown>) => Reply | Promise<Reply> | undefined) {
-  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+/** `url` as plainTaskUrl reads it; `sent`, as sent. */
+function serve(reply: (url: string, method: string, body: Record<string, unknown>, sent: string) => Reply | Promise<Reply> | undefined) {
+  vi.stubGlobal('fetch', async (sentUrl: string, init?: RequestInit) => {
+    const url = plainTaskUrl(String(sentUrl));
     const method = init?.method ?? 'GET';
-    calls.push(`${method} ${String(url)}`);
+    calls.push(`${method} ${url}`);
     const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : {};
-    if (method !== 'GET') sent.push({ method, url: String(url), body });
-    const r = (await reply(String(url), method, body)) ?? base(String(url));
+    if (method !== 'GET') sent.push({ method, url, body });
+    const r = (await reply(url, method, body, String(sentUrl))) ?? base(url);
     return new Response(JSON.stringify(r.body), { status: r.status, headers: { 'Content-Type': 'application/json' } });
   });
 }
@@ -137,6 +140,11 @@ const people = (actors: { id: string; kind: string; name: string }[]) =>
 const details = () => show(<TaskPage task="12" tab="details" />, '/tasks/p1/12/details');
 const more = async () => fireEvent.click((await screen.findAllByRole('button', { name: 'More' }))[0] as HTMLElement);
 const lastMore = async () => fireEvent.click((await screen.findAllByRole('button', { name: 'More' })).at(-1) as HTMLElement);
+/** Details' Pages and files, unfolded: a count, its pictures and videos, then a row for each page, file and email. */
+const gallery = async () => {
+  fireEvent.click(await screen.findByRole('button', { name: /Pages and files/ }));
+  return screen.getByRole('region', { name: 'Pages and files' });
+};
 const addDialog = async () => {
   fireEvent.click(await screen.findByRole('button', { name: 'Add' }));
   fireEvent.click(await screen.findByRole('menuitem', { name: 'File or page' }));
@@ -170,7 +178,7 @@ describe('warming an opening task', () => {
     const manifest = holdReply();
     serve((url) => {
       if (url.endsWith('/tasks/%2312')) return { status: 200, body: detail(task({ conversation_id: 'room', documents: [] })) };
-      if (url.endsWith('/tasks/t1/files?all=1')) return manifest.promise;
+      if (url.endsWith('/tasks/t1/files?all=true')) return manifest.promise;
       return base(url);
     });
     const loaded = loadTask(queryClient, '12', 'details');
@@ -184,7 +192,7 @@ describe('warming an opening task', () => {
     }
   });
 
-  it('warms only the comments of a task’s own thread, the view its chat opens on', async () => {
+  it('warms a task’s own thread whole, as Comments opens on it (every session and the comments)', async () => {
     serve((url) => {
       if (url.endsWith('/tasks/%2312')) return { status: 200, body: detail(task({ conversation_id: 'room', documents: [] })) };
       if (url.endsWith('/api/v2/threads/room')) return { status: 200, body: { id: 'room', task_id: 't1' } };
@@ -193,18 +201,20 @@ describe('warming an opening task', () => {
     await loadTask(queryClient, '12', 'details');
     // the warm read is not waited for: it goes once the thread is read
     await waitFor(() => expect(calls.filter((c) => c.startsWith('GET /api/v2/threads/room/timeline'))).toHaveLength(1));
-    expect(calls.find((c) => c.startsWith('GET /api/v2/threads/room/timeline'))).toContain('comments=true');
+    const read = calls.find((c) => c.startsWith('GET /api/v2/threads/room/timeline'));
+    expect(read).not.toContain('comments=');
+    expect(read).not.toContain('session=');
   });
 
   it.each([['spec', 'f1'], [undefined, 'f2'], ['attachment-pdf', null], ['details', null]] as const)(
     'starts the page tab %s shows and never waits for the files',
     async (tab, file) => {
       const manifest = holdReply();
-      serve((url) => (url.endsWith('/tasks/t1/files?all=1') ? manifest.promise : base(url)));
+      serve((url) => (url.endsWith('/tasks/t1/files?all=true') ? manifest.promise : base(url)));
       try {
         // done while the manifest is still on its way: nothing reads what the warm-up finds
         await loadTask(queryClient, '12', tab);
-        expect(calls).toContain('GET /api/v2/tasks/t1/files?all=1');
+        expect(calls).toContain('GET /api/v2/tasks/t1/files?all=true');
         if (file) expect(calls).toContain(`GET /api/v2/pages/${file}`);
         else expect(calls.some((url) => url.startsWith('GET /api/v2/pages/'))).toBe(false);
         expect(queryClient.getQueryState(taskFilesQuery('t1').queryKey)?.fetchStatus).toBe('fetching');
@@ -219,10 +229,10 @@ describe('warming an opening task', () => {
 describe('one open task', () => {
   it('closed before its files are read, never opens itself again as they arrive', async () => {
     const manifest = holdReply();
-    serve((url) => (url.endsWith('/tasks/t1/files?all=1') ? manifest.promise : undefined));
+    serve((url) => (url.endsWith('/tasks/t1/files?all=true') ? manifest.promise : undefined));
     // the modal draws the task while its layer fades out: here it stays drawn after the address closes it
     const router = show(<TaskPage task="12" />, '/tasks/p1/12');
-    await waitFor(() => expect(calls).toContain('GET /api/v2/tasks/t1/files?all=1'));
+    await waitFor(() => expect(calls).toContain('GET /api/v2/tasks/t1/files?all=true'));
     await act(() => router.navigate({ to: '/tasks/p1', search: {}, replace: true } as never));
     manifest.resolve({ status: 200, body: { files: [] } });
     await waitFor(() => expect(queryClient.getQueryState(taskFilesQuery('t1').queryKey)?.status).toBe('success'));
@@ -265,42 +275,73 @@ describe('one open task', () => {
     expect(document.querySelector('.pane.page h1')?.textContent ?? '').toBe('');
   });
 
-  it('opens on the page that waits on the person, with every tab a link, and follows the task @s51 @s54 @s74 @s780 @s789', async () => {
+  it('opens on Details with no tab row: what waits on the person opens in the preview, and the task is followed @s51 @s54 @s74 @s780 @s789', async () => {
     serve(base);
     show(<TaskPage task="12" />);
     expect(await screen.findByRole('heading', { level: 1, name: 'Fix the sign-in page' })).toBeTruthy();
-    const tabs = screen.getByRole('navigation', { name: 'Fix the sign-in page pages' });
-    // the tab that opens is picked once the task's files are read (a file is a tab too)
-    await waitFor(() => expect(within(tabs).getByRole('link', { name: /QA report/ }).getAttribute('aria-current')).toBe('page'));
-    expect(within(tabs).getByRole('link', { name: /Spec/ }).getAttribute('href')).toBe('/tasks/p1/12/spec');
-    // An approval's view keeps Details under ⋯, not in the tab row.
-    expect(within(tabs).queryByRole('link', { name: 'Details' })).toBeNull();
-    expect(await screen.findByTitle('QA report')).toBeTruthy();
-    // where it sits is the frame's trail (shell/Trail.tsx): the where line names no pipeline
-    expect(screen.queryByRole('link', { name: 'Product' })).toBeNull();
+    expect(screen.queryByRole('navigation', { name: 'Fix the sign-in page pages' })).toBeNull();
+    expect(await screen.findByRole('heading', { name: /To leave Review/ })).toBeTruthy();
+    // no page opens by itself: the one that waits is a row of Pages and files, opening in the preview sheet
+    expect(screen.queryByTitle('QA report')).toBeNull();
+    const pages = await gallery();
+    expect(within(pages).getByRole('link', { name: /QA report/ }).getAttribute('href')).toBe('/tasks/p1/12/qa-report');
+    expect(within(pages).getByRole('link', { name: /Spec/ }).getAttribute('href')).toBe('/tasks/p1/12/spec');
+    // the crumb names the pipeline, which it opens
+    expect(screen.getByRole('link', { name: 'Product' }).getAttribute('href')).toBe('/tasks/p1');
     expect(vi.mocked(useFollow)).toHaveBeenCalledWith({ task: 't1' });
   });
 
-  it('says its one status line in the head; Paused links Fix to where it is fixed', async () => {
+  it('an old link to a page’s tab opens it in the preview, its decision at the foot', async () => {
+    serve(base);
+    show(<TaskPage task="12" tab="qa-report" />, '/tasks/p1/12/qa-report');
+    const sheet = await screen.findByRole('region', { name: 'QA report preview' });
+    expect(await within(sheet).findByTitle('QA report')).toBeTruthy();
+    expect(within(await within(sheet).findByRole('region', { name: 'The decision' })).getByRole('button', { name: 'Approve' })).toBeTruthy();
+  });
+
+  it('a page called Comments keeps its own slug: its preview opens, never the Comments tab', async () => {
+    serve(reads(task({ documents: [{ file_id: 'f3', name: 'Comments', version: 1 }], to_leave: [] } as unknown as Partial<TaskData>)));
+    show(<TaskPage task="12" tab="comments" />, '/tasks/p1/12/comments');
+    expect(await screen.findByRole('region', { name: 'Comments preview' })).toBeTruthy();
+  });
+
+  it('in Comments, answers the ask the address names when it has nothing to read; a page’s approval first in line is never offered there unseen', async () => {
+    const ship = { requirement_id: 'r2', line: 'Ship it?', met: false, may: ['ok', 'no'], shows: [] };
+    serve(reads(task({ to_leave: [task().to_leave![0], ship] } as unknown as Partial<TaskData>)));
+    show(<TaskChat task="12" />, '/tasks/p1/12?ask=r2');
+    const box = await screen.findByRole('region', { name: 'The decision' });
+    expect(await within(box).findByText('Ship it?')).toBeTruthy();
+    expect(within(box).queryByText(/QA report/)).toBeNull();
+    cleanup();
+    // no ask named: the page's approval comes first, so Comments points to it and decides nothing
+    show(<TaskChat task="12" />, '/tasks/p1/12');
+    expect(await screen.findByRole('button', { name: 'Review ›' })).toBeTruthy();
+    expect(screen.queryByRole('region', { name: 'The decision' })).toBeNull();
+  });
+
+  it('says its one status line in Comments; Paused links Fix to where it is fixed', async () => {
     const turn = { state: 'paused' as const, who: 'bot:a1', line: 'Birch has no computer', href: '#/settings/computers', requirement_id: null, since: null, until: null, ask: false };
     serve(reads(task({ to_leave: [], status_line: 'paused', turn })));
-    details();
+    show(<TaskChat task="12" />);
     const said = await screen.findByTitle('Birch has no computer');
-    expect(said.closest('.page-sub, header')).toBeTruthy();
     expect(within(said).getByRole('link', { name: 'Fix' }).getAttribute('href')).toBe('/settings/computers');
   });
 
-  it('names who has it beside their face in the head, on a page tab too', async () => {
+  it('names who has it in Details by face and full name, the name opening their page', async () => {
     people([{ id: 'bot:a1', kind: 'agent', name: 'Builder' }]);
     serve(reads(task({ to_leave: [] })));
-    show(<TaskPage task="12" />);
-    expect(await screen.findByRole('heading', { level: 1, name: 'Fix the sign-in page' })).toBeTruthy();
-    const who = await waitFor(() => document.querySelector('[data-target="task-owner:t1"]') as HTMLElement);
-    expect(await screen.findByRole('button', { name: 'Who has it: Builder' })).toBe(who);
-    expect(within(who).getByText('Builder')).toBeTruthy();
+    details();
+    const line = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[data-target="task-owner-line:t1"]');
+      if (!found) throw new Error('no owner line yet');
+      return found;
+    });
+    expect(within(line).getByText('Owner')).toBeTruthy();
+    expect(within(line).getByRole('link', { name: 'Builder' })).toBeTruthy();
+    expect(within(line).getByRole('button', { name: 'Give it to someone else' })).toBeTruthy();
   });
 
-  it('says the task another task blocks it on in the head, on a page tab too, linked and never by its id', async () => {
+  it('says the task another task blocks it on in the head, linked and never by its id', async () => {
     const id = '3f9c1d2e-7b4a-4c1e-9d2f-0a1b2c3d4e5f';
     const blocker = { id, number: 130, title: 'Matches cause check', status: 'open', direction: 'out', owner_id: 'bot:a1' };
     const turn = { state: 'tasks', who: id, line: 'Blocked by Matches cause check, in To do', requirement_id: 'dep:x', since: null, until: null, ask: false };
@@ -312,8 +353,6 @@ describe('one open task', () => {
     expect(head).toBeTruthy();
     expect(link.getAttribute('href')).toBe(`/task/${id}`);
     expect(head.textContent).not.toContain(id);
-    // a page tab, not Details
-    expect(screen.queryByText('Waiting on')).toBeNull();
   });
 
   it('says nothing in the head of a task blocking it that the reader may not open', async () => {
@@ -327,22 +366,10 @@ describe('one open task', () => {
     expect(head.querySelector('[title*="Salary"]')).toBeNull();
   });
 
-  it('says the task blocking it in the head of a sent-back approval’s tab too', async () => {
-    const id = '3f9c1d2e-7b4a-4c1e-9d2f-0a1b2c3d4e5f';
-    const blocker = { id, number: 130, title: 'Matches cause check', status: 'open', direction: 'out', owner_id: 'bot:a1' };
-    const turn = { state: 'tasks', who: id, line: 'Blocked by Matches cause check, in To do', requirement_id: 'dep:x', since: null, until: null, ask: false };
-    serve(reads(task({ relations: { depends_on: [blocker] }, turn } as Partial<TaskData>)));
-    show(<TaskPage task="12" />);
-    await waitFor(() => expect(document.querySelector('.tv.is-quiet')).toBeTruthy());
-    const where = document.querySelector('.pk-where') as HTMLElement;
-    expect(within(where).getByRole('link', { name: 'Blocked by Matches cause check, in To do' }).getAttribute('href')).toBe(`/task/${id}`);
-  });
-
   it.each([
-    ['a phone', 'cards', false],
-    ['a computer', 'sheets', false],
-    ['a computer, a sent-back approval', 'sheets', true],
-  ])('on %s, the wait is whole on its own line under the where line, whose picks never break', async (_, layout, quiet) => {
+    ['a phone', 'cards'],
+    ['a computer', 'sheets'],
+  ])('on %s, the wait is whole on its own line under the where line, whose stage never breaks', async (_, layout) => {
     const style = document.createElement('style');
     style.textContent = ['../../styles/parts.css', '../../pagekinds/pagekinds.css', './task.css'].map((f) => fs.readFileSync(new URL(f, here), 'utf8')).join('\n');
     document.head.append(style);
@@ -352,9 +379,9 @@ describe('one open task', () => {
       const blocker = { id, number: 130, title: 'Matches cause check', status: 'open', direction: 'out', owner_id: 'bot:a1' };
       const turn = { state: 'tasks', who: id, line: 'Blocked by Matches cause check, in To do', requirement_id: 'dep:x', since: null, until: null, ask: false };
       people([{ id: 'bot:a1', kind: 'agent', name: 'Engineering Manager' }]);
-      serve(reads(task({ ...(!quiet && { to_leave: [] }), relations: { depends_on: [blocker] }, turn } as Partial<TaskData>)));
+      serve(reads(task({ to_leave: [], relations: { depends_on: [blocker] }, turn } as Partial<TaskData>)));
       show(<TaskPage task="12" />);
-      await waitFor(() => expect(document.querySelector(quiet ? '.tv.is-quiet .pk-where' : '.tv:not(.is-quiet) .pk-where')).toBeTruthy());
+      await waitFor(() => expect(document.querySelector('.tv .pk-where')).toBeTruthy());
       const where = document.querySelector('.tv .pk-where') as HTMLElement;
       expect([getComputedStyle(where).flexWrap, getComputedStyle(where).height]).toEqual(['wrap', 'auto']);
       const link = await within(where).findByRole('link', { name: 'Blocked by Matches cause check, in To do' });
@@ -362,14 +389,10 @@ describe('one open task', () => {
       expect(wait.parentElement).toBe(where);
       expect([getComputedStyle(wait).flexBasis, getComputedStyle(wait).whiteSpace, getComputedStyle(wait).textOverflow]).toEqual(['100%', 'normal', 'clip']);
       expect(getComputedStyle(link).textDecoration).toContain('underline');
-      if (quiet) return;
-      const owner = where.querySelector('[data-target="task-owner:t1"]') as HTMLElement;
-      expect([getComputedStyle(owner).flexShrink, getComputedStyle(owner).whiteSpace]).toEqual(['0', 'nowrap']);
       // a long stage's name is cut short within the head; its button names it whole
       const stage = screen.getByRole('button', { name: 'Stage: Review' });
       expect(getComputedStyle(stage).maxWidth).toBe('100%');
       expect(getComputedStyle(within(stage).getByText('Review')).textOverflow).toBe('ellipsis');
-      expect(getComputedStyle(within(owner).getByText('Engineering Manager')).textOverflow).toBe('ellipsis');
       if (layout !== 'cards') return;
       // a press, var(--ctl) high and centered on its 22 high row, reaches (--ctl - 22) / 2 past it each way: rows that far
       // apart never share one (read from the sheet: jsdom computes no var() in a gap); the wait's link has none
@@ -404,7 +427,8 @@ describe('one open task', () => {
     serve(base);
     details();
     fireEvent.click(await screen.findByRole('button', { name: 'Stage: Review' }));
-    expect(await screen.findByRole('menuitem', { name: 'Build' })).toBeTruthy();
+    const sheet = await screen.findByRole('dialog', { name: 'Product' });
+    expect(await within(sheet).findByRole('button', { name: 'Build' })).toBeTruthy();
     expect(calls.filter((url) => url.startsWith('GET /api/v2/pipelines'))).toEqual(['GET /api/v2/pipelines']);
     expect(calls).not.toContain('GET /api/v2/needs-you?limit=200');
   });
@@ -417,9 +441,10 @@ describe('one open task', () => {
       return base(url);
     });
     details();
-    fireEvent.click(await screen.findByRole('button', { name: 'Stage: Done' }));
-    expect(await screen.findByRole('menuitem', { name: 'Build' })).toBeTruthy();
-    expect(calls).toContain('GET /api/v2/pipelines/p1');
+    fireEvent.click(await screen.findByRole('button', { name: 'Stage: ✓ Done' }));
+    const sheet = await screen.findByRole('dialog', { name: 'Product' });
+    expect(within(sheet).getByRole('button', { name: 'Reopen' })).toBeTruthy();
+    await waitFor(() => expect(calls).toContain('GET /api/v2/pipelines/p1'));
   });
 
   it('shows an approval at once and takes it back with the server’s reason when refused @s109', async () => {
@@ -431,7 +456,7 @@ describe('one open task', () => {
         );
       return base(url);
     });
-    show(<TaskPage task="12" />);
+    show(<TaskPage task="12" tab="qa-report" />, '/tasks/p1/12/qa-report');
     const card = await screen.findByRole('region', { name: 'The decision' });
     const approve = within(card).getByRole('button', { name: 'Approve' });
     await waitFor(() => expect(approve).toHaveProperty('disabled', false));
@@ -441,8 +466,8 @@ describe('one open task', () => {
       expect(held?.to_leave?.find((r) => r.requirement_id === 'r1')?.met).toBe(true);
     });
     await waitFor(() => expect(calls.some((c) => c.includes('/asks/r1/answer'))).toBe(true));
-    const tabs = screen.getByRole('navigation', { name: 'Fix the sign-in page pages' });
-    expect(within(tabs).getByRole('link', { name: /QA report/ }).getAttribute('aria-current')).toBe('page');
+    // the preview keeps its footer through the send, so the refusal is said where Approve was pressed
+    expect(screen.getByRole('region', { name: 'QA report preview' })).toBeTruthy();
     await act(async () => refuse());
     expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'The QA report has no checks yet');
     await waitFor(() => {
@@ -465,7 +490,7 @@ describe('one open task', () => {
     expect(read).not.toContain('comments=true');
   });
 
-  it('an old link to an agent’s session as the page: the one chat beside the task heads it, a way back, the decision over its box; the page a tab of its own', async () => {
+  it('an old link to an agent’s session as the page: the one chat beside the task heads it, a way back, and what waits as Review › over its box', async () => {
     people([{ id: 'bot:r2', kind: 'agent', name: 'Rowan Reviewer' }]);
     serve((url) => {
       if (url.includes('/api/v2/tasks/%2312') || url.endsWith('/api/v2/tasks/t1'))
@@ -481,20 +506,17 @@ describe('one open task', () => {
       </>,
       '/tasks/p1/12/chat?session=bot%3Ar2',
     );
-    expect(await screen.findByRole('link', { name: 'Rowan Reviewer' })).toBeTruthy();
     expect(await screen.findByRole('textbox', { name: 'Message Rowan Reviewer' })).toBeTruthy();
-    // never two conversations: the page names a tab of its own, the session kept for the chat beside it
-    await waitFor(() => expect(router.state.location.search).toMatchObject({ task: 12, 'task.tab': 'qa-report', 'task.session': 'bot:r2' }));
+    // never two conversations: the page is Details, the old chat address and the session kept for the chat beside it
+    await waitFor(() => expect(router.state.location.search).toMatchObject({ task: 12, 'task.tab': 'chat', 'task.session': 'bot:r2' }));
     expect(screen.getAllByRole('textbox', { name: 'Message Rowan Reviewer' })).toHaveLength(1);
-    // the decision over the chat's box, once (the page's dock is a phone's)
-    await screen.findAllByRole('region', { name: 'The decision' });
-    const boxes = screen.getAllByRole('region', { name: 'The decision' }).filter((b) => !b.closest('.dock'));
-    expect(boxes).toHaveLength(1);
-    expect(within(boxes[0]!).getByRole('button', { name: 'Approve' })).toBeTruthy();
+    // over the chat's box, the page that waits is Review ›, opening its preview: never its Approve unseen
+    expect(await screen.findByRole('button', { name: 'Review ›' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
     expect(calls.some((c) => c.includes('/threads/room/timeline') && c.includes('session=bot%3Ar2'))).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: 'Back to comments' }));
-    await waitFor(() => expect(router.state.location.search).toEqual({ task: 12, list: 'p1', 'task.tab': 'qa-report' }));
-    expect(await screen.findByRole('textbox', { name: 'Add a comment' })).toBeTruthy();
+    await waitFor(() => expect(router.state.location.search).toEqual({ task: 12, list: 'p1', 'task.tab': 'chat' }));
+    expect(await screen.findByRole('textbox', { name: 'Comment' })).toBeTruthy();
   });
 
   it('moves past what is missing only with a reason the person gives', async () => {
@@ -506,7 +528,7 @@ describe('one open task', () => {
     });
     details();
     fireEvent.click(await screen.findByRole('button', { name: 'Stage: Review' }));
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Ship' }));
+    fireEvent.click(await within(await screen.findByRole('dialog', { name: 'Product' })).findByRole('button', { name: 'Next: Ship' }));
     const dialog = await screen.findByRole('dialog', { name: 'Move to Ship?' });
     expect(within(dialog).getByText('QA report approved: not yet')).toBeTruthy();
     const anyway = within(dialog).getByRole('button', { name: 'Move anyway' });
@@ -514,6 +536,7 @@ describe('one open task', () => {
     fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: 'The owner checked it by hand' } });
     fireEvent.click(anyway);
     await waitFor(() => expect(sent.at(-1)?.body).toEqual({ to: 's3', why: 'The owner checked it by hand' }));
+    // moved: the dialog and the stage sheet both go
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
 
@@ -616,7 +639,7 @@ describe('one open task', () => {
       versions: [{ n: 2, by: 'bot:a1', created_at: '2026-11-02T10:00:00Z', mime: 'text/plain', url: '/api/v2/files/f6?v=2', answers: [], ask: null }],
     };
     serve((url) => {
-      if (url.endsWith('/api/v2/tasks/t1/files?all=1')) return { status: 200, body: { files: [notes] } };
+      if (url.endsWith('/api/v2/tasks/t1/files?all=true')) return { status: 200, body: { files: [notes] } };
       if (url.endsWith('/api/v2/files/f6/info')) return { status: 200, body: { file: { id: 'f6', name: 'notes.txt', title: 'Launch notes', mime: 'text/plain', library_kind: 'document', version: 2 } } };
       if (url.endsWith('/api/v2/files/f6/versions')) return { status: 200, body: { versions: [{ version: 2, current: true, mime: 'text/plain', name: 'notes.txt' }] } };
       if (url.endsWith('/api/v2/files/f6/versions/2')) return { status: 200, body: 'Ship on Friday after the review.' };
@@ -717,7 +740,7 @@ describe('a page’s versions, a new page and a picture', () => {
     (t.documents![0] as { versions: unknown }).versions = listed;
     t.to_leave = [{ requirement_id: 'r1', line: 'Spec approved', met: false, may: ['ok', 'no'], approval: { document: 'Spec', file_id: 'f1', version: 1 } } as never];
     serve((url) => (url.includes('/api/v2/tasks/%2312') || url.endsWith('/api/v2/tasks/t1') ? { status: 200, body: detail(t) } : (html(url) ?? base(url))));
-    show(<TaskPage task="12" />, '/tasks/p1/12');
+    show(<TaskPage task="12" tab="spec" />, '/tasks/p1/12/spec');
     expect((await frame('Spec, v1')).getAttribute('srcdoc')).toContain('Sign in with your email.');
   });
 
@@ -735,7 +758,7 @@ describe('a page’s versions, a new page and a picture', () => {
 
   it('shows the live page only while it is the version pinned; else that version’s own text @approvals', async () => {
     pinnedAt(2, { src: 'about:blank', version: 3 });
-    show(<TaskPage task="12" />, '/tasks/p1/12');
+    show(<TaskPage task="12" tab="spec" />, '/tasks/p1/12/spec');
     expect((await frame('Spec')).getAttribute('srcdoc')).toContain('Sign in with your email or phone.');
   });
 
@@ -763,7 +786,7 @@ describe('a page’s versions, a new page and a picture', () => {
     serve((url) =>
       url.includes('/api/v2/tasks/%2312') || url.endsWith('/api/v2/tasks/t1')
         ? { status: 200, body: detail(t) }
-        : url.endsWith('/tasks/t1/files?all=1')
+        : url.endsWith('/tasks/t1/files?all=true')
           ? { status: 200, body: { files: [page] } }
           : url.endsWith('/api/v2/pages/f7')
             ? { status: 200, body: { page: { src: 'about:blank', version: 2 } } }
@@ -771,13 +794,13 @@ describe('a page’s versions, a new page and a picture', () => {
               ? { status: 200, body: '<p>The plan as it was.</p>' }
               : base(url),
     );
-    show(<TaskPage task="12" />, '/tasks/p1/12');
+    show(<TaskPage task="12" tab="plan" />, '/tasks/p1/12/plan');
     expect((await frame('Plan')).getAttribute('srcdoc')).toContain('The plan as it was.');
   });
 
   it('with a version pinned, picking the newest names it, so it does not snap back to the pin @approvals', async () => {
     pinnedAt(1, { src: 'about:blank', version: 2 });
-    show(<TaskPage task="12" />, '/tasks/p1/12');
+    show(<TaskPage task="12" tab="spec" />, '/tasks/p1/12/spec');
     fireEvent.click(await screen.findByRole('button', { name: 'Version 1' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: /v2/ }));
     expect(await screen.findByRole('button', { name: 'Version 2' })).toBeTruthy();
@@ -799,6 +822,19 @@ describe('a page’s versions, a new page and a picture', () => {
     expect(marked.getAttribute('srcdoc')).toMatch(/<del[^>]*>email\.<\/del> <ins[^>]*>email or phone\.<\/ins>/);
     expect(screen.getByRole('button', { name: '1 change' }).getAttribute('aria-pressed')).toBe('true');
     expect(screen.getByRole('button', { name: 'Next change' })).toBeTruthy();
+  });
+
+  it('opens the newest version without reading the one before until the browser is idle, then counts its changes', async () => {
+    const idle: (() => void)[] = [];
+    vi.stubGlobal('requestIdleCallback', (fn: () => void) => idle.push(fn));
+    vi.stubGlobal('cancelIdleCallback', () => {});
+    serve((url) => (url.includes('/api/v2/tasks/%2312') || url.endsWith('/api/v2/tasks/t1') ? { status: 200, body: detail(withVersions()) } : (html(url) ?? base(url))));
+    show(<TaskPage task="12" tab="spec" />, '/tasks/p1/12/spec');
+    expect(await screen.findByRole('button', { name: 'Changes' })).toBeTruthy();
+    await waitFor(() => expect(idle.length).toBeGreaterThan(0));
+    expect(calls.filter((c) => c.includes('/api/v2/files/f1?v='))).toEqual([]);
+    act(() => idle.splice(0).forEach((fn) => fn()));
+    expect(await screen.findByRole('button', { name: '1 change' })).toBeTruthy();
   });
 
   it('shows the selected older version even if the read for its change count fails', async () => {
@@ -870,7 +906,7 @@ describe('a page’s versions, a new page and a picture', () => {
       writers: [],
       versions: [{ n: 1, by: 'bot:a1', created_at: '2026-11-02T10:00:00Z', mime: 'image/png', url: '/api/v2/files/f5?v=1', answers: [], ask: null }],
     };
-    serve((url) => (url.endsWith('/api/v2/tasks/t1/files?all=1') ? { status: 200, body: { files: [pic] } } : base(url)));
+    serve((url) => (url.endsWith('/api/v2/tasks/t1/files?all=true') ? { status: 200, body: { files: [pic] } } : base(url)));
     show(<TaskPage task="12" tab="details" file="f5" />, '/tasks/p1/12/details?file=f5');
     fireEvent.click(await screen.findByRole('button', { name: 'Sign-in screen, full size' }));
     expect(await screen.findByRole('dialog', { name: 'Sign-in screen' })).toBeTruthy();
@@ -930,11 +966,11 @@ describe('the task’s More menu', () => {
     await waitFor(() => expect(sent.at(-1)).toMatchObject({ url: '/api/v2/tasks/t1/move', body: { to: 'reopen', why: 'The fix broke on Safari' } }));
   });
 
-  it('asks why when the stage picker reopens a finished task', async () => {
+  it('asks why when the stage sheet reopens a finished task', async () => {
     serve(reads(task({ status: 'done' } as Partial<TaskData>)));
     details();
-    fireEvent.click(await screen.findByRole('button', { name: 'Stage: Done' }));
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Reopen' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Stage: ✓ Done' }));
+    fireEvent.click(within(await screen.findByRole('dialog', { name: 'Product' })).getByRole('button', { name: 'Reopen' }));
     const dialog = await screen.findByRole('dialog', { name: 'Reopen it?' });
     expect(sent).toEqual([]);
     fireEvent.change(within(dialog).getByRole('textbox', { name: 'Why reopen it?' }), { target: { value: 'Still broken' } });
@@ -1212,7 +1248,7 @@ describe('a task’s files and pages @s56 @s76 @s780', () => {
   };
   /** The task with one page (QA report) the person manages, and one picture. */
   const files = (url: string): Reply | undefined => {
-    if (url.endsWith('/api/v2/tasks/t1/files?all=1')) return { status: 200, body: { files: [shot] } };
+    if (url.endsWith('/api/v2/tasks/t1/files?all=true')) return { status: 200, body: { files: [shot] } };
     if (url.endsWith('/api/v2/pages/f2')) return { status: 200, body: { page, can_manage: true, can_delete: true } };
     return reads(task({ documents: [{ file_id: 'f2', name: 'QA report', version: 1 }], to_leave: [] } as unknown as Partial<TaskData>))(url);
   };
@@ -1264,44 +1300,33 @@ describe('a task’s files and pages @s56 @s76 @s780', () => {
     await waitFor(() => expect((router.state.location.search as Record<string, unknown>)['task.file']).toBeUndefined());
   });
 
-  it('puts its pictures and videos first, newest first, and opens one over the tab it is on', async () => {
+  it('gathers its pictures and videos, newest first, and its pages and files in Details, each opening a layer up', async () => {
     const at = (id: string, mime: string, created_at: string, more: Record<string, unknown> = {}) => ({
       n: 1, by: 'bot:a1', created_at, mime, url: `/api/v2/files/${id}?v=1`, answers: [], ask: null, poster_url: null, thumb_url: null, ...more,
     });
     const cut = { ...shot, id: 'v1', name: 'cut.mp4', title: 'Beach cut', mime: 'video/mp4', current_version: 1, versions: [at('v1', 'video/mp4', '2026-11-03T10:00:00Z', { poster_url: '/api/v2/files/v1/poster?v=1' })] };
     const notes = { ...shot, id: 'n1', name: 'notes.txt', title: 'Shot list', mime: 'text/plain', current_version: 1, versions: [at('n1', 'text/plain', '2026-11-04T10:00:00Z')] };
     const old = { ...shot, id: 'p0', title: 'Old frame', archived: true };
-    serve((url) => (url.endsWith('/api/v2/tasks/t1/files?all=1') ? { status: 200, body: { files: [notes, shot, old, cut] } } : files(url)));
+    serve((url) => (url.endsWith('/api/v2/tasks/t1/files?all=true') ? { status: 200, body: { files: [notes, shot, old, cut] } } : files(url)));
     const router = details();
-    const strip = await screen.findByRole('list', { name: 'Pictures and videos' });
+    const pages = await gallery();
+    const strip = await within(pages).findByRole('list', { name: 'Pictures and videos' });
     // newest first, pictures and videos only: the archived picture and the text file are not in it
     expect(within(strip).getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual(['Beach cut', 'Sign-in screen']);
     expect(strip.querySelector('img')?.getAttribute('src')).toBe('/api/v2/files/v1/poster?v=1');
     // a task may have many: each is read only as it nears the screen
     expect([...strip.querySelectorAll('img')].map((img) => img.getAttribute('loading'))).toEqual(['lazy', 'lazy']);
-    // first: before the tab's own body; Details' Files keeps only what is not a picture or a video
-    await waitFor(() => expect(document.querySelector('.dt-file[title="Shot list"]')).toBeTruthy());
-    const rows = [...document.querySelectorAll('.dt-file')].map((row) => row.getAttribute('title'));
-    expect(rows).toEqual(['Shot list']);
-    expect(strip.compareDocumentPosition(screen.getByText('Has it')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    // a video is not a tab of its own, as a picture is not: the strip opens it
-    const tabs = screen.getByRole('navigation', { name: / pages$/ });
-    expect(within(tabs).getByRole('link', { name: /Shot list/ })).toBeTruthy();
-    expect(within(tabs).queryByRole('link', { name: /Beach cut/ })).toBeNull();
+    // then its pages and other files, each a row that opens in the preview: a video is not one, the strip opens it
+    await waitFor(() => expect(pages.querySelector('.dt-file[title="Shot list"]')).toBeTruthy());
+    expect([...pages.querySelectorAll('.dt-file')].map((row) => row.getAttribute('title'))).toEqual(['QA report', 'Shot list']);
+    expect(within(pages).queryByRole('link', { name: /Beach cut/ })).toBeNull();
+    // the count is every one of them
+    expect(within(pages).getByText('4')).toBeTruthy();
     fireEvent.click(within(strip).getByRole('button', { name: 'Beach cut' }));
     await waitFor(() => expect((router.state.location.search as Record<string, unknown>)['task.file']).toBe('v1'));
   });
 
-  it('opens a picture from the top over a page tab and leaves the page’s version and comparison as they were', async () => {
-    serve(files);
-    const router = show(<TaskPage task="12" tab="qa-report" />, '/tasks/p1/12/qa-report?v=1&vs=1');
-    const strip = await screen.findByRole('list', { name: 'Pictures and videos' });
-    fireEvent.click(within(strip).getByRole('button', { name: 'Sign-in screen' }));
-    await waitFor(() => expect((router.state.location.search as Record<string, unknown>)['task.file']).toBe('f9'));
-    expect(router.state.location.search).toMatchObject({ 'task.tab': 'qa-report', 'task.v': 1, 'task.vs': 1 });
-  });
-
-  it('a file over a page tab: its versions are its own, Next steps in place, and Back returns to the page as it was', async () => {
+  it('a file over Details: its versions are its own, Next steps in place, and Back returns to Details as it was', async () => {
     const notes = {
       ...shot,
       id: 'n1',
@@ -1311,12 +1336,11 @@ describe('a task’s files and pages @s56 @s76 @s780', () => {
       current_version: 1,
       versions: [{ n: 1, by: 'bot:a1', created_at: '2026-11-04T10:00:00Z', mime: 'text/plain', url: '/api/v2/files/n1?v=1', answers: [], ask: null }],
     };
-    serve((url) => (url.endsWith('/api/v2/tasks/t1/files?all=1') ? { status: 200, body: { files: [shot, notes] } } : files(url)));
-    const router = show(<TaskPage task="12" tab="qa-report" file="f9" />, '/tasks/p1?task=12&list=p1&task.tab=qa-report&task.file=f9&task.v=1');
+    serve((url) => (url.endsWith('/api/v2/tasks/t1/files?all=true') ? { status: 200, body: { files: [shot, notes] } } : files(url)));
+    const router = show(<TaskPage task="12" tab="details" file="f9" />, '/tasks/p1?task=12&list=p1&task.tab=details&task.file=f9&task.v=1');
     const words = () => router.state.location.search as Record<string, unknown>;
-    // named for the tab under it, never Details
-    const back = await screen.findByRole('button', { name: 'Back to QA report' });
-    expect(screen.queryByRole('button', { name: 'Back to Details' })).toBeNull();
+    // named for what is under it
+    const back = await screen.findByRole('button', { name: 'Back to Details' });
     // the file's version and comparison are its own words: the page's v stays, and it gets no vs
     await lastMore();
     fireEvent.click(screen.getByRole('menuitem', { name: 'Versions' }));
@@ -1325,55 +1349,95 @@ describe('a task’s files and pages @s56 @s76 @s780', () => {
     await lastMore();
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Compare' }));
     await waitFor(() => expect(words()['task.fvs']).toBe(2));
-    expect(words()).toMatchObject({ 'task.tab': 'qa-report', 'task.v': 1 });
+    expect(words()).toMatchObject({ 'task.tab': 'details', 'task.v': 1 });
     expect(words()['task.vs']).toBeUndefined();
     // Next: the next file in its place, over the same tab, no step in the history
     const steps = router.history.length;
     fireEvent.click(screen.getByRole('button', { name: 'Next' }));
     await waitFor(() => expect(words()['task.file']).toBe('n1'));
-    expect(words()).toMatchObject({ 'task.tab': 'qa-report', 'task.v': 1 });
+    expect(words()).toMatchObject({ 'task.tab': 'details', 'task.v': 1 });
     expect(words()['task.fv']).toBeUndefined();
     expect(router.history.length).toBe(steps);
-    // Back: the page as it was read
+    // Back: Details as it was
     fireEvent.click(back);
     await waitFor(() => expect(words()['task.file']).toBeUndefined());
-    expect(words()).toMatchObject({ 'task.tab': 'qa-report', 'task.v': 1 });
+    expect(words()).toMatchObject({ 'task.tab': 'details', 'task.v': 1 });
     expect(router.history.length).toBe(steps);
   });
 
-  it('Remove from a file over a page tab goes back to that tab', async () => {
+  it('Remove from a file over Details goes back to Details', async () => {
     serve(files);
-    const router = show(<TaskPage task="12" tab="qa-report" file="f9" />, '/tasks/p1/12/qa-report?file=f9');
-    await screen.findByRole('button', { name: 'Back to QA report' });
+    const router = show(<TaskPage task="12" tab="details" file="f9" />, '/tasks/p1/12/details?file=f9');
+    await screen.findByRole('button', { name: 'Back to Details' });
     await lastMore();
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Remove file' }));
     await waitFor(() => expect((router.state.location.search as Record<string, unknown>)['task.file']).toBeUndefined());
-    expect(router.state.location.search).toMatchObject({ 'task.tab': 'qa-report' });
+    expect(router.state.location.search).toMatchObject({ 'task.tab': 'details' });
   });
 
-  it('an old link to a video’s own tab opens that video over the page, at the version it named', async () => {
+  it('an old link to a video’s own tab opens that video over Comments, at the version it named', async () => {
     const at = (n: number) => ({ n, by: 'bot:a1', created_at: `2026-11-0${n}T10:00:00Z`, mime: 'video/mp4', url: `/api/v2/files/v1?v=${n}`, answers: [], ask: null, poster_url: null });
     const cut = { ...shot, id: 'v1', name: 'beach-cut.mp4', title: '', mime: 'video/mp4', current_version: 2, versions: [at(1), at(2)] };
-    serve((url) => (url.endsWith('/api/v2/tasks/t1/files?all=1') ? { status: 200, body: { files: [cut] } } : files(url)));
+    serve((url) => (url.endsWith('/api/v2/tasks/t1/files?all=true') ? { status: 200, body: { files: [cut] } } : files(url)));
     const router = show(<TaskPage task="12" tab="beach-cut-mp4" />, '/tasks/p1/12/beach-cut-mp4?v=1');
-    await waitFor(() => expect(router.state.location.search).toMatchObject({ 'task.tab': 'qa-report', 'task.file': 'v1', 'task.fv': 1 }));
+    await waitFor(() => expect(router.state.location.search).toMatchObject({ 'task.file': 'v1', 'task.fv': 1 }));
     expect((router.state.location.search as Record<string, unknown>)['task.v']).toBeUndefined();
+    // over Comments: the old slug leaves the address, no preview with it
+    expect((router.state.location.search as Record<string, unknown>)['task.tab']).toBeUndefined();
   });
 
-  it('names the tab of a file opened with no tab, leaving the page’s version the page’s and the file at its newest', async () => {
+  it('a file opened with no tab opens over Comments at its newest, the address’s other words kept', async () => {
     serve(files);
     const router = show(<TaskPage task="12" file="f9" />, '/tasks/p1?task=12&list=p1&task.file=f9&task.v=1');
-    await waitFor(() => expect(router.state.location.search).toMatchObject({ 'task.tab': 'qa-report', 'task.file': 'f9', 'task.v': 1 }));
-    expect((router.state.location.search as Record<string, unknown>)['task.fv']).toBeUndefined();
     expect(await screen.findByRole('button', { name: 'Sign-in screen, full size' })).toBeTruthy();
+    expect(router.state.location.search).toMatchObject({ 'task.file': 'f9', 'task.v': 1 });
+    expect((router.state.location.search as Record<string, unknown>)['task.tab']).toBeUndefined();
+    expect((router.state.location.search as Record<string, unknown>)['task.fv']).toBeUndefined();
     expect(screen.queryByAltText('Sign-in screen, v1')).toBeNull();
+  });
+
+  describe('an open file reads its earlier versions as it opens (the listing holds its current one)', () => {
+    const newest = { ...shot, versions: shot.versions.slice(1) };
+    /** The listing with the current version alone; the file's own versions read answers `history`. */
+    const serveHistory = (history: () => Reply) =>
+      serve((url, _method, _body, sent) =>
+        sent.endsWith('/api/v2/tasks/t1/files?all=true&file=f9') ? history() : url.endsWith('/api/v2/tasks/t1/files?all=true') ? { status: 200, body: { files: [newest] } } : files(url),
+      );
+    const failed = { status: 500, body: { error: { code: 'internal', detail: 'no' } } };
+
+    it('reads that file alone, and offers Try again on its versions when that read fails', async () => {
+      let answer: Reply = failed;
+      let asked = 0;
+      // answered only as the file's own read (`file=f9`), never as the task's whole listing
+      serveHistory(() => (asked++, answer));
+      show(<TaskPage task="12" file="f9" />, '/tasks/p1?task=12&list=p1&task.file=f9');
+      await screen.findByRole('button', { name: 'Sign-in screen, full size' });
+      await lastMore();
+      const again = await screen.findByRole('menuitem', { name: /Not read/ });
+      // no Compare with one side unknown, and no list that looks like the only version
+      expect(screen.queryByRole('menuitem', { name: 'Compare' })).toBeNull();
+      expect(asked).toBe(1);
+      answer = { status: 200, body: { files: [shot] } };
+      fireEvent.click(again);
+      await waitFor(() => expect(asked).toBe(2));
+      await lastMore();
+      expect(await screen.findByRole('menuitem', { name: 'Compare' })).toBeTruthy();
+      expect(screen.queryByRole('menuitem', { name: /Not read/ })).toBeNull();
+    });
+
+    it('a comparison the address names says its versions did not load, never one side alone', async () => {
+      serveHistory(() => failed);
+      show(<TaskPage task="12" file="f9" />, '/tasks/p1?task=12&list=p1&task.file=f9&task.fvs=1');
+      expect(await screen.findByText(/Its versions didn't load/)).toBeTruthy();
+      expect(screen.queryByAltText('Sign-in screen, v2')).toBeNull();
+    });
   });
 
   describe('an open file at a version past its listing (it keeps only the newest)', () => {
     const newest = { ...shot, versions: shot.versions.slice(1) };
     const at = '/tasks/p1?task=12&list=p1&task.tab=qa-report&task.file=f9&task.fv=1';
     const serveMeta = (meta: Reply) =>
-      serve((url) => (url.endsWith('/api/v2/tasks/t1/files?all=1') ? { status: 200, body: { files: [newest] } } : url.endsWith('/api/v2/files/f9/meta?v=1') ? meta : files(url)));
+      serve((url) => (url.endsWith('/api/v2/tasks/t1/files?all=true') ? { status: 200, body: { files: [newest] } } : url.endsWith('/api/v2/files/f9/meta?v=1') ? meta : files(url)));
 
     it('is read by the file’s id, never shown at its current version', async () => {
       serveMeta({ status: 200, body: { name: 'shot-old.png', content_type: 'image/png', size: 10 } });
@@ -1404,34 +1468,36 @@ describe('a task’s files and pages @s56 @s76 @s780', () => {
     });
     /** The task, its files in the server's order, opened at the old address `at`: the words it lands on. */
     const land = async (list: unknown[], at: string) => {
-      serve((url) => (url.endsWith('/api/v2/tasks/t1/files?all=1') ? { status: 200, body: { files: list } } : files(url)));
+      serve((url) => (url.endsWith('/api/v2/tasks/t1/files?all=true') ? { status: 200, body: { files: list } } : files(url)));
       const slug = at.split('?')[0]!.split('/').at(-1)!;
       const router = show(<TaskPage task="12" tab={slug} />, `/tasks/p1/12/${at}`);
       await waitFor(() => expect((router.state.location.search as Record<string, unknown>)['task.tab']).not.toBe(slug));
+      // the old slug goes: Comments, with the video it named over it
+      expect((router.state.location.search as Record<string, unknown>)['task.tab']).toBeUndefined();
       return router.state.location.search as Record<string, unknown>;
     };
     // Two videos named alike had beach-cut and beach-cut-2, in the server's order: the newer one is second.
     const twins = [made('v1', 'Beach cut', 'video/mp4', 1), made('v2', 'Beach cut', 'video/mp4', 3)];
 
     it('opens the video a -2 slug named', async () => {
-      expect(await land(twins, 'beach-cut-2?v=1')).toMatchObject({ 'task.tab': 'qa-report', 'task.file': 'v2', 'task.fv': 1 });
+      expect(await land(twins, 'beach-cut-2?v=1')).toMatchObject({ 'task.file': 'v2', 'task.fv': 1 });
     });
 
     it('opens the first of two videos named alike, never the newer one', async () => {
-      expect(await land(twins, 'beach-cut')).toMatchObject({ 'task.tab': 'qa-report', 'task.file': 'v1' });
+      expect(await land(twins, 'beach-cut')).toMatchObject({ 'task.file': 'v1' });
     });
 
     it('opens the video, never the PDF of its name that took the slug after it', async () => {
       const list = [made('v1', 'Promo', 'video/mp4', 1), made('d1', 'Promo', 'application/pdf', 2)];
-      expect(await land(list, 'promo')).toMatchObject({ 'task.tab': 'qa-report', 'task.file': 'v1' });
+      expect(await land(list, 'promo')).toMatchObject({ 'task.file': 'v1' });
       // the PDF keeps the slug it had beside the video
-      expect(within(screen.getByRole('navigation', { name: / pages$/ })).getByRole('link', { name: /Promo/ }).getAttribute('href')).toContain('promo-2');
+      expect(within(await gallery()).getByRole('link', { name: /Promo/ }).getAttribute('href')).toContain('promo-2');
     });
 
     it('opens nothing for a picture’s name: a picture never had a tab', async () => {
       const words = await land([shot], 'sign-in-screen');
-      expect(words['task.tab']).toBe('qa-report');
       expect(words['task.file']).toBeUndefined();
+      expect(screen.queryByRole('dialog')).toBeNull();
     });
   });
 
@@ -1447,7 +1513,7 @@ describe('a task’s files and pages @s56 @s76 @s780', () => {
     };
     const draft = { ...live, id: 'f7', name: 'letter-v1.md', title: 'Letter draft', archived: true, can_restore: true, versions: [{ ...live.versions[0], url: '/api/v2/files/f7?v=1' }] };
     const withDraft = (url: string, method: string): Reply | undefined => {
-      if (url.endsWith('/api/v2/tasks/t1/files?all=1')) return { status: 200, body: { files: [live, draft] } };
+      if (url.endsWith('/api/v2/tasks/t1/files?all=true')) return { status: 200, body: { files: [live, draft] } };
       if (method === 'PATCH' && url.endsWith('/api/v2/files/f7')) return ok;
       if (url.endsWith('/api/v2/files/f7/info')) return { status: 200, body: { file: { id: 'f7', name: 'letter-v1.md', title: 'Letter draft', mime: 'text/markdown', library_kind: 'document', version: 1 } } };
       if (url.endsWith('/api/v2/files/f7/versions')) return { status: 200, body: { versions: [{ version: 1, current: true, mime: 'text/markdown', name: 'letter-v1.md' }] } };
@@ -1455,11 +1521,12 @@ describe('a task’s files and pages @s56 @s76 @s780', () => {
       return files(url);
     };
 
-    it('leave the tabs for the Archive menu at the row’s end, where each opens', async () => {
+    it('leave Pages and files for the Archive menu, where each opens', async () => {
       serve(withDraft);
       const router = show(<TaskPage task="12" />);
-      expect(await screen.findByRole('link', { name: 'Letter' })).toBeTruthy();
-      expect(screen.queryByRole('link', { name: 'Letter draft' })).toBeNull();
+      const pages = await gallery();
+      expect(await within(pages).findByRole('link', { name: 'Letter' })).toBeTruthy();
+      expect(within(pages).queryByRole('link', { name: 'Letter draft' })).toBeNull();
       fireEvent.click(screen.getByRole('button', { name: 'Archive (1)' }));
       fireEvent.click(await screen.findByRole('menuitem', { name: 'Letter draft' }));
       await waitFor(() => expect(router.state.location.search).toMatchObject({ task: 12, 'task.tab': 'details', 'task.file': 'f7' }));
@@ -1478,7 +1545,7 @@ describe('a task’s files and pages @s56 @s76 @s780', () => {
     it('restore a page as a page for a writer of it, who need not move the task', async () => {
       const brief = { ...draft, id: 'f5', name: 'brief.html', title: 'Brief', mime: 'text/html', page_archived: true, links: [], writers: [] };
       serve((url, method) => {
-        if (url.endsWith('/api/v2/tasks/t1/files?all=1')) return { status: 200, body: { files: [brief] } };
+        if (url.endsWith('/api/v2/tasks/t1/files?all=true')) return { status: 200, body: { files: [brief] } };
         if (method === 'PATCH' && url.endsWith('/api/v2/pages/f5')) return { status: 200, body: { page: { file_id: 'f5', archived: false } } };
         return reads(task({ mover: false, owner_id: 'bot:a1', requester_id: 'human:other', documents: [], to_leave: [] } as unknown as Partial<TaskData>))(url);
       });
@@ -1492,7 +1559,7 @@ describe('a task’s files and pages @s56 @s76 @s780', () => {
     it('restore a page whose file was archived by clearing the file’s flag', async () => {
       const brief = { ...draft, id: 'f5', name: 'brief.html', title: 'Brief', mime: 'text/html', page_archived: false, links: [], writers: [] };
       serve((url, method) => {
-        if (url.endsWith('/api/v2/tasks/t1/files?all=1')) return { status: 200, body: { files: [brief] } };
+        if (url.endsWith('/api/v2/tasks/t1/files?all=true')) return { status: 200, body: { files: [brief] } };
         if (method === 'PATCH' && url.endsWith('/api/v2/files/f5')) return ok;
         return files(url);
       });
@@ -1506,7 +1573,7 @@ describe('a task’s files and pages @s56 @s76 @s780', () => {
     it('restore a page archived both as a page and as a file by clearing both', async () => {
       const brief = { ...draft, id: 'f5', name: 'brief.html', title: 'Brief', mime: 'text/html', page_archived: true, file_archived: true, links: [], writers: [] };
       serve((url, method) => {
-        if (url.endsWith('/api/v2/tasks/t1/files?all=1')) return { status: 200, body: { files: [brief] } };
+        if (url.endsWith('/api/v2/tasks/t1/files?all=true')) return { status: 200, body: { files: [brief] } };
         if (method === 'PATCH' && url.endsWith('/api/v2/pages/f5')) return { status: 200, body: { page: { file_id: 'f5', archived: true } } };
         if (method === 'PATCH' && url.endsWith('/api/v2/files/f5')) return ok;
         return files(url);
@@ -1520,7 +1587,7 @@ describe('a task’s files and pages @s56 @s76 @s780', () => {
     });
 
     it('open an archived picture without a full size view, and offer Restore only to whoever may', async () => {
-      serve((url) => (url.endsWith('/api/v2/tasks/t1/files?all=1') ? { status: 200, body: { files: [{ ...shot, archived: true, can_restore: false }] } } : files(url)));
+      serve((url) => (url.endsWith('/api/v2/tasks/t1/files?all=true') ? { status: 200, body: { files: [{ ...shot, archived: true, can_restore: false }] } } : files(url)));
       show(<TaskPage task="12" tab="details" file="f9" />, '/tasks/p1/12/details?file=f9');
       expect(await screen.findByAltText('Sign-in screen, v2')).toBeTruthy();
       expect(screen.queryByRole('button', { name: 'Sign-in screen, full size' })).toBeNull();
@@ -1532,7 +1599,7 @@ describe('a task’s files and pages @s56 @s76 @s780', () => {
 
   it('a page’s ⋯ archives the page and goes back to Details', async () => {
     serve((url, method) => (method === 'PATCH' && url.endsWith('/api/v2/pages/f2') ? { status: 200, body: { page: { ...page, archived: true } } } : files(url)));
-    const router = show(<TaskPage task="12" />);
+    const router = show(<TaskPage task="12" tab="qa-report" />, '/tasks/p1/12/qa-report');
     await screen.findByTitle('QA report');
     await lastMore();
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Archive' }));
@@ -1543,7 +1610,7 @@ describe('a task’s files and pages @s56 @s76 @s780', () => {
   it('a page’s ⋯ archive answered once another task is open in its place: that one keeps its tab', async () => {
     const reply = holdReply();
     serve((url, method) => (method === 'PATCH' && url.endsWith('/api/v2/pages/f2') ? reply.promise : files(url)));
-    const router = show(<TaskPage task="12" />);
+    const router = show(<TaskPage task="12" tab="qa-report" />, '/tasks/p1/12/qa-report');
     await screen.findByTitle('QA report');
     await lastMore();
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Archive' }));
@@ -1556,7 +1623,7 @@ describe('a task’s files and pages @s56 @s76 @s780', () => {
 
   it('a page’s ⋯ deletes the page for good only after asking', async () => {
     serve(files);
-    show(<TaskPage task="12" />);
+    show(<TaskPage task="12" tab="qa-report" />, '/tasks/p1/12/qa-report');
     await screen.findByTitle('QA report');
     await lastMore();
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete page' }));
@@ -1568,7 +1635,7 @@ describe('a task’s files and pages @s56 @s76 @s780', () => {
 
   it('adding a file from disk, deleting a page and showing the task to the team are closed to Tico', async () => {
     serve(files);
-    show(<TaskPage task="12" />);
+    show(<TaskPage task="12" tab="qa-report" />, '/tasks/p1/12/qa-report');
     await screen.findByTitle('QA report');
     const tico = { via: 'tico' } as const;
     expect((await run('task.upload', { task: 't1', file: new File(['hi'], 'a.txt') }, tico)).ok).toBe(false);

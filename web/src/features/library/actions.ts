@@ -10,6 +10,7 @@ import {
   classifyPaste,
   connectMailbox,
   editApiTool,
+  setOnlyReads,
   editInbox,
   editSource,
   editWebsite,
@@ -77,6 +78,8 @@ import {
   disconnectMyGoogle,
   googleQuery,
   googleSetupCommand,
+  removeGoogleOAuthApp,
+  setGoogleOAuthApp,
   lettersSettingsQuery,
   sendingQuery,
   setAgentSending,
@@ -883,6 +886,16 @@ export const toolsEditApi = defineAction({
   target: (i) => api(i.tool),
 });
 
+export const toolsSetOnlyReads = defineAction({
+  id: 'tools.setOnlyReads',
+  title: "Mark an MCP tool's tools Only reads",
+  kind: 'change',
+  input: z.strictObject({ tool: id, name: z.string().check(z.minLength(1), z.maxLength(200)), on: z.boolean() }),
+  run: (_ctx, i) => setOnlyReads(i.tool, i.name, i.on),
+  did: () => 'Saved',
+  target: (i) => ({ kind: 'tool-can', id: `api:${i.tool}` }),
+});
+
 export const toolsSetKeyExpiry = defineAction({
   id: 'tools.setKeyExpiry',
   title: 'Set when a key ends',
@@ -1215,6 +1228,30 @@ export const toolsDisconnectGoogle = defineAction({
   input: z.strictObject({}),
   run: () => disconnectGoogle(),
   did: () => 'Disconnected',
+  target: () => ({ kind: 'tool-connect', id: 'mailbox' }),
+});
+
+/** The OAuth app Connect Google signs in with, for mail no Workspace key covers. It stores a secret, so it is the
+    person's own; Tico may not change or remove it. */
+export const toolsSetGoogleOAuthApp = defineAction({
+  id: 'tools.setGoogleOAuthApp',
+  title: 'Save the Google OAuth app',
+  kind: 'change',
+  tico: false,
+  input: z.strictObject({ client_id: z.string().check(z.minLength(1), z.maxLength(300)), client_secret: z.string().check(z.minLength(1), z.maxLength(300)) }),
+  run: (_ctx, i) => setGoogleOAuthApp(i.client_id.trim(), i.client_secret.trim()),
+  did: () => 'Saved',
+  target: () => ({ kind: 'tool-connect', id: 'mailbox' }),
+});
+
+export const toolsRemoveGoogleOAuthApp = defineAction({
+  id: 'tools.removeGoogleOAuthApp',
+  title: 'Remove the Google OAuth app',
+  kind: 'change',
+  tico: false,
+  input: z.strictObject({}),
+  run: () => removeGoogleOAuthApp(),
+  did: () => 'Removed',
   target: () => ({ kind: 'tool-connect', id: 'mailbox' }),
 });
 

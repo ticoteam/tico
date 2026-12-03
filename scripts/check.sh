@@ -11,7 +11,7 @@
 # actionlint (workflows), migration order, gates.sh (shared gate scripts and ast-grep rules with fixtures),
 # check_node_types.py (the .cts/.mts scripts under scripts/, type-check strictly), the
 # OpenAPI document (backend.openapi_v2 --check), the status value table (build_status_docs.py --check),
-# check_wire_contract.py (runner wire contract), check_types.sh (basedpyright on the backend against its baseline), and
+# check_wire_contract.py (runner wire contract), check_types.sh (ty on Tico's Python code against its baseline), and
 # cargo fmt for the Rust crates scripts/rust_checks.sh formats (the merge queue runs that one; the static job does not).
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 2
@@ -130,10 +130,22 @@ rust_fmt() {  # CRATE: cargo fmt --check as rust_checks.sh runs it
 # 1. Python lint, as lint.sh runs it in CI: the ruff baseline (counts only go down, against origin/main), the pytest
 # ignore count, and ruff format over the whole repository. The ruff settings and the pytest config are inputs too.
 # lint.sh also runs pr_checks.py smoke-check, which reads the smoke set and the browser runner's core scripts.
-if touched '\.pyi?$|^ruff\.toml$|^baselines/ruff/|^pytest\.ini$|^baselines/landmines/|^skills/honest-code/|^scripts/(lint|lint_baseline|landmines|pytest_warning_ignores|baseline_files)\.(sh|py)$|^scripts/queue-smoke\.json$'; then
+lint_inputs='\.pyi?$|^runner_support/|^ruff\.toml$|^baselines/ruff/|^pytest\.ini$|^baselines/landmines/|^skills/honest-code/|^scripts/(lint|lint_baseline|landmines|pytest_warning_ignores|baseline_files)\.(sh|py)$|^scripts/queue-smoke\.json$'
+if touched "$lint_inputs"; then
   job "lint (ruff baseline, format)" env LINT_BASE_REF="$ratchet" bash scripts/lint.sh
 else
   skip "lint (ruff baseline, format)" "no Python, ruff or pytest config changed"
+fi
+
+# 1, continued. Some landmine rules read more than Python: no-flight-in-hub reads SQL files; no-tauri reads Markdown,
+# workflows, Cargo.toml, package.json, app/, desktop/, web/, scripts/ and files named for Tauri; relay-single-header-get
+# reads relay-rs/src/ and live-timer-reassigned-uncleared web/src/live/. lint.sh runs landmines.py only when the lint
+# job above runs, so a change to those files alone is checked here.
+if ! touched "$lint_inputs" \
+  && touched '\.(sql|md)$|^\.github/workflows/|(^|/)(Cargo\.toml|package\.json)$|^(app|desktop|web|scripts|relay-rs/src)/|(^|[^a-zA-Z])[Tt][Aa][Uu][Rr][Ii]'; then
+  job "landmines (SQL, docs and build files)" python3 scripts/landmines.py --check --base "$ratchet"
+else
+  skip "landmines (SQL, docs and build files)" "the lint job runs it, or no file its bans read changed"
 fi
 
 # 1a. No Python file imports a test module (scripts/check_test_imports.py): shared names live in the tests' helpers/.
@@ -161,6 +173,22 @@ if touched '\.py$|^pytest\.ini$'; then
   job "tests collect (pytest --collect-only)" collect_tests
 else
   skip "tests collect (pytest --collect-only)" "no Python file or pytest config changed"
+fi
+
+# 1c. The TLA+ models under formal/ (docs/formal-verification.md): each fixed model passes, each model of main before
+# its fix fails, and fresh runs of web/src/data/held.ts, web/src/live/stream.ts, web/src/features/calls/session.ts, of
+# the backend's execution and call code and of the runner (runner-rs fv_trace tests, when cargo is here) conform to
+# their models. Offline: it uses an everystate already installed and never downloads one.
+formal_inputs='^formal/|^scripts/check_formal\.py$|^web/src/(data/held|live/stream|features/calls/session)(\.trace\.test)?\.ts$|^web/src/live/fake-stream\.ts$|^backend/tests/(test_formal_[a-z_]+_trace|helpers/formal_trace)\.py$|^backend/execution(_[a-z]+)?\.py$|^backend/modules/channels/calls/calls\.py$|^runner-rs/src/(fv_trace|follow|keeper|hosts/codex|hosts/acp_host)(\.rs$|/)'
+if ! touched "$formal_inputs"; then
+  skip "formal models (everystate)" "no file under formal/, a traced web module (held.ts, stream.ts, session.ts) or the traced backend or runner code changed"
+elif ! command -v everystate >/dev/null 2>&1 && [ ! -x node_modules/.bin/everystate ] && [ ! -x web/node_modules/.bin/everystate ]; then
+  job "formal layout (configs)" python3 scripts/check_formal.py --lint
+  skip "formal models (everystate)" "everystate is not installed (npm install -g everystate@0.4.3); CI does not run it either"
+else
+  # Each live run needs its own tools (the web runs web/node_modules, the backend runs pytest, the runner runs cargo): one that is missing
+  # is a SKIP line printed under the job, never a failure, and never takes the other runs with it.
+  job "formal models (everystate)" python3 scripts/check_formal.py --offline --skip-missing
 fi
 
 # 2. Migration names and timestamps against origin/main's history, as CI checks a pull request. Only additions matter.
@@ -249,12 +277,12 @@ else
   skip "verification gates" "no file changed"
 fi
 
-# 10. Python types: basedpyright on pyrightconfig.json's include list, against its baseline and the strict-module
-# ratchet. Pyright follows imports, so a change to any Python file, or to the packages the venv installs, can change it.
-if touched '\.pyi?$|^pyrightconfig\.json$|^scripts/(check_types\.sh|check_pyright_ratchet\.py|pyright_baseline\.py|baseline_files\.py|pyright-legacy-modules\.txt)$|^baselines/pyright/|^backend/requirements[^/]*\.(txt|in)$'; then
-  job "types (basedpyright baseline)" env PYRIGHT_BASE_REF="$ratchet" bash scripts/check_types.sh
+# 10. Python types: ty on ty.toml's include list, against its baseline and ratchet. ty follows imports, so a change to
+# any Python file, or to the packages the venv installs, can change it.
+if touched '\.pyi?$|^ty\.toml$|^scripts/(check_types\.sh|check_ty_ratchet\.py|ty_baseline\.py|baseline_files\.py)$|^baselines/ty/|^backend/requirements[^/]*\.(txt|in)$'; then
+  job "types (ty baseline)" env TY_BASE_REF="$ratchet" bash scripts/check_types.sh
 else
-  skip "types (basedpyright baseline)" "no Python or type config changed"
+  skip "types (ty baseline)" "no Python or type config changed"
 fi
 
 # Wait for each check in order and print its line; a failure shows its output.
@@ -278,6 +306,10 @@ for entry in ${ENTRIES[@]+"${ENTRIES[@]}"}; do
   # A missing local rules tool passes with a warning; keep it visible through this wrapper.
   if [ "$status" -eq 0 ] && [ "${NAMES[$n]}" = "verification gates" ]; then
     grep '^gates: WARNING:' "$JOB_DIR/$n.out" || true
+  fi
+  # A formal run left out for a missing tool passes, with its SKIP line shown.
+  if [ "$status" -eq 0 ] && [ "${NAMES[$n]}" = "formal models (everystate)" ]; then
+    grep '^SKIP ' "$JOB_DIR/$n.out" | sed 's/^/        /' || true
   fi
 done
 

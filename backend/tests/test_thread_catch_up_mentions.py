@@ -165,11 +165,87 @@ def test_a_slow_samples_parts_reach_the_database_the_view_and_the_file(recorded,
     rec.drain(minute)
     taken = rec.take(minute)
     store = api.app.state.store
-    with store.transaction() as c:
+    with flight.tables(store, write=True) as c:
         flight.write(c, taken)
+    with store.read() as c:
         slow = flight.view(c, minutes=10, sections={"slow"}, now=int(time.time()) + 60)["slow"]
     named = [r for r in slow if r["route"] == "GET /api/v2/threads/catch-up"]
     assert named and named[0]["parts"] == {"walk": 1200.4}
     assert all("parts" not in r for r in slow if r["route"] == "GET /api/v2/tasks")
     filed = [r for r in rec.pop_slow() if r["route"] == "GET /api/v2/threads/catch-up"]
     assert filed and filed[0]["parts"] == {"walk": 1200.4}
+
+
+def test_catch_up_checks_each_flagged_message_once_and_keeps_each_answer(api, monkeypatch):
+    """A mention is found by the open-attention read and again by the mentions past the reader's mark: its thread and
+    per-message check run once for both, and each read keeps that answer. A mention Ben may read stays a mention item
+    with its message, and one he may not stays out of both, as do its thread's ids."""
+    shown = members_thread(api, "Vendor pick")
+    shown_msg = say(api, shown["id"], "@ben can you look")
+    hidden = members_thread(api, "Hidden pick")
+    hidden_msg = say(api, hidden["id"], "@ben not for you")
+    with api.app.state.store.transaction() as c:
+        c.execute(HIDE.format("?"), (hidden_msg["id"],))
+    checked = []
+    real = thread_rail._readable_ids
+
+    def counted(c, v, light):
+        checked.extend(m["id"] for m in light)
+        return real(c, v, light)
+
+    monkeypatch.setattr(thread_rail, "_readable_ids", counted)
+    with api.app.state.store.read_transaction() as c:
+        mentions, _, _ = thread_rail._flags(c, threads.actor_viewer(c, "human:ben"))
+    assert mentions == {shown["id"]: [shown_msg["id"]]}
+    assert checked.count(shown_msg["id"]) == 1 and checked.count(hidden_msg["id"]) == 1
+    assert [m["id"] for m in get(api, "threads/catch-up/count", "ben-test")["mentions"]] == [shown["id"]]
+
+
+def list_dm_asks(api, token, me):
+    """The DMs the menu dotted from the ranked thread list (web asksOf before `dms`): a root of audience personal with
+    unread for the reader whose first other member is a person, as (id, that member)."""
+    body = get(api, "threads?sort=recent&limit=50", token)
+    out = set()
+    for t in [*(body.get("threads") or []), *(body.get("dms") or [])]:
+        if t.get("parent_id") or t.get("archived_at") or t.get("audience") != "personal":
+            continue
+        if not (t.get("me") or {}).get("unread"):
+            continue
+        listed = t.get("dm_with") or (t.get("members") or {}).get("members") or []
+        others = [m["actor"] for m in listed if m.get("actor") and m["actor"] != me]
+        if others and others[0].startswith("human:"):
+            out.add((t["id"], others[0]))
+    return out
+
+
+def test_the_count_names_each_dm_from_a_person_the_thread_list_dots(api):
+    """Ben has a 1:1 DM from Cara with news, a 1:1 DM from Ana with news that he muted, and a group DM with news. The
+    count's `dms` are the ones the thread list would dot (muted too), each with its first other member by id only;
+    once he reads Cara's, it leaves, and one where only he wrote is never named."""
+    as_member(api, "ben@acme.example")
+    cara = api.get("/api/v2/threads/dm", params={"with": "human:ben"}, headers=headers("cara-test")).json()
+    say(api, cara["id"], "Lunch?", token="cara-test")
+    ana = api.get("/api/v2/threads/dm", params={"with": "human:ben"}, headers=headers("ana-test")).json()
+    say(api, ana["id"], "Numbers are in")
+    muted = api.put(f"/api/v2/threads/{ana['id']}/follow", json={"notify": "muted"}, headers=headers("ben-test"))
+    assert muted.status_code == 200, muted.text
+    pair = group_dm(api, ["human:ben", "human:cara"], "Pair")
+    say(api, pair["id"], "Both of you")
+
+    raw = api.get("/api/v2/threads/catch-up/count", headers=headers("ben-test"))
+    assert raw.status_code == 200, raw.text
+    dms = {(d["id"], d["with"]) for d in raw.json()["dms"]}
+    assert dms == list_dm_asks(api, "ben-test", "human:ben")
+    assert {(cara["id"], "human:cara"), (ana["id"], "human:ana")} <= dms
+    assert pair["id"] in {d for d, _ in dms}
+    assert "Cara" not in raw.text and '"name"' not in raw.text
+    # A bot reads no DM asks: it has no menu.
+    with api.app.state.store.read_transaction() as c:
+        assert thread_rail.human_dm_asks(c, threads.viewer(api.app.state.auth, "bot:ops")) == []
+
+    read = api.post(f"/api/v2/threads/{cara['id']}/read-all", headers=headers("ben-test"))
+    assert read.status_code == 200, read.text
+    say(api, cara["id"], "Yes, noon", token="ben-test")
+    after = {d["id"] for d in get(api, "threads/catch-up/count", "ben-test")["dms"]}
+    assert cara["id"] not in after and ana["id"] in after
+    assert {(d, w) for d, w in dms if d != cara["id"]} == list_dm_asks(api, "ben-test", "human:ben")
