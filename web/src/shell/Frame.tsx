@@ -176,8 +176,10 @@ function Drawn(p: FrameProps & { arr: Arrangement; win: ReturnType<typeof useWin
   const stretch = L.mode === 'sheets' ? L.stretch : null;
   const find = (id: SheetId) => sheets.find(s => s.id === id);
   /* An open Agent bar that would leave the page under its floor (C.FLOOR, at 820 say): the phone's cards instead, the
-     bar a card over the page, so opening it never squeezes the page. */
-  const cramped = !!bar && !!stretch && find('chat')?.state === 'open' && stretch.width < C.FLOOR;
+     bar a card over the page, so opening it never squeezes the page. Not while a sheet is opened by its edge (the menu
+     from its rail, Tico from Cmd+J): the page below it is tucked to its edge, as on any page, never squeezed; the cards
+     would hide the sheet just opened. */
+  const cramped = !!bar && !!stretch && !forward && find('chat')?.state === 'open' && stretch.width < C.FLOOR;
   const cards = mode === 'cards' || L.mode === 'cards' || !stretch || cramped;
   // before the first paint: html[data-layout] stays in lockstep with CardsContext (including narrow-desktop cramped fallback)
   useLayoutEffect(() => {

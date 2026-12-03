@@ -82,6 +82,28 @@ describe('Frame', () => {
     expect(handle('the menu').getAttribute('aria-valuenow')).toBe('248');
   });
 
+  /* Dec 3 (#5975): the rail's section icons open the menu through this same fold. At 1000 with the page's Agent bar
+     open, the menu opened by its edge used to tip the frame into the phone's cards, the menu still inert behind the bar's
+     card. Opened by its edge, it is the sheet that shows: the page below it tucks to its edge, as on any page. */
+  it('opens the menu from its rail beside an open Agent bar at 1000: sheets, the menu open, the page at its edge', () => {
+    resize(1000);
+    const bar = { page: 'tasks', address: '/tasks', name: 'QA Owner', face: <span />, fold: false, ask: false, onFold: vi.fn() };
+    render(<Frame {...slots} chat={<Sheet kind="chat" label="Chat with QA Owner" />} bar={bar} arrangement="chat" />);
+    const place = (id: string) => document.querySelector<HTMLElement>(`[data-sheet="${id}"]`)!;
+    expect(document.documentElement.dataset.layout).toBe('sheets');
+    expect(bars()).toEqual(['tico menu']);
+    expect(place('chat').dataset.shut).toBeUndefined();
+    fireEvent.click(screen.getByRole('button', { name: 'Open the menu' }), { detail: 1 });
+    expect(document.documentElement.dataset.layout).toBe('sheets');
+    expect(screen.queryByText('cards')).toBeNull();
+    expect(place('menu').dataset.shut).toBeUndefined();
+    expect(place('menu').hasAttribute('inert')).toBe(false);
+    expect(place('menu').querySelector('nav[aria-label="Main"]')!.classList.contains('is-rail')).toBe(false);
+    expect(place('page').dataset.shut).toBe('true');
+    expect(screen.getByRole('button', { name: 'Open the page' })).toBeTruthy();
+    expect(bar.onFold).not.toHaveBeenCalled(); // the bar's fold is the person's, untouched
+  });
+
   it("opens Tico from the merged bar's Dot, leaving the menu its own bar", () => {
     resize(800);
     render(<Frame {...slots} arrangement="page" turns={<span>turns</span>} />);
