@@ -359,6 +359,10 @@ export async function loadMoreOf(params: TaskListParams, { showListFault = false
   const started = list.state;
   if (faultHides({ isError: started.status === 'error', error: started.error, data: have })) return;
   loading.add(id);
+  let reread = false;
+  const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
+    if (event.query === list && event.type === 'updated' && event.action.type === 'success' && !event.action.manual) reread = true;
+  });
   try {
     const page = await operation('GET /api/v2/tasks', { query: { ...params, after: have.next_after } });
     if (queryClient.getQueryCache().find({ queryKey: key, exact: true }) !== list) return;
@@ -377,14 +381,15 @@ export async function loadMoreOf(params: TaskListParams, { showListFault = false
   } catch (error) {
     // The later page can refuse the list after its first page was read. Show that as the list's read fault.
     if (showListFault && error instanceof Error && faultHides({ isError: true, error, data: have })) {
-      // The list can change without moving the cursor. Recheck access against the current list.
+      // Only a successful list fetch supersedes a refusal. A live or optimistic write is not a read.
       if (queryClient.getQueryCache().find({ queryKey: key, exact: true }) !== list) return;
-      if (list.state.dataUpdateCount === started.dataUpdateCount) refuseCachedRead(list, error);
+      if (!reread) refuseCachedRead(list, error);
       else void queryClient.invalidateQueries({ queryKey: key, exact: true }, { cancelRefetch: false });
     } else {
       toast({ text: "Couldn't read more", kind: 'failed' });
     }
   } finally {
+    unsubscribe();
     loading.delete(id);
   }
 }

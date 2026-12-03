@@ -440,6 +440,9 @@ function Controls({ room, c, s, phase, isTico, onBack, readRefused = false }: { 
           ))}
         </Menu>
       )}
+      {readRefused && s.sharing && (
+        <Button onClick={() => void press('calls.stopShow', { id: room })}>Stop sharing</Button>
+      )}
       {!readRefused && phase === 'live' && c?.provider !== 'google_meet' && <ShareControl room={room} c={c} s={s} me={me} />}
       {s.audioBlocked && (
         <button type="button" className="cc" aria-label="Play audio" title="Play audio" onClick={() => void press('calls.hear', {})}>

@@ -1,11 +1,11 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { keys, queryClient } from '@/data';
 import { Toasts } from '@/kit/Toast';
-import { listParams, pipelinesQuery, shelfParams, type Pipeline, type Requester, type TaskItem } from './queries';
+import { listParams, loadMoreOf, pipelinesQuery, shelfParams, type Pipeline, type Requester, type TaskItem } from './queries';
 import { RequestersDialog } from './Requesters';
 import { RoadmapPage } from './RoadmapPage';
 
@@ -86,6 +86,26 @@ afterEach(() => {
 });
 
 describe('Roadmap @s2', () => {
+  it('hides a refused shared list and offers a retry from Roadmap', async () => {
+    const params = listParams('feat', {});
+    const row = task('t1', 1, 'Cached feature', 'build');
+    const first = { tasks: [row], cursor: 'c1', next_after: 'p2' };
+    serve((url) => url.includes('after=p2')
+      ? { status: 403, body: { error: { code: 'forbidden', detail: 'No access' } } }
+      : { status: 200, body: first });
+    seed([row]);
+    queryClient.setQueryData(keys.tasks.list(params), first);
+    show(<RoadmapPage search={{}} />, '/roadmap');
+    expect(await screen.findByRole('link', { name: /Cached feature/ })).toBeTruthy();
+
+    await act(() => loadMoreOf(params, { showListFault: true }));
+    expect(await screen.findByText("Open features didn't load · no access")).toBeTruthy();
+    expect(screen.queryByRole('link', { name: /Cached feature/ })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByRole('link', { name: /Cached feature/ })).toBeTruthy();
+  });
+
   it('can load the next page of shipped features', async () => {
     serve((url) =>
       url.includes('after=next')

@@ -1700,6 +1700,32 @@ describe('a list in made order (the list beside an open task, Newest)', () => {
     }
   });
 
+  it('shows the shared refusal and retries from Tasks after a cache-only update during More', async () => {
+    const params = listParams('eng', {});
+    const row = task('a1', 7, 'Cached task', 's1');
+    const first = { tasks: [row], cursor: 'c1', next_after: 'p2' };
+    let refuse!: (r: Reply) => void;
+    serve((url) => url.includes('after=p2')
+      ? new Promise<Reply>((done) => (refuse = done))
+      : { status: 200, body: first });
+    seed([row]);
+    queryClient.setQueryData(listKey, first);
+    show(<TasksPage pipeline="eng" search={{ view: 'board' }} />, '/tasks/eng?view=board');
+    expect(await screen.findByTitle('Cached task')).toBeTruthy();
+
+    await act(async () => {
+      const more = loadMoreOf(params, { showListFault: true });
+      queryClient.setQueryData(listKey, { ...first, tasks: [{ ...row, title: 'Patched while paging' }] });
+      refuse({ status: 403, body: { error: { code: 'forbidden', detail: 'No access' } } });
+      await more;
+    });
+
+    expect(await screen.findByText("Tasks didn't load · no access")).toBeTruthy();
+    expect(screen.queryByTitle('Patched while paging')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByTitle('Cached task')).toBeTruthy();
+  });
+
   it('keeps a refreshed first page when an older More refuses the same cursor', async () => {
     const params = listParams('eng', {});
     const query = pipelineTasksQuery('eng', {});

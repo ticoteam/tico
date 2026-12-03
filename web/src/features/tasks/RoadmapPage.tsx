@@ -11,7 +11,7 @@ import { ContextMenu, Menu, MenuItem, MenuRule, MenuSub } from '@/kit/Menu';
 import { LatePill } from '@/kit/Pill';
 import { useCards } from '@/kit/Popover';
 import { Row } from '@/kit/Row';
-import { List, PageMore, Section } from '@/pagekinds';
+import { faultHides, List, PageMore, ReadFault, Section } from '@/pagekinds';
 import { usePref } from '@/prefs';
 import { fmtDate } from '@/lib';
 import { Capped, LIST_CAP, LIST_SHOW, RowMore, ROW_H } from './capped';
@@ -52,16 +52,17 @@ export function RoadmapPage({ search }: { search: RoadmapSearch }) {
 
 function Roadmap({ p, pipes, search }: { p: Pipeline; pipes: readonly Pipeline[]; search: RoadmapSearch }) {
   const filters = filtersOf(search);
-  const open = useSuspenseQuery(pipelineTasksQuery(p.id, filters)).data;
+  const open = useSuspenseQuery(pipelineTasksQuery(p.id, filters));
+  const hidden = faultHides(open);
   const shipped = useSuspenseQuery(shelfQuery(p.id, 'done', filters)).data;
   const needs = useNeedsYou();
   const [folds, setFolds] = usePref<Horizon[]>(FOLD_PREF, ['shipped']);
   const [adding, setAdding] = useState(false);
   const requesters = useAction('tasks.openRequesters');
 
-  const rows = open.tasks;
+  const rows = hidden ? [] : open.data.tasks;
   const done = shipped.tasks;
-  const none = !rows.length && !done.length && !isFiltered(filters);
+  const none = !hidden && !rows.length && !done.length && !isFiltered(filters);
 
   const fold = (h: Horizon, isOpen: boolean) => setFolds(isOpen ? folds.filter((x) => x !== h) : [...folds, h]);
   const openTask = search.requesters ? [...rows, ...done].find((t) => t.id === search.requesters) : undefined;
@@ -86,7 +87,10 @@ function Roadmap({ p, pipes, search }: { p: Pipeline; pipes: readonly Pipeline[]
         }}
         filter={<Chips search={search} />}
         sections={
-          <Horizons p={p} rows={rows} done={done} needs={needs} folds={folds} fold={fold} cut={!!open.next_after} shippedCut={!!shipped.next_after} shippedCount={shelfTotal(shipped)} filters={filters} />
+          <>
+            {hidden && <ReadFault what="Open features" reads={[open]} inline />}
+            <Horizons p={p} rows={rows} done={done} needs={needs} folds={folds} fold={fold} cut={!hidden && !!open.data.next_after} shippedCut={!!shipped.next_after} shippedCount={shelfTotal(shipped)} filters={filters} />
+          </>
         }
       />
       {adding && (

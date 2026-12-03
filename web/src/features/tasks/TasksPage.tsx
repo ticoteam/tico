@@ -17,7 +17,7 @@ import { useCards } from '@/kit/Popover';
 import { LatePill, Pill } from '@/kit/Pill';
 import { TaskRow } from '@/kit/Row';
 import { ValueButton } from '@/kit/ValueButton';
-import { Board, BoardColumn, List, PageMore, ReadFault, Section, type PageTab } from '@/pagekinds';
+import { Board, BoardColumn, faultHides, List, PageMore, ReadFault, Section, type PageTab } from '@/pagekinds';
 import { usePref, writePref } from '@/prefs';
 import { ArchivedSections, ShelfRows, useShelves } from './Archived';
 import { BoardLog } from './BoardLog';
@@ -88,7 +88,9 @@ interface PageProps {
 
 function OpenPage({ pipeline, p, pipes, search, view, head }: PageProps & { view: 'board' | 'list' }) {
   const filters = filtersOf(search);
-  const tasks = useSuspenseQuery(pipelineTasksQuery(pipeline, filters)).data;
+  const read = useSuspenseQuery(pipelineTasksQuery(pipeline, filters));
+  const hidden = faultHides(read);
+  const tasks = read.data;
   useBackstop(listParams(pipeline, filters));
   const me = useQuery(meQuery).data?.id;
   const needs = useNeedsYou();
@@ -101,13 +103,13 @@ function OpenPage({ pipeline, p, pipes, search, view, head }: PageProps & { view
   const [logOpen, setLogOpen] = useState(false);
   // Select: null while off; the picked task ids while on. Another pipeline starts with it off.
   const [picked, setPicked] = useState<{ pipeline: string; ids: ReadonlySet<string> } | null>(null);
-  const picking = picked?.pipeline === pipeline ? picked.ids : null;
+  const picking = !hidden && picked?.pipeline === pipeline ? picked.ids : null;
 
-  const rows = tasks.tasks;
+  const rows = hidden ? [] : tasks.tasks;
   const filtered = isFiltered(filters);
-  const cut = !!tasks.next_after;
+  const cut = !hidden && !!tasks.next_after;
   // A stage's count is the server's (under the filters, past what was read); a read without counts has only its rows.
-  const countOf = (stage: string, loaded: number) => stageCount(tasks, stage, loaded) ?? (cut ? undefined : loaded);
+  const countOf = (stage: string, loaded: number) => hidden ? undefined : stageCount(tasks, stage, loaded) ?? (cut ? undefined : loaded);
   const onNew = () => setNewIn({ stage: null });
   // search's "New task" lands here with `new=1`: the box is up, and closing it takes the word out of the address
   const navigate = useNavigate();
@@ -168,7 +170,9 @@ function OpenPage({ pipeline, p, pipes, search, view, head }: PageProps & { view
 
   return (
     <>
-      {pills.on !== 'all' && body ? (
+      {hidden ? (
+        <List {...page} sections={<ReadFault what="Tasks" reads={[read]} />} />
+      ) : pills.on !== 'all' && body ? (
         // a pill is one list, whichever view All has: its rows, no section head, its count in the pill
         <List {...page} sections={<PillRows on={pills.on} body={body} filters={filters} />} />
       ) : view === 'board' ? (
