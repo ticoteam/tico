@@ -24,6 +24,7 @@ listed bot: the root's wakes with their job and run, the viewer's check of their
 """
 
 import json
+from urllib.parse import quote, urlencode
 
 from . import runner_online, wake_retry
 from .harnesses import EXTERNAL_HARNESSES
@@ -44,7 +45,7 @@ PAUSED = "Paused"
 OUT_OF_BUDGET = "Out of budget"
 OUT_OF_CREDIT = "Out of credit: its cloud machine can't start until credit is added"
 OUT_OF_CREDIT_MODELS = "Out of credit: its Tico model waits until credit is added"
-BILLING = "#/settings/billing"
+BILLING = "/settings/billing"
 CAPPED = "Waiting: too many bot turns this hour"
 BUSY = "Busy with other work"
 STARTING = "Starting"
@@ -534,6 +535,10 @@ def _fix(href, label="Fix"):
     return {"label": label, "href": href} if href else None
 
 
+def _computer_href(runner_id):
+    return "/settings/computers?" + urlencode({"open": f"computer:{runner_id}"})
+
+
 def _blocked(c, bot, location, refusal):
     """(detail, fix, code) when something stops the bot, else None; `refusal` is the claim's latest recorded refusal.
     The claim's refusal is read before "asleep": a stopped cloud machine is not woken for work a refusal holds, so the
@@ -544,17 +549,18 @@ def _blocked(c, bot, location, refusal):
 
     row = H.bot(c, bot) or {}
     slug = row.get("slug") or bot
+    agent_href = "/team/" + quote(slug, safe="")
+    settings_href = agent_href + "?tab=settings"
     machine = location.get("machine") or {}
     computer = machine.get("runner_id")
-    # Settings > Devices lists every computer, with its sign-ins: there is no page for one computer.
-    computer_href = "#/settings/computers" if computer else None
+    computer_href = _computer_href(computer) if computer else None
     if (
         row.get("state") != "active"
         or c.execute("SELECT 1 FROM bot_control WHERE bot=? AND draining=1", (bot,)).fetchone()
     ):
-        return PAUSED, _fix("#/bot/" + slug + "/more"), "paused"
+        return PAUSED, _fix(settings_href), "paused"
     if location.get("external"):
-        return None if location.get("online") else (OFFLINE, _fix("#/bot/" + slug + "/more"), "offline")
+        return None if location.get("online") else (OFFLINE, _fix(settings_href), "offline")
     reason = (refusal or {}).get("reason")
     if reason and (refusal or {}).get("runner_id") not in (None, computer):
         reason = None
@@ -579,11 +585,11 @@ def _blocked(c, bot, location, refusal):
                 return cloud[0].upper() + cloud[1:], None, "asleep"
             # Else the refusal below holds the work, and the machine is not woken for it.
         else:
-            return OFFLINE, _fix(computer_href or "#/bot/" + slug + "/more"), "offline"
+            return OFFLINE, _fix(computer_href or settings_href), "offline"
     if not reason or reason in BUSY_REASONS:
         return None
     if reason == "draining":
-        return PAUSED, _fix("#/bot/" + slug + "/more"), reason
+        return PAUSED, _fix(settings_href), reason
     if reason == "out_of_credit":
         return OUT_OF_CREDIT_MODELS, _fix(BILLING), reason
     if reason in ("payer_wait", "cooling_off"):
@@ -593,25 +599,25 @@ def _blocked(c, bot, location, refusal):
         words = limit_words(refusal.get("payer")) or wait_reasons.say(reason)[0]
         return words, _fix("#/bot/" + slug + "/model", "Switch model"), reason
     if reason in BUDGET_REASONS:
-        return OUT_OF_BUDGET, _fix("#/finance", "Open Finance"), reason
+        return OUT_OF_BUDGET, _fix("/company/finance?tab=budgets", "Open Finance"), reason
     label = machine.get("label") or "its computer"
     if reason in SIGN_IN_REASONS:
         check = location.get("readiness") or {}
         runtime = check.get("runtime") or ""
         if str(check.get("sign_in") or "") in SIGN_IN_STATES or reason in ("sign_in_rejected", "sign_in_missing"):
             name = LOGIN_NAMES.get(runtime) or str(runtime or "Model").title()
-            return f"{name} sign-in needed on {label}", _fix(computer_href, "Open Computers"), reason
+            return f"{name} sign-in needed on {label}", _fix(agent_href + "?tab=computer", "Open sign-ins"), reason
     homes = _homes(c, refusal)
     words, where = wait_reasons.say(reason, computer=label, home=", ".join(name for _, name in homes))
     if len(homes) == 1:
         # The checkout or saved session is on one computer: its fix opens that computer.
-        name, href, _ = wait_reasons.open_computer(*homes[0])
-        return words, _fix(href, name), reason
+        runner_id, name = homes[0]
+        return words, _fix(_computer_href(runner_id), f"Open {name}"), reason
     if where == wait_reasons.COMPUTERS:
         return words, _fix(computer_href, where[0]), reason
     if where == wait_reasons.BOT_SETTINGS:
-        return words, _fix("#/bot/" + slug + "/more", where[0]), reason
-    return words, _fix("#/" + "/".join(part for part in where[1:] if part).removeprefix("#/"), where[0]), reason
+        return words, _fix(settings_href, where[0]), reason
+    return words, _fix("/settings/history", where[0]), reason
 
 
 def _homes(c, refusal):

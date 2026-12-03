@@ -542,7 +542,7 @@ newest first, so a chat that draws a bot's first row says the latest:
 ```json
 {"actor": "bot:legal", "name": "Legal", "state": "up_next|cant_reply|working|replied|no_reply|stopped",
  "detail": "...", "since": "<wait start>", "run_id": "<attempt id>|null",
- "fix": {"label": "Open Computers", "href": "#/settings/computers"}|null, "message_id": "<the person's message that woke it>",
+ "fix": {"label": "Open Computers", "href": "/settings/computers?open=computer%3Ar1"}|null, "message_id": "<the person's message that woke it>",
  "code": "worktree_home|null", "until": "<a usage limit's reset>|null", "wake_id": "<its wake>",
  "retry_id": "<the stopped run, when retryable>|null", "retryable": false}
 ```

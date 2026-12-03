@@ -1253,8 +1253,10 @@ describe('an agent answering', () => {
     words('Working on something else');
     expect(live()).toBeNull();
 
-    waiting(wait('cant_reply', 'm2', { detail: 'Its computer is offline' }));
+    const href = '/settings/computers?open=computer%3Ar1';
+    waiting(wait('cant_reply', 'm2', { detail: 'Its computer is offline', fix: { label: 'Fix', href } }));
     expect(screen.getByText("QA Owner can't reply. Its computer is offline")).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Fix it' }).getAttribute('href')).toBe(href);
   });
 
   it("names a plan at its usage limit with Switch model and Wait, and Wait hides the line (#3967)", () => {
