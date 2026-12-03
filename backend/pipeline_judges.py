@@ -24,6 +24,7 @@ does), and up to GROUP pages share one call (backend/decide_groups.py). Each pai
 exactly as `judge_once` reads one.
 """
 
+import functools
 import hashlib
 import html
 import json
@@ -457,6 +458,14 @@ _PARAGRAPH = re.compile(r"\n[ \t]*\n")
 def _split(rubric: object) -> tuple[str | None, str]:
     """(check, the paragraphs added after it) for a rubric: its check and "" when it is one of CHECKS's texts, the check
     of ADDS_TO and the rest when the paragraphs before a blank line are one of its texts whole, else (None, "")."""
+    return _split_text(str(rubric)) if rubric else (None, "")
+
+
+# A rubric's check is a pure function of its text and the preset texts this code ships, so it is worked out once a
+# text: one Needs you build asks it ~450 times over a handful of rubrics, and each ask re-read and re-spaced every
+# preset text (task #6168). Bounded, as a company may write rubrics of its own.
+@functools.lru_cache(maxsize=256)
+def _split_text(rubric: str) -> tuple[str | None, str]:
     said = _words(rubric)
     if not said:
         return None, ""

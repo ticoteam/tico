@@ -63,12 +63,23 @@ def key_now(conn: "sqlite3.Connection", page: Row, requirement: Row | None = Non
     that kept no rubric), under the questions and scoring of today (`rubric_hash`). The stored `rubric_hash` is the key
     at attach time, kept as it was; a verdict counts for the pin only under this one, so a check changed since
     (a deploy, the shared question set) owes the pin a new verdict (`recheck`) and an old one, or one still in flight,
-    holds nothing. Each rubric's fingerprint is read once a snapshot."""
-    judged: Row = json.loads(page.get("judged_against") or "{}")
+    holds nothing. Each rubric's fingerprint is read once a snapshot, and each pin's key once a snapshot: priming a
+    build's pages and reading each standing both ask it (task #6168)."""
+    from . import read_cache
+
+    against = str(page.get("judged_against") or "{}")
     rubric = _rubric(conn, page, requirement)
-    return rubric_hash(
-        rubric, context_now(conn, judged, rubric), list(judged.get("rules") or []), questions=_fingerprint(conn, rubric)
-    )
+
+    def work_out() -> str:
+        judged: Row = json.loads(against)
+        return rubric_hash(
+            rubric,
+            context_now(conn, judged, rubric),
+            list(judged.get("rules") or []),
+            questions=_fingerprint(conn, rubric),
+        )
+
+    return read_cache.value(conn, ("page_key_now", against, rubric), work_out, shared=True)
 
 
 def context_now(conn: "sqlite3.Connection", judged: Row, rubric: str) -> Row:
