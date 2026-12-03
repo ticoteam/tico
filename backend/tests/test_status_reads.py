@@ -484,3 +484,116 @@ def test_a_status_naming_its_task_counts_without_checking_its_finished_private_t
     assert shown["focus"] == "Writing" and shown["open_tasks"] == 1 and shown["needs_human"] == 0
     # An unnamed focus still checks every private task, finished ones too.
     assert plain["focus"] == "Unnamed" and {task["id"] for task in done} <= set(checked)
+
+
+def test_main_chat_work_is_readable_in_the_status_read_and_live_updates(api):
+    from backend import events
+    from backend.tests.helpers.api import get
+
+    store, auth = api.app.state.store, api.app.state.auth
+    secret = post(api, "tasks", {"owner": "ops", "title": "Private current task", "body": "Please", "private": True})
+    with store.transaction() as c:
+        H.status_set(c, H.TICO_ACTOR, "ops", state="running", focus=secret["title"], task_id=secret["id"])
+        # The fixture models the first job already running so it cannot count as waiting.
+        c.execute("UPDATE jobs SET state='running' WHERE bot_id='ops'")
+        cursor = events.latest(c)
+    post(api, "tasks", {"owner": "ops", "title": "Public next task", "body": "Please", "private": False})
+    post(api, "tasks", {"owner": "ops", "title": "Private next task", "body": "Please", "private": True})
+
+    for token, title, count in (("ana-test", secret["title"], 2), ("cara-test", None, 1)):
+        line = get(api, "status?bot=ops", token)["status"]
+        assert (line["state"], line["working_on"], line["waiting"]) == ("running", title, count)
+        with store.read() as c:
+            changes, _, _, _ = events.read(c, auth, store.settings.test_identities[token], cursor, topics=("bots",))
+        assert [event["status"] for _, _, event in changes if event["bot"] == "ops"] == [line]
+
+    with store.transaction() as c:
+        cursor = events.latest(c)
+        c.execute("UPDATE tasks SET readers=json_array('human:cara') WHERE id=?", (secret["id"],))
+    with store.read() as c:
+        changes, _, _, _ = events.read(c, auth, store.settings.test_identities["cara-test"], cursor, topics=("bots",))
+    assert changes[-1][2]["status"]["working_on"] == secret["title"]
+    with store.transaction() as c:
+        cursor = events.latest(c)
+        c.execute("UPDATE tasks SET readers='[]' WHERE id=?", (secret["id"],))
+    with store.read() as c:
+        changes, _, _, _ = events.read(c, auth, store.settings.test_identities["cara-test"], cursor, topics=("bots",))
+    assert changes[-1][2]["status"]["working_on"] is None
+
+    with store.transaction() as c:
+        cursor = events.latest(c)
+        c.execute("UPDATE tasks SET title='Renamed private task' WHERE id=?", (secret["id"],))
+    with store.read() as c:
+        changes, _, _, _ = events.read(c, auth, store.settings.test_identities["cara-test"], cursor, topics=("bots",))
+        assert not changes
+        changes, _, _, _ = events.read(c, auth, store.settings.test_identities["ana-test"], cursor, topics=("bots",))
+        assert changes[-1][2]["status"]["working_on"] == "Renamed private task"
+
+    with store.transaction() as c:
+        cursor = events.latest(c)
+        H.status_set(c, H.TICO_ACTOR, "ops", state="idle", task_id="")
+    with store.read() as c:
+        changes, _, _, _ = events.read(c, auth, store.settings.test_identities["cara-test"], cursor, topics=("bots",))
+    line = changes[-1][2]["status"]
+    assert line["state"] == "idle" and "working_on" not in line and "waiting" not in line
+
+
+def test_main_chat_waiting_excludes_another_persons_dm_and_follows_cancellation(api):
+    from backend import events
+    from backend.tests.helpers.api import get
+
+    store, auth = api.app.state.store, api.app.state.auth
+    with store.transaction() as c:
+        H.status_set(c, H.TICO_ACTOR, "ops", state="running")
+        cursor = events.latest(c)
+    thread = post(api, "threads/dm", {"members": ["bot:ops"], "body": "Please check this"}, token="ben-test")
+
+    def updates(token, after):
+        with store.read() as c:
+            rows, _, _, _ = events.read(c, auth, store.settings.test_identities[token], after, topics=("bots",))
+        return [event["status"]["waiting"] for _, _, event in rows if event["bot"] == "ops"]
+
+    assert get(api, "status?bot=ops", "ben-test")["status"]["waiting"] == 1
+    assert get(api, "status?bot=ops", "cara-test")["status"]["waiting"] == 0
+    assert updates("ben-test", cursor) == [1]
+    assert updates("cara-test", cursor) == []
+
+    with store.transaction() as c:
+        cursor = events.latest(c)
+        changed = c.execute(
+            "UPDATE jobs SET state='canceled' WHERE bot_id='ops' AND state='queued' "
+            "AND message_id IN (SELECT id FROM messages WHERE conversation_id=?)",
+            (thread["id"],),
+        )
+        assert changed.rowcount == 1
+    assert updates("ben-test", cursor) == [0]
+    assert updates("cara-test", cursor) == []
+
+
+def test_main_chat_waiting_drops_live_when_the_sender_deletes_a_queued_message(api):
+    from backend import events
+    from backend.tests.helpers.api import get, headers
+
+    store, auth = api.app.state.store, api.app.state.auth
+    with store.transaction() as c:
+        H.status_set(c, H.TICO_ACTOR, "ops", state="running")
+    thread = post(api, "threads/dm", {"members": ["bot:ops"], "body": "Please check this"}, token="ben-test")
+    with store.read() as c:
+        (queued,) = [row["message_id"] for row in c.execute("SELECT message_id FROM jobs WHERE state='queued'")]
+        assert c.execute("SELECT conversation_id FROM messages WHERE id=?", (queued,)).fetchone()[0] == thread["id"]
+        cursor = events.latest(c)
+
+    def updates(token):
+        with store.read() as c:
+            rows, _, _, _ = events.read(c, auth, store.settings.test_identities[token], cursor, topics=("bots",))
+        return [event["status"]["waiting"] for _, _, event in rows if event["bot"] == "ops"]
+
+    # Someone outside the direct chat cannot delete the message, and hears nothing about its turn.
+    assert api.delete(f"/api/v2/messages/{queued}", headers=headers("cara-test")).status_code in (403, 404)
+    assert get(api, "status?bot=ops", "ben-test")["status"]["waiting"] == 1
+    assert updates("ben-test") == [] and updates("cara-test") == []
+
+    assert api.delete(f"/api/v2/messages/{queued}", headers=headers("ben-test")).status_code == 200
+    assert get(api, "status?bot=ops", "ben-test")["status"]["waiting"] == 0
+    assert updates("ben-test") == [0]
+    assert updates("cara-test") == []

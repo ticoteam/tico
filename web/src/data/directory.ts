@@ -32,6 +32,8 @@ export interface Actor {
   hue?: number;
   /** An agent running a turn now: `Avatar`'s `live`. */
   working?: boolean;
+  workingOn?: string;
+  waiting?: number;
   /** An agent's lifecycle state on the org (`active`, `planned`, `paused`...). */
   lifecycle?: string;
 }
@@ -64,6 +66,8 @@ export interface StatusLine {
   bot: string;
   state?: string | null;
   focus?: string | null;
+  working_on?: string | null;
+  waiting?: number;
 }
 
 interface OrgGroup {
@@ -91,6 +95,8 @@ const text = (v: unknown): string | undefined => (typeof v === 'string' && v.tri
 const statusOf = (line: StatusLine | null | undefined) => ({
   status: text(line?.focus),
   working: line?.state === 'running',
+  workingOn: text(line?.working_on),
+  waiting: line?.waiting,
 });
 
 function index(actors: Actor[]): Directory {
@@ -190,7 +196,8 @@ export function withStatuses(dir: Directory, lines: Iterable<readonly [string, S
     const held = dir.byId[`bot:${bot}`];
     if (!held) return null;
     const next = statusOf(line);
-    if (held.status !== next.status || held.working !== next.working) moved.set(held, { ...held, ...next });
+    if (held.status !== next.status || held.working !== next.working || held.workingOn !== next.workingOn || held.waiting !== next.waiting)
+      moved.set(held, { ...held, ...next });
   }
   if (!moved.size) return dir;
   const byId = { ...dir.byId };
@@ -206,7 +213,7 @@ export function withStatuses(dir: Directory, lines: Iterable<readonly [string, S
 }
 
 /** An actor without what changes on every agent's turn (`status`, `working`): who they are, as names and faces read it. */
-export type ActorIdentity = Omit<Actor, 'status' | 'working'>;
+export type ActorIdentity = Omit<Actor, 'status' | 'working' | 'workingOn' | 'waiting'>;
 
 /** The directory's people and agents as identities, in its order, and by every id form `byId` answers. */
 export interface Identities {
@@ -223,14 +230,14 @@ export function identitiesOf(dir: Directory): Identities {
   if (held) return held;
   const still = new Map<Actor, ActorIdentity>();
   const actors = dir.actors.map((a) => {
-    const { working: _working, status: _status, ...identity } = a;
+    const { working: _working, status: _status, workingOn: _workingOn, waiting: _waiting, ...identity } = a;
     still.set(a, identity);
     return identity;
   });
   const byId: Record<string, ActorIdentity> = {};
   for (const [k, a] of Object.entries(dir.byId)) {
     if (!still.has(a)) {
-      const { working: _working, status: _status, ...identity } = a;
+      const { working: _working, status: _status, workingOn: _workingOn, waiting: _waiting, ...identity } = a;
       still.set(a, identity);
     }
     byId[k] = still.get(a)!;
@@ -309,13 +316,13 @@ export function useActors(): Actor[] {
   return data ?? NONE;
 }
 
-/** The directory without what changes on every agent's turn (`working`, `status`): what the org chart is built from. */
+/** The directory's people, agents and teams, without live status: what the org chart is built from. */
 export type DirectoryShape = Pick<Directory, 'actors' | 'teams'>;
 
 // Module-level, so the query keeps its answer between draws, and structurally shared, so a status line's change
 // (withStatus) answers the same object and nothing built from it is built again.
 const shapeOf = (d: Directory): DirectoryShape => ({
-  actors: d.actors.map(({ working: _working, status: _status, ...still }) => still),
+  actors: d.actors.map(({ working: _working, status: _status, workingOn: _workingOn, waiting: _waiting, ...still }) => still),
   teams: d.teams,
 });
 

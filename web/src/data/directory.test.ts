@@ -160,7 +160,9 @@ describe('directory', () => {
     expect(shape?.actors.some((a) => a.id === 'bot:builder')).toBe(true);
     expect(result.current.working).toBe(false);
     await act(async () => {
-      queryClient.setQueryData(keys.directory(), (d: Directory | undefined) => d && withStatus(d, 'builder', { bot: 'builder', state: 'running', focus: 'Fixing the login page' }));
+      queryClient.setQueryData(keys.directory(), (d: Directory | undefined) => d && withStatus(d, 'builder', {
+        bot: 'builder', state: 'running', focus: 'Fixing the login page', working_on: 'Fix login', waiting: 2,
+      }));
     });
     await waitFor(() => expect(result.current.working).toBe(true));
     expect(result.current.shape).toBe(shape);

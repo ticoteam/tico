@@ -9,6 +9,7 @@ export { Message, LiveRow, ReplyLine, type MessageProps } from './Message';
 export { replyingRows, useReplying, type Answering, type ShownIn } from './replying';
 export { MessageBones } from './Bones';
 export { SessionLine, type Session } from './Session';
+export { AgentWorkLine } from './AgentWorkLine';
 export { StatusDots, useDoneLines } from './StatusDots';
 export { GroupLine, BlockerLine, type FeedGroup, type FeedBlocker, type FeedLine } from './FeedLines';
 export { clock, dayKey, dayLabel, stamp } from './dates';

@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useState } from 'react';
-import { Outline, StatusDots } from '@/conversation';
+import { AgentWorkLine, Outline, StatusDots } from '@/conversation';
 import { ThreadCallHead } from '@/features/calls/exports';
 import { taskDetailQuery } from '@/features/task/exports';
 import { Count } from '@/kit/Count';
@@ -79,6 +79,7 @@ export function ThreadHead({ id }: { id: string }) {
           </div>
         </div>
       )}
+      {tasksOf && <AgentWorkLine who={tasksOf} />}
       {t && open === 'people' && <Members thread={t} onClose={close} onAdd={() => setOpen('add')} />}
       {t && open === 'add' && <AddPeople thread={t} have={new Set([...(me ? [me] : []), ...people])} onClose={close} />}
       {t && open === 'settings' && <Settings thread={t} onClose={close} />}

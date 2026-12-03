@@ -1634,9 +1634,71 @@ def run_step(c, auth, who, run_id, seq):
     return _step_output(event, False, shown)
 
 
+def _readable_work_changes(view, rows):
+    """Send task edits only to readers who can see the work now or need to clear a title they could see before."""
+    from . import task_reads
+
+    before = {}
+    task_ids = {}
+    for row in rows:
+        if row["kind"] == "work_task" and view.bot_readable(row["subject_id"]):
+            task_id, was = H._json(row["ref"], [None, None])
+            task_ids[row["seq"]] = task_id
+            before.setdefault(task_id, was)
+    if not before:
+        return set()
+    H.prime_tasks(view.c, before, with_tags=False)
+    visible_sql = None
+    readable = set()
+    for task_id, was in before.items():
+        try:
+            view.auth.task(view.c, view.who, task_id, tags=False)
+        except Problem:
+            if visible_sql is None:
+                visible_sql = view.auth.task_sql(view.c, view.who)
+            if task_reads._could_read(view.c, visible_sql, task_id, json.dumps(was)):
+                readable.add(task_id)
+        else:
+            readable.add(task_id)
+    return {seq for seq, task_id in task_ids.items() if task_id in readable}
+
+
+def _readable_queue_changes(view, queue):
+    """The queued turns whose change this viewer may hear of. Deleting a message cancels its turn, so a deleted
+    message is checked as it read before: its sender's count drops live, and nobody else hears of the turn."""
+    if not queue:
+        return set()
+    ids = [m["id"] for m in queue]
+    gone = {
+        row[0]
+        for part in H.chunks(ids)
+        for row in view.c.execute(
+            f"SELECT id FROM messages WHERE id IN ({','.join('?' * len(part))}) AND deleted_at IS NOT NULL", part
+        )
+    }
+    deleted = [{**H.message(view.c, mid, include_deleted=True), "deleted_at": None} for mid in sorted(gone)]
+    live = [m for m in queue if m["id"] not in gone]
+    readable = {m["id"] for m in view.privacy.readable_messages(view.c, view.principal, live)} if live else set()
+    return readable | {
+        m["id"] for m in deleted if view.privacy.message_readable(view.c, view.principal, m, current=True)
+    }
+
+
 def _bots(view, rows):
     last, sidebar = {}, set()
+    queue_rows = [row for row in rows if row["kind"] == "queue" and view.bot_readable(row["subject_id"])]
+    if queue_rows:
+        rooms = {row["conversation_id"] for row in queue_rows}
+        view.privacy.prime_rooms(view.c, rooms)
+        view.prime(rooms)
+    queue = [{"id": row["ref"]} for row in queue_rows if view.conversation(row["conversation_id"])]
+    readable_queue = _readable_queue_changes(view, queue)
+    readable_work = _readable_work_changes(view, rows)
     for row in rows:
+        if row["kind"] == "queue" and row["ref"] not in readable_queue:
+            continue
+        if row["kind"] == "work_task" and row["seq"] not in readable_work:
+            continue
         last[row["subject_id"]] = row
         if row["kind"] == "sidebar":
             sidebar.add(row["subject_id"])
@@ -1653,7 +1715,34 @@ def _bots(view, rows):
         if slug in sidebar:  # its page reads its sidebar again, by its id or its slug (bot_task_tabs.py)
             entry["sidebar"] = (view.c.execute("SELECT slug FROM bots WHERE id=?", (slug,)).fetchone() or [slug])[0]
         out.append((row, entry))
+    add_chat_work(view.c, view.auth, view.who, (entry["status"] for _, entry in out), view=view)
     return out
+
+
+def add_chat_work(c, auth, who, lines, *, view=None):
+    """Fill the main chat's live work line from statuses already filtered for this viewer."""
+    from . import task_privacy as privacy
+
+    running = {line["bot"]: line for line in lines if line and line["state"] == "running"}
+    if not running:
+        return
+    reader = view if view is not None else _Viewer(c, auth, who)
+
+    def readable_conversations(ids):
+        privacy.prime_rooms(c, ids)
+        reader.prime(ids)
+        return {cid for cid in ids if reader.conversation(cid)}
+
+    waiting = privacy.job_counts(c, who, running, conversations=readable_conversations)
+    H.prime_tasks(c, {line.get("task_id") for line in running.values()}, with_tags=False)
+    for bot, line in running.items():
+        line["working_on"] = None
+        if task_id := line.get("task_id"):
+            try:
+                line["working_on"] = auth.task(c, who, task_id, tags=False)["title"]
+            except Problem:
+                pass  # The rest of the status can say that the bot is busy.
+        line["waiting"] = waiting[bot]
 
 
 NEEDS_CHANGES_MAX = 100  # ids named in one `needs` event; more than this reads the list whole (views.NEEDS_IDS_MAX)

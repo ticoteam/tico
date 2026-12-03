@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { Conversation, useDoneLines } from '@/conversation';
+import { AgentWorkLine, Conversation, useDoneLines } from '@/conversation';
 import { meQuery, useActor } from '@/data';
 import { approvalCard, ChatApprovals, ChatQuestions, useApprovalCards } from '@/features/task/exports';
 import { chatAddress } from '@/lib';
@@ -43,6 +43,7 @@ export function TeammateChat({ who }: { who: string }) {
       variant="page"
       title={actor.name}
       actor={actor.id}
+      head={agent && <AgentWorkLine who={agent} />}
       card={approvalCard}
       extra={done.length ? [...approvals, ...done] : approvals}
       foot={
