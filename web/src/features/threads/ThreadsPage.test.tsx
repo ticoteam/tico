@@ -7,10 +7,9 @@ import { run } from '@/actions';
 // eslint-disable-next-line no-restricted-imports -- the test lends its router to dispatch, as the shell's ActionsRoot does
 import { bind } from '@/actions/bind';
 import { Conversation, timelineQuery } from '@/conversation';
-import { configQuery, queryClient } from '@/data';
+import { configQuery, directoryQuery, queryClient, withStatus, type Directory } from '@/data';
 import { groupsQuery } from '@/features/team/exports';
 import { ItemHead } from '@/pagekinds';
-import { dispatch, installPatchers } from '@/live/patch';
 import { Browse } from './Browse';
 import { ChatSheet } from './ChatSheet';
 import { Toasts } from '@/kit/Toast';
@@ -634,7 +633,6 @@ describe('A team\'s thread', () => {
 
 describe("The agent's main chat work line", () => {
   it('updates both chat heads before sending, and stays out of task chats', async () => {
-    installPatchers();
     serve();
     const main = thread({ title: 'QA', audience: 'home', home: { actor: 'bot:qa' } });
     seedThread(main, []);
@@ -650,8 +648,13 @@ describe("The agent's main chat work line", () => {
     await screen.findByRole('textbox', { name: 'Message QA' });
     expect(screen.queryByText('Working on other work')).toBeNull();
 
-    const update = (state: string, working_on: string | null, waiting: number) =>
-      act(() => dispatch('bots', [{ bot: 'qa', status: { bot: 'qa', state, working_on, waiting } }]));
+    const update = (state: string, working_on: string | null, waiting: number) => {
+      act(() => {
+        queryClient.setQueryData<Directory>(directoryQuery.queryKey, (d) =>
+          d && withStatus(d, 'qa', { bot: 'qa', state, working_on, waiting }),
+        );
+      });
+    };
     update('running', 'Check the release', 3);
     await waitFor(() => expect(screen.getAllByText('Working on: Check the release')).toHaveLength(2));
     expect(screen.getAllByText('· 3 waiting')).toHaveLength(2);

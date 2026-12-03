@@ -522,6 +522,15 @@ def test_main_chat_work_is_readable_in_the_status_read_and_live_updates(api):
 
     with store.transaction() as c:
         cursor = events.latest(c)
+        c.execute("UPDATE tasks SET title='Renamed private task' WHERE id=?", (secret["id"],))
+    with store.read() as c:
+        changes, _, _, _ = events.read(c, auth, store.settings.test_identities["cara-test"], cursor, topics=("bots",))
+        assert not changes
+        changes, _, _, _ = events.read(c, auth, store.settings.test_identities["ana-test"], cursor, topics=("bots",))
+        assert changes[-1][2]["status"]["working_on"] == "Renamed private task"
+
+    with store.transaction() as c:
+        cursor = events.latest(c)
         H.status_set(c, H.TICO_ACTOR, "ops", state="idle", task_id="")
     with store.read() as c:
         changes, _, _, _ = events.read(c, auth, store.settings.test_identities["cara-test"], cursor, topics=("bots",))
