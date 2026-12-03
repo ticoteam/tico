@@ -789,7 +789,7 @@ test("Library: an app page an agent made is marked App in Pages; it opens as a p
   clean(page);
 });
 
-test("startup: folded Tico reads no thread list or full assistant; Learned with no waits reads only the count; a board's list read answers 304 to its own tag", async ({ browser, hub }) => {
+test("startup: folded Tico reads no thread list or full assistant; Learned reads Needs you for pending faces and only the count when empty; a board list answers 304 to its own tag", async ({ browser, hub }) => {
   const page = await open(browser, hub, '/tasks');
   await expect(forYouTasks(page)).toHaveCount(2);
   await page.locator('[data-sheet="tico"] .tico-head').getByRole('button', { name: 'Fold Tico' }).click();
@@ -817,33 +817,29 @@ test("startup: folded Tico reads no thread list or full assistant; Learned with 
   expect(at('/api/v2/threads').map(String), "the ranked thread list is the Threads tab's and page's, never the shell's").toEqual([]);
   expect(at('/api/v2/assistant').map(String), "Tico's 200 messages are its chat's to read, never the shell's").toEqual([]);
 
-  // The folded bar needs the list to show who is waiting. Clear both seeded approvals before the count-only check.
-  const turns = page.getByRole('list', { name: 'Your turn' });
-  const { mail } = hub.facts;
-  for (const pending of [mail, mail.next]) {
-    await expect(turns.getByRole('link', { name: `Send: ${pending.subject}`, exact: false })).toHaveAttribute('href', taskLink(pending.number));
-  }
-  for (const pending of [mail, mail.next]) {
-    await post(hub, `email/sends/${pending.send}/cancel`, {});
-  }
-
-  const needsCount = page.waitForResponse((r) => {
+  const needsRead = (countOnly: boolean) => page.waitForResponse((r) => {
     const url = new URL(r.url());
     const req = r.request();
-    return req.method() === 'GET' && req.headers().referer === learned
-      && url.pathname === '/api/v2/needs-you' && url.searchParams.get('count') === 'true' && r.status() === 200;
+    return req.method() === 'GET' && req.headers().referer === learned && r.status() === 200
+      && url.pathname === '/api/v2/needs-you' && (url.searchParams.get('count') === 'true') === countOnly;
   });
+  const learnedTitle = page.locator('.pk-head h1');
+  const turns = page.locator('.shell-bar-tico').getByRole('list', { name: 'Your turn' });
+
+  // Learned has no For you list of its own. The folded bar reads Needs you to draw the pending faces.
+  const needsList = needsRead(false);
   await page.goto(learned);
-  await expect(page.locator('.pk-head h1')).toHaveText('Learned');
+  await expect(learnedTitle).toHaveText('Learned');
   await expect(openTico).toBeVisible();
-  const count = await needsCount;
-  expect(await count.json()).toMatchObject({ count: 0 });
-  await expect.poll(() => learnedReads.some((u) => u.pathname === '/api/v2/events')).toBe(true);
-  await expect(turns).toHaveCount(0);
-  expect(
-    learnedReads.filter((u) => u.pathname === '/api/v2/needs-you' && u.searchParams.get('count') !== 'true').map(String),
-    'with Tico folded and no waits, Learned only reads the Needs you count',
-  ).toEqual([]);
+  await needsList;
+  const { mail } = hub.facts;
+  await expect(turns.getByRole('listitem')).toHaveCount(2);
+  for (const pending of [mail, mail.next]) {
+    const face = turns.getByRole('link', { name: `Send: ${pending.subject}` });
+    await expect(face).toBeVisible();
+    await expect(face).toHaveAttribute('href', taskLink(pending.number));
+    await expect(face.getByRole('img', { name: 'Your turn' })).toBeVisible();
+  }
 
   // A board's list: the app's own read again with the tag it got answers 304 with no body (backend/task_list_routes.py),
   // so a read the stream asks for again costs nothing while the list is unchanged.
@@ -861,5 +857,22 @@ test("startup: folded Tico reads no thread list or full assistant; Learned with 
   );
   expect(again, `GET ${new URL(list.url()).search} with its own tag`).toBe(304);
   await expect(page.getByText(hub.facts.board.tasks[0]!.title)).toBeVisible();
+
+  // Cancel the test emails before starting Learned again with nothing waiting.
+  for (const pending of [mail, mail.next]) {
+    await post(hub, `email/sends/${pending.send}/cancel`, {});
+  }
+  learnedReads.length = 0;
+  const needsCount = needsRead(true);
+  await page.goto(learned);
+  await expect(learnedTitle).toHaveText('Learned');
+  await expect(openTico).toBeVisible();
+  expect(await (await needsCount).json()).toMatchObject({ count: 0 });
+  await expect.poll(() => learnedReads.some((u) => u.pathname === '/api/v2/events')).toBe(true);
+  await expect(turns).toHaveCount(0);
+  expect(
+    learnedReads.filter((u) => u.pathname === '/api/v2/needs-you' && u.searchParams.get('count') !== 'true').map(String),
+    'with Tico folded and no waits, Learned only reads the Needs you count',
+  ).toEqual([]);
   clean(page);
 });
