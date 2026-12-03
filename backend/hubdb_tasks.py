@@ -2131,7 +2131,7 @@ def task_create(
     return {**made, **extra} if extra else made
 
 
-PUNCTUATION = re.compile(r"[^\w\s]+")
+_PUNCTUATION = re.compile(r"[^\w\s]+")
 
 
 def title_key(title: Any):
@@ -2139,7 +2139,7 @@ def title_key(title: Any):
     spaces collapsed, so "Connect Google!" and "connect google" are one ask while "v1.2" and "v12" stay two. The
     create and rename refusals, the General Manager's duplicates and the stale review's twin all use it; the stored
     title stays as typed. In Python, since SQLite's lower() folds ASCII only."""
-    return " ".join(PUNCTUATION.sub(" ", str(title or "")).split()).casefold()
+    return " ".join(_PUNCTUATION.sub(" ", str(title or "")).split()).casefold()
 
 
 def find_similar(conn: Any, owner: Any, title: Any, reader: Any):
