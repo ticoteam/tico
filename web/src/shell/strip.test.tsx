@@ -3,7 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Frame, foldSheet } from './Frame';
 import { Sheet } from './Sheet';
 
-/* Tico drawn in to its edge: the edge is one button that opens Tico, and a fold the person asks for runs fast. */
+/* Tico drawn in to its bar: the Dot is one button that opens Tico, what waits on you sits under it, and a fold the
+   person clicks runs fast; one from the keyboard snaps. */
 const level = vi.hoisted(() => ({ now: 'off' as 'off' | 'more' }));
 vi.mock('@/motion', () => ({ motionLevel: () => level.now }));
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dw" aria-hidden="true" /> }));
@@ -54,18 +55,21 @@ describe('Tico drawn in to its edge', () => {
     expect(place.hasAttribute('inert')).toBe(false);
   });
 
-  it('keeps search under its Dot, beside the edge rather than inside it: one click opens search, not Tico', () => {
-    const search = vi.fn();
-    render(<Frame {...slots} arrangement="page" edgeActs={{ tico: <button type="button" onClick={search}>Search</button> }} />);
-    expect(screen.queryByRole('button', { name: 'Search' })).toBeNull(); // open, search is in Tico's own head
+  it('keeps what waits on you under its Dot, beside the Dot rather than inside it: a face opens its own thing, not Tico', () => {
+    const task = vi.fn();
+    render(<Frame {...slots} arrangement="page" turns={<button type="button" onClick={task}>Bulk edit stock</button>} />);
+    expect(screen.queryByRole('button', { name: 'Bulk edit stock' })).toBeNull(); // open, Tico's own head lists them
     act(() => foldSheet('tico', true));
-    const edge = screen.getByRole('button', { name: 'Open Tico' });
-    const find = screen.getByRole('button', { name: 'Search' });
-    expect(edge.contains(find)).toBe(false);
-    expect(edge.dataset.act).toBe('true'); // the name moves down to make room under the Dot
-    fireEvent.click(find);
-    expect(search).toHaveBeenCalledOnce();
+    const dot = screen.getByRole('button', { name: 'Open Tico' });
+    const face = screen.getByRole('button', { name: 'Bulk edit stock' });
+    expect(dot.contains(face)).toBe(false);
+    expect(dot.compareDocumentPosition(face) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy(); // under the Dot
+    fireEvent.click(face);
+    expect(task).toHaveBeenCalledOnce();
     expect(screen.getByRole('button', { name: 'Open Tico' })).toBeTruthy(); // Tico stays folded
+    // a press on the bar itself, off the Dot and the faces, opens Tico as its edge did
+    fireEvent.click(document.querySelector('.shell-bar-tico')!);
+    expect(ticoWidth()).toBe('300');
   });
 
   it('draws in and opens about three times faster than a change of arrangement (200ms, not 620)', () => {
@@ -88,5 +92,23 @@ describe('Tico drawn in to its edge', () => {
     expect(slides().every(c => c.opts.duration === 200)).toBe(true);
     const fades = calls.filter(c => c.keys[0]?.opacity === 0);
     expect(fades.every(c => Number(c.opts.duration) <= 120)).toBe(true);
+    // eased out, never in
+    expect(slides().every(c => c.opts.easing === 'cubic-bezier(.23,1,.32,1)')).toBe(true);
+  });
+
+  it('snaps a fold from the keyboard ([, Cmd+J): done a hundred times a day, it does not animate', () => {
+    level.now = 'more';
+    const calls: Keyframe[][] = [];
+    Element.prototype.animate = function (keys: Keyframe[]) {
+      calls.push(keys);
+      return { finished: Promise.resolve() } as unknown as Animation;
+    } as typeof Element.prototype.animate;
+
+    render(<Frame {...slots} arrangement="page" />);
+    fireEvent.keyDown(document.body, { key: '[' });
+    expect(document.querySelector<HTMLElement>('[data-sheet="menu"]')!.dataset.shut).toBe('true');
+    fireEvent.keyDown(document.body, { key: '[' });
+    expect(document.querySelector<HTMLElement>('[data-sheet="menu"]')!.dataset.shut).toBeUndefined();
+    expect(calls).toEqual([]);
   });
 });

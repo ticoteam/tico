@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { Frame } from './Frame';
-import { Sheet } from './Sheet';
+import { Sheet, useSheet } from './Sheet';
 
 // the frame alone: no motion, a plain Dot, no phone cards
 vi.mock('@/motion', () => ({ motionLevel: () => 'off' }));
@@ -15,11 +15,25 @@ const resize = (w: number) =>
     Object.defineProperty(window, 'innerWidth', { value: w, configurable: true });
     window.dispatchEvent(new Event('resize'));
   });
+/* the menu as Menu.tsx draws it: folded, its rail, with the way back open at its foot */
+function FakeMenu() {
+  const sheet = useSheet();
+  return (
+    <nav className={sheet.folded ? 'pane nav is-rail' : 'pane nav'} aria-label="Main">
+      {sheet.folded ? (
+        <button type="button" onClick={sheet.toggleFold}>
+          Open the menu
+        </button>
+      ) : null}
+    </nav>
+  );
+}
 const slots = {
   tico: <Sheet kind="tico" label="Tico" />,
-  menu: <nav className="pane nav" aria-label="Main" />,
+  menu: <FakeMenu />,
   page: <Sheet kind="page" label="Tasks" />,
 };
+const bars = () => [...document.querySelectorAll<HTMLElement>('.shell-bar')].map(b => b.dataset.bar);
 const handle = (name: string) => screen.getByRole('separator', { name: `Resize ${name}` });
 
 describe('Frame', () => {
@@ -37,16 +51,61 @@ describe('Frame', () => {
     expect(place('tico').dataset.shut).toBe('true');
     expect(place('tico').hasAttribute('inert')).toBe(true);
     expect(screen.getByRole('button', { name: 'Open Tico' })).toBeTruthy();
-    expect(place('tico').dataset.cast).toBe('true');
-    resize(800); // then the menu
+    expect(bars()).toEqual(['tico']); // Tico alone: its own bar, in its place
+    // flat: no card steps back or casts a shadow on the one under it
+    expect(place('tico').dataset.cast).toBeUndefined();
+    expect(place('menu').style.getPropertyValue('--depth')).toBe('');
+    resize(800); // then the menu: Tico and the menu share one bar, the menu's part under Tico's
     expect(screen.getByRole('button', { name: 'Open the menu' })).toBeTruthy();
+    expect(bars()).toEqual(['tico menu']);
+    const bar = document.querySelector<HTMLElement>('.shell-bar')!;
+    expect(bar.querySelector('.shell-bar-tico + .shell-bar-rule + .shell-bar-menu')).toBeTruthy();
+    expect(bar.style.left).toBe(place('tico').style.left);
     expect([place('tico'), place('menu'), place('page')].map(el => el.style.zIndex)).toEqual(['3', '2', '1']);
 
     resize(1440);
     expect(handle('Tico').getAttribute('aria-valuenow')).toBe('300');
     expect(handle('the menu').getAttribute('aria-valuenow')).toBe('248');
     expect(screen.queryByRole('button', { name: /^Open / })).toBeNull();
+    expect(bars()).toEqual([]);
     expect(localStorage.getItem(KEY)).toBeNull();
+  });
+
+  it('draws the menu alone as its own bar beside an open Tico, and opens it from its rail', () => {
+    resize(1440);
+    render(<Frame {...slots} arrangement="page" />);
+    fireEvent.keyDown(document.body, { key: '[' });
+    expect(bars()).toEqual(['menu']);
+    expect(screen.queryByRole('button', { name: 'Open Tico' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Open the menu' }));
+    expect(bars()).toEqual([]);
+    expect(handle('the menu').getAttribute('aria-valuenow')).toBe('248');
+  });
+
+  it("opens Tico from the merged bar's Dot, leaving the menu its own bar", () => {
+    resize(800);
+    render(<Frame {...slots} arrangement="page" turns={<span>turns</span>} />);
+    expect(bars()).toEqual(['tico menu']);
+    expect(screen.getByText('turns').closest('.shell-bar-tico')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Open Tico' }));
+    const place = (id: string) => document.querySelector<HTMLElement>(`[data-sheet="${id}"]`)!;
+    expect(place('tico').dataset.shut).toBeUndefined();
+    expect(place('page').dataset.shut).toBe('true'); // opened by its edge for now: the page below follows the window
+  });
+
+  it('draws the title bar over the sheets: the trail first (root.test.tsx), then what the root puts beside it', () => {
+    resize(1440);
+    render(<Frame {...slots} arrangement="page" titleBar={<button type="button">Search Fernhill</button>} />);
+    const title = document.querySelector('.shell-frame.has-trail > .shell-title')!;
+    expect(title.children).toHaveLength(2);
+    expect(title.lastElementChild?.textContent).toBe('Search Fernhill');
+  });
+
+  it('draws no title bar on a phone', () => {
+    resize(390);
+    render(<Frame {...slots} arrangement="page" titleBar={<button type="button">Search Fernhill</button>} />);
+    expect(document.querySelector('.shell-title')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Search Fernhill' })).toBeNull();
   });
 
   it('a page with a second chat narrows from the right: the page goes under the thread first', () => {
