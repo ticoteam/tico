@@ -5,7 +5,7 @@ import { ApiError } from '@/api/client';
 import { copyText } from '@/lib/clipboard';
 import type { Call } from '@/api/schema';
 import { ticoRoomQuery } from '@/conversation';
-import { desktop } from '@/desktop';
+import { hasCallWindow, nativeCalls } from '@/desktop';
 import { Button } from '@/kit/Button';
 import { Empty } from '@/kit/Empty';
 import { Icon } from '@/kit/Icon';
@@ -21,7 +21,7 @@ import { running } from './model';
 import { endsOnLeave, Face, hangUp, inCall, press, SMALL_WINDOW, useCards, useMe, useNameOf, useNow, useOut, useSmallWindow, useTicoBot, type InCall } from './parts';
 import { PeoplePick } from './PeoplePick';
 import { callItemsQuery, callQuery, itemKey, notesQuery } from './queries';
-import { callState, forget, giveUp, isActive, levelOf, useCall, type CallState, type Phase } from './session';
+import { callState, forget, giveUp, isActive, levelOf, showRoutes, useCall, watchLevels, type CallState, type Phase } from './session';
 import './threadCall.css';
 import './calls.css';
 
@@ -103,7 +103,7 @@ export function CallPage({ room }: CallPageProps) {
 
   const head = small ? (
     <Head c={c} live={on} lead={null}>
-      {desktop() ? (
+      {hasCallWindow() ? (
         <SmallWindowControls />
       ) : (
         // the small window's address opened in a plain browser tab: one quiet way to the call's own page
@@ -115,7 +115,7 @@ export function CallPage({ room }: CallPageProps) {
   ) : (
     <Head c={c} live={on && !out} lead={lead}>
       {/* the desktop app moves a call it is in to its own small window */}
-      {on && !out && c?.provider !== 'google_meet' && desktop() && (
+      {on && !out && c?.provider !== 'google_meet' && hasCallWindow() && (
         <IconButton icon="shrink" label={SMALL_WINDOW} onClick={() => press('shell.openCallWindow', { id: room })} />
       )}
       <IconButton icon="link" label="Copy link" onClick={copyLink} />
@@ -146,7 +146,7 @@ export function CallPage({ room }: CallPageProps) {
 function useJoinInSmallWindow(small: boolean, room: string, c: Call | undefined, phase: Phase) {
   const tried = useRef(false);
   // only the desktop app moves a call into the small window; its address in a browser tab waits for Join
-  const go = small && !!desktop() && phase === 'idle' && c?.state === 'live' && c.provider !== 'google_meet';
+  const go = small && hasCallWindow() && phase === 'idle' && c?.state === 'live' && c.provider !== 'google_meet';
   useEffect(() => {
     if (!go || tried.current) return;
     tried.current = true;
@@ -396,6 +396,12 @@ function Controls({ room, c, s, phase, isTico, onBack, readRefused = false }: { 
   const me = useMe();
   const on = phase === 'live' || phase === 'reconnecting';
   const meTalks = phase === 'live' && !!s.me && !s.muted && s.speaking.includes(s.me);
+  // The iPhone app sends voice levels only while the call's controls are on screen.
+  useEffect(() => {
+    if (!on) return;
+    watchLevels(true);
+    return () => watchLevels(false);
+  }, [on]);
   if (!on)
     return (
       <footer className="win-ctl">
@@ -424,7 +430,13 @@ function Controls({ room, c, s, phase, isTico, onBack, readRefused = false }: { 
         {meTalks && s.me && <CallBars signal={levelOf(s.me)} />}
         <span className="cc-l">{word}</span>
       </button>
-      {s.devices.length > 1 && (
+      {nativeCalls() ? (
+        // the iPhone's own route picker (speaker, AirPods, the car) in place of a microphone list
+        <button type="button" className="cc" aria-label="Audio" title="Audio" onClick={showRoutes}>
+          <Icon name="chevdown" className="flip" />
+          <span className="cc-l">Audio</span>
+        </button>
+      ) : s.devices.length > 1 && (
         <Menu
           align="start"
           side="top"

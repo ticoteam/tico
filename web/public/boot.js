@@ -15,6 +15,9 @@
   if (theme === 'system') theme = matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
   if (theme !== 'light') theme = 'dark';
   root.setAttribute('data-theme', theme);
+  // The bar's tone is the page's ground (styles/tokens.css --ground), as src/prefs/theme.ts keeps it.
+  var tone = document.querySelector('meta[name="theme-color"]');
+  if (tone) tone.setAttribute('content', theme === 'light' ? '#E9E9E9' : '#0B0B0B');
   // Motion as src/motion/level.ts resolves it: ?motion= wins, then the person's level, else the system's (reduced = off).
   var levels = ['more', 'less', 'off'];
   var motion = new URLSearchParams(location.search).get('motion');

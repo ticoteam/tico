@@ -97,6 +97,20 @@ def test_cors_answers_allowed_origins_only(api):
     assert refused.status_code == 403 and refused.json()["error"]["code"] == "origin"
 
 
+def test_no_allowed_origin_may_send_the_native_sign_in_header(api):
+    """POST /auth/session trusts that header because no other site's script can send it: a preflight asking for it is
+    refused even for an allowed frontend (backend/oidc.py NATIVE_HEADER)."""
+    ask = {"Origin": APP, "Access-Control-Request-Method": "POST"}
+    assert (
+        api.options("/auth/session", headers={**ask, "Access-Control-Request-Headers": "content-type"}).status_code
+        == 200
+    )
+    bad = api.options(
+        "/auth/session", headers={**ask, "Access-Control-Request-Headers": "content-type,tico-native-sign-in"}
+    )
+    assert bad.status_code == 400 and not [k for k in bad.headers if k.lower().startswith("access-control-")]
+
+
 @pytest.mark.parametrize("value", ["*"])
 def test_the_allowlist_takes_exact_origins_only(value):
     with pytest.raises(RuntimeError, match="TICO_CORS_ORIGINS"):

@@ -62,6 +62,17 @@ describe('Settings › the desktop app', () => {
     expect(await run('settings.restartToUpdate', {}, { via: 'click' })).toMatchObject({ ok: false });
   });
 
+  it('the iPhone app shows its own version only: no updater, no open at login, and the actions are refused', async () => {
+    (window as { tico?: unknown }).tico = { version: '1.4.0', platform: 'ios' };
+    show(<TicoSection version="1.2.3" />);
+    expect(await screen.findByText('v1.4.0')).toBeTruthy();
+    expect(screen.getByText('App')).toBeTruthy();
+    expect(screen.queryByText('Desktop app')).toBeNull();
+    expect(screen.queryByText('Open at login')).toBeNull();
+    expect(await run('settings.restartToUpdate', {}, { via: 'click' })).toMatchObject({ ok: false });
+    expect(await run('settings.openAtLogin', { on: true }, { via: 'click' })).toMatchObject({ ok: false });
+  });
+
   it('shows the version and a ready update; a restart during a call is refused with a plain line', async () => {
     const t = bridge(async () => {
       throw new Error("Error invoking remote method 'app:restart': Error: A call is live. Restart after it ends.");

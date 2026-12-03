@@ -1077,15 +1077,9 @@ def _install_request_guard(
                 raise Problem("not_found", "Not found", 404)
             # An author's page runs on the visual address with same-origin (visuals.PAGE_SANDBOX), so that host answers
             # its visuals and health alone: no sign-in, API, files or web app a page there could reach as its own.
-            if (
-                settings.visual_origin
-                # Its hostname in any port, a trailing dot dropped: check_origin keeps that hostname apart from the app's.
-                and visuals.hostname("//" + request.headers.get("host", "")).rstrip(".")
-                == visuals.hostname(settings.visual_origin)
-                and not (
-                    request.method in ("GET", "HEAD")
-                    and (request.url.path.startswith("/visuals/") or request.url.path == "/healthz")
-                )
+            if _on_visual_host(settings, request) and not (
+                request.method in ("GET", "HEAD")
+                and (request.url.path.startswith("/visuals/") or request.url.path == "/healthz")
             ):
                 raise Problem("not_found", "Not found", 404)
             if request.url.path == "/healthz":
@@ -1128,6 +1122,10 @@ def _install_request_guard(
                 return await call_next(request)
             # A frontend's one-time sign-in code, exchanged with its PKCE verifier (backend/oidc.py).
             if request.url.path == oidc.TOKEN_PATH and request.method == "POST":
+                return await call_next(request)
+            # The iPhone app's one-time code, spent for its web view's session cookie: the route checks its own
+            # sign-in header and origin, and reads a bounded body (backend/oidc.py native_session).
+            if request.url.path == oidc.SESSION_PATH and request.method == "POST":
                 return await call_next(request)
             # The desktop app's installer for each system (backend/downloads.py): a link a visitor follows before
             # they have a session, and an installer is nothing to protect.
@@ -1833,6 +1831,13 @@ def _mutation(auth, store):
     return mutate
 
 
+def _on_visual_host(settings, request):
+    """Whether the request came to the visual address: its hostname in any port, a trailing dot dropped (check_origin
+    keeps that hostname apart from the app's)."""
+    host = visuals.hostname("//" + request.headers.get("host", "")).rstrip(".")
+    return bool(settings.visual_origin) and host == visuals.hostname(settings.visual_origin)
+
+
 def _register_environment(app, settings, store):
     # Liveness reads the database on its own two threads: when slow handlers hold every worker in the shared
     # pool, a probe queued behind them would time out and mark a working server unhealthy.
@@ -1843,15 +1848,23 @@ def _register_environment(app, settings, store):
             c.execute("SELECT 1 FROM schema_migrations").fetchone()
 
     @app.get("/healthz", **api_v2("Health", "getLiveness", "Is the server up (no sign-in)", security=[]))
-    async def health():
+    async def health(request: Request):
         await anyio.to_thread.run_sync(health_check, limiter=health_threads)
-        return {
+        answer = {
             "ok": True,
             "service": "tico",
             "protocol": 2,
             "release": settings.release_id,
             "environment_id": settings.environment_id,
         }
+        # The iPhone app gives a page its bridge only on a server that names it, and signs in through the system sheet
+        # (backend/oidc.py SESSION_PATH) only where OIDC is on. Never on the visual address: an author's page there
+        # must not be taken for the app.
+        if not _on_visual_host(settings, request):
+            answer["native_bridge"] = 1
+            if isinstance(request.app.state.auth.proxy, oidc.Oidc):
+                answer["native_sign_in"] = True
+        return answer
 
     @app.get("/api/v2/config", **api_v2("Team", "getConfig", "Team and app names, version, setup state", "Config"))
     def environment(request: Request):

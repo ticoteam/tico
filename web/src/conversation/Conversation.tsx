@@ -1,6 +1,7 @@
 import { useInfiniteQuery, useQueries, useQuery } from '@tanstack/react-query';
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { refusalFor } from '@/actions';
+import { haptic } from '@/desktop';
 import { toast } from '@/kit/Toast';
 import { meQuery, useActor, type Actor } from '@/data';
 import { DidLine } from '@/kit/DidLine';
@@ -722,6 +723,7 @@ export function Conversation({ id, variant, title, actor, session, from, starter
 
   const send = (text: string, files: File[], retry?: ChatMessage, answering?: ChatMessage) => {
     if (!myId) return;
+    haptic('light');
     // the box's chip: a comment to whom it names
     const target = !retry && !answering ? commentAim : null;
     if (aiming && !retry && !answering) aimSent();

@@ -3,7 +3,7 @@ import { Suspense, lazy, useEffect, useEffectEvent, useRef, useState, type FormE
 import { reasonIn, useAction } from '@/actions';
 import { Message, MessageBones, type ChatMessage } from '@/conversation';
 import { configQuery, meQuery } from '@/data';
-import { desktopApp } from '@/desktop';
+import { desktop } from '@/desktop';
 import { googleQuery, myGoogleQuery, toolsQuery, type ToolRow } from '@/features/library/routing';
 import { desktopDownloadQuery, downloadHref, systemOf } from '@/features/notices/exports';
 import { providerReady, subscriptionsQuery, type SignInKind } from '@/features/settings/routing';
@@ -131,7 +131,7 @@ function useSkips(key: string) {
 /** "the desktop app", linked to its download in a computer's browser. */
 function useTouchLine(): string {
   const phone = document.documentElement.dataset.layout === 'cards';
-  const system = desktopApp() || phone ? null : systemOf(navigator);
+  const system = desktop() || phone ? null : systemOf(navigator);
   const download = useQuery({ ...desktopDownloadQuery(system ?? 'mac'), enabled: !!system });
   const [before, app, after] = TOUCHQ;
   return system ? `${before}[${app}](${downloadHref(download.data)})${after}` : `${before}${app}${after}`;

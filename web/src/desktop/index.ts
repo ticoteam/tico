@@ -2,14 +2,55 @@ import { useSyncExternalStore } from 'react';
 
 /* Its own folder, below the shell, so a feature (Settings' rows, the call page) can read it too.
    The desktop app's bridge, `window.tico` (desktop/src/bridge.d.ts, mirrored here so web/ imports nothing from desktop/).
-   It exists only inside the desktop app; in a browser every accessor here gives null and every report does nothing.
-   The page checks for the bridge and never sniffs the user agent (platforms.md 4.10). */
+   It exists only inside the desktop app and the iPhone app; in a browser every accessor here gives null and every report
+   does nothing. The page checks for the bridge and each member it uses, and never sniffs the user agent (platforms.md
+   4.10): the iPhone app has no `app` or `callWindow`, and only it has `calls` and `haptic`. */
 
-export type DesktopPlatform = 'mac' | 'windows' | 'linux';
+export type DesktopPlatform = 'mac' | 'windows' | 'linux' | 'ios';
 export type UpdateState = { state: 'none' | 'downloading' | 'ready' | 'error'; version?: string };
 /** 'return': the person closed the small window and chose to go back to the call in the main window. */
 export type CallWindowState = 'open' | 'closed' | 'return';
 export type CompanyRef = { id: string; origin: string; name: string; email: string; active: boolean; self: boolean; signedOut: boolean; needs: number };
+
+/** What the native call pushes to the page: the call store's own fields (features/calls/session.ts CallState). */
+export interface NativeCallState {
+  phase?: 'joining' | 'live' | 'reconnecting' | 'lost' | 'ended';
+  muted?: boolean;
+  me?: string | null;
+  others?: string[];
+  voice?: string | null;
+  speaking?: string[];
+  mutedIds?: string[];
+  caption?: { who: string; text: string } | null;
+  startedAt?: number | null;
+  screen?: string | null;
+}
+export type NativeCallPatch = NativeCallState & {
+  /** Voice levels 0..1 by identity, at most ten times a second and only while watchLevels(true). */
+  levels?: Record<string, number>;
+  /** The call is over here. byServer: the server closed the room. Otherwise `reason` is 'dropped' for a lost network
+      (the server still lists me until the page leaves), or the server's own reason (joined elsewhere, taken out),
+      which it already knows. */
+  ended?: { reason: string; byServer: boolean };
+};
+
+/** The iPhone app's call: native code owns the room, the microphone and the audio session; the page keeps every call
+    screen and still tells the server it joined and left. */
+export interface TicoNativeCalls {
+  join(a: { callId: string; url: string; token: string; title: string; muted: boolean }): Promise<void>;
+  leave(): Promise<void>;
+  setMuted(on: boolean): Promise<void>;
+  /** The system's audio route picker, in place of the browser's microphone list. */
+  showRoutes(): void;
+  /** The shared screen, full screen in a native sheet. */
+  showScreen(): void;
+  watchLevels(on: boolean): void;
+  /** The call native code holds for this company, after the page loaded again. */
+  current(): Promise<{ callId: string; state: NativeCallState } | null>;
+  onState(cb: (patch: NativeCallPatch) => void): () => void;
+}
+
+export type HapticKind = 'light' | 'medium' | 'selection' | 'success' | 'error';
 
 export interface TicoDesktop {
   version: string;
@@ -25,7 +66,8 @@ export interface TicoDesktop {
   setBadge(needs: number): void;
   /** Optional: an older app has no such call. Whether this page is in a call; "Restart to update" waits for it. */
   reportCall?(live: boolean): void;
-  callWindow: {
+  /** The desktop app's small call window; the iPhone app has none. */
+  callWindow?: {
     open(callId: string): Promise<void>;
     close(ending?: 'closed' | 'return'): Promise<void>;
     setOnTop(on: boolean): Promise<void>;
@@ -34,7 +76,8 @@ export interface TicoDesktop {
     current?(): Promise<string | null>;
   };
   signingOut?(): Promise<void>;
-  app: {
+  /** The desktop app's updater, log and open at login; the iPhone app has none. */
+  app?: {
     updateState(): Promise<UpdateState>;
     restartToUpdate(): Promise<void>;
     checkForUpdates(): Promise<void>;
@@ -43,11 +86,21 @@ export interface TicoDesktop {
     openAtLogin(on?: boolean): Promise<boolean>;
   };
   setFilesOrigin?(origin: string): void;
+  /** The iPhone app's native call (features/calls/session.ts, the native engine). */
+  calls?: TicoNativeCalls;
+  /** The iPhone app's tap feedback: sending a message, mute and switching company only. */
+  haptic?(kind: HapticKind): void;
 }
 
 /** The bridge, or null in a browser. */
 export const desktop = (): TicoDesktop | null =>
   (typeof window !== 'undefined' && (window as { tico?: TicoDesktop }).tico) || null;
+
+/** The iPhone app's native call, or null in a browser and the desktop app. */
+export const nativeCalls = (): TicoNativeCalls | null => desktop()?.calls ?? null;
+
+/** Tap feedback in the iPhone app; nothing anywhere else. */
+export const haptic = (kind: HapticKind): void => desktop()?.haptic?.(kind);
 
 /** The desktop preload marks `<html data-desktop>` before the first paint; this covers a page the preload marked late. */
 export function markDesktop(): void {
@@ -75,8 +128,8 @@ export interface DesktopApp {
 /** The desktop app's own controls for Settings, or null in a browser (no rows then). */
 export function desktopApp(): DesktopApp | null {
   const t = desktop();
-  if (!t) return null;
-  const a = t.app;
+  const a = t?.app;
+  if (!t || !a) return null;
   return {
     version: t.version,
     platform: t.platform,
@@ -176,11 +229,11 @@ function setCallWin(next: CallWindowNow) {
     which `onReturn` does). Returns the stop. */
 export function watchCallWindow(onReturn: (id: string) => void): () => void {
   returnTo = onReturn;
-  const t = desktop();
-  if (!t || offState) return () => undefined;
+  const w = desktop()?.callWindow;
+  if (!w || offState) return () => undefined;
   let alive = true;
   let sawEvent = false;
-  offState = t.callWindow.onState((st) => {
+  offState = w.onState((st) => {
     sawEvent = true;
     const id = callWin.id;
     if (st === 'open') return setCallWin({ id, open: true });
@@ -188,7 +241,7 @@ export function watchCallWindow(onReturn: (id: string) => void): () => void {
     if (st === 'return' && id) returnTo?.(id);
   });
   // A page that loaded again (a link from the small window, a deep link) learns which call is out there.
-  void t.callWindow.current?.().then(
+  void w.current?.().then(
     (id) => {
       if (alive && !sawEvent && id && !callWin.open) setCallWin({ id, open: true });
     },
@@ -204,16 +257,16 @@ export function watchCallWindow(onReturn: (id: string) => void): () => void {
 
 /** Opens a call in the small window (only one at a time; the main process replaces an older one). */
 export async function openCallWindow(id: string): Promise<void> {
-  const t = desktop();
-  if (!t) throw new Error('only the desktop app opens a call in its own window');
+  const w = desktop()?.callWindow;
+  if (!w) throw new Error('only the desktop app opens a call in its own window');
   const before = callWin;
   callWin = { id, open: callWin.open };
   try {
-    await t.callWindow.open(id);
+    await w.open(id);
   } catch (error) {
     // The app may have ended the old window before this open failed: ask it which call is out. An older app
     // without that answer leaves what was shown.
-    const out = await t.callWindow.current?.().catch(() => undefined);
+    const out = await w.current?.().catch(() => undefined);
     setCallWin(out === undefined ? before : out ? { id: out, open: true } : { id: null, open: false });
     throw error;
   }
@@ -223,9 +276,12 @@ export async function openCallWindow(id: string): Promise<void> {
 }
 
 /** The small window's own controls: keep it above other windows, or close it. */
+/** The desktop app moves a call into its own small window; a browser and the iPhone app have none. */
+export const hasCallWindow = (): boolean => !!desktop()?.callWindow;
+
 export const callWindowControls = () => {
-  const t = desktop();
-  return t ? { setOnTop: (on: boolean) => t.callWindow.setOnTop(on), close: (ending?: 'closed' | 'return') => t.callWindow.close(ending) } : null;
+  const w = desktop()?.callWindow;
+  return w ? { setOnTop: (on: boolean) => w.setOnTop(on), close: (ending?: 'closed' | 'return') => w.close(ending) } : null;
 };
 
 /** Whether a call is out in the small window, and which (for the main window's call bar: "In the small window"). */

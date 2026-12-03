@@ -41,4 +41,14 @@ describe('useTheme', () => {
     act(() => system.flip(false));
     expect(document.documentElement.dataset.theme).toBe('dark');
   });
+
+  it('keeps the theme-color on the page’s ground, so a browser’s bar and the iPhone app’s chrome follow the theme', () => {
+    fakeSystem(false);
+    const tone = () => document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')?.content;
+    setThemeChoice('light');
+    expect(tone()).toBe('#E9E9E9');
+    setThemeChoice('dark');
+    expect(tone()).toBe('#0B0B0B');
+    expect(document.querySelectorAll('meta[name="theme-color"]')).toHaveLength(1);
+  });
 });

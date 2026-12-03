@@ -22,3 +22,8 @@
 /* the small call window (/call/<id>?window=1): the call page alone, the whole window */
 .shell-callwin{height:100dvh;display:flex;background:var(--ground)}
 .shell-callwin>.pane{flex:1;min-width:0;border-radius:0;box-shadow:none}
+
+/* The iPhone app (data-desktop="ios"): a long press on its chrome (the heads, the call's controls, buttons, tabs and
+   menus) selects nothing and opens no link callout, as a native app's own. Message and document text stay selectable. */
+:root[data-desktop="ios"] :is(.tico-head,.nav-head,.page-head,.side-head,.stage-head,.cw-head,.call-head,.win-ctl),
+:root[data-desktop="ios"] :is(button,[role="button"],[role="tab"],[role="menuitem"],[role="menu"]){-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}

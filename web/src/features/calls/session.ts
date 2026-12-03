@@ -3,11 +3,16 @@
 // joins or opens the microphone by itself: prime() runs from a person's press, and join() follows it.
 // LiveKit loads on demand (it is most of a megabyte): the first press asks for it; the microphone is still asked for
 // inside the press, and sound a browser held back waits for "Play audio".
+// Two engines move the audio under one CallState store. The web engine is livekit-client in this page (a browser, the
+// desktop app). The native engine is the iPhone app's (window.tico.calls): native code holds the room, the microphone
+// and the audio session, and pushes state here. The page still tells the server it joined and left, and draws every
+// call screen; it never loads livekit-client or asks for the microphone itself.
 import { useSyncExternalStore } from 'react';
 import type * as LiveKitModule from 'livekit-client';
 import type { DisconnectReason, LocalTrackPublication, Participant, RemoteParticipant, RemoteTrack, Room, TranscriptionSegment } from 'livekit-client';
 import type { Call } from '@/api/schema';
 import { ticoRoomQuery } from '@/conversation';
+import { nativeCalls, type NativeCallPatch, type NativeCallState, type TicoNativeCalls } from '@/desktop';
 import { onConnectionStatus, queryClient } from '@/data';
 import { callKeys, clearStage, freshCall, joinCall, leaveCall } from './queries';
 
@@ -133,6 +138,13 @@ export function prime(callId: string | null): number {
   teardown();
   gen += 1;
   const g = gen;
+  const n = native();
+  if (n) {
+    // The app asks for the microphone itself, before its own connect timer starts.
+    if (prevServer || isActive(state)) void n.leave().catch(() => undefined);
+    set({ ...IDLE, callId, phase: 'joining' });
+    return g;
+  }
   const make = (m: LiveKit): Room | null => {
     if (g !== gen) return null;
     const r = new m.Room({ adaptiveStream: false, dynacast: false });
@@ -175,6 +187,8 @@ export function claim(callId: string, attempt: number): boolean {
 export async function join(callId: string, g: number): Promise<void> {
   if (g !== gen || joinGen === g) return;
   joinGen = g;
+  const n = native();
+  if (n) return nativeJoin(n, callId, g);
   const m = mic;
   const r = ready ? await ready : null;
   if (g !== gen) return;
@@ -251,7 +265,9 @@ export async function leave(attempt = gen): Promise<void> {
   joinedOnServer = null;
   gen += 1;
   teardown();
+  const n = native();
   set({ phase: 'ended', speaking: [], caption: null, sharing: false, screen: null, chat: null });
+  if (n) await n.leave().catch(() => undefined);
   if (serverId) await leaveCall(serverId).catch(() => undefined);
 }
 
@@ -267,6 +283,8 @@ export function giveUp(): void {
   joinedOnServer = null;
   gen += 1;
   teardown();
+  const n = native();
+  if (n && isActive(state)) void n.leave().catch(() => undefined);
   set(IDLE);
   if (serverId) void leaveCall(serverId).catch(() => undefined);
 }
@@ -280,6 +298,14 @@ export async function setMuted(on: boolean): Promise<void> {
   const g = gen;
   const request = ++muteRequest;
   set({ muted: on });
+  const n = native();
+  if (n) {
+    // The app's one mute writer (CallKit) takes it; a refusal puts the button back.
+    await n.setMuted(on).catch(() => {
+      if (g === gen && request === muteRequest) set({ muted: !on });
+    });
+    return;
+  }
   if (g !== gen || room !== r || request !== muteRequest) return;
   if (!microphoneReady) {
     const track = stream?.getAudioTracks()[0];
@@ -317,6 +343,7 @@ export function levelOf(identity: string): () => number {
   let f = levels.get(identity);
   if (!f) {
     f = () => {
+      if (native()) return nativeLevels.get(identity) ?? 0;
       if (!room) return 0;
       const p = room.localParticipant.identity === identity ? room.localParticipant : room.getParticipantByIdentity(identity);
       return p?.audioLevel ?? 0;
@@ -334,6 +361,7 @@ function chatOf(c: Call | undefined): string | null {
 
 /** The browser can send a screen (a phone cannot; the desktop app says when it may not). */
 export const canShare = (): boolean =>
+  !native() &&
   typeof navigator !== 'undefined' &&
   typeof navigator.mediaDevices?.getDisplayMedia === 'function' &&
   !(window as { ticoScreenCaptureUnavailable?: boolean }).ticoScreenCaptureUnavailable;
@@ -465,6 +493,118 @@ function wire(r: Room, { DisconnectReason: Why, RoomEvent, Track }: LiveKit): vo
     });
 }
 
+/* ---------------------------------------------------------------- the native engine (the iPhone app) */
+
+/** Voice levels the app pushes, 0..1 by identity: read by levelOf, never put in the store (ten times a second). */
+const nativeLevels = new Map<string, number>();
+let offNative: (() => void) | null = null;
+let wiredTo: TicoNativeCalls | null = null;
+
+/** The app's call engine, listened to once: null in a browser and the desktop app. */
+function native(): TicoNativeCalls | null {
+  const n = nativeCalls();
+  if (n && wiredTo !== n) {
+    offNative?.();
+    wiredTo = n;
+    offNative = n.onState(onNative);
+  }
+  return n;
+}
+
+const PHASES: ReadonlySet<string> = new Set(['joining', 'live', 'reconnecting', 'lost', 'ended']);
+
+/** The store's fields in what the app sent, and nothing else. */
+function fromNative(s: NativeCallState): Partial<CallState> {
+  const out: Partial<CallState> = {};
+  if (s.phase && PHASES.has(s.phase)) out.phase = s.phase;
+  if (typeof s.muted === 'boolean') out.muted = s.muted;
+  if (s.me !== undefined) out.me = s.me;
+  if (Array.isArray(s.others)) out.others = s.others;
+  if (s.voice !== undefined) out.voice = s.voice;
+  if (Array.isArray(s.speaking)) out.speaking = s.speaking;
+  if (Array.isArray(s.mutedIds)) out.mutedIds = s.mutedIds;
+  if (s.caption !== undefined) out.caption = s.caption;
+  if (s.startedAt !== undefined) out.startedAt = s.startedAt;
+  if (s.screen !== undefined) out.screen = s.screen;
+  return out;
+}
+
+function onNative(patch: NativeCallPatch): void {
+  if (patch.levels) for (const [id, level] of Object.entries(patch.levels)) nativeLevels.set(id, level);
+  if (!isActive(state)) return;
+  if (patch.ended) {
+    // The server closed the room (byServer), or one of its own reasons ended me here (joined elsewhere, taken out): it
+    // knows already, so Leave sends nothing. A plain drop ('dropped') leaves me listed until I leave.
+    if (patch.ended.byServer || patch.ended.reason !== 'dropped') joinedOnServer = null;
+    gen += 1;
+    nativeLevels.clear();
+    set({ phase: patch.ended.byServer ? 'ended' : 'lost', speaking: [], caption: null, screen: null });
+    if (patch.ended.byServer && state.callId) freshCall(state.callId);
+    return;
+  }
+  const next = fromNative(patch);
+  const before = state.others;
+  set(next);
+  if (next.others && next.others.join() !== before.join() && state.callId) freshCall(state.callId);
+}
+
+async function nativeJoin(n: TicoNativeCalls, callId: string, g: number): Promise<void> {
+  set({ callId });
+  let serverId: string | null = null;
+  try {
+    const j = await joinCall(callId);
+    if (g !== gen) {
+      if (state.callId === callId && isActive(state)) joinedOnServer = callId;
+      else void leaveCall(callId).catch(() => undefined);
+      return;
+    }
+    serverId = callId;
+    joinedOnServer = callId;
+    if (!j.token || !j.url) throw new Error('no_token');
+    await n.join({ callId, url: j.url, token: j.token, title: j.call?.title ?? '', muted: state.muted });
+    if (g !== gen) return;
+    set({ phase: state.phase === 'joining' ? 'live' : state.phase, startedAt: state.startedAt ?? Date.now(), audioBlocked: false, chat: chatOf(j.call) });
+  } catch {
+    if (g !== gen) return;
+    serverId ??= joinedOnServer;
+    joinedOnServer = null;
+    gen += 1;
+    set({ phase: 'lost' });
+    void n.leave().catch(() => undefined);
+    if (serverId) void leaveCall(serverId).catch(() => undefined);
+  }
+}
+
+/** A page loaded again while the app still holds this company's call (the system unloaded it, the phone was locked):
+    the page takes the call over where it is, with no second join, and a later Leave still tells the server. */
+export async function adoptNativeCall(): Promise<boolean> {
+  const n = native();
+  if (!n) return false;
+  const g = gen;
+  const now = await n.current().catch(() => null);
+  if (!now || g !== gen || isActive(state)) return false;
+  const held = { phase: 'live' as Phase, startedAt: Date.now(), ...fromNative(now.state) };
+  if (!isActive({ ...state, ...held })) return false;
+  joinedOnServer = now.callId;
+  gen += 1;
+  set({ ...IDLE, callId: now.callId, ...held, audioBlocked: false });
+  return true;
+}
+
+/** The call page is on screen: the app sends voice levels only while it is (a phone's battery). */
+export function watchLevels(on: boolean): void {
+  const n = native();
+  if (!n) return;
+  if (!on) nativeLevels.clear();
+  n.watchLevels(on);
+}
+
+/** The app's audio route picker, in place of the browser's microphone list. */
+export const showRoutes = (): void => native()?.showRoutes();
+
+/** The shared screen in the app's own full-screen sheet. */
+export const showScreen = (): void => native()?.showScreen();
+
 function teardown(): void {
   const r = room;
   room = null;
@@ -482,14 +622,18 @@ function teardown(): void {
   }
 }
 
+if (typeof window !== 'undefined' && nativeCalls()) void adoptNativeCall();
+
 // Signing out (401 session expiry) tears down any active call and live microphone immediately.
 onConnectionStatus((s) => {
   if (s === 'signed-out' && isActive(state)) void leave();
 });
 
-// Closing the window hangs up; nothing asks first. Moving between pages does not (CallBar keeps the call).
+// Closing the window hangs up; nothing asks first. Moving between pages does not (CallBar keeps the call). In the
+// iPhone app the call is native code's: the system unloads a page while the phone is locked, and the call goes on.
 if (typeof window !== 'undefined')
   window.addEventListener('pagehide', () => {
+    if (native()) return;
     if (isActive(state) || room) void leave();
   });
 
@@ -499,5 +643,9 @@ export function resetCall(): void {
   joinGen = -1;
   gen += 1;
   teardown();
+  offNative?.();
+  offNative = null;
+  wiredTo = null;
+  nativeLevels.clear();
   state = IDLE;
 }
