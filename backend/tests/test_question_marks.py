@@ -995,6 +995,8 @@ def test_pr_merge_unblocks_bot_qa_and_redelivery_leaves_new_questions(c, general
 
     record_merge(None)
     assert Q.get(c, first["id"])["cleared_at"] is None
+    if via_metadata:
+        assert ("acme/app", 42) in github_items.due_reads(c, H.now())
     record_merge(merged_at)
     assert Q.get(c, first["id"])["cleared_reason"] == "pr_merged"
     moved = H.task_done(c, BUILDER, task_id, "QA passed", _version(c, task_id))

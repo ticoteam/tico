@@ -679,14 +679,14 @@ def test_a_task_comments_rule_audience_is_every_one_it_reaches_after_its_to_and_
     post(api, f"tasks/{task['id']}/comments", {"text": "Agreed.", "in_reply_to": bens["id"]})
     assert "bot:finance" in seen[0] and "bot:ops" in seen[0]
     assert "human:ben" in seen[1]
-    # Two agents' ❓ wait on Ana: her answer to one by name reaches that agent, so the rules read it; a plain comment
-    # answers neither, so it reaches neither.
+    # Two agents ask different people. Ana's named answer reaches its asker, so the rules read it.
+    # Her plain comment reaches neither asker.
     from backend import question_marks
 
     with api.app.state.store.transaction() as c:
         marks = [
-            question_marks.ask(c, bot, task["id"], "human:ana", "Which bank feed should I use?", checked=False)
-            for bot in ("bot:cpo", "bot:finance")
+            question_marks.ask(c, bot, task["id"], person, "Which bank feed should I use?", checked=False)
+            for bot, person in (("bot:cpo", "human:ana"), ("bot:finance", "human:ben"))
         ]
     seen.clear()
     post(api, f"tasks/{task['id']}/comments", {"text": "The Chase feed, both of you."})

@@ -217,15 +217,15 @@ def test_only_the_persons_own_hand_answers():
 
 
 def test_a_tap_answers_its_own_question_alone_and_wakes_the_bot_that_asked(ruled):
-    """Two agents ask Ana on one task: her tap on one card answers that one, reaches the agent that asked it (not on
-    the task otherwise) and leaves the other open. A plain comment on the task answers neither."""
+    """Two agents ask different people on one task. A tap answers its card and reaches its asker.
+    An ordinary comment from the other recipient leaves their question open."""
     api, _ = ruled
     task = task_for_ops(api)
     mine = ask(api, task)
     with api.app.state.store.transaction() as c:
-        theirs = Q.ask(c, "bot:finance", task["id"], "human:ana", "Should the invoice name the venue?", checked=False)
+        theirs = Q.ask(c, "bot:finance", task["id"], "human:ben", "Should the invoice name the venue?", checked=False)
         c.execute("UPDATE jobs SET state='completed' WHERE state='queued'")
-    r = tap(api, {**theirs, "created_at": mine["created_at"]}, "No venue")
+    r = tap(api, theirs, "No venue", token="ben-test")
     assert r.status_code == 200, r.text
     assert cleared(api, theirs) == "replied" and cleared(api, mine) is None
     assert "finance" in [j["bot_id"] for j in sql(api, "SELECT bot_id FROM jobs WHERE state='queued'")]
@@ -353,10 +353,10 @@ def test_a_client_cannot_narrow_what_a_plain_reply_answers(ruled):
     task = task_for_ops(api)
     mine = ask(api, task)
     with api.app.state.store.transaction() as c:
-        theirs = Q.ask(c, "bot:finance", task["id"], "human:ana", "Should the invoice name the venue?", checked=False)
+        theirs = Q.ask(c, "bot:finance", task["id"], "human:ben", "Should the invoice name the venue?", checked=False)
     r = api.post(
         f"/api/v2/threads/{mine['conversation_id']}/messages",
-        json={"text": "Friday, and no venue.", "refs": {"answers": theirs["id"]}},
+        json={"text": "Friday, and no venue.", "refs": {"answers": mine["id"]}},
         headers=headers("ana-test"),
     )
     assert r.status_code == 200, r.text

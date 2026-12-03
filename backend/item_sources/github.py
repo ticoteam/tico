@@ -265,7 +265,9 @@ def save_pr(conn: "sqlite3.Connection", repo: str, number: int, metadata: Row, v
     }
     key = str(old["repo"]) if old else repo
     # Only a merge is for good: a closed PR can be reopened, so it stays read again while a task waits on it.
-    return IM.save(conn, SOURCE, PR, pr_key(key, number), values, version, final=values["state"] == "merged")
+    # A merge without its time needs one more read before it can settle questions.
+    final = values["state"] == "merged" and bool(values["merged_at"])
+    return IM.save(conn, SOURCE, PR, pr_key(key, number), values, version, final=final)
 
 
 def _checks_state(checks: list[Row]) -> str:
@@ -645,6 +647,8 @@ def save_and_settle(conn: "sqlite3.Connection", repo: str, number: int, metadata
     tasks = linked_tasks(conn, repo, number)
     newly_merged = after["state"] == "merged" and (not before or before.get("state") != "merged")
     merged_at = after.get("merged_at")
+    if newly_merged and not merged_at:
+        IM.mark_due(conn, SOURCE, PR, pr_key(repo, number))
     if after["state"] == "merged" and merged_at and (newly_merged or (before or {}).get("merged_at") != merged_at):
         from .. import question_marks
 
@@ -941,9 +945,8 @@ def _open_at_head(conn: "sqlite3.Connection", repo: str, sha: str) -> list[int]:
 def due_reads(conn: "sqlite3.Connection", now: str, limit: int = REREAD_BATCH) -> list[tuple[str, int]]:
     """The PRs an open task waits on whose metadata is missing or older than REREAD_S, oldest read first, at most
     `limit`.
-    A merged PR is final, so it is not read again; a closed one can be reopened, so it is read like an open one.
-    A PR marked for a full read (`read_at` '') is read once more whatever links it: a task closed while GitHub
-    merged its PR anyway (Tico's dequeue said merged) so leaves no metadata saying "open, queued" for ever.
+    A PR with a recorded merge time is final. A closed PR can be reopened, so it is read like an open one.
+    An explicit refresh request reads the PR once more regardless of which task links it.
     """
     return [split_key(key) for key in IM.due_reads(conn, SOURCE, PR, now, limit)]
 
