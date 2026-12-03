@@ -1455,7 +1455,16 @@ def _install_request_guard(
                     )
                     if not goal_yes and not goal_no and verdict == assistant_mod.PERSON_VERDICT:
                         raise Problem("person_only", assistant_mod.PERSON_ONLY_HINT, 403)
-                    if not goal_yes and not goal_no and (verdict != assistant_mod.RUN or not assistant_direct()):
+                    # The switch "Assistant acts without asking" holds back writes. The HTTP MCP envelope makes no product
+                    # change itself (only its usage event), and each tool call in it meets this guard as its own request.
+                    if (
+                        not goal_yes
+                        and not goal_no
+                        and (
+                            verdict != assistant_mod.RUN
+                            or not (assistant_direct() or assistant_mod.relays_calls(request.method, request.url.path))
+                        )
+                    ):
                         raise Problem("confirm_required", assistant_confirm_hint(), 403)
 
                     def cited():
