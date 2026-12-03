@@ -189,7 +189,7 @@ def test_a_bot_whose_computer_is_offline_cant_reply_with_a_fix(api):
         )
     [row] = bot_status(api, thread["id"])
     assert row["actor"] == "bot:ops" and row["state"] == "cant_reply" and row["detail"]
-    assert row["fix"]["href"] == "#/settings/computers"
+    assert row["fix"]["href"] == f"/settings/computers?open=computer%3A{machine['runner_id']}"
     page = timeline(api, thread["id"])
     assert page["bot_status"] == [row]
     read = api.get(f"/api/v2/threads/{thread['id']}/bot-status", headers=headers()).json()
@@ -214,7 +214,27 @@ def test_a_refused_claim_says_why_and_where_to_fix_it(api):
         assert queue_refusals.state(c, "ops")["reason"] == "not_ready"
     [row] = bot_status(api, thread["id"])
     assert row["state"] == "cant_reply" and "Test Mac" in row["detail"]
-    assert row["fix"]["href"] == "#/settings/computers"
+    assert row["fix"] == {"label": "Open sign-ins", "href": "/team/ops?tab=computer"}
+
+
+def test_budget_and_pause_fixes_open_their_current_pages(api):
+    machine = machine_for(api)
+    thread = new_thread(api)
+    say(api, thread["id"], "@ops can you check this?")
+    store = api.app.state.store
+    with store.transaction() as c:
+        job = c.execute("SELECT id FROM jobs WHERE bot_id='ops' AND state='queued'").fetchone()[0]
+        refusal = {"reason": "budget", "runner_id": machine["runner_id"], "job": job, "since": H.now()}
+        assert queue_refusals.apply(c, ("ops", {}, refusal))
+    [row] = bot_status(api, thread["id"])
+    assert row["state"] == "cant_reply" and row["code"] == "budget"
+    assert row["fix"] == {"label": "Open Finance", "href": "/company/finance?tab=budgets"}
+
+    with store.transaction() as c:
+        c.execute("UPDATE bots SET state='paused' WHERE id='ops'")
+    [row] = bot_status(api, thread["id"])
+    assert row["state"] == "cant_reply" and row["code"] == "paused"
+    assert row["fix"] == {"label": "Fix", "href": "/team/ops?tab=settings"}
 
 
 def test_a_working_bot_names_its_run_and_up_next_never_names_a_place_the_viewer_cannot_read(api):

@@ -59,7 +59,7 @@ def test_a_machine_refused_for_credit_is_out_of_credit_everywhere_while_hq_still
         blocked = thread_bot_status._blocked(c, "botops", thread_bot_status._location(c, "botops"), None)
         assert blocked == (
             thread_bot_status.OUT_OF_CREDIT,
-            {"label": "Fix", "href": "#/settings/billing"},
+            {"label": "Fix", "href": "/settings/billing"},
             "out_of_credit",
         )
     # The same word again (no credit added) changes nothing.
