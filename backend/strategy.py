@@ -67,6 +67,7 @@ ACTIVE_MAX = 7  # 3 to 5 recommended; more than 7 active is no longer a strategy
 LIVE_MAX = 30  # proposed and active together: a backlog, not a list of bets
 RETIRED_SHOWN = 20  # the owner's view also lists the latest retired bets
 GOALS_SHOWN = 20  # goals listed under one bet
+NOT_SHOWN = 600  # the "We won't" line every run carries: room for a few real exclusions
 VERSIONS_PAGE = 100
 DEFAULT_GUIDE = "default"
 BET_STATUSES = ("proposed", "active", "retired")
@@ -321,19 +322,12 @@ def goals_by_bet(c, auth, who, bet_ids):
 
 
 def health(c, goals):
-    """A bet's colour: the worst KPI-judged colour of its live goals, `gray` when none is judged by its KPIs. Never
-    a goal's lifecycle (done, dropped), never a check-in or a task count."""
+    """A bet's colour: the worst stored colour of its live goals (a check-in's or a person's), `gray` when none has
+    one. Never a goal's lifecycle (done, dropped)."""
     from . import goals as G
 
-    worst = None
-    for row in goals:
-        if row.get("status") in ("done", "dropped"):
-            continue
-        score = G.score(c, row)
-        if score["basis"] == "kpis" and score["status"] in G.COLOURS:
-            if worst is None or G.COLOURS.index(score["status"]) < G.COLOURS.index(worst):
-                worst = score["status"]
-    return worst or "gray"
+    marks = [g["status"] for g in goals if g.get("status") in G.COLOURS]
+    return min(marks, key=G.COLOURS.index) if marks else "gray"
 
 
 def view(c, auth, who):
@@ -419,7 +413,7 @@ def summary_text(c, published=None):
             )
         )
     if published["sections"]["not"]:
-        lines.append("We won't: " + _one_line(published["sections"]["not"], 300))
+        lines.append("We won't: " + _one_line(published["sections"]["not"], NOT_SHOWN))
     if not lines:
         return ""
     lines.append(f"version {published['n']}")

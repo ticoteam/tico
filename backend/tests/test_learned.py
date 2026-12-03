@@ -34,6 +34,12 @@ def finish(api, r, attempt):
     )
 
 
+def layers(attempt):
+    """What a turn was handed of what its chat bot learned: its layers, without the ambient `strategy` every turn
+    carries (backend/learned.py `ambient`)."""
+    return {k: v for k, v in (attempt["learned"] or {}).items() if k != "strategy"}
+
+
 def test_only_the_owner_reads_and_changes_the_company_layer(api):
     strategy_bot(api)
     post(api, "company", {"vision": "Every team runs on bots"})
@@ -112,7 +118,7 @@ def test_an_assistant_learns_in_its_persons_chat_and_reads_it_fresh_each_turn(ap
     assign(api, r, "assistant")
     ready(api, r, ["assistant"])
     first = claim_turn(api, r, "assistant", "cara-test", "Launches matter more than hiring news, remember that")
-    assert first["learned"] == {"personal": []}  # an Assistant's turn: no company layer, ever
+    assert layers(first) == {"personal": []}  # an Assistant's turn: no company layer, ever
     # Its turn saves what she taught it, in her layer, and may not reach the company's.
     saved = learn(api, "Launches matter more than hiring news", token=first["token"])["entry"]
     assert saved["taught_in_chat"] is True
@@ -125,17 +131,17 @@ def test_an_assistant_learns_in_its_persons_chat_and_reads_it_fresh_each_turn(ap
     ]
     finish(api, r, first)
     second = claim_turn(api, r, "assistant", "cara-test", "What's the top update today?")
-    assert second["learned"] == {"personal": ["Launches matter more than hiring news"]}
+    assert layers(second) == {"personal": ["Launches matter more than hiring news"]}
     finish(api, r, second)
     # She deletes it: the next turn no longer has it.
     call(api, "DELETE", f"assistant/learned/{saved['id']}", None, "cara-test")
     third = claim_turn(api, r, "assistant", "cara-test", "And now?")
-    assert third["learned"] == {"personal": []}
+    assert layers(third) == {"personal": []}
     finish(api, r, third)
     # Ben's turn is handed Ben's layer, never Cara's.
     learn(api, "Cara's secret ranking", token="cara-test")
     bens = claim_turn(api, r, "assistant", "ben-test", "What's the top update today?")
-    assert bens["learned"] == {"personal": []}
+    assert layers(bens) == {"personal": []}
 
 
 def test_the_owners_assistant_learns_both_layers_in_the_owners_chat_and_nowhere_else(api):
@@ -174,7 +180,7 @@ def test_the_owners_assistant_learns_both_layers_in_the_owners_chat_and_nowhere_
         token=ops["token"],
     )
     goals = post(api, "jobs/claim", {"bot": "strategy-owner"}, token=r["token"])["attempt"]
-    assert goals["learned"] is None
+    assert layers(goals) == {}  # only the ambient strategy, goals and rules every turn carries
     get(api, "assistant/learned", goals["token"], expected=403)
     learn(api, "Hiring first", "company", goals["token"], expected=403)
 
@@ -201,7 +207,7 @@ def test_without_the_strategy_bot_the_owners_assistant_has_no_company_layer(api)
     assign(api, r, "assistant")
     ready(api, r, ["assistant"])
     old = claim_turn(api, r, "assistant", "ana-test", "Launches matter more than hiring news")
-    assert old["learned"] == {"personal": []}
+    assert layers(old) == {"personal": []}
     assert get(api, "assistant/learned", old["token"])["company"] is None
     learn(api, "Launches matter more than hiring news", "company", old["token"], expected=403)
     learn(api, "Launches matter more than hiring news", token=old["token"])

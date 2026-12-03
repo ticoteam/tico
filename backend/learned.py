@@ -124,15 +124,13 @@ def view(c, who, settings):
     }
 
 
-def for_turn(c, settings, conversation, bot):
+def for_turn(c, settings, conversation, bot, auth=None):
     """What a turn in a person's own chat is handed, read now: their personal layer, and in the owner's own Assistant
     chat the company layer too. Neither for any other turn (a task, a shared room, the Strategy Owner's goals session).
-    Every turn, whoever it is for, also carries the team's live strategy as `strategy` (the text of GET
-    /api/v2/strategy/summary, backend/strategy.py) once there is one; None when there is nothing to hand over."""
-    from . import strategy
-
+    Every turn, whoever it is for, also carries `strategy` (`ambient`): the team's live strategy, the goals the bot
+    serves and the org rules it follows, once there is any; None when there is nothing to hand over."""
     layers = _layers(c, settings, conversation, bot)
-    text = strategy.summary_text(c)
+    text = ambient(c, bot, auth)
     if text:
         layers = {**(layers or {}), "strategy": text}
     if growth_facing(c, bot):
@@ -145,12 +143,106 @@ def for_turn(c, settings, conversation, bot):
     return layers
 
 
-GROWTH_TEAMS = ("market", "sales", "growth", "partner")
+# The runner puts `strategy` in the standing part of the prompt, whose cached prefix is keyed by its text
+# (runner-rs/src/prompt.rs Part::Standing): nothing here changes between two turns unless a goal, a rule or the
+# strategy itself does. No colours, times or counts.
+AMBIENT_MAX = 4000
+AMBIENT_GOALS = 5
+AMBIENT_GOALS_CHARS = 450
+AMBIENT_RULES = 8
+AMBIENT_RULES_CHARS = 1600
+NO_STRATEGY = "No strategy saved yet."
+MORE_RULES = "(+{n} more; tico rules list --mine)"
+
+
+def ambient(c, bot, auth=None):
+    """The strategy summary, then `Your goals:` and `Rules you always follow:` for this bot, within AMBIENT_MAX
+    characters; "" when there is none of the three. Rules are cut first: the strategy and the goals are what every
+    turn is weighed against."""
+    from . import strategy
+
+    text = strategy.summary_text(c)
+    goals = _ambient_goals(c, bot, auth)
+    rules, total = _ambient_rules(c, bot)
+    if not (text or goals or rules):
+        return ""
+    head = [text or NO_STRATEGY]
+    if goals:
+        head.append("Your goals:\n" + "\n".join(goals))
+    body = "\n\n".join(head)
+    shown = list(rules)
+    while shown:
+        more = [MORE_RULES.format(n=total - len(shown))] if len(shown) < total else []
+        block = "Rules you always follow:\n" + "\n".join([*(f"- {r}" for r in shown), *more])
+        if len(body) + 2 + len(block) <= AMBIENT_MAX:
+            return body + "\n\n" + block
+        shown.pop()
+    return body[:AMBIENT_MAX]
+
+
+def _ambient_goals(c, bot, auth):
+    """Up to AMBIENT_GOALS live goals, AMBIENT_GOALS_CHARS in all, as lines with their ids: the bot's own first, then
+    its manager's (the nearest one above it on the org chart, left out when the bot may not Read that manager), then
+    the company's. Shown company first, as the chain reads top down."""
+    actor = "bot:" + str(bot or "")
+    try:
+        from . import views
+
+        roster, entries, archived = views.roster(c), views.entries(c), H.archived_bots(c)
+        boss = next(iter(G.above(actor, roster, entries, archived, True)), None)
+    except (sqlite3.Error, LookupError, TypeError, ValueError, AttributeError):
+        # An org chart that does not parse leaves out the manager's goals, never the turn.
+        log.warning("manager lookup failed for %s", bot, exc_info=True)
+        boss = None
+    if boss and H.is_bot(boss) and _unreadable(c, auth, actor, boss):
+        boss = None
+    groups = [("Yours", G.goals(c, owner=actor, live_only=True))]
+    if boss:
+        groups.append((f"{H.actor_name(c, boss)}'s (your manager)", G.goals(c, owner=boss, live_only=True)))
+    groups.append(("Company", G.goals(c, owner=G.COMPANY, live_only=True)))
+    picked, used, count = {}, 0, 0
+    for label, rows in groups:
+        for row in rows:
+            line = f"- {label}: {' '.join(str(row['title']).split())} (id {row['id']})"
+            if count >= AMBIENT_GOALS:
+                break
+            if used + len(line) + 1 > AMBIENT_GOALS_CHARS:
+                continue
+            picked.setdefault(label, []).append(line)
+            used, count = used + len(line) + 1, count + 1
+    return [line for label, _ in reversed(groups) for line in picked.get(label, [])]
+
+
+def _unreadable(c, auth, actor, owner):
+    """Whether the bot may not Read the bot that owns these goals; with no auth to ask, it may not."""
+    if auth is None:
+        return True
+    from .auth import Identity
+
+    return H.actor_id(owner) in auth.unreadable_bots(c, Identity(actor, "bot"))
+
+
+def _ambient_rules(c, bot):
+    """The Who-only org rules this bot follows, as the run header ranks them, up to AMBIENT_RULES and
+    AMBIENT_RULES_CHARS, and how many it follows in all."""
+    from . import run_header
+
+    ranked = run_header.org_rules_ranked(c, str(bot or ""))
+    shown, used = [], 0
+    for text in ranked:
+        if len(shown) >= AMBIENT_RULES or (shown and used + len(text) > AMBIENT_RULES_CHARS):
+            break
+        shown.append(text)
+        used += len(text)
+    return shown, len(ranked)
+
+
+GROWTH_TEAMS = ("market", "sales", "growth", "partner", "design", "brand", "support")
 
 
 def growth_facing(c, bot):
     """Whether a bot faces customers: it, or a team it sits in (up the team tree), is named for marketing, sales,
-    growth or partnerships."""
+    growth, partnerships, design, brand or support."""
     try:
         from . import people, views
 

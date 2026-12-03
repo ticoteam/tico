@@ -270,7 +270,7 @@ def test_a_title_only_section_rename_from_a_proposal_renames_and_keeps_the_body(
     assert current["n"] == 4 and current["sections"]["extra"]["brand"] == {"title": "Positioning", "body": "Plain."}
 
 
-def test_goals_by_bet_hides_goals_the_reader_may_not_see_and_task_only_goals_are_gray(api):
+def test_goals_by_bet_hides_goals_the_reader_may_not_see_and_a_bet_takes_its_goals_worst_colour(api):
     bet = ready(api)
     mine = post(api, "goals", {"title": "Sign 10 landlords", "owner": "ana", "bet_id": bet["id"]})["goal"]
     publish(api)
@@ -294,7 +294,12 @@ def test_goals_by_bet_hides_goals_the_reader_may_not_see_and_task_only_goals_are
     goal, kpi = goal_with_kpi(api)
     post(api, f"goals/{goal['id']}", {"bet_id": bet["id"]})
     log(api, kpi["id"], 41)
-    assert get(api, "strategy")["health_by_bet"][bet["id"]] in ("red", "yellow", "green")
+    assert get(api, "strategy")["health_by_bet"][bet["id"]] == "gray"  # a KPI never colours a goal or its bet
+    # The bet takes its goals' stored colours, the worst of them: a check-in's and a person's alike.
+    post(api, f"goals/{goal['id']}/checkins", {"body": "Ahead of plan.", "signal": "on_track"})
+    assert get(api, "strategy")["health_by_bet"][bet["id"]] == "green"
+    post(api, f"goals/{mine['id']}/status", {"status": "yellow"})
+    assert get(api, "strategy")["health_by_bet"][bet["id"]] == "yellow"
     post(api, f"goals/{goal['id']}", {"bet_id": ""})
     assert get(api, f"goals/{goal['id']}")["goal"]["bet_id"] is None
 

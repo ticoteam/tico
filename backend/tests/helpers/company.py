@@ -92,10 +92,12 @@ def with_strategy_bot(api, level=1):
 
 def propose_why(api, goal_id, why, token, reason="The vision is about rental owners."):
     from backend.tests.helpers.api import post
+    from backend.tests.helpers.goal_cards import filed_earlier
 
-    return post(
-        api,
-        "proposals",
-        {"kind": "goal_why", "goal_id": goal_id, "payload": {"why": why}, "reason": reason},
-        token=token,
-    )["proposal"]
+    with filed_earlier():
+        return post(
+            api,
+            "proposals",
+            {"kind": "goal_why", "goal_id": goal_id, "payload": {"why": why}, "reason": reason},
+            token=token,
+        )["proposal"]

@@ -18,9 +18,8 @@ The regular checks, plus:
 - the team's vision: the `vision` of the live version in `tico strategy show` (`tico goal company` answers the same). While it
   is empty, the server asks the owner "What is this team for?" for you, on a task you hold, first in their list; do not ask again
   yourself, and answer their reply (`vision-question.md`).
-- a Why line for each live goal with no bet and no Why: one `goal_why` proposal per goal, tying it to the vision in one line
-  (`playbooks/goals-make-sense.md`). A goal with a bet needs none: the bet is its why. The owner sees them as one item, not one
-  per goal.
+- a bet for each live goal with no bet and no Why: one `goal_wording` with its `bet_id` per goal
+  (`playbooks/goals-make-sense.md`). A goal with a bet needs no Why: the bet is its why.
 - the Monday note to the owner: `playbooks/weekly-goals-review.md`. It runs at every level above Passive.
 - on a red or stalled goal, asking its owner what is happening (`playbooks/check-ins.md`), or a **recovery** proposal
   (`playbooks/recoveries.md`): the evidence, up to 4 options of bot-task changes, and your pick. The owner approves one option,

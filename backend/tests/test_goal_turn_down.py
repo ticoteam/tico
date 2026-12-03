@@ -8,21 +8,29 @@ from backend import goals as G
 from backend.store import H
 from backend.tests.helpers.api import get, headers, post  # noqa: F401
 from backend.tests.helpers.assistant import asked, turn_message
+from backend.tests.helpers.goal_cards import filed_earlier
 from backend.tests.helpers.goal_read_back import goal
 from backend.tests.helpers.strategy_bot_chat import strategy_bot, turn
 
 
 def suggestion(goal_id, **extra):
-    """A number to aim for, recommended once in chat: a measure with a target on the goal."""
+    """A number to aim for, recommended once in chat: new words for the goal."""
+    return {
+        "kind": "goal_wording",
+        "goal_id": goal_id,
+        "payload": {"title": "Get 100 companies to try Tico by Nov 28"},
+        "reason": "A number to aim for, like 100 companies by Nov 28.",
+        **extra,
+    }
+
+
+def measure_suggestion(goal_id):
+    """A measure with a target on the goal, as a card filed before goals stopped taking KPIs."""
     return {
         "kind": "goal_kpi",
         "goal_id": goal_id,
-        "payload": {
-            "kpi": {"name": "Companies that tried Tico"},
-            "target": {"kind": "improve", "target": 100, "deadline": "2026-11-28"},
-        },
+        "payload": measure("Companies that tried Tico", 100),
         "reason": "A number to aim for, like 100 companies by Nov 28.",
-        **extra,
     }
 
 
@@ -176,12 +184,12 @@ def test_a_no_worded_differently_retires_the_waiting_card_it_refers_to(api):
     strategy_bot(api)
     g = goal(api, "Get 100 companies to try Tico", owner="ops")
     other = goal(api, "Ship the docs", owner="ops")
-    waiting = {**suggestion(g["id"])["payload"], "target": {"kind": "improve", "target": 50, "deadline": "2026-11-28"}}
-    with api.app.state.store.transaction() as c:
+    waiting = measure("Companies that tried Tico", 50)
+    with api.app.state.store.transaction() as c, filed_earlier():
         card = G.propose(c, G.AUTO_ACTOR, "goal_kpi", g["id"], payload=waiting)
         elsewhere = G.propose(c, G.AUTO_ACTOR, "goal_kpi", other["id"], payload=waiting)
     r, attempt = turn(api, "assistant", "ana-test", "No, leave it without a number.")
-    out = turn_down(api, attempt, suggestion(g["id"]))["proposal"]
+    out = turn_down(api, attempt, measure_suggestion(g["id"]))["proposal"]
     assert out["id"] == card["id"]
     assert (out["status"], out["decision_note"]) == ("rejected", "No, leave it without a number.")
     assert [p["id"] for p in proposals(api, "pending")] == [elsewhere["id"]]
@@ -217,22 +225,18 @@ def test_a_no_that_opens_like_a_yes_word_is_still_a_no(api, words):
 
 def measure(name, target):
     """Another measure's waiting card on the same goal: its own name, its own target."""
-    return {
-        **suggestion(None)["payload"],
-        "kpi": {"name": name},
-        "target": {"kind": "improve", "target": target, "deadline": "2026-11-28"},
-    }
+    return {"kpi": {"name": name}, "target": {"kind": "improve", "target": target, "deadline": "2026-11-28"}}
 
 
 def test_a_no_to_one_measure_leaves_another_measure_on_the_same_goal_waiting(api):
     """Two suggestions on one goal, for two measures: the owner's "no" to one retires that one only."""
     strategy_bot(api)
     g = goal(api, "Get 100 companies to try Tico", owner="ops")
-    with api.app.state.store.transaction() as c:
+    with api.app.state.store.transaction() as c, filed_earlier():
         tried = G.propose(c, G.AUTO_ACTOR, "goal_kpi", g["id"], payload=measure("Companies that tried Tico", 100))
         signups = G.propose(c, G.AUTO_ACTOR, "goal_kpi", g["id"], payload=measure("Weekly signups", 20))
     r, attempt = turn(api, "assistant", "ana-test", "No, leave it.")
-    out = turn_down(api, attempt, suggestion(g["id"]))["proposal"]
+    out = turn_down(api, attempt, measure_suggestion(g["id"]))["proposal"]
     assert out["id"] == tried["id"] and out["status"] == "rejected"
     assert [p["id"] for p in proposals(api, "pending")] == [signups["id"]]
 
@@ -240,10 +244,10 @@ def test_a_no_to_one_measure_leaves_another_measure_on_the_same_goal_waiting(api
 def test_two_waiting_cards_on_the_same_measure_turn_nothing_down_and_ask_which_one(api):
     strategy_bot(api)
     g = goal(api, "Get 100 companies to try Tico", owner="ops")
-    with api.app.state.store.transaction() as c:
+    with api.app.state.store.transaction() as c, filed_earlier():
         G.propose(c, G.AUTO_ACTOR, "goal_kpi", g["id"], payload=measure("Companies that tried Tico", 100))
         G.propose(c, G.AUTO_ACTOR, "goal_kpi", g["id"], payload=measure("Companies that tried Tico", 50))
     r, attempt = turn(api, "assistant", "ana-test", "No, leave it.")
-    refused = turn_down(api, attempt, suggestion(g["id"]), expected=409)["error"]
+    refused = turn_down(api, attempt, measure_suggestion(g["id"]), expected=409)["error"]
     assert refused["code"] == "conflict" and "which one" in refused["detail"]
     assert len(proposals(api, "pending")) == 2 and not proposals(api, "rejected")

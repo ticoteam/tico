@@ -38,9 +38,7 @@ gave through their Assistant is a rejected suggestion too, once they turn it dow
 not edit a goal, and `playbooks/README.md` has the payload shapes.
 
 **Why lines** (above Passive, or at Passive when the owner asks for them): read the vision with `tico strategy show`
-(`tico goal company` answers the same). While it is empty, propose none (above Passive the server is already asking the owner for it; at Passive, say so in your note). Otherwise, for each live goal with no `bet_id`, whose `why` is
-empty and that has no pending `goal_why`, propose one line saying how the goal serves the vision, in the company's
-own words where it has them: `goal_why` with `{"why": "..."}` and a one-sentence reason. Never write a goal's Why
-yourself; the owner accepts, edits or writes their own.
+(`tico goal company` answers the same). A goal's Why is the owner's to write on Goals: propose none (`goal_why` is
+refused). For a live goal with no `bet_id` and no Why, a `goal_wording` with the `bet_id` it serves is the fix.
 
 **Done when:** every live goal has been read, each problem has one pending proposal or a flag, and the rejected suggestions were read before any was filed.

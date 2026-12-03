@@ -3,14 +3,15 @@
 A goal has an owner (a person, a bot, or `company`; one field), the goal it serves (`parent_id`,
 optional: a goal with none is simply not linked), and a colour. What level a goal is at comes from
 its owner: `company` is a company goal, `human:x` a person's, `bot:x` a bot's. A company goal is
-optional. Bots read theirs with `tico goal list`; nothing is pushed into a run.
+optional. A bot reads its goals with `tico goal list`, and every run carries them in its standing context
+(backend/learned.py `ambient`).
 
-A goal links to KPIs (backend/kpis.py) and its colour is set automatically from them, by the Goal
-Manager, or from its owner's check-ins and its tasks when it has none (tasks can only warn: finished
-tasks never make a goal green, they leave it gray, "No measure yet"). A person may override that:
-the colour they set sticks (`status_source` is `person`, with their note) until a person hands it
-back, and the Strategy Owner may only *suggest* a different one. Every colour is stored with who set
-it (`status_by`) and how (`status_source`, auto or person), in `goals` and in its history rows.
+A goal is coloured by its owner's check-ins, then by its tasks (tasks can only warn: finished tasks never make a goal
+green, they leave it gray, "No check-in yet"), or by a person's click. A colour a person sets sticks (`status_source` is
+`person`) until a newer check-in says otherwise or a person hands it back; the Strategy Owner may only *suggest* a
+different one. KPIs belong to Growth (backend/kpis.py): a goal's KPI links stay for Growth's targets and guardrails,
+and never colour it. Every colour is stored with who set it (`status_by`) and how (`status_source`, auto or person),
+in `goals` and in its history rows.
 
 Rows are appended, never deleted: `dropped` is a status. Every change leaves a `history_events` row (subject_type
 `goal`, `status_by`/`status_source` in its `data`), as a task's changes do. Changes to a definition or a target that the Strategy Owner wants are
@@ -34,9 +35,9 @@ STRATEGY_OWNER = "strategy-owner"  # the built-in bot that keeps the KPIs and se
 AUTO_ACTOR = "bot:" + STRATEGY_OWNER  # who an automatic status says set it
 SIGNALS = ("on_track", "at_risk", "off_track")
 SIGNAL_COLOUR = {"on_track": "green", "at_risk": "yellow", "off_track": "red"}
-CHECKIN_DAYS = 21  # a check-in colours a goal for three weeks
+CHECKIN_DAYS = 35  # longer than the longest update cadence (30 days), with slack
 TASK_DAYS = 14  # no task done for two weeks, on a goal at least that old: yellow
-NO_MEASURE = "No measure yet"  # a goal with work done but no KPI on target or check-in to judge it by
+NO_MEASURE = "No check-in yet"  # a goal with work done but no check-in to judge it by
 SOURCES = ("measured", "estimate")  # legacy names of a reading's quality; a connector name is a source
 # goal_why: the Strategy Owner's one line tying a goal to the company's vision (backend/company.py). recovery: the
 # Strategy Owner's bot-task changes to get a red or stalled goal back on track, at level 2 (backend/strategy_suggest.py).
@@ -56,6 +57,13 @@ PROPOSALS = (
     "brand_draft",
 )
 FLAGS = ("vague", "duplicate")
+# Kinds still stored and decided, for the ones already waiting, but no longer proposed: goals are coloured by check-ins
+# and Growth owns measures; a person writes a goal's Why on their own click.
+NO_LONGER_PROPOSED = {
+    "goal_kpi": "goals don't take KPIs; Growth owns measures",
+    "kpi_target": "goals don't take KPIs; a KPI's target is set on Growth",
+    "goal_why": "a goal's Why is a person's to write on Goals; say it in a check-in instead",
+}
 
 
 # ----------------------------------------------------------------------------- reads
@@ -341,9 +349,7 @@ def set_status(conn, actor, goal_id, status, note=""):
         H.refuse(conn, actor, "not-found", f"no goal {goal_id}")
     if status not in STATUSES:
         H.refuse(conn, actor, "kind", f"a status is {'|'.join(STATUSES)}, not {status}")
-    note = str(note or "").strip()
-    if status in COLOURS and not note:
-        H.refuse(conn, actor, "lint", "say in one sentence why it is " + status)
+    note = str(note or "").strip()  # optional: a tap on a colour says enough on its own
     ts = H.now()
     conn.execute(
         "UPDATE goals SET status=?, status_note=?, status_by_id=?, status_at=?, status_source='person', "
@@ -696,7 +702,7 @@ def _all_done(count):
 
 
 def _from_owner(conn, row, at):
-    """A goal with no KPI to judge it by is coloured by its owner's check-in, then by its tasks."""
+    """A goal is coloured by its owner's latest check-in (`at` is when it was said), then by its tasks."""
     since = H.shift(H.now(), days=-CHECKIN_DAYS)
     said = H._one(
         conn,
@@ -709,6 +715,7 @@ def _from_owner(conn, row, at):
             "status": SIGNAL_COLOUR[said["signal"]],
             "basis": "checkin",
             "reason": f"Check-in {_age(said['created_at'], at)}: {said['signal'].replace('_', ' ')}",
+            "at": said["created_at"],
         }
     # A closed task was dropped, not finished: it earns no credit and is not counted. Done is finished.
     tasks = conn.execute(
@@ -720,8 +727,8 @@ def _from_owner(conn, row, at):
         return None
     finished = [t["done_at"] for t in tasks if t["status"] == "done"]
     waiting = [t for t in tasks if t["status"] != "done"]
-    # Finished tasks show effort, not that the goal is being met: they never make a goal green. Only a KPI on
-    # target or an on-track check-in does. Stalled tasks can still warn (yellow, red) below.
+    # Finished tasks show effort, not that the goal is being met: they never make a goal green. Only an on-track
+    # check-in does. Stalled tasks can still warn (yellow, red) below.
     if not waiting:
         return {"status": "gray", "basis": "tasks", "reason": f"{NO_MEASURE}: {_all_done(len(tasks))}"}
     latest = max(finished, default=None)
@@ -745,48 +752,23 @@ def _from_owner(conn, row, at):
 
 
 def score(conn, row, at=None):
-    """The automatic colour of a goal and the one line that says why: {status, reason, basis}.
-    From its KPIs when they carry a target (the worst of them decides); else from its owner's latest
-    check-in and its tasks; else gray, no data. A KPI without fresh data never turns a goal red."""
-    at = at or K.now()
-    views = K.goal_link_status(conn, row["id"], at)
-    judged = [v for v in views if v["status"] in COLOURS]
-    if judged:
-        worst = min(judged, key=lambda v: COLOURS.index(v["status"]))
-        others = len(judged) - 1
-        return {
-            "status": worst["status"],
-            "basis": "kpis",
-            "reason": worst["reason"] + (f" (+{others} more)" if others and worst["status"] != "green" else ""),
-        }
-    fallback = _from_owner(conn, row, at)
-    if fallback and not (fallback["status"] == "gray" and views):
-        return fallback  # a measure with no reading yet says so, rather than "No measure yet"
-    if views:
-        return {"status": "gray", "basis": "kpis", "reason": views[0]["reason"]}
-    measures = K.goal_views(conn, [row["id"]], at, include_archived=True)[row["id"]]
-    if len(measures) == 1 and measures[0].get("archived_at"):
-        return {
-            "status": "gray",
-            "basis": "kpis",
-            "reason": f"Its only measure was archived on {K.day(measures[0]['archived_at'])}",
-        }
-    return {"status": "gray", "basis": "none", "reason": "No data yet: no KPI, check-in or task progress"}
+    """The automatic colour of a goal and the one line that says why: {status, reason, basis}, and `at` for a
+    check-in. From its owner's latest check-in, then its tasks; else gray. KPIs never colour a goal."""
+    return _from_owner(conn, row, at or K.now()) or {"status": "gray", "basis": "none", "reason": NO_MEASURE}
 
 
 def apply_auto(conn, goal_id, at=None):
     """Set a goal's automatic colour, unless a person set one. A goal a person set only gets a visible suggestion when
-    the arithmetic disagrees, never a change. Done and dropped goals are left alone. Nothing at all while the owner has
-    the Strategy Owner's regular checks off (backend/strategy_bot.py `checks`): turning them back on works every colour
-    out again. Returns what happened, or None."""
+    the arithmetic disagrees, never a change, until a check-in newer than their colour says how it is going: the latest
+    word wins. Done and dropped goals are left alone. Returns what happened, or None."""
     row = goal(conn, goal_id)
     if not row or row["status"] in ("done", "dropped"):
         return None
-    if not strategy_bot.checks(conn):
-        return None
     result = score(conn, row, at)
     ts = H.now()
-    if row["status_source"] == "person":
+    if row["status_source"] == "person" and not (
+        result["basis"] == "checkin" and (result.get("at") or "") > (row["status_at"] or "")
+    ):
         differs = result["status"] in COLOURS and result["status"] != row["status"]
         suggest = (result["status"], result["reason"]) if differs else (None, None)
         if (suggest[0], suggest[1]) != (row["suggest_status"], row["suggest_note"]):
@@ -797,7 +779,7 @@ def apply_auto(conn, goal_id, at=None):
             return {"goal": goal_id, "suggested": suggest[0], "reason": suggest[1]} if suggest[0] else None
         return None
     if row["status"] is None and result["status"] == "gray" and result["basis"] != "tasks":
-        return None  # nothing to say yet: it stays unscored; finished work is said, as "No measure yet"
+        return None  # nothing to say yet: it stays unscored; finished work is said, as "No check-in yet"
     changed = result["status"] != row["status"]
     if not changed and result["reason"] == row["status_note"] and row["status_by_id"] == AUTO_ACTOR:
         return None
@@ -842,7 +824,12 @@ def apply_auto(conn, goal_id, at=None):
 
 def refresh(conn, goal_ids=None, at=None):
     """The Strategy Owner's status pass: every live goal (or the ones named) gets its automatic colour
-    worked out again, which is how time passing turns fresh data stale."""
+    worked out again, which is how time passing turns fresh data stale. Nothing while the owner has the Strategy
+    Owner's regular checks off (backend/strategy_bot.py `checks`): turning them back on works every colour out again.
+    A check-in or a hand-back colours its own goal either way; the strategy's fit check runs either way too."""
+    if not strategy_bot.checks(conn):
+        _watch(conn)
+        return {"changed": [], "suggested": [], "checked": 0}
     rows = [goal(conn, g) for g in goal_ids] if goal_ids else goals(conn, live_only=True)
     changed, suggested = [], []
     for row in filter(None, rows):
@@ -929,6 +916,8 @@ def checkin_add(conn, actor, goal_id, body, signal=None, sender_id=None, kpi_id=
 # ----------------------------------------------------------------------------- proposals
 def _payload_error(conn, kind, goal_id, kpi_id, payload):
     """What is wrong with a proposal's payload, in a sentence, or None."""
+    if kind in NO_LONGER_PROPOSED:
+        return NO_LONGER_PROPOSED[kind]
     if kind in ("goal_wording", "goal_kpi", "flag", "goal_why", "recovery") and not goal(conn, goal_id):
         return "name the goal this is about"
     if kind == "brand_draft" and (goal_id or kpi_id):

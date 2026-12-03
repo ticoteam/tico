@@ -17,6 +17,7 @@ from backend.tests.helpers.api import get, post, put
 from backend.tests.helpers.api_tools import key, tool
 from backend.tests.helpers.chat_goals import setup
 from backend.tests.helpers.goal_asks import asks, goal_manager
+from backend.tests.helpers.goal_cards import filed_earlier
 from backend.tests.helpers.kpis import goal_with_kpi, log
 from backend.tests.helpers.openapi_v2 import conforms
 from backend.tests.helpers.usage_limits import finish, fleet, start
@@ -50,7 +51,8 @@ def ben_proposal(api):
         "reason": "The deadline cannot be met at this pace",
         "payload": {"kind": "improve", "baseline": 40, "target": 60, "deadline": "2099-12-31"},
     }
-    proposal = post(api, "proposals", body, token="ben-test")["proposal"]
+    with filed_earlier():  # a kind goals no longer take, still decided while one waits
+        proposal = post(api, "proposals", body, token="ben-test")["proposal"]
     [task] = [a for a in asks(api) if a["kind"] == "proposal"]
     return proposal, task
 

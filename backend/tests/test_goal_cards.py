@@ -291,16 +291,12 @@ def test_a_hidden_bots_measure_suggested_for_her_goal_stays_hidden_however_it_is
     post(api, f"goals/{anas['id']}/kpis", {"kpi_id": secret["id"], "kind": "none"}, expected=403)
     assert "NDAs waiting" not in links(api, hers["id"])
     assert reuse["id"] in {p["id"] for p in get(api, "goals/tree")["proposals"]}  # still waiting, undecided
-    # A fresh reading past the target writes the inbox goal's colour reason; nothing of it reaches her.
+    # A fresh reading past the target: nothing of it reaches her.
     import datetime
 
     today = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
     yesterday = (datetime.datetime.now(datetime.timezone.utc).date() - datetime.timedelta(days=1)).isoformat()
     post(api, f"kpis/{secret['id']}/readings", {"value": 7, "period_start": yesterday, "period_end": yesterday})
-    with api.app.state.store.read() as c:
-        assert "NDAs waiting" in str(
-            c.execute("SELECT status_note FROM goals WHERE id=?", (hidden["id"],)).fetchone()[0]
-        )
     sync(api)
     for path in ("goals", "goals?all=true", "goals/tree", f"goals/{hers['id']}", "goals/needs-you"):
         assert leaks(get(api, path, "cara-test")) == [], path
@@ -361,7 +357,7 @@ def test_an_old_link_to_a_hidden_measure_names_it_in_no_colour_reason_or_suggest
     post(api, "goals/refresh", {"goal_ids": [auto["id"], manual["id"]]})
     with api.app.state.store.read() as c:
         said = {r[0]: (r[1], r[2]) for r in c.execute("SELECT id, status_note, suggest_note FROM goals")}
-    assert "NDAs waiting" in str(said[auto["id"]][0]) and "NDAs waiting" in str(said[manual["id"]][1])
+    assert "NDAs waiting" not in str(said)  # a KPI never colours a goal, so no reason names it
     for path in ("goals", "goals?all=true", "goals/tree", f"goals/{auto['id']}", f"goals/{manual['id']}"):
         assert leaks(get(api, path, "cara-test")) == [], path
     assert "NDAs waiting" in str(get(api, "goals/tree"))  # the owner reads it

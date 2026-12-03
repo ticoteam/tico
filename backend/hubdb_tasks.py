@@ -1931,6 +1931,9 @@ def task_create(
                 announce=False,
             )
             dedicated = True
+        if goal_id is None and parent and link == "sub_task" and not H.task_private(conn, parent):
+            # A sub-task serves its parent's goal unless it names one; a private parent's goal stays its own.
+            goal_id = parent.get("goal_id")
         row: dict[str, Any] = {
             "id": H.new_id(),
             "title": title,

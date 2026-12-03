@@ -1778,6 +1778,26 @@ def run(argv, who, profile=None, fields=None):
     return cli_plumbing.EXIT_USAGE
 
 
+GOALS_HINTED = 3
+
+
+def goal_hint():
+    """One line after a bot files a task without --goal: its own live goal ids, so linking the task is one command.
+    Says nothing when it has none, or when they cannot be read now."""
+    from clients.tico import Client
+
+    try:
+        mine = Client(os.environ["HUB_API_URL"], os.environ.get("HUB_TOKEN", ""), timeout=5, retries=0).get("goals")
+        ids = [str(g["id"]) for g in (mine or {}).get("goals") or []][:GOALS_HINTED]
+    except Exception:  # noqa: BLE001 - a hint never fails the command it follows
+        return
+    if ids:
+        print(
+            f"tico: no --goal; if it serves one of yours ({', '.join(ids)}): tico task update <id> --goal <g>",
+            file=sys.stderr,
+        )
+
+
 def _run(argv, who, profile, fields, off):
     p = parser(off)
     try:
@@ -1865,7 +1885,10 @@ def _run(argv, who, profile, fields, off):
             return cli_plumbing.events_tail(
                 Client(os.environ["HUB_API_URL"], os.environ.get("HUB_TOKEN", "")), args, fields
             )
-        return remotecli.main(args, who, **({"fields": fields} if fields else {}))
+        code = remotecli.main(args, who, **({"fields": fields} if fields else {}))
+        if code == 0 and args.fn == "task create" and not args.goal and os.environ.get("HUB_BOT"):
+            goal_hint()
+        return code
     except NoCredential as e:
         print(json.dumps({"error": e.code, "detail": str(e)} if e.code else {"error": str(e)}, indent=2))
         return cli_plumbing.EXIT_SIGN_IN

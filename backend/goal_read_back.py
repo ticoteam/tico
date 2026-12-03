@@ -43,9 +43,6 @@ _SAVING = [
         r"/api/v2/goals",
         r"/api/v2/goals/(?!refresh$|read-back$)[^/]+",
         r"/api/v2/goals/[^/]+/why",
-        r"/api/v2/goals/[^/]+/kpis",
-        r"/api/v2/goals/[^/]+/kpis/[^/]+",
-        r"/api/v2/goals/[^/]+/kpis/[^/]+/unlink",
         r"/api/v2/(?:goal-)?proposals/[^/]+/decide",  # rc.1 bots' saved steps say goal-proposals
     )
 ]
@@ -59,6 +56,7 @@ CLICK = {
     "vision": "Nothing was saved: the company Vision is set by you at the top of the Goals page.",
     "strategy": "Nothing was saved: Strategy drafts and bets are changed by you on the Strategy page.",
     "recovery": "Nothing was saved: a recovery suggestion is decided by you on its card.",
+    "kpi": "Nothing was saved: goals take no KPIs; a measure and its target are set on Growth.",
 }
 _CLICK_KINDS = {
     "colour": "colour",
@@ -96,11 +94,12 @@ _CLICK_FIELDS = {
     "readings": "reading",
     "vision": "vision",
 }
-KINDS = ("goal_create", "goal_update", "measure_add", "target_set", "measure_remove", "suggestion")
+# Goals take no KPIs (Growth owns measures), so a read-back adds, retargets or removes none.
+KINDS = ("goal_create", "goal_update", "suggestion")
 GOAL_FIELDS = ("title", "owner", "parent_id", "bet_id", "why")
 MEASURE_FIELDS = ("kpi_id", "name", "definition", "unit", "direction", "cadence", "source_note", "owner")
 TARGET_FIELDS = ("kind", "baseline", "baseline_at", "target", "deadline", "min", "max")
-SUGGESTIONS = ("goal_wording", "goal_kpi", "kpi_definition", "kpi_target", "flag", "goal_why")
+SUGGESTIONS = ("goal_wording", "kpi_definition", "flag", "goal_why")
 
 
 def saving(method, path):
@@ -188,7 +187,7 @@ def halts(words):
 def not_agreed(detail):
     return Problem(
         "not_agreed",
-        detail + "; nothing was saved. Read it back again (`tico goal read-back`) and save on the owner's yes",
+        detail + "; nothing was saved. Call read-back first (`tico goal read-back`), then save on their yes",
         403,
     )
 
@@ -287,6 +286,7 @@ def answered(c, who, cited):
 # The owner's "no" to a suggestion in their chat (`POST /api/v2/proposals/turned-down`): no read-back and no second
 # yes. The cited message must open with a no; its words are the reason, unless they said only no.
 # A Why is left out: proposing one replaces the Strategy Owner's Why still waiting, which a "no" must not reject.
+# A KPI suggestion filed before goals stopped taking them may still be turned down: a no links nothing.
 TURN_DOWN_KINDS = ("goal_wording", "goal_kpi", "kpi_definition", "kpi_target", "flag")
 # A yes that opens with "no" (no problem, no worries) is not a turn-down; "no problem, leave it" still is.
 _NO_YES = (
@@ -348,13 +348,9 @@ def _model(path):
 
     if path == "/api/v2/goals":
         return M.GoalCreate
-    for end, model in (("/why", M.GoalWhy), ("/unlink", M.Empty), ("/decide", M.GoalProposalDecision)):
+    for end, model in (("/why", M.GoalWhy), ("/decide", M.GoalProposalDecision)):
         if path.endswith(end):
             return model
-    if re.fullmatch(r"/api/v2/goals/[^/]+/kpis", path):
-        return M.GoalKpiLink
-    if re.fullmatch(r"/api/v2/goals/[^/]+/kpis/[^/]+", path):
-        return M.KpiTarget
     return M.GoalUpdate
 
 

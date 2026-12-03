@@ -162,7 +162,11 @@ def for_turn(c: Any, auth: Any, attempt: Row, deadline: float = float("inf")) ->
         return [], 0  # the person it acts for cannot be resolved now: never the bot's rights instead
     # The task the run was recorded for (a carrier in one task's room may start another's run), or a Make page target.
     task_id = str(making.get("id") or row["task_id"] or "")
-    lines = card(c, auth, who, bot, task_id, making=bool(making)) if task_id else []
+    # The org rules the bot follows reach an ordinary turn in its standing context (backend/learned.py `ambient`); a
+    # turn handed none (a relationship or customer turn) gets them here.
+    learned: Any = attempt.get("learned")
+    standing = isinstance(learned, dict) and bool(cast(Row, learned).get("strategy"))
+    lines = card(c, auth, who, bot, task_id, making=bool(making), rules=not standing) if task_id else []
     # Their own Assistant turn, a Make page one included, or the Assistant's voice session in a private call in their
     # own chat (Auth.assistant_principal), which gets the same snapshot their own chat does.
     if acting is None:
@@ -220,9 +224,10 @@ def _pack(lines: Sequence[str]) -> tuple[list[str], int, int]:
     return out, left, size
 
 
-def card(c: Any, auth: Any, who: Any, bot: str, task_id: str, *, making: bool = False) -> list[str]:
+def card(c: Any, auth: Any, who: Any, bot: str, task_id: str, *, making: bool = False, rules: bool = True) -> list[str]:
     """Where the task stands now, as its own read shows it to `who`; [] when they may not read it. A task that is done,
-    closed or on no pipeline says what it can: its title, status, stage and version."""
+    closed or on no pipeline says what it can: its title, status, stage and version. `rules`: whether the org rules the
+    bot follows are listed here (a turn that carries them in its standing context needs them once)."""
     if not _readable(c, auth, who, task_id):
         return []
     plain: Row = H.task(c, task_id) or {}
@@ -233,7 +238,7 @@ def card(c: Any, auth: Any, who: Any, bot: str, task_id: str, *, making: bool = 
         stage: Row = view.get("stage") or {}
         where = f" in {stage['name']}" if stage.get("name") else ""
         out = [f"Card now: {title} is {plain.get('status') or 'open'}{where}; version {plain.get('version')}."]
-        return out + _changes_since(c, auth, who, bot, plain, making)
+        return out + goal_line(c, auth, who, bot, plain) + _changes_since(c, auth, who, bot, plain, making)
     assert row is not None
     approved = {str(s.requirement["id"]): s.approved for s in R.standings(c, row) if s.met}
     pipeline: Row = view["pipeline"]
@@ -242,6 +247,7 @@ def card(c: Any, auth: Any, who: Any, bot: str, task_id: str, *, making: bool = 
         f"Card now: {title} is in {view['stage'].get('name')} "
         f"({pipeline.get('name') or '?'}){f', {age} in this stage' if age else ''}; version {view.get('version')}."
     ]
+    out += goal_line(c, auth, who, bot, plain)
     turn: Row | None = view.get("turn")
     if turn:
         whom = _name(c, turn.get("who"))
@@ -276,19 +282,45 @@ def card(c: Any, auth: Any, who: Any, bot: str, task_id: str, *, making: bool = 
     out += _listed("Met:", met)
     out += _listed("Missing to leave this stage:", missing)
     out += _changes_since(c, auth, who, bot, row, making)
-    rules = [
+    said = [
         f"{r['name']}: {r['reason']}" if r.get("reason") else str(r["name"])
         for r in stage_rules.applying(c, row.get("pipeline_id"), row.get("stage_id"))
     ]
     # Bounded, Who-only org rules this bot itself follows (includes Directory toward_scope rules, excludes With-only hits).
-    rules += _org_rule_lines(c, bot[len("bot:") :])
-    out += _listed("Rules on this stage:", rules)
+    out += _listed("Rules on this stage:", said + (_org_rule_lines(c, bot[len("bot:") :]) if rules else []))
     return out
 
 
-def _org_rule_lines(c: Any, bot_slug: str) -> list[str]:
-    """Stable-ordered, version-deduped Who-only org rules for `bot_slug`, capped to ORG_RULES_MAX / ORG_RULES_MAX_CHARS."""
-    raw: list[Row] = list(org_rules.followed_by(c, bot_slug, org_rules._active(c)))
+GOALS_NAMED = 3  # the bot's own goals a task with none names, so linking it is one command
+
+
+def goal_line(c: Any, auth: Any, who: Any, bot: str, task: Row) -> list[str]:
+    """The goal the task serves, when `who` may read it, with its colour; else, when the bot has live goals of its own,
+    the command that links the task to one. A goal `who` may not read is never named, not even by id."""
+    from . import goal_routes as _goal_routes
+    from . import goals as _goals
+
+    goal_routes: Any = _goal_routes
+    G: Any = _goals
+    hidden: set[str] = goal_routes._hidden_owners(c, auth, who)
+    found: Row | None = G.goal(c, task["goal_id"]) if task.get("goal_id") else None
+    if found and found["owner_id"] not in hidden:
+        colour = f" [{found['status']}]" if found.get("status") in G.COLOURS else ""
+        return [f"Serves goal: {_clip(found['title'], TITLE_MAX)}{colour}"]
+    mine: list[Row] = G.goals(c, owner=bot, live_only=True)[:GOALS_NAMED]
+    if not mine:
+        return []
+    named = ", ".join(f"{g['id']} {_clip(g['title'], 60)}" for g in mine)
+    return [f"No goal on this task; if it serves one of yours ({named}) run: tico task update {task['id']} --goal <g>"]
+
+
+def org_rules_ranked(c: Any, bot_slug: str) -> list[str]:
+    """The texts of the Who-only org rules `bot_slug` follows, each version once, in a stable order: the ones that
+    block or escalate first, then by id."""
+    active: list[Row] = list(org_rules._active(c))
+    if not active:
+        return []
+    raw: list[Row] = list(org_rules.followed_by(c, bot_slug, active))
     seen: set[tuple[str, int]] = set()
     unique: list[Row] = []
     for r in raw:
@@ -298,12 +330,15 @@ def _org_rule_lines(c: Any, bot_slug: str) -> list[str]:
         seen.add(key)
         unique.append(r)
     unique.sort(key=lambda r: (_RULE_RANK.get(str(r.get("if_broken") or "warn"), 1), str(r.get("id") or "")))
+    return [text for r in unique if (text := str(r.get("text") or "").strip())]
+
+
+def _org_rule_lines(c: Any, bot_slug: str) -> list[str]:
+    """`org_rules_ranked`, capped to ORG_RULES_MAX / ORG_RULES_MAX_CHARS, with a last line counting the rest."""
+    unique = org_rules_ranked(c, bot_slug)
     shown: list[str] = []
     used_chars = 0
-    for r in unique:
-        text = str(r.get("text") or "").strip()
-        if not text:
-            continue
+    for text in unique:
         if len(shown) >= ORG_RULES_MAX or (shown and used_chars + len(text) > ORG_RULES_MAX_CHARS):
             break
         shown.append(text)

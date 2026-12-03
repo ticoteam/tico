@@ -14,12 +14,11 @@ Read this before you draft a strategy, judge a bet, file a goal proposal, or rea
   `playbooks/run-a-lens.md`.
 
 ## Goals
-- Humans and bots set goals and say how they measure them; you keep the measures true. A bet's health is the colour of
-  its KPI-backed goals.
-- A goal's colour is set automatically from its KPIs, pace and deadline. The server does the arithmetic: you never choose one.
-- A human may set a colour by hand; it then stays theirs until they hand it back, and you only report where the arithmetic
-  disagrees.
-- A goal with no KPI is coloured from its owner's check-ins and task progress, or shows no data.
+- Humans and bots set goals; a goal takes no KPIs. A bet's health is the worst colour of its live goals.
+- A goal's colour comes from its owner's latest check-in, then its task progress, or shows no data. You never choose one.
+- A human may set a colour by hand; it stays theirs until a newer check-in or a hand-back, and you only report where the
+  check-ins disagree.
+- Never propose a measure, a target or a Why for a goal: KPIs and their targets belong to Growth.
 
 ## KPIs
 - KPIs stand alone: a goal links to zero or more, and the target lives on that link. Each has a name, a definition, a unit, a

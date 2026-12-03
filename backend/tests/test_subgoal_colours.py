@@ -45,8 +45,8 @@ def status_events(c, goal):
     return [e for e in G.history(c, goal["id"]) if e["field"] == "status"]
 
 
-def test_new_subgoal_gets_its_measure_colour_on_the_next_pass(api, clock):
-    cases = [(50, "green"), (41, "yellow"), (39, "red")]
+def test_new_subgoal_gets_its_checkin_colour_on_the_next_pass_and_a_kpi_never_colours(api, clock):
+    cases = [("on_track", "green"), ("at_risk", "yellow"), ("off_track", "red")]
     with api.app.state.store.transaction() as c:
         parent = make_goal(c)
         pairs = []
@@ -54,7 +54,8 @@ def test_new_subgoal_gets_its_measure_colour_on_the_next_pass(api, clock):
             child = make_goal(c, parent["id"])
             unlinked = make_goal(c)
             for goal in (child, unlinked):
-                measure(c, goal, value)
+                checkin(c, goal, value)
+                measure(c, goal, 39)  # a KPI below its range: Growth's, never the goal's colour
                 assert G.goal(c, goal["id"])["status"] is None
             pairs.append((child, unlinked, expected))
 
@@ -66,7 +67,7 @@ def test_new_subgoal_gets_its_measure_colour_on_the_next_pass(api, clock):
         for (child, unlinked, expected), (value, _) in zip(pairs, cases):
             coloured = G.goal(c, child["id"])
             peer = G.goal(c, unlinked["id"])
-            case = f"measure {value} should be {expected}"
+            case = f"check-in {value} should be {expected}"
             assert coloured["status"] == peer["status"] == expected, (case, coloured["status"], peer["status"])
             assert coloured["status_note"] == peer["status_note"], case
             assert coloured["status_source"] == "auto", case
@@ -74,7 +75,8 @@ def test_new_subgoal_gets_its_measure_colour_on_the_next_pass(api, clock):
 
 
 def test_subgoal_uses_a_recent_at_risk_checkin_without_a_measure(api, clock):
-    cases = [(0, "yellow"), (20, "yellow"), (22, None)]
+    # A check-in colours a goal for longer than the longest update cadence (30 days).
+    cases = [(0, "yellow"), (30, "yellow"), (36, None)]
     with api.app.state.store.transaction() as c:
         parent = make_goal(c)
         children = []
@@ -111,7 +113,7 @@ def test_subgoal_with_no_data_stays_uncoloured_like_an_unlinked_goal(api, clock)
 def test_person_colour_on_subgoal_stays_and_strategy_only_suggests(api, clock):
     with api.app.state.store.transaction() as c:
         child = make_goal(c, make_goal(c)["id"])
-        measure(c, child, 39)
+        checkin(c, child, "off_track", days=3)  # said before the person's colour: it only suggests
         before = G.set_status(c, ACTOR, child["id"], "green", "A temporary exception.")
         history = status_events(c, child)
     result = post(api, "goals/refresh", {})
@@ -122,7 +124,7 @@ def test_person_colour_on_subgoal_stays_and_strategy_only_suggests(api, clock):
         for field in ("status", "status_source", "status_by_id", "status_note", "status_at", "parent_id"):
             assert row[field] == before[field]
         assert row["suggest_status"] == "red"
-        assert row["suggest_note"] == "Activation 39% below range 40–60%"
+        assert row["suggest_note"].startswith("Check-in ") and row["suggest_note"].endswith(": off track")
         assert status_events(c, child) == history
 
 
@@ -130,11 +132,11 @@ def test_regular_checks_off_leaves_blank_auto_and_person_subgoals_untouched(api,
     with api.app.state.store.transaction() as c:
         parent = make_goal(c)
         children = [make_goal(c, parent["id"]) for _ in range(3)]
-        measure(c, children[1], 50)
+        checkin(c, children[1], "on_track", days=2)
         G.apply_auto(c, children[1]["id"])
         G.set_status(c, ACTOR, children[2]["id"], "green", "A temporary exception.")
         for child in children:
-            measure(c, child, 39)
+            checkin(c, child, "off_track", days=1)
         strategy_bot.set_checks(c, ACTOR, False)
         before = [G.goal(c, g["id"]) for g in children]
         history = [status_events(c, g) for g in children]
@@ -152,10 +154,7 @@ def test_first_pass_colours_existing_blank_subgoals_and_records_each_automatic_c
         expected = ["green", "yellow", "red", "green", "yellow", "red"]
         for index, child in enumerate(children):
             c.execute("UPDATE goals SET created_at=?, updated_at=? WHERE id=?", (stamp(30), stamp(30), child["id"]))
-            if index < 3:
-                measure(c, child, [50, 41, 39][index])
-            else:
-                checkin(c, child, ["on_track", "at_risk", "off_track"][index - 3])
+            checkin(c, child, ["on_track", "at_risk", "off_track"][index % 3])
             assert G.goal(c, child["id"])["status"] is None
     result = post(api, "goals/refresh", {})
     assert {r["goal"]: r["status"] for r in result["changed"]} == dict(zip([g["id"] for g in children], expected))

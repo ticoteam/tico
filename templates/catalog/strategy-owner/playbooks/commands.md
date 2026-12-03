@@ -75,5 +75,5 @@ with --all, kpi readings, and any `--help` or `--version` probe of a name not li
 They belong to the owner or to the server. Do not run them, not even with `--help`.
 - `tico strategy draft`, `tico strategy bet`.
 - `tico goal status` (colours are never set by hand), `tico kpi create`, `tico kpi update`, `tico kpi target`, `tico kpi link`,
-  `tico kpi unlink`. A change to a goal, a KPI or a target is a `tico proposal create`.
+  `tico kpi unlink`. A change to a goal's words or a KPI's definition is a `tico proposal create`; goals take no KPIs.
 - `tico proposal decide`: a person's own decision; a bot is refused.

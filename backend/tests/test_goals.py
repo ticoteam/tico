@@ -19,8 +19,9 @@ def test_company_goals_are_the_owners_and_a_sub_goal_gets_its_first_colour_from_
         api, "goals", {"title": "Ship the rental stats page", "owner": "me", "parent_id": top["id"]}, token="ben-test"
     )["goal"]
     assert mine["owner_id"] == "human:ben" and mine["status"] is None and mine["chain"][0]["id"] == top["id"]
-    # Its owner gives it the first colour by hand, with a sentence; no one above has to agree first.
-    post(api, f"goals/{mine['id']}/status", {"status": "green"}, token="ben-test", expected=422)
+    # Its owner gives it the first colour by hand: a tap alone, or with a sentence; no one above has to agree first.
+    tapped = post(api, f"goals/{mine['id']}/status", {"status": "green"}, token="ben-test")["goal"]
+    assert (tapped["status"], tapped["status_note"], tapped["status_source"]) == ("green", "", "person")
     first = post(
         api,
         f"goals/{mine['id']}/status",
@@ -33,7 +34,7 @@ def test_company_goals_are_the_owners_and_a_sub_goal_gets_its_first_colour_from_
         api, f"goals/{mine['id']}/status", {"status": "yellow", "note": "Backend is late."}, token="ben-test"
     )["goal"]
     assert yellow["status"] == "yellow"
-    assert [e["new"] for e in yellow["events"] if e["field"] == "status"] == ["green", "yellow"]
+    assert [e["new"] for e in yellow["events"] if e["field"] == "status"] == ["green", "green", "yellow"]
     # Ana owns the parent, so she may still set it; Cara is neither the owner nor above him.
     post(api, f"goals/{mine['id']}/status", {"status": "red", "note": "Ana's call."}, expected=200)
     post(api, f"goals/{mine['id']}/status", {"status": "red", "note": "Nope."}, token="cara-test", expected=403)
@@ -196,7 +197,7 @@ def test_a_closed_task_earns_a_goal_no_credit_only_a_done_one_does(company):
     assert scores["Ship the booking page"] == {
         "status": "gray",
         "basis": "tasks",
-        "reason": "No measure yet: 1 task done",
+        "reason": "No check-in yet: 1 task done",
     }
 
 
@@ -230,7 +231,7 @@ def test_the_all_tasks_done_note_reads_right_for_one_two_and_many_tasks(company)
         notes = {g["title"]: GL.score(c, GL.goal(c, g["id"]))["reason"] for g in (one, two, three, one_and_dropped)}
 
         c.execute(
-            "UPDATE goals SET status='gray', status_note='No measure yet: all 1 tasks done', status_source='auto', "
+            "UPDATE goals SET status='gray', status_note='No check-in yet: all 1 tasks done', status_source='auto', "
             "status_by_id=? WHERE id=?",
             (GL.AUTO_ACTOR, one["id"]),
         )
@@ -238,17 +239,17 @@ def test_the_all_tasks_done_note_reads_right_for_one_two_and_many_tasks(company)
         stored = GL.goal(c, one["id"])
 
     assert notes == {
-        "Ship the booking page": "No measure yet: 1 task done",
-        "Ship the price page": "No measure yet: both tasks done",
-        "Ship the help pages": "No measure yet: all 3 tasks done",
-        "Ship the menu page": "No measure yet: 1 task done",
+        "Ship the booking page": "No check-in yet: 1 task done",
+        "Ship the price page": "No check-in yet: both tasks done",
+        "Ship the help pages": "No check-in yet: all 3 tasks done",
+        "Ship the menu page": "No check-in yet: 1 task done",
     }
-    assert (stored["status"], stored["status_note"]) == ("gray", "No measure yet: 1 task done")
+    assert (stored["status"], stored["status_note"]) == ("gray", "No check-in yet: 1 task done")
 
 
 def test_finished_tasks_never_make_a_goal_green_only_a_measure_or_a_check_in_does(company):
-    """Done tasks show effort, not that a goal is being met: a goal with only finished work shows "No measure yet",
-    stored so the page, the CLI and the API all say it. A KPI on target or an on-track check-in still makes it green."""
+    """Done tasks show effort, not that a goal is being met: a goal with only finished work shows "No check-in yet",
+    stored so the page, the CLI and the API all say it. Only an on-track check-in makes it green: a KPI on target, never."""
     from backend import goals as GL, kpis as K
     from backend.store import H
     from backend.tests.helpers import engine as X
@@ -299,11 +300,10 @@ def test_finished_tasks_never_make_a_goal_green_only_a_measure_or_a_check_in_doe
         r = rows[title]
         return r["status"], r["status_note"], r["status_source"]
 
-    assert seen("Make Finance useful") == ("gray", "No measure yet: 1 task done", "auto")
-    assert seen("Make Growth useful") == ("gray", "No measure yet: 2 of 4 tasks done, latest today", "auto")
+    assert seen("Make Finance useful") == ("gray", "No check-in yet: 1 task done", "auto")
+    assert seen("Make Growth useful") == ("gray", "No check-in yet: 2 of 4 tasks done, latest today", "auto")
     assert seen("Make Threads useful") == ("green", "Check-in today: on track", "auto")
-    assert rows["Make Company useful"]["status"] == "green"
-    assert not rows["Make Company useful"]["status_note"].startswith("No measure yet")
+    assert seen("Make Company useful") == ("gray", "No check-in yet: 1 task done", "auto")
     assert seen("Make Automations useful")[0::2] == ("green", "person")
     assert rows["Make Automations useful"]["suggest_status"] is None
     assert [e["new"] for e in events][-1] == "gray" and len([e for e in events if e["new"] == "gray"]) == 1
@@ -311,9 +311,8 @@ def test_finished_tasks_never_make_a_goal_green_only_a_measure_or_a_check_in_doe
     assert (tasks_after, messages_after) == (tasks_before, messages_before)
 
 
-def test_stalled_tasks_still_warn_and_a_measure_with_no_reading_says_so(company, monkeypatch):
-    """Tasks can still warn: nothing done in two weeks is yellow, nothing moved in thirty days is red. A goal with a
-    KPI that has no reading yet keeps the KPI's own reason, not "No measure yet", even when its tasks are all done."""
+def test_stalled_tasks_still_warn(company):
+    """Tasks can still warn: nothing done in two weeks is yellow, nothing moved in thirty days is red."""
     from datetime import timedelta
 
     from backend import goals as GL, kpis as K
@@ -324,20 +323,9 @@ def test_stalled_tasks_still_warn_and_a_measure_with_no_reading_says_so(company,
         X.bot(c, "ops")
         stalled = GL.create(c, "human:ana", "Open a second city", "human:ana")
         H.task_create(c, "human:ana", "Scout Denver", "Work it.", "bot:ops", goal_id=stalled["id"], lint=False)
-        waiting = GL.create(c, "human:ana", "Grow weekly teams", "human:ana")
-        done = H.task_create(
-            c, "human:ana", "Ship onboarding", "Work it.", "bot:ops", goal_id=waiting["id"], lint=False
-        )
-        H.task_done(c, "human:ana", done["id"], "Live")
-        kpi = K.create(c, "human:ana", "human:ana", {"name": "Weekly teams", "unit": "teams", "cadence": "weekly"})
-        target, error = K.validate_target(kpi, {"kind": "maintain", "min": 10, "max": 100})
-        assert error is None
-        K.set_link(c, "human:ana", waiting["id"], kpi["id"], target)
         now = K.now()
         later = {d: GL.score(c, GL.goal(c, stalled["id"]), now + timedelta(days=d)) for d in (20, 40)}
-        unread = GL.score(c, GL.goal(c, waiting["id"]))
     assert later[20]["status"] == "yellow" and later[40]["status"] == "red", later
-    assert unread["status"] == "gray" and not unread["reason"].startswith("No measure yet"), unread
 
 
 def test_goal_and_kpi_writes_go_through_the_services_the_handler_was_given(api):

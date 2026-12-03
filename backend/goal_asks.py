@@ -102,24 +102,6 @@ def wanted(conn, owner_id, at=None, reads=None):
         and (strategy_proactive or ("vision", H.human_actor(owner_id)) in filed)
     ):
         items.append({"kind": "vision", "ref": "company", "owner": H.human_actor(owner_id)})
-    live = G.goals(conn, live_only=True)
-    for goal_id, rows in K.goal_views(conn, [g["id"] for g in live], at).items():
-        goal = next(g for g in live if g["id"] == goal_id)
-        who = _acts_for(goal["owner_id"], owner_id)
-        for k in rows:
-            if who and k["status"] == "red":
-                items.append(
-                    {
-                        "kind": "kpi_red",
-                        "ref": k["id"],
-                        "owner": who,
-                        "goal_id": goal_id,
-                        "goal_title": goal["title"],
-                        "kpi_id": k["id"],
-                        "kpi_name": k["name"],
-                        "reason": k["reason"],
-                    }
-                )
     owned = [dict(r) for r in conn.execute("SELECT * FROM kpis WHERE archived_at IS NULL ORDER BY created_at")]
     data = K.effective_many(conn, [r["id"] for r in owned])
     stale = {}  # each person's measures whose reading is out of date, in the order they were made
@@ -139,7 +121,7 @@ def wanted(conn, owner_id, at=None, reads=None):
             )
     for who, kpis in stale.items():
         items.append({"kind": "kpi_stale", "ref": KPIS_REF, "owner": who, "kpis": kpis})
-    whys, recovering = {}, set()
+    whys = {}
     from . import strategy_suggest
 
     suggests = strategy_suggest.suggests(conn)
@@ -151,7 +133,6 @@ def wanted(conn, owner_id, at=None, reads=None):
                 org = org or _org(conn)
                 who = _person(conn, goal["owner_id"], owner_id, org)
                 if who:
-                    recovering.add((goal["id"], who))
                     items.append(
                         {
                             "kind": "recovery",
@@ -212,9 +193,7 @@ def wanted(conn, owner_id, at=None, reads=None):
             items.append(item)
     for who, goals in whys.items():
         items.append({"kind": "why", "ref": WHY_REF, "owner": who, "goals": list(goals.values())})
-    # A goal with a recovery waiting is one item for its owner: the recovery, not also "check why it is off track".
-    items = [i for i in items if not (i["kind"] == "kpi_red" and (i["goal_id"], i["owner"]) in recovering)]
-    # A red KPI used by two of one person's goals is one ask.
+    # One ask per kind, subject and owner.
     seen, out = set(), []
     for item in sorted(items, key=lambda i: ORDER[i["kind"]]):
         key = (item["kind"], item["ref"], item["owner"])
@@ -497,7 +476,7 @@ def _resolved(conn, kind, ref):
     if kind == "kpi_stale":
         return "Resolved: no measure is waiting on you for a number any more."
     if kind == "kpi_red":
-        return "Resolved: the KPI is no longer off track on your goal."
+        return "Resolved: goals no longer track KPIs."
     row = G.proposal(conn, ref)
     if kind == "recovery" and row:
         from . import strategy_suggest
