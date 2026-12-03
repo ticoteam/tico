@@ -1,5 +1,5 @@
 import { QueryClientProvider } from '@tanstack/react-query';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import type * as Actions from '@/actions';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -78,6 +78,9 @@ beforeEach(() => {
   queryClient.setQueryData(['directory'], { actors, byId: Object.fromEntries(actors.map((a) => [a.id, a])) });
 });
 afterEach(() => {
+  // Unmount first. A strip still mounted when the cache empties reads Needs-you again, and with fetch unstubbed that
+  // read gets no answer; the API client sends it again 500 ms later, into a later test's fetch (an extra read there).
+  cleanup();
   queryClient.clear();
   vi.unstubAllGlobals();
 });
