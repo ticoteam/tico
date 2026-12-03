@@ -411,6 +411,30 @@ describe("An agent's column", () => {
     expect(screen.queryByText('On Pat Doe')).toBeNull();
   });
 
+  it('shows specific readable Needs you titles under Waits on you instead of repeating generic inbox titles', async () => {
+    serve(
+      tasksOf('open', [
+        task('t10', "legal@tidy.com's inbox"),
+        task('t11', "legal@tidy.com's inbox"),
+      ]),
+    );
+    queryClient.setQueryData(['flow'], {
+      count: 2,
+      task_ids: ['t10', 't11'],
+      items: [
+        { id: 't10', number: 10, title: "legal@tidy.com's inbox", about: 'Email to Garett Moreau', pipeline_id: 'legal', stage_id: 'review', owner_id: ana.id, late: false, stuck: false, since: '2026-11-19T09:00:00Z' },
+        { id: 't11', number: 11, title: "legal@tidy.com's inbox", about: 'Send email: Renewal notice', pipeline_id: 'legal', stage_id: 'review', owner_id: ana.id, late: false, stuck: false, since: '2026-11-19T10:00:00Z' },
+      ],
+    });
+    show(<TeamWho who="ana" />, '/team/ana');
+    const waits = await screen.findByRole('region', { name: /Waits on you/ });
+    expect(within(waits).getByText('Email to Garett Moreau')).toBeTruthy();
+    expect(within(waits).getByText('Send email: Renewal notice')).toBeTruthy();
+    // Generic task title stays as subtle context subtitle, never duplicated as the primary title.
+    expect(within(waits).getAllByText("legal@tidy.com's inbox")).toHaveLength(2);
+    expect(within(waits).getByRole('link', { name: /Email to Garett Moreau/ }).getAttribute('href')).toBe('/task/t10');
+  });
+
   it('lists what it waits on from someone else, naming who @s609', async () => {
     serve(tasksOf('open', [task('t1', 'Approve the banner', { turn: { state: 'person', who: kim.id } })]));
     show(<TeamWho who="ana" />, '/team/ana');

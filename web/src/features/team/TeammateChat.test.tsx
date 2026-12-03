@@ -1,5 +1,5 @@
 import { QueryClientProvider } from '@tanstack/react-query';
-import { act, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { directoryQuery, queryClient, type Actor } from '@/data';
@@ -26,12 +26,19 @@ const pat: Actor = { id: 'human:p1', kind: 'person', name: 'Pat Doe' };
 const ana: Actor = { id: 'bot:0190-ana', kind: 'agent', name: 'Ana', slug: 'ana' };
 let asked: string[] = [];
 let timeline: unknown[] = [];
+let needs: unknown[] = [];
+let tasks: Record<string, unknown> = {};
+let mailPreview: Record<string, unknown> = {};
 let answerMe: () => void = () => {};
 
 beforeEach(() => {
+  sessionStorage.clear();
   queryClient.clear();
   asked = [];
   timeline = [];
+  needs = [];
+  tasks = {};
+  mailPreview = {};
   queryClient.setQueryData(directoryQuery.queryKey, { actors: [pat, ana], byId: { 'human:p1': pat, p1: pat, 'bot:0190-ana': ana, ana } });
   // /me answers only when the test says so, as on a slow first load.
   const me = new Promise<void>((r) => (answerMe = r));
@@ -44,6 +51,14 @@ beforeEach(() => {
     }
     if (u.includes('/threads/dm')) return Response.json({ id: 'th-1' });
     if (u.includes('/threads/th-1/timeline')) return Response.json({ messages: timeline, next_cursor: null });
+    if (u.includes('/api/v2/needs-you')) return Response.json({ actor: 'human:p1', items: needs });
+    for (const [id, task] of Object.entries(tasks)) {
+      if (u.includes(`/api/v2/tasks/${id}`)) return Response.json({ task });
+    }
+    if (u.includes('/api/v2/oks/r1')) {
+      return Response.json({ requirement_id: 'r1', subject: 'email_send:s1', content: {}, shown_hash: 'h-grant', standing: 'waiting', task_id: 't1' });
+    }
+    if (u.includes('/api/v2/email/sends/s1')) return Response.json(mailPreview);
     return Response.json({});
   });
 });
@@ -138,5 +153,56 @@ describe('TeammateChat', () => {
     const card = await screen.findByRole('region', { name: 'Question' });
     expect(within(card).getByText('Ship the launch note Friday?')).toBeTruthy();
     expect(within(card).getAllByRole('button').map((b) => b.textContent)).toEqual(['Next week', 'Yes']);
+  });
+
+  it('pins waiting email approvals in the chat foot without fetching /email/sends/ until Review & send is clicked', async () => {
+    needs = [
+      {
+        kind: 'ask',
+        id: 't1:r1',
+        task_id: 't1',
+        line: 'Send this email?',
+        since: '2026-11-19T09:00:00Z',
+        task: { id: 't1', number: 12, title: 'Send: Welcome note → Garett Moreau <garett@example.test>', pipeline_id: 'legal', stage_id: 'review', owner_id: 'bot:0190-ana' },
+        ask: { requirement_id: 'r1', kind: 'ok', line: 'Send this email?', met: false, asked_by: 'bot:0190-ana', shows: ['email:s1'], may: ['ok', 'no'] },
+      },
+    ];
+    tasks = {
+      t1: {
+        id: 't1',
+        number: 12,
+        title: 'Send: Welcome note → Garett Moreau <garett@example.test>',
+        status: 'open',
+        version: 1,
+        pipeline_id: 'legal',
+        owner_id: 'bot:0190-ana',
+        children: [],
+        relations: {},
+        to_leave: [{ requirement_id: 'r1', kind: 'ok', line: 'Send this email?', met: false, may: ['ok', 'no'], shows: ['email:s1'], asked_by: 'bot:0190-ana' }],
+        email_send: { id: 's1', state: 'waiting_approval' },
+      },
+    };
+    mailPreview = {
+      send: { id: 's1', subject: 'Welcome note', mailbox: 'legal@tidy.com', task_id: 't1', state: 'waiting_approval', recipients: ['Garett Moreau <garett@example.test>'], attachments: [] },
+      to: ['Garett Moreau <garett@example.test>'],
+      cc: [],
+      bcc: [],
+      body: 'Hello Garett, welcome aboard.',
+      bodies: [],
+      preview_complete: true,
+      shown_hash: 'h-welcome',
+    };
+    show('ana');
+    await act(async () => {
+      answerMe();
+    });
+    const dock = await screen.findByRole('region', { name: 'Waiting approval' });
+    expect(within(dock).getByText('Send email to Garett Moreau')).toBeTruthy();
+    expect(asked.filter((u) => u.includes('/email/sends/'))).toEqual([]);
+
+    fireEvent.click(within(dock).getByRole('button', { name: 'Review & send' }));
+    const preview = await screen.findByRole('region', { name: 'Email approval preview' });
+    expect(await within(preview).findByText('Hello Garett, welcome aboard.')).toBeTruthy();
+    expect(asked.some((u) => u.includes('/email/sends/s1'))).toBe(true);
   });
 });

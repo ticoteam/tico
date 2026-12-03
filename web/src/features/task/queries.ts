@@ -836,6 +836,22 @@ export const answeredQuery = (task: string, send: string, mailbox: string, id: s
 /** Where one of its frozen files downloads from (GET /api/v2/email/sends/{sid}/attachments/{part}). */
 export const emailFileUrl = (send: string, part: number) => `/api/v2/email/sends/${enc(send)}/attachments/${part}`;
 
+/** Cancel a queued email before dispatch (POST /api/v2/email/sends/{sid}/cancel): withdraws its approval and leaves Needs you. */
+export async function cancelEmailSend(task: string, requirement: string, send: string) {
+  const undo = leaveNeedsYou(task, requirement);
+  try {
+    const r = await operation('POST /api/v2/email/sends/{sid}/cancel', { path: { sid: send } }, { idempotencyKey: newId() });
+    queryClient.setQueryData(sendStateQuery(send).queryKey, withHeld(r));
+    settleNeedsYou({ task, wait: requirement });
+    void queryClient.invalidateQueries({ queryKey: keys.tasks.detail(task) });
+    return r;
+  } catch (e) {
+    undo();
+    settleNeedsYou();
+    throw e;
+  }
+}
+
 /* ---------------------------------------------------------------- a Word file, read to draw it */
 
 export interface WordRun {
