@@ -244,7 +244,15 @@ def enter(conn: "sqlite3.Connection", task: Row, by: str) -> str:
     target = action.get("file_into")
     lead = ""
     if isinstance(target, str) and target and task.get("visit"):
-        _, lead = _file(conn, task, target, by)
+        # Re-entering a stage whose prior handoff stayed open (for instance, retained for a person during undo)
+        # reuses that open handoff instead of filing a duplicate.
+        existing = conn.execute(
+            "SELECT 1 FROM links l JOIN tasks t ON t.id = l.to_task_id "
+            "WHERE l.from_task_id=? AND l.kind='handoff' AND t.pipeline_id=? AND t.status='open' LIMIT 1",
+            (task["id"], target),
+        ).fetchone()
+        if not existing:
+            _, lead = _file(conn, task, target, by)
     from . import source_actions
 
     source_actions.enter(conn, task, by)

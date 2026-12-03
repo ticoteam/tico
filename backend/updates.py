@@ -561,6 +561,10 @@ def settle_sent(c, row):
             }.get(job["state"], job["state"]),
         )
         return False
+    # Released but refused for its plan or a usage limit: it starts when that clears, so the queue moves on meanwhile
+    # without timing the waiting request out at PICKUP_LIMIT_S.
+    if job and job["state"] == "queued" and not job["held"] and _job_waiting(c, row["bot"], job["id"]):
+        return False
     if (not job or job["state"] == "queued") and age > PICKUP_LIMIT_S:
         # Its computer is off, or it runs elsewhere (an external agent has no job here). The
         # request stays with the bot, and a late post still lands; the queue moves on.
@@ -569,8 +573,7 @@ def settle_sent(c, row):
     if age > RUN_LIMIT_S + PICKUP_LIMIT_S:
         _finish(c, row, "missed", "its run did not end")
         return False
-    # Released but refused for its plan or a usage limit: it starts when that clears, so the queue moves on meanwhile.
-    return not (job and job["state"] == "queued" and not job["held"] and _job_waiting(c, row["bot"], job["id"]))
+    return True
 
 
 def learning_feedback(c, row, posted=None):
@@ -1307,13 +1310,13 @@ def dispatch(c, at=None, assistant=None, build=True):
         if not settings(c, row["bot"])[row["kind"]]:
             _finish(c, row, "skipped", "its " + row["kind"] + " update is switched off")
             continue
-        if _busy(c, row["bot"]):
-            continue  # asked later today, once its run is over
         if wait := _would_wait(c, row["bot"]):
             c.execute("UPDATE update_queue SET reason=? WHERE id=?", (WAIT_PREFIX + wait, row["id"]))
             continue  # stays queued with nothing sent: asked once it can run
         if (row["reason"] or "").startswith(WAIT_PREFIX):
             c.execute("UPDATE update_queue SET reason=NULL WHERE id=?", (row["id"],))
+        if _busy(c, row["bot"]):
+            continue  # asked later today, once its run is over
         chart = chart or _chart(c)
         if waits_on_reports(c, row, chart):
             continue  # asked once its reports are in, or the wait is up

@@ -91,6 +91,23 @@ def test_a_released_request_refused_for_its_plan_does_not_hold_the_queue(api, re
         second = updates.dispatch(c, MORNING)
         assert second and second != first, "refused for its plan: the queue asks the next bot meanwhile"
         assert row(c, first)["state"] == "sent", "it is still out, and posts when its plan frees up"
+        # Even past the 20-minute pickup limit, a plan-refused job stays sent instead of being marked missed.
+        stale = H.shift(H.now(), seconds=-(updates.PICKUP_LIMIT_S + 120))
+        c.execute("UPDATE jobs SET released=? WHERE id=?", (json.dumps({"warm": True, "waited": 0, "at": stale}), job))
+        assert not updates.settle_sent(c, row(c, first))
+        assert row(c, first)["state"] == "sent", "refused job must not time out at PICKUP_LIMIT_S"
+
+
+def test_stale_wait_reason_clears_even_when_bot_is_busy(api, monkeypatch):
+    store = api.app.state.store
+    with store.transaction() as c:
+        updates.build_queue(c, "2026-09-29", "daily")
+        first = c.execute("SELECT bot FROM update_queue ORDER BY rank LIMIT 1").fetchone()["bot"]
+        c.execute("UPDATE update_queue SET state='skipped' WHERE bot<>?", (first,))
+        c.execute("UPDATE update_queue SET reason=? WHERE bot=?", (updates.WAIT_PREFIX + COOLING, first))
+        monkeypatch.setattr(updates, "_busy", lambda _c, bot: bot == first)
+        assert updates.dispatch(c, MORNING) is None
+        assert row(c, first)["state"] == "queued" and row(c, first)["reason"] is None
 
 
 def test_a_manager_does_not_wait_on_a_report_waiting_out_its_plan(api):

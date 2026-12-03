@@ -1386,10 +1386,10 @@ def _may_go_back_to(conn: "sqlite3.Connection", by: str, row: Row, target: Row) 
 
 
 def _human_protected(row: Row) -> bool:
-    """A task that waits on a person: in a stage moved by hand or one a person owns, or held by a person (an assignee
-    stage's person). No bot closes it, by itself or with what filed it."""
+    """A task that waits on a person: in a person-owned stage (including Human QA), or held by a person (an assignee
+    stage's person). A bot-owned by-hand resting stage stays the bot's to close."""
     stage = row.get("stage") or {}
-    return bool(stage.get("by_hand") or is_human(stage.get("owner")) or is_human(row.get("owner_id")))
+    return bool(is_human(stage.get("owner")) or is_human(row.get("owner_id")))
 
 
 def kept_for_person(conn: "sqlite3.Connection", by: str, task_id: str) -> bool:
