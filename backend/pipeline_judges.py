@@ -189,30 +189,44 @@ CHECKS: dict[str, tuple[Part, ...]] = {
         # findings to both reviewers, called Reviewer 2 the independent reviewer, or said a reviewer found nothing
         # blocking. Each reviewer part says which findings are that reviewer's and that a clean outcome counts, as the
         # Review check's findings part says a page with no blocking finding meets it.
+        # Task #6060 (Chris, General #4686): the two reviews are the ones that ran, not the bots' seat names. On #4502,
+        # #4513, #4523 and #4520 Reviewer 2 held the Review stage and another model ran the independent review; the
+        # pages said "Reviewer 1 did not review" and every verdict was unsure on Reviewer 1. The first part is the
+        # primary review by the reviewer the Review stage was assigned to (whatever that reviewer is called), the second
+        # the recorded independent review, and each asks what became of its findings (fixed, declined, still open).
         Part(
             "reviewer_1",
-            "says what Reviewer 1 found on the commit it reviewed, or that it found nothing to fix or nothing blocking "
-            "(commits after the review are fine). Reviewer 1 is that review by any name the page gives it (Reviewer 1, the first review, the Review stage's reviewer, or its model). "
-            "Its findings count when the page gives them to Reviewer 1 or to both reviewers, already fixed or still "
-            "open, and its outcome counts when the page says Reviewer 1 found no blocking finding or nothing to fix. A "
-            "page that names Reviewer 1 without saying what it found or that it found nothing, or that lists findings "
-            "without saying which review found them, does not have this part",
-            "Reviewer 1's findings are missing.",
-            "Can't tell what Reviewer 1 found.",
-            "Has Reviewer 1's findings.",
+            "says what the primary review found on the commit it reviewed and what became of each finding (fixed, "
+            "declined with a reason, or still open), or that it found nothing to fix or nothing blocking (commits after "
+            "the review are fine). The primary review is the review by the reviewer the task's Review stage was "
+            "assigned to, by any name the page gives it (Reviewer 1, the first, primary or lead review, the Review "
+            "stage's or Review page's reviewer, or its model), and it is still the primary review when that reviewer "
+            "is called Reviewer 2: a page that says Reviewer 1 did not review because the Review stage went to "
+            "Reviewer 2 has its primary review in Reviewer 2's. Its findings count when the page gives them to the "
+            "primary review or to both reviews, also when both reviews are on one Review page. A page that names no "
+            "primary review, names it without saying what it found or that it found nothing, lists its findings "
+            "without what became of them, or lists findings without saying which review found them, does not have "
+            "this part",
+            "The primary review's findings, or what became of them, are missing.",
+            "Can't tell what the primary review found or what became of it.",
+            "Has the primary review's findings and what became of them.",
             no_at=PRESENT_NO_AT,
         ),
         Part(
             "reviewer_2",
-            "says what Reviewer 2 found on the commit it reviewed, or that it found nothing to fix or nothing blocking "
-            "(commits after the review are fine). Reviewer 2 is that review by any name the page gives it (Reviewer 2, the second or independent review or reviewer, the second opinion, or its model). "
-            "Its findings count when the page gives them to Reviewer 2 or to both reviewers, already fixed or still "
-            "open, and its outcome counts when the page says Reviewer 2 found no blocking finding or nothing to fix. A "
-            "page that names Reviewer 2 without saying what it found or that it found nothing, or that lists findings "
-            "without saying which review found them, does not have this part",
-            "Reviewer 2's findings are missing.",
-            "Can't tell what Reviewer 2 found.",
-            "Has Reviewer 2's findings.",
+            "says what the independent second review found on the commit it reviewed and what became of each finding "
+            "(fixed, declined with a reason, or still open), or that it found nothing to fix or nothing blocking "
+            "(commits after the review are fine). The independent review is the recorded second review by another "
+            "model than the primary review's, by any name the page gives it (Reviewer 2, the second or independent "
+            "review, check or reviewer, the second opinion, or its model); when Reviewer 2 led the Review stage, the "
+            "independent review is the other model's review, not Reviewer 2's own. Its findings count when the page "
+            "gives them to the independent review or to both reviews, also when both reviews are on one Review page. "
+            "A page that names no independent review, names it without saying what it found or that it found "
+            "nothing, lists its findings without what became of them, or lists findings without saying which review "
+            "found them, does not have this part",
+            "The independent second review's findings, or what became of them, are missing.",
+            "Can't tell what the independent second review found or what became of it.",
+            "Has the independent second review's findings and what became of them.",
             no_at=PRESENT_NO_AT,
         ),
         # Task #389 (Chris, Nov 13: the QA review "should look really, really clear", with architecture diagrams): what
