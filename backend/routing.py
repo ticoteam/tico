@@ -352,7 +352,6 @@ SUPPORT_RECORD: Row = {
             "by_hand": False,
             "requests_move_on": False,
             "task_limit": None,
-            "late_minutes": 1440,  # its Late rule (pipeline_settings.save)
             "on_enter": {},
             "requirements": [{"kind": "owner_done"}],
         }

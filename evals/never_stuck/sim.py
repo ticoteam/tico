@@ -139,7 +139,7 @@ def fingerprint(c: sqlite3.Connection) -> dict[str, tuple[Any, ...]]:
     ask to someone else is a person acting, so a change), filed tasks of its open visit, and a person's reply to a ❓ on
     it. Not a snooze or its end (setting a task aside earns no runs), and not the task's version (a field edit raises
     it). Read by the rig itself, not through the engine's own progress mark. The last part says a person has it now (the
-    ladder or Late got to a person)."""
+    ladder got to a person)."""
     rows = c.execute(
         "SELECT t.id, v.id, t.status, t.owner_id, "
         "(SELECT COUNT(*) FROM answers a WHERE a.visit_id = v.id), "
@@ -1011,15 +1011,11 @@ class Sim:
 
         def due(c: sqlite3.Connection) -> None:
             for r in c.execute(
-                "SELECT v.next_try_at, v.entered_at, json_extract(r.timer, '$.hours') FROM visits v "
-                "JOIN tasks t ON t.id = v.task_id LEFT JOIN stage_rules r ON r.id = 'sr_late_' || v.stage_id "
-                "AND r.status='active' AND r.retired_at IS NULL "
+                "SELECT v.next_try_at FROM visits v JOIN tasks t ON t.id = v.task_id "
                 "WHERE v.left_at IS NULL AND t.status='open' AND t.pipeline_id IS NOT NULL"
             ).fetchall():
                 if r[0]:
                     times.append(str(r[0]))
-                if r[2]:  # the stage's Late rule
-                    times.append(H.shift(r[1], seconds=int(float(r[2]) * 3600) + 1))
             for r in c.execute("SELECT until_at FROM snoozes WHERE ended_at IS NULL AND until_at IS NOT NULL"):
                 times.append(str(r[0]))
             for r in c.execute("SELECT MAX(finished_at) FROM attempts"):

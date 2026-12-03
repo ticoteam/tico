@@ -207,7 +207,7 @@ def log(c: Any, pipeline_id: str, visible_sql: str) -> list[dict[str, Any]]:
         "ORDER BY created_at DESC LIMIT ?",
         (pipeline_id, LOG_LIMIT),
     ):
-        # A rule in force on it changed, such as a stage's Late time (pipeline_settings.rule_changed): no version.
+        # A rule in force on it changed, such as a timer's hours (pipeline_settings.rule_changed): no version.
         text, every = pipeline_changes.rule_sentence(c, by, pipeline_id, H._json(detail, {}))
         lines.append({"at": at, "text": text, "task_id": None, "by": by, "why": "", "version": None, "changes": every})
     lines.sort(key=lambda line: line["at"] or "", reverse=True)

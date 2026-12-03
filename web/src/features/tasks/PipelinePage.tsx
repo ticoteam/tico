@@ -63,7 +63,7 @@ function mayChangeLine(owner: string, manager: string): string {
 /**
  * Edit pipeline, a page (`/tasks/<pipeline>/edit`; more.js pipeline, page-types: a Record that is mostly an editor):
  * the pipeline's Goal, Manager, Factory and Prefix in a row under the head, then its stages in order. A stage opens under its row: its Goal, Owner and Limit, then (once saved) its rules,
- * On entering, While here and To leave. Each stage can be moved, made a side stage or removed; Add stage, then Save.
+ * On entering and To leave. Each stage can be moved, made a side stage or removed; Add stage, then Save.
  * Removing a stage that holds tasks asks where they go. Someone else's save while it is open is said, with what they
  * changed: load theirs, or save these edits over it. `fresh` is New pipeline (`?new=1`): Name first, the same fields;
  * `pipeline` is then only where Back goes.

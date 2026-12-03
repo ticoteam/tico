@@ -1,13 +1,14 @@
-"""Stage rules (backend/stage_rules.py): Snooze only for a real wait (a snooze is only "look again on a date"; a wait
-on another task is depends_on, on a person an ask), judged by Jev once per bot snooze and failing open; a
-fixed-condition Block inside the write; a bot's rule is only a suggestion. Owner on the team's tests are with the
-Engineering preset's (test_product_engineering_presets.py).
+"""Stage rules (backend/stage_rules.py): a fixed-condition Block on a bot's snooze inside the write, with no decision
+model call anywhere (a rule saved before with a decision model question is listed as not acting and never holds); the
+retired defaults (Snooze only for a real wait, Quiet bot tasks) are never made again; a bot's rule is only a
+suggestion. Owner on the team's tests are with the Engineering preset's (test_product_engineering_presets.py).
 
-Synthetic rows only (backend/tests/helpers/engine.py); Jev is a fake that counts its calls.
+Synthetic rows only (backend/tests/helpers/engine.py).
 """
 
 import pytest
 
+from backend import judge
 from backend import stage_rules as SR
 from backend import task_engine as E
 from backend.hubdb import Refused
@@ -17,32 +18,27 @@ from backend.tests.helpers.api import post  # noqa: F401  (api is a fixture)
 from backend.tests.helpers.tasks_board import bot_token
 
 ANA = X.ANA
-# What Jev reads as a block in a snooze's why: a task, a PR, a merge, a release, main or checks, or a person.
-BLOCKED_WORDS = ("#", "rc.", "merge", " pr ", " pr.", "main", "checks", "read-only", "no access", "customer", "decide")
 LOOK_AGAIN = "couldn't reproduce, try again Nov 16"
-
-
-class FakeJev:
-    """Jev as stage_rules asks it: a p for each question. A why that names what it waits on (another task, a release,
-    a person) is blocked; one that only means to look again later is not."""
-
-    def __init__(self, fail=False):
-        self.calls, self.fail = [], fail
-
-    def __call__(self, state, questions, label):
-        self.calls.append((state, dict(questions), label))
-        if self.fail:
-            raise RuntimeError("Jev is down")
-        why = state["event"]["why"].lower()
-        p = 0.95 if (any(word in why for word in BLOCKED_WORDS) or " pr" in why.replace("production", "")) else 0.05
-        return {"answers": {q: {"noul": p} for q in questions}}
+# Snooze only for a real wait as a company has it stored from before: a Block on a bot's snooze with the decision
+# model's question.
+OLD_REAL_WAIT = (
+    "The bot is setting the task aside for something other than looking again on a date. Its reason names a task, a "
+    "pull request, a merge, a release (such as rc.23), main or checks that it waits on."
+)
 
 
 @pytest.fixture
-def jev(monkeypatch):
-    fake = FakeJev()
-    monkeypatch.setattr(SR, "JEV", fake)
-    return fake
+def model_calls(monkeypatch):
+    """Every ask for the decision model, from any caller: none is expected."""
+    calls = []
+
+    def asked(*args, **kwargs):
+        calls.append(args)
+        raise AssertionError("the decision model was asked")
+
+    monkeypatch.setattr(judge, "server_engine", asked)
+    monkeypatch.setattr(judge, "primary_engine", asked)
+    return calls
 
 
 @pytest.fixture
@@ -57,82 +53,86 @@ def _task(c):
     return X.new_task(c, ANA, "Ship the release notes", assignee="bot:ops")
 
 
-def test_a_bots_snooze_on_another_task_or_a_release_is_refused_and_look_again_on_a_date_goes(c, jev):
-    """The spec's own cases: a snooze that waits on a task or a release is told to depend on it; one that only looks
-    again on a date goes. Each snooze is one Jev call, asked the rule's question."""
+def _stored(c, rule_id, event, cond="{}", then="block", jev="", timer="{}"):
+    """A rule as a release before these checks saved it."""
+    ts = H.now()
+    c.execute(
+        "INSERT INTO stage_rules (id, name, pipeline_id, stages, event, timer, cond, jev, then_do, then_params, reason, "
+        "status, suggests, created_by, created_at, updated_at) VALUES (?, 'Old', '', '[]', ?, ?, ?, ?, ?, '{}', "
+        "'Not now.', 'active', '', ?, ?, ?)",
+        (rule_id, event, timer, cond, jev, then, ANA, ts, ts),
+    )
+
+
+def test_the_retired_defaults_are_never_made(c):
+    """Snooze only for a real wait and Quiet bot tasks are not defaults any more: a start makes neither."""
+    assert SR.ensure_defaults(c) == []
+    assert SR.get(c, "sr_real_wait") is None and SR.get(c, "sr_quiet_bot_tasks") is None
+    assert {r["id"] for r in SR.DEFAULTS} == {SR.OWNER_ON_TEAM, SR.SUPPORT_WAITS, SR.URGENT_SUPPORT}
+
+
+def test_a_rule_with_a_decision_model_question_never_acts_and_a_bots_snooze_asks_no_model(c, model_calls):
+    """A Block with a decision model question saved before (Snooze only for a real wait, a company's own) is listed as
+    not acting, costs nothing and never holds: a bot's snooze that names what it waits on goes, with no model call."""
+    _stored(c, "sr_real_wait", "bot_snoozes", jev=OLD_REAL_WAIT)
+    _stored(c, "sr_ours", "enters,bot_snoozes", jev="Is the bot blocked?")
+    for rule_id in ("sr_real_wait", "sr_ours"):
+        rule = SR.get(c, rule_id)
+        assert rule["not_acting"] == SR.NO_MODEL and SR.cost(rule) == "free"
     row = _task(c)
     for why in ("waiting for #304 to push its PR", "waiting for rc.23"):
-        blocked = SR.judge_snooze(c, row, "bot:ops", why, None)
-        assert blocked is not None, why
-        rule, line = blocked
-        assert rule["id"] == SR.REAL_WAIT
-        assert line == "Rule Snooze only for a real wait: " + SR.BLOCKED
-        assert "Blocked? tico task relate <id> depends_on #N." in E.refusal_line(rule, line)
-    assert SR.judge_snooze(c, row, "bot:ops", LOOK_AGAIN, "2099-11-16T08:00:00Z") is None
-    why = "look again on 2099-11-16: read the version production runs"
-    assert SR.judge_snooze(c, row, "bot:ops", why, "2099-11-16T08:00:00Z") is None
-    assert len(jev.calls) == 4
-    assert [call[2] for call in jev.calls] == ["stage-rule@1"] * 4
-    assert all([q["instructions"]["question"] for q in call[1].values()] == [SR.REAL_WAIT_JEV] for call in jev.calls)
+        assert SR.snooze_block(c, row, "bot:ops", why, None) is None
+    out = E.snooze(c, row["id"], "bot:ops", "waiting for rc.23", "2099-01-05T08:00:00.000000Z", row["version"])
+    assert out["snooze"]["why"] == "waiting for rc.23"
+    assert model_calls == []
 
 
-def test_a_bots_snooze_on_a_person_is_told_to_ask_them(c, jev):
-    rule, line = SR.judge_snooze(c, _task(c), "bot:ops", "waiting for the customer to decide", None)
-    assert "Ask them with a ❓ on the task." in E.refusal_line(rule, line)
-    assert len(jev.calls) == 1
+def test_a_rule_asking_the_decision_model_is_refused_when_saved(c):
+    for fields in (
+        {"event": "bot_snoozes", "then": "block"},
+        {"event": "enters", "then": "block"},
+        {"event": "timer", "timer": {"kind": "quiet", "hours": 6}, "then": "tell_owner"},
+    ):
+        with pytest.raises(Problem) as refused:
+            SR.add(c, ANA, {"name": "Asks", "jev": "Is it done?", **fields})
+        assert refused.value.status == 422 and str(refused.value.detail) == SR.NO_MODEL
+    _stored(c, "sr_asks", "bot_snoozes", jev="Is the bot blocked?")
+    assert SR.edit(c, ANA, "sr_asks", {"jev": ""})["not_acting"] == ""  # a person takes the question out
 
 
-def test_a_stored_default_in_its_earlier_words_is_brought_up_to_date_and_an_edited_one_is_not(company):
-    """Companies that have the default stored from before: their rule asks today's question at the next start, unless
-    someone there changed its words."""
-    old_jev, old_reason = SR.EARLIER[SR.REAL_WAIT]["jev"][0], SR.EARLIER[SR.REAL_WAIT]["reason"][0]
-    with company.transaction() as c:
-        SR.ensure_defaults(c)
-        c.execute("UPDATE stage_rules SET jev=?, reason=? WHERE id=?", (old_jev, old_reason, SR.REAL_WAIT))
-        assert SR.ensure_defaults(c) == []
-        rule = SR.get(c, SR.REAL_WAIT)
-        assert (rule["jev"], rule["reason"]) == (SR.REAL_WAIT_JEV, SR.BLOCKED)
-        c.execute("UPDATE stage_rules SET jev=?, reason=? WHERE id=?", (old_jev, "Ours: ask Ana.", SR.REAL_WAIT))
-        SR.ensure_defaults(c)
-        rule = SR.get(c, SR.REAL_WAIT)
-        assert (rule["jev"], rule["reason"]) == (SR.REAL_WAIT_JEV, "Ours: ask Ana.")
-        revision = rule["revision"]
-        SR.ensure_defaults(c)
-        assert SR.get(c, SR.REAL_WAIT)["revision"] == revision  # nothing to bring: nothing written
+def test_the_snooze_route_asks_no_decision_model_for_a_bot(api, model_calls):
+    """Through the route a bot uses: its snooze that names a task, a release or a person goes, and nothing asks the
+    decision model before or inside the write."""
+    with api.app.state.store.transaction() as c:
+        _stored(c, "sr_real_wait", "bot_snoozes", jev=OLD_REAL_WAIT)
+    token = bot_token(api, "ops")
+    task = post(api, "tasks", {"owner": "ops", "title": "Tidy the roadmap", "body": "Close stale items."})
+    version = api.get(f"/api/v2/tasks/{task['id']}", headers={"Authorization": f"Bearer {token}"}).json()["task"][
+        "version"
+    ]
+    post(
+        api,
+        f"tasks/{task['id']}/snooze",
+        {"version": version, "why": "waiting for #304 to merge", "until": "2099-01-05"},
+        token,
+    )
+    with api.app.state.store.read() as c:
+        assert E.task(c, task["id"])["snooze"]["why"] == "waiting for #304 to merge"
+        assert not c.execute(
+            "SELECT 1 FROM history_events WHERE subject_id=? AND kind='stage_rule'", (task["id"],)
+        ).fetchone()
+    assert model_calls == []
 
 
-def test_a_persons_snooze_is_not_judged(c, jev):
+def test_a_persons_snooze_is_not_judged(c):
+    _block = {"name": "No long snoozes", "event": "bot_snoozes", "cond": {"snooze_hours_over": 1}, "then": "block"}
+    SR.add(c, ANA, _block)
     row = _task(c)
-    assert SR.judge_snooze(c, row, ANA, "waiting for #304 to push its PR", None) is None
-    assert jev.calls == []
+    assert SR.snooze_block(c, row, ANA, "Back later", "2099-01-05T08:00:00.000000Z") is None
+    assert SR.snooze_block(c, row, "bot:ops", "Back later", "2099-01-05T08:00:00.000000Z") is not None
 
 
-def test_every_jev_rule_on_one_bot_snooze_goes_in_one_call(c, jev):
-    """Three Jev-judged rules on one snooze: Jev is called once, with an answer per rule."""
-    for name in ("Waiting on a person", "Waiting on money"):
-        SR.add(c, ANA, {"name": name, "event": "bot_snoozes", "jev": f"The bot says: {name}.", "then": "block"})
-    row = _task(c)
-    SR.judge_snooze(c, row, "bot:ops", "waiting for the customer to reply", None)
-    assert len(jev.calls) == 1
-    assert len(jev.calls[0][1]) == 3
-
-
-def test_no_bot_snooze_makes_no_call(c, jev):
-    row = _task(c)
-    E.reassign(c, row["id"], "bot:ops", ANA, None, row["version"])
-    E.snooze(c, row["id"], ANA, "Back next week", "2099-01-05T08:00:00.000000Z", E.task(c, row["id"])["version"])
-    assert jev.calls == []
-
-
-def test_jev_failing_lets_the_snooze_go(c, monkeypatch):
-    down = FakeJev(fail=True)
-    monkeypatch.setattr(SR, "JEV", down)
-    row = _task(c)
-    assert SR.judge_snooze(c, row, "bot:ops", "ticoteam/tico is read-only for me", None) is None
-    assert len(down.calls) == 1
-
-
-def test_a_fixed_condition_rule_blocks_a_bots_snooze_inside_the_write_naming_the_rule(c, jev):
+def test_a_fixed_condition_rule_blocks_a_bots_snooze_inside_the_write_naming_the_rule(c, model_calls):
     rule = SR.add(
         c,
         ANA,
@@ -150,27 +150,27 @@ def test_a_fixed_condition_rule_blocks_a_bots_snooze_inside_the_write_naming_the
     assert f"(rule {rule['id']})" in str(refused.value)
     short = H.shift(H.now(), hours=12)
     assert E.snooze(c, row["id"], "bot:ops", "Back later", short, row["version"]).get("snooze")
-    assert jev.calls == []  # a Jev rule is never asked inside the write
+    assert model_calls == []
 
 
-def test_a_retired_rule_does_nothing_and_the_defaults_are_not_made_again(c, jev):
-    SR.retire(c, ANA, SR.REAL_WAIT, "Not for us")
-    assert SR.ensure_defaults(c) == []
+def test_a_retired_rule_does_nothing(c):
+    rule = SR.add(c, ANA, {"name": "No snoozes", "event": "bot_snoozes", "then": "block", "reason": "Ask instead."})
     row = _task(c)
-    assert SR.judge_snooze(c, row, "bot:ops", "ticoteam/tico is read-only for me", None) is None
-    assert jev.calls == []
+    assert SR.snooze_block(c, row, "bot:ops", LOOK_AGAIN, None) is not None
+    SR.retire(c, ANA, rule["id"], "Not for us")
+    assert SR.snooze_block(c, row, "bot:ops", LOOK_AGAIN, None) is None
 
 
 def test_a_bots_new_rule_or_change_is_only_suggested_until_a_person_accepts_it(c):
-    made = SR.add(c, "bot:ops", {"name": "Quiet", "event": "bot_snoozes", "jev": "Is it quiet?", "then": "block"})
+    made = SR.add(c, "bot:ops", {"name": "Quiet", "event": "bot_snoozes", "then": "block", "reason": "Ask."})
     assert made["status"] == "suggested" and made["id"].startswith("sr_")
     assert all(r["id"] != made["id"] for r in SR.applying(c, "general", "general-todo", "bot_snoozes"))
     assert SR.accept(c, ANA, made["id"])["status"] == "active"
-    change = SR.edit(c, "bot:ops", SR.REAL_WAIT, {"reason": "Ask, don't snooze."})
-    assert (change["status"], change["suggests"]) == ("suggested", SR.REAL_WAIT)
-    assert SR.get(c, SR.REAL_WAIT)["reason"] == SR.BLOCKED
+    change = SR.edit(c, "bot:ops", made["id"], {"reason": "Ask, don't snooze."})
+    assert (change["status"], change["suggests"]) == ("suggested", made["id"])
+    assert SR.get(c, made["id"])["reason"] == "Ask."
     SR.accept(c, ANA, change["id"])
-    assert SR.get(c, SR.REAL_WAIT)["reason"] == "Ask, don't snooze."
+    assert SR.get(c, made["id"])["reason"] == "Ask, don't snooze."
     assert SR.get(c, change["id"])["retired_at"]
     asked_out = SR.retire(c, "bot:ops", made["id"], "No longer needed")
     assert SR.skip(c, ANA, asked_out["id"])["retired_at"]
@@ -180,79 +180,15 @@ def test_a_bots_new_rule_or_change_is_only_suggested_until_a_person_accepts_it(c
 
 
 def test_an_edit_on_a_stale_revision_and_a_bad_rule_are_refused(c):
-    rule = SR.get(c, SR.REAL_WAIT)
-    SR.edit(c, ANA, SR.REAL_WAIT, {"reason": "Ask first."}, rule["revision"])
+    rule = SR.add(c, ANA, {"name": "No snoozes", "event": "bot_snoozes", "then": "block"})
+    SR.edit(c, ANA, rule["id"], {"reason": "Ask first."}, rule["revision"])
     with pytest.raises(Problem) as stale:
-        SR.edit(c, ANA, SR.REAL_WAIT, {"reason": "Ask again."}, rule["revision"])
+        SR.edit(c, ANA, rule["id"], {"reason": "Ask again."}, rule["revision"])
     assert stale.value.status == 409
     with pytest.raises(Problem):
         SR.add(c, ANA, {"name": "Quiet", "event": "timer", "timer": {"kind": "quiet", "hours": 6}, "then": "block"})
     with pytest.raises(Problem):
         SR.add(c, ANA, {"name": "Odd", "event": "bot_snoozes", "cond": {"moon": "full"}, "then": "block"})
-    assert SR.cost(SR.get(c, SR.REAL_WAIT)) == "one Decision model call per event"
-
-
-def test_the_snooze_route_refuses_a_blocked_bot_and_writes_the_rule_on_the_history(api, monkeypatch):
-    fake = FakeJev()
-    monkeypatch.setattr(SR, "JEV", fake)
-    token = bot_token(api, "ops")
-    task = post(api, "tasks", {"owner": "ops", "title": "Tidy the roadmap", "body": "Close stale items."})
-    version = api.get(f"/api/v2/tasks/{task['id']}", headers={"Authorization": f"Bearer {token}"}).json()["task"][
-        "version"
-    ]
-    refused = post(
-        api,
-        f"tasks/{task['id']}/snooze",
-        {"version": version, "why": "I have no access to the roadmap board"},
-        token,
-        expected=409,
-    )
-    assert "Blocked? tico task relate <id> depends_on #N." in str(refused)
-    assert "(rule sr_real_wait)" in str(refused)
-    assert refused["next"][0] == f"tico task relate {task['id']} depends_on <task>"
-    assert any("tico task ask" in step for step in refused["next"])
-    with api.app.state.store.read() as c:
-        assert E.task(c, task["id"]).get("snooze") is None
-        notes = [
-            r[0]
-            for r in c.execute(
-                "SELECT note FROM history_events WHERE subject_id=? AND kind='stage_rule'", (task["id"],)
-            )
-        ]
-    assert notes == ["Rule Snooze only for a real wait: " + SR.BLOCKED]
-    post(
-        api,
-        f"tasks/{task['id']}/snooze",
-        {"version": version, "why": LOOK_AGAIN, "until": "2099-01-05"},
-        token,
-    )
-    assert len(fake.calls) == 2
-
-
-def test_once_at_release_blocked_bot_snoozes_end_and_each_manager_gets_one_wake(company, jev):
-    """The release sweep over open bot snoozes: the blocked ones end, each manager is woken once; a real wait and a
-    person's snooze stay; a second run does nothing."""
-    with company.transaction() as c:
-        X.bot(c, "ops")
-        X.bot(c, "lead")
-        c.execute("UPDATE pipelines SET manager_id='bot:lead' WHERE id='general'")
-        SR.ensure_defaults(c)
-        tasks = [X.new_task(c, ANA, title, assignee="bot:ops") for title in ("One", "Two", "Three", "Four")]
-        whys = ("ticoteam/tico is read-only for me", "waiting for #304 to merge", LOOK_AGAIN, "")
-        for row, why in zip(tasks[:3], whys):
-            E.snooze(c, row["id"], "bot:ops", why, "2099-01-05T08:00:00.000000Z", row["version"])
-        E.snooze(c, tasks[3]["id"], ANA, "After the offsite", "2099-01-05T08:00:00.000000Z", tasks[3]["version"])
-    assert sorted(SR.sweep_snoozes(company)) == sorted(t["id"] for t in tasks[:2])
-    assert len(jev.calls) == 3  # one per bot snooze; the person's is not judged
-    with company.read() as c:
-        assert [bool(E.task(c, t["id"]).get("snooze")) for t in tasks] == [False, False, True, True]
-        wakes = c.execute(
-            "SELECT j.bot_id, m.body FROM messages m JOIN jobs j ON j.message_id = m.id WHERE m.wake_key LIKE ?",
-            ("%:stage-rules-sweep:%",),
-        ).fetchall()
-    assert [bot for bot, _ in wakes] == ["lead"]
-    assert wakes[0][1].startswith("Stage rules: 2 snoozed tasks were blocked, not waiting")
-    assert SR.sweep_snoozes(company) == []
 
 
 def test_the_cli_sends_set_anyway_only_when_asked():
@@ -275,22 +211,6 @@ def test_the_cli_sends_set_anyway_only_when_asked():
         assert client.sent[0][1].get("set_anyway") is anyway
 
 
-def test_a_jev_outage_does_not_use_up_the_release_sweep(company, monkeypatch):
-    """Jev down at the first start judges nothing and keeps every snooze; the next run, with Jev up, ends the blocked one."""
-    with company.transaction() as c:
-        X.bot(c, "ops")
-        SR.ensure_defaults(c)
-        row = X.new_task(c, ANA, "One", assignee="bot:ops")
-        E.snooze(c, row["id"], "bot:ops", "no access to the board", "2099-01-05T08:00:00.000000Z", row["version"])
-    monkeypatch.setattr(SR, "JEV", FakeJev(fail=True))
-    assert SR.sweep_snoozes(company) == []
-    up = FakeJev()
-    monkeypatch.setattr(SR, "JEV", up)
-    assert SR.sweep_snoozes(company) == [row["id"]]
-    assert len(up.calls) == 1
-    assert SR.sweep_snoozes(company) == []
-
-
 def test_tell_or_move_back_on_an_action_when_is_refused_until_action_events_carry_them_out(c):
     # Only timers carry out Tell and Move back in step 1 (owner_check and snooze_rules read Block alone), so a rule
     # "enters -> Tell the manager" would save and never act.
@@ -300,8 +220,9 @@ def test_tell_or_move_back_on_an_action_when_is_refused_until_action_events_carr
                 SR.add(c, ANA, {"name": "Never acts", "event": event, "then": then})
             assert refused.value.status == 422 and str(refused.value.detail) == SR.NEEDS_TIMER
     # An edit to that shape is refused too, and a bot cannot suggest it.
+    block = SR.add(c, ANA, {"name": "No snoozes", "event": "bot_snoozes", "then": "block"})
     with pytest.raises(Problem):
-        SR.edit(c, ANA, SR.REAL_WAIT, {"then": "tell_manager"})
+        SR.edit(c, ANA, block["id"], {"then": "tell_manager"})
     with pytest.raises(Problem):
         SR.add(c, "bot:ops", {"name": "Never acts", "event": "enters", "then": "tell_owner"})
     # Timers keep every Then but Block (a timer has no write to refuse).
@@ -318,9 +239,10 @@ def test_a_saved_rule_that_never_acts_is_listed_as_not_acting_and_can_still_be_r
         "'', 'tell_owner', '{}', '', 'active', '', ?, ?, ?)",
         (ANA, ts, ts),
     )
+    fine = SR.add(c, ANA, {"name": "No snoozes", "event": "bot_snoozes", "then": "block"})
     listed = {r["id"]: r for r in SR.listed(c)}
     assert listed["sr_old"]["not_acting"] == SR.NEEDS_TIMER
-    assert listed[SR.REAL_WAIT]["not_acting"] == ""
+    assert listed[fine["id"]]["not_acting"] == ""
     # A bot may suggest retiring it, and a person retires it.
     asked = SR.retire(c, "bot:ops", "sr_old", "Never acts")
     assert asked["status"] == "suggested"
@@ -344,27 +266,6 @@ def test_a_suggestion_of_the_refused_shape_saved_before_is_not_accepted(c):
     assert SR.skip(c, ANA, "sr_sg_old")["retired_at"]
 
 
-def test_a_start_never_sweeps_open_snoozes_with_the_depends_on_question(company, jev):
-    """No sweep at release (the spec): a company whose one-off sweep never ran (no bot snooze at its first start) keeps
-    a bot's 'waiting for rc.23' snooze across later starts, and Jev is not asked."""
-    with company.transaction() as c:
-        X.bot(c, "ops")
-        SR.ensure_defaults(c)
-    SR.install(company)
-    with company.transaction() as c:
-        row = X.new_task(c, ANA, "One", assignee="bot:ops")
-        E.snooze(c, row["id"], "bot:ops", "waiting for rc.23", "2099-01-05T08:00:00.000000Z", row["version"])
-    SR.install(company)
-    import threading
-
-    for thread in threading.enumerate():
-        if thread.name == "stage-rules-sweep":
-            thread.join(10)
-    with company.read() as c:
-        assert E.task(c, row["id"]).get("snooze")
-    assert jev.calls == []
-
-
 QUIET = {"event": "timer", "timer": {"kind": "quiet", "hours": 6}}
 
 
@@ -384,9 +285,9 @@ def test_a_condition_nothing_reads_on_its_when_is_refused_when_the_rule_is_saved
     assert refused.value.status == 422 and str(refused.value.detail) == said
     with pytest.raises(Problem):
         SR.add(c, "bot:ops", {"name": "Never as written", **fields})
-    # A timer reads turn: the built-in quiet rule and a new one act.
+    # A timer reads turn: a new one acts.
     made = SR.add(c, ANA, {"name": "Quiet on a person", **QUIET, "cond": {"turn": "person"}, "then": "tell_owner"})
-    assert made["not_acting"] == "" and SR.get(c, SR.QUIET_BOT_TASKS)["not_acting"] == ""
+    assert made["not_acting"] == ""
 
 
 def _saved(c, rule_id, event, cond, then="block"):
@@ -400,7 +301,7 @@ def _saved(c, rule_id, event, cond, then="block"):
     )
 
 
-def test_a_saved_rule_with_a_condition_nothing_reads_is_not_acting_and_never_holds(c, jev):
+def test_a_saved_rule_with_a_condition_nothing_reads_is_not_acting_and_never_holds(c):
     _saved(c, "sr_sent_back", "bot_snoozes", '{"sent_back": 1}')
     _saved(c, "sr_turn", "bot_snoozes", '{"turn": "bot"}')
     _saved(c, "sr_sent_back_timer", "timer", '{"sent_back": 1}', then="tell_manager")
@@ -414,19 +315,3 @@ def test_a_saved_rule_with_a_condition_nothing_reads_is_not_acting_and_never_hol
     assert SR.matches(c, SR.get(c, "sr_sent_back_timer"), row) == (False, "")
     # A person takes the condition out and the rule acts again.
     assert SR.edit(c, ANA, "sr_turn", {"cond": {}})["not_acting"] == ""
-
-
-def test_a_timer_never_asks_the_decision_model(c):
-    with pytest.raises(Problem) as refused:
-        SR.add(
-            c,
-            ANA,
-            {
-                "name": "Timer asks",
-                "event": "timer",
-                "timer": {"kind": "quiet", "hours": 6},
-                "jev": "Is it done?",
-                "then": "tell_owner",
-            },
-        )
-    assert refused.value.detail == "A timer never asks the Decision model: use fixed conditions"

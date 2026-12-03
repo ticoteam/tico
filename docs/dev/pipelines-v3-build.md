@@ -40,7 +40,7 @@ pipelines     id, name, goal, prefix, manager_id, owner_id, private (0|1), facto
               unique name and unique prefix among rows not retired
 stages        id, pipeline_id, position, kind (work|done|closed), name, purpose, owner, by_hand (0|1),
               requests_move_on (0|1, by-hand stages only), task_limit, expected_minutes and expected_bots_only
-              (unread since Nov 23, 2026: the Late stage rule; dropped the release after),
+              (unread since Nov 23, 2026; dropped the release after),
               on_enter (json), created_at, updated_at, retired_at
               every pipeline has exactly one done stage and one closed stage, after its work stages
 requirements  id, stage_id | visit_id (exactly one), kind, source, condition, settings (json), can_push_past (0|1),
@@ -113,7 +113,7 @@ added to a task, except the person on one, which `answers.give_to` changes.
 ```python
 NEXT, DONE, CLOSED, REOPEN = "next", "done", "closed", "reopen"     # values for `to`, besides a stage
 MAX_DEPTH = 5          # sub-tasks nest at most this deep (C20)
-BOT_SNOOZES = 3        # a bot's snoozes in one stage before the manager bot gets the task
+MAX_SNOOZES = 3        # a bot's snoozes in one stage when its pipeline sets no max_snoozes
 FIRST_TRY_S = 120      # seconds after a change before the never-stuck check looks; the retry gap after a cut-off run
 
 def enter(conn, task_id, pipeline_id, by, *, assignee=None, parent=None, link="sub_task") -> dict
@@ -199,9 +199,10 @@ The engine closing filed tasks with the task above them (`cascade`) is not a bot
 A bot sends `seen_version` with every command that takes one: move, reassign, snooze and add a requirement. A person
 may leave it out.
 
-A bot's fourth snooze in one stage is not applied. The visit goes to level `manager` with its next try due at once, so
-the never-stuck check wakes the manager bot on its next pass. Wakes still queued for a bot that has no turn now are
-canceled; a bot named on an OK that still waits keeps its own. The result carries `note`.
+A bot's snooze past its pipeline's `max_snoozes` in one stage (MAX_SNOOZES when unset) or ending past its
+`max_snooze_hours` is refused (`task_snooze_limit`, `snooze_limit`) with "Blocked? tico task relate <id> depends_on #N.
+Waiting on a person or a decision? Ask them with a ❓ on the task." Nothing changes: the date is never shortened, and the
+ladder's level is kept.
 
 A snooze sets a task aside in one stage: any move ends it. A snooze and its end are not a change: the ladder's count and
 level are kept, so setting a task aside earns no runs. When a snooze ends no wake is written: the visit's next try is due
@@ -372,7 +373,6 @@ GAPS = (120, 900, 3000)   # seconds a bot is left alone before try 1, 2 and 3; 9
 TRIES = 3
 OWNER_RUNS = 4            # the owner's start and 3 tries
 RUNS = 7                  # then the manager bot's 3 tries: bot runs one visit may start between two changes
-LATE_PERSON = 3           # times a stage's expected time before a late task lands in a person's list
 
 def check(conn, now=None, failures=None) -> dict[str, int]
     # One pass, in the caller's write transaction: snoozes that ended, then every open task in a work stage that is
@@ -412,8 +412,8 @@ What a pass does with one task:
   bot gets none and it goes to a person.
 - Level `person`: nothing more is sent. The task is in that person's Needs you until a person acts (`try_again`,
   reassign, an answer, a move).
-- Late is not part of this check since Nov 23, 2026: it is each stage's "Late" timer rule (`stage_rules.late_rule`),
-  which the check's `stage_rules` step runs (`stage_rule_timers.sweep`) and which tells the owner bot once per visit.
+- Late is not part of this check: it is a timer stage rule a company adds, which the check's `stage_rules` step runs
+  (`stage_rule_timers.sweep`). Support's reply-time alerts are the default timers.
 
 History events it writes: `woken_again` (data: level, try), `ladder` (old and new level).
 
@@ -507,8 +507,8 @@ The record `read` gives and `save` takes. Keys are the column names. `settings_v
                                            "person_ids" (a page several people approve), "line"}]}]}
 ```
 
-- A stage's expected time is its Late stage rule since Nov 23, 2026: a record that sets `expected_minutes` is refused
-  with where to change it.
+- A stage has no expected time: a record that sets `expected_minutes` is refused and pointed to the pipeline's
+  `max_snoozes` and `max_snooze_hours`.
 - `on_enter` is `{}`, `{"file_into": "<pipeline id>"}` (refused until phase 2: "Filing into a pipeline comes with the
   Product pipeline") or `{"act": "github.queue"}` (a source action).
 - A row with an id is changed in place; without one it is made: a stage as `<pipeline id>-<slug of its name>` (`-2`,
@@ -665,8 +665,8 @@ With many PRs the first unmet one, in link order, gives the line.
 - **Queue again** (`tico task queue`) covers a PR GitHub refused to queue as well as one it dropped from the queue.
 - **A drop from the merge queue is the owner's turn at once**, with the reason (one wake per drop). There is no separate
   "after 3 drops" step: the owner already has the turn.
-- **GitHub down for days:** the metadata waits, the stage turns Late after its expected time and the manager bot looks once,
-  then a person's list at 3 times the expected time (rig case `github-down-for-days`).
+- **GitHub down for days:** the metadata waits, the owner bot is woken once with "GitHub hasn't answered", and the
+  manager is not told (rig case `github-down-for-days`).
 - **The Release Owner** is the bot the release schedule names, else the first active bot made from `release-owner`.
   `release-notes-writer` is the Release Notes Writer and never stands in.
 

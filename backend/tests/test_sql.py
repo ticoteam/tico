@@ -279,7 +279,6 @@ def test_owner_sees_everything_but_other_peoples_rooms(api, world):
         "release-snoozes-seen",
         "rules.asks_to_a_person",
         "rules.constitution",  # the constitution's recorded doc id, made at this completed company's start
-        "stage_rules_snooze_sweep",
         "strategy-bot",
         "tool_settings.ids_repaired",
         "tool_settings.moved",

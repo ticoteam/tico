@@ -48,7 +48,7 @@ def build(c, limit=None, minutes=None, release=None):
             "name": "Build",
             "owner": B,
             "task_limit": limit,
-            "late_minutes": minutes,
+            "timer_minutes": minutes,
             "requirements": [{"kind": "owner_done"}],
         },
         {"name": "Review", "owner": B, "requirements": [{"kind": "owner_done"}]},

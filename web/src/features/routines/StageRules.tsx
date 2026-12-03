@@ -1,6 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
 import { useId, useState, type ReactNode } from 'react';
-import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
 import { MenuItem } from '@/kit/Menu';
 import { FoldButton } from '@/kit/SectionHead';
@@ -17,7 +16,6 @@ export interface StageLeave {
   by_hand?: boolean;
 }
 
-type Moment = 'enter' | 'here' | 'leave';
 
 // the old pipeline editor's requirement kinds (PE_KINDS)
 const KINDS: Record<string, string> = {
@@ -44,12 +42,9 @@ export function leaveWords(q: Record<string, unknown>): string {
   return str(q.line) || (kind === 'item' ? str(q.condition) : '') || KINDS[kind] || kind;
 }
 
-/** Which moment a rule acts at (stage-rules.ts srPhaseOf): entering, or while here. Nothing on the server fires on leaving. */
-const momentOf = (r: StageRule): Moment => (r.event.split(',').includes('enters') ? 'enter' : 'here');
-const EVENT: Record<Exclude<Moment, 'leave'>, StageEvent> = {
-  enter: 'enters',
-  here: 'timer',
-};
+/** A rule that acts as a task enters the stage; the rest (a snooze, a timer) are on the Rules page. Nothing on the server fires on leaving. */
+const entering = (r: StageRule) => r.event.split(',').includes('enters');
+const EVENT: StageEvent = 'enters';
 
 /** Does this rule act on the stage: its own stage, every stage of its pipeline, or every pipeline. */
 const holds = (r: StageRule, pipeline: string, stage: string) =>
@@ -65,19 +60,18 @@ const ENTER = <X d="M3.5 12h10.5M10.5 8l4 4-4 4M19.5 4.5v15" />;
 const LEAVE = <X d="M4.5 4.5v15M9.5 12h11M16.5 8l4 4-4 4" />;
 
 /**
- * A stage's rules in the pipeline editor (more.js stageBody): On entering, While here and To leave, each a section
- * that folds, with dense one-line rows. Add rule and Edit open the one stage rule editor under the section, with the
- * pipeline and stage preset. To leave lists what the stage needs before a task moves on.
+ * A stage's rules in the pipeline editor (more.js stageBody): On entering and To leave, each a section that folds,
+ * with dense one-line rows. Add rule and Edit open the one stage rule editor under On entering, with the pipeline and
+ * stage preset. To leave lists what the stage needs before a task moves on.
  */
 export function StageRules({ pipeline, stage, leave }: { pipeline: string; stage: string; leave?: StageLeave }) {
   const q = useQuery(stageRulesQuery('active'));
   const teams = useQuery(teamsQuery).data ?? [];
   const team = (id: string) => teams.find((g) => g.id === id)?.name;
   const remove = useConfirmRemove();
-  /** The editor that is open: a new rule in a moment, or a rule. */
-  const [open, setOpen] = useState<{ at: Moment; rule?: StageRule } | null>(null);
-  const rules = (q.data?.items ?? []).filter((r) => holds(r, pipeline, stage));
-  const by = (m: Moment) => rules.filter((r) => momentOf(r) === m);
+  /** The editor that is open: a new rule, or a rule. */
+  const [open, setOpen] = useState<{ rule?: StageRule } | null>(null);
+  const rules = (q.data?.items ?? []).filter((r) => holds(r, pipeline, stage) && entering(r));
 
   const row = (r: StageRule) => (
     <RuleRow
@@ -90,7 +84,7 @@ export function StageRules({ pipeline, stage, leave }: { pipeline: string; stage
       more={
         r.can_edit !== false && !r.id.startsWith('tmp:') ? (
           <>
-            <MenuItem label="Edit" onSelect={() => setOpen({ at: momentOf(r), rule: r })} />
+            <MenuItem label="Edit" onSelect={() => setOpen({ rule: r })} />
             <RemoveItem onSelect={() => remove.confirm(r.name || 'this rule', () => void press('rules.remove', { rule: r.id, kind: 'stage', stay: true }))} />
           </>
         ) : undefined
@@ -98,10 +92,7 @@ export function StageRules({ pipeline, stage, leave }: { pipeline: string; stage
     />
   );
 
-  const editor = (at: Exclude<Moment, 'leave'>) =>
-    open?.at === at && (
-      <RuleEditor key={open.rule?.id ?? 'new'} rule={open.rule} pipeline={pipeline} stage={stage} event={EVENT[at]} onDone={() => setOpen(null)} />
-    );
+  const editor = open && <RuleEditor key={open.rule?.id ?? 'new'} rule={open.rule} pipeline={pipeline} stage={stage} event={EVENT} onDone={() => setOpen(null)} />;
 
   const leaveRows = [
     ...(leave?.requirements ?? []).map((x, i) => (
@@ -112,13 +103,9 @@ export function StageRules({ pipeline, stage, leave }: { pipeline: string; stage
 
   return (
     <div className="rr ps-moments">
-      <Phase icon={ENTER} name="On entering" count={by('enter').length} onAdd={() => setOpen({ at: 'enter' })}>
-        {by('enter').map(row)}
-        {editor('enter')}
-      </Phase>
-      <Phase icon={<Icon name="clock" />} name="While here" count={by('here').length} onAdd={() => setOpen({ at: 'here' })}>
-        {by('here').map(row)}
-        {editor('here')}
+      <Phase icon={ENTER} name="On entering" count={rules.length} onAdd={() => setOpen({})}>
+        {rules.map(row)}
+        {editor}
       </Phase>
       <Phase icon={LEAVE} name="To leave" count={leaveRows.length}>
         {leaveRows}

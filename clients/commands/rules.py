@@ -78,7 +78,9 @@ STAGE_FIELDS = {
         "description": "Stage rule: If, fixed conditions such as owner_on_team or owner_not_on_team (a team id; "
         "empty: the manager's team), owner_kind, label, requester_person, snooze_hours_over, turn (timers only)",
     },
-    "jev": _s("Stage rule: one decision model question, once per event; empty for none"),
+    "jev": _s(
+        "Stage rule: leave empty. A stage rule no longer asks the decision model, so one with a question never acts"
+    ),
     "then": {
         "type": "string",
         "enum": ["block", "tell_manager", "tell_owner", "move_back"],
@@ -233,7 +235,7 @@ def rules_ask(api, args):
     "Add an org rule. Internal: Who (and With, the teammates it is about). External: Who and From "
     "(source_id, a name or id). A bot's add is a suggestion; only the owner and admins add an "
     "Everyone rule. The Assistant adds one as the person, citing their words (on_behalf_of). "
-    "kind=stage adds a stage rule: name, pipeline, stages, event (When), cond and jev (If), then "
+    "kind=stage adds a stage rule: name, pipeline, stages, event (When), cond (If, fixed conditions only), then "
     "and reason.",
     {
         "kind": {"type": "string", "enum": ["internal", "external", "stage"]},

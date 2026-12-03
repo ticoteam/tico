@@ -39,7 +39,12 @@ is_human: Callable[[object], bool] = _core.is_human
 NEXT, DONE, CLOSED, REOPEN = "next", "done", "closed", "reopen"
 LOG = logging.getLogger("tico.task_engine")
 MAX_DEPTH = 5  # sub-tasks nest at most this deep (C20)
-BOT_SNOOZES = 3  # a bot's snoozes in one stage before the manager bot gets the task
+MAX_SNOOZES = 3  # a bot's snoozes in one stage when its pipeline sets no number (`pipelines.max_snoozes`)
+# What a bot whose snooze is refused is told: a wait that another task ends is a dependency, and a wait on a person is
+# an ask (the spec "A blocked task shows as Blocked, never Snoozed"). A snooze is only "look again on a date".
+BLOCKED = (
+    "Blocked? tico task relate <id> depends_on #N. Waiting on a person or a decision? Ask them with a ❓ on the task."
+)
 CUSTOMER_WAIT_DAYS = 30
 # Seconds after a change before the never-stuck check looks at the task, and its gap before retrying a run that was cut
 # off. A run that finished is not woken this soon (never_stuck._ladder).
@@ -2705,8 +2710,8 @@ def snooze(
 ) -> Row:
     """Set a task aside until a date, or with no end. A bot gives a reason. While snoozed nothing wakes for it, it is not
     Late, it holds no slot and it leaves Needs you. A snooze is not a change: the ladder's count and level are kept,
-    so setting a task aside earns no runs. A bot's fourth snooze in one stage is not taken: the manager bot gets the
-    task instead, and the result's `note` says so."""
+    so setting a task aside earns no runs. A bot's snooze past its pipeline's limits is refused, never shortened
+    (`snooze_limit`); a customer wait has its own (CUSTOMER_WAIT_DAYS)."""
     H = _h()
     row = task(conn, task_id)
     if not row:
@@ -2730,25 +2735,18 @@ def snooze(
             raise Problem("task_customer_wait_date", f"Choose a fallback within {CUSTOMER_WAIT_DAYS} days", 422)
         if _customer_already_replied(conn, *customer_wait):
             _refuse(conn, by, "task_customer_replied", "The customer has already replied", task_id)
-    # A stage rule on a bot's snooze whose If is fixed conditions only (no model call inside a write) blocks it here;
-    # one with a Jev question was asked before the write (task_moves_routes, stage_rules.judge_snooze).
+    # A stage rule on a bot's snooze blocks it here, on fixed conditions only: no model call inside a write.
     blocked = "" if customer_wait else stage_rules_snooze(conn, row, by, why, until)
     if blocked:
         _refuse(
             conn, by, "task_stage_rule", blocked, task_id, row=row, then=("ask", "file"), version=row.get("version")
         )
     count_snooze = is_bot(by) and not customer_wait
-    if count_snooze and int(visit.get("bot_snoozes") or 0) >= BOT_SNOOZES:
-        conn.execute(
-            "UPDATE visits SET level='manager', tries=0, next_try_at=? WHERE id=? AND level='owner'", (ts, visit["id"])
+    over = snooze_limit(row, until, ts) if count_snooze else ""
+    if over:
+        _refuse(
+            conn, by, "task_snooze_limit", over, task_id, row=row, then=("depends", "ask"), version=row.get("version")
         )
-        # The manager bot has it now: what was still queued for a bot with no turn would start runs nobody asked for.
-        # A bot named on an OK or an answer that still waits keeps its wake.
-        _drop_stale(conn, task_id)
-        _event(conn, task_id, by, "snooze_refused", None, None, why, {"snoozes": visit.get("bot_snoozes")})
-        out = _task(conn, task_id)
-        out["note"] = f"Snoozed {BOT_SNOOZES} times in this stage. The manager has it now."
-        return out
     if row.get("snooze"):
         _person_ends_filed(conn, row, by)
         _end_snooze(conn, row["snooze"], by, ts)
@@ -2786,14 +2784,31 @@ def _keep_customer_wait(conn: "sqlite3.Connection", row: Row, by: str) -> NoRetu
     _refuse(conn, by, "task_customer_wait", "This task is waiting for a customer reply or its fallback date", row["id"])
 
 
+def snooze_limit(row: Row, until: str | None, ts: str) -> str:
+    """Why a bot's snooze of `row` goes past its pipeline's limits ("" when it does not): `max_snoozes` snoozes in this
+    stage already (MAX_SNOOZES when the pipeline sets none), or an end further off than `max_snooze_hours`. A snooze
+    with no end (on ice) is not held to the hours: it tells the pipeline's manager instead. The bot is told how to say
+    what it waits on instead (BLOCKED)."""
+    pipe: Row = row.get("pipeline") or {}
+    name = str(pipe.get("name") or "This pipeline")
+    most = int(pipe.get("max_snoozes") or MAX_SNOOZES)
+    taken = int(row["visit"].get("bot_snoozes") or 0)
+    if taken >= most:
+        return f"Snoozed {taken} times in this stage: {name} allows {most}. {BLOCKED}"
+    hours = pipe.get("max_snooze_hours")
+    if hours and until and until > _h().shift(ts, hours=int(hours)):
+        return f"{name} snoozes a task for {int(hours)} h at most. {BLOCKED}"
+    return ""
+
+
 def stage_rules_snooze(conn: "sqlite3.Connection", row: Row, by: str, why: str | None, until: str | None) -> str:
     """The refusal a fixed-condition stage rule gives a bot's snooze of `row` ("" when none): "Rule <name>: <reason>
-    (rule <id>)". Jev's rules are not asked here."""
+    (rule <id>)"."""
     from . import stage_rules as _stage_rules
 
     stage_rules: Any = _stage_rules  # untyped module
 
-    found = stage_rules.judge_snooze(conn, row, by, why or "", until, fixed_only=True)
+    found = stage_rules.snooze_block(conn, row, by, why or "", until)
     return refusal_line(found[0], found[1]) if found else ""
 
 

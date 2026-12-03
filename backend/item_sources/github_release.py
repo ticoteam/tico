@@ -21,8 +21,8 @@ One ask serves every task waiting on the same repository: a workflow run asked a
 too, so a batch of merged tasks is one release. A tag covers only the task that named it.
 
 Nothing waits silently. With no way set, a task waits for the next release that holds its merge (`NEXT_RELEASE`): only
-that release ends it, so it is nobody's turn: no bot is woken, and a stage's Late rule, on the bot's turn only, passes
-it by. Who may set the way: a person only (pipeline_settings `_changes_release`). GitHub refusing the ask, or no release CUT_WAIT_S after it, is the Release Owner's turn with why (it may ask again or
+that release ends it, so it is nobody's turn: no bot is woken, and a timer rule, on the bot's turn only, passes it
+by. Who may set the way: a person only (pipeline_settings `_changes_release`). GitHub refusing the ask, or no release CUT_WAIT_S after it, is the Release Owner's turn with why (it may ask again or
 say why it cannot); a second failure for the repository since the merge, or a permission only a person can grant
 (`MISSING`), is a person's, once. History: `release_asked`, `release_cut`, `release_refused`, `release_found`.
 

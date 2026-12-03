@@ -35,7 +35,6 @@ if TYPE_CHECKING:
 
 Row = dict[str, Any]
 ASSIGNEE = "assignee"
-DAY = 1440
 
 # Roles found by template (templates/catalog/<template>).
 LEAD_GENERATION = "lead-generation-owner"
@@ -73,7 +72,7 @@ def manager_role(pipeline_id: str) -> str:
     return MANAGERS[pipeline_id]
 
 
-def _stage(sid: str, name: str, purpose: str, minutes: int | None, requirements: list[Row], **more: Any) -> Row:
+def _stage(sid: str, name: str, purpose: str, requirements: list[Row], **more: Any) -> Row:
     return {
         "id": sid,
         "name": name,
@@ -82,7 +81,6 @@ def _stage(sid: str, name: str, purpose: str, minutes: int | None, requirements:
         "by_hand": False,
         "requests_move_on": False,  # a by-hand stage here holds every task until someone moves it
         "task_limit": None,
-        "late_minutes": minutes,  # its Late rule (pipeline_settings.save)
         "on_enter": {},
         "requirements": requirements,
         **more,
@@ -158,7 +156,6 @@ def _experiments(pid: str, name: str, goal: str, prefix: str, factory: str) -> R
             "Ideas",
             "One line each: what to try and why. Ideas rest here. Start your own by moving it to Building when "
             "Building has room.",
-            None,
             [],
             by_hand=True,
         ),
@@ -167,7 +164,6 @@ def _experiments(pid: str, name: str, goal: str, prefix: str, factory: str) -> R
             "Building",
             "Make the real thing, not yet live: the email, the page change, the ad. Write the Release report: what goes "
             "live. Writing it here submits it; a person approves it before it goes live.",
-            3 * DAY,
             [
                 _people_only(
                     {
@@ -183,7 +179,6 @@ def _experiments(pid: str, name: str, goal: str, prefix: str, factory: str) -> R
             f"{pid}-running",
             "Running",
             GROWTH_RUNNING if pid == "growth-experiments" else SUCCESS_RUNNING,
-            2 * DAY,
             [{"kind": "page", "line": "Results", "settings": {"document": "Results", "rubric": RESULTS_RUBRIC}}],
         ),
     ]
@@ -203,7 +198,6 @@ def _monitoring(pid: str, name: str, goal: str, prefix: str, factory: str) -> Ro
             "Watching",
             "One task per kept thing: what it is (a link), its KPI and range, and the experiment it came from. It "
             "rests here. Move it to Slipping when its number leaves its range.",
-            None,
             [],
             by_hand=True,
         ),
@@ -212,7 +206,6 @@ def _monitoring(pid: str, name: str, goal: str, prefix: str, factory: str) -> Ro
             "Slipping",
             "Fix it, then move it back to Watching. If it can't be fixed, file an idea and close this task with the "
             "reason.",
-            3 * DAY,
             list(DONE),
         ),
     ]
@@ -304,14 +297,12 @@ PRESETS: dict[str, Row] = {
                 "opportunity-talking",
                 "Talking",
                 "Learn what they need and whether we fit. Say done when they want a proposal.",
-                7 * DAY,
                 list(DONE),
             ),
             _stage(
                 "opportunity-proposal",
                 "Proposal",
                 "Write the proposal and attach it. A person OKs it before it is sent.",
-                2 * DAY,
                 [
                     {
                         "kind": "page",
@@ -327,7 +318,6 @@ PRESETS: dict[str, Row] = {
                 "opportunity-closing",
                 "Closing",
                 "Send it and follow up. Say done when they sign. Close the task if they say no.",
-                14 * DAY,
                 list(DONE),
             ),
         ],
@@ -343,22 +333,19 @@ PRESETS: dict[str, Row] = {
                 "lead-targets",
                 "Targets",
                 "Find who to reach: who they are, why they fit, and how to reach them.",
-                DAY,
                 list(DONE),
             ),
-            _stage("lead-outreach", "Outreach", "Reach out. Say done once it is sent.", DAY, list(DONE)),
+            _stage("lead-outreach", "Outreach", "Reach out. Say done once it is sent.", list(DONE)),
             _stage(
                 "lead-replies",
                 "Replies",
                 "Follow up until they answer. Say done when they want to talk. Close the task if they don't.",
-                7 * DAY,
                 list(DONE),
             ),
             _stage(
                 "lead-qualified",
                 "Qualified",
                 "Opportunity takes it from here. This task leaves when the Opportunity filed for it is won.",
-                30 * DAY,
                 [{"kind": "linked_done"}],
                 on_enter={"file_into": "opportunity"},
             ),
@@ -371,21 +358,17 @@ PRESETS: dict[str, Row] = {
         "C",
         "success",
         [
-            _stage(
-                "customer-onboarding", "Onboarding", "Get them set up and to their first result.", 7 * DAY, list(DONE)
-            ),
+            _stage("customer-onboarding", "Onboarding", "Get them set up and to their first result.", list(DONE)),
             _stage(
                 "customer-active",
                 "Active",
                 "Help them reach their goal. Say done when they have.",
-                30 * DAY,
                 list(DONE),
             ),
             _stage(
                 "customer-referral-asked",
                 "Referral asked",
                 "Ask for a referral. Say done when they refer someone. Close the task if they won't.",
-                14 * DAY,
                 list(DONE),
             ),
         ],
@@ -414,21 +397,18 @@ PRESETS: dict[str, Row] = {
                 "legal-intake",
                 "Intake",
                 "Say what is asked, attach the contract or the facts, and what it holds up.",
-                DAY,
                 list(DONE),
             ),
             _stage(
                 "legal-review",
                 "Review",
                 "Read it and write the answer: what it means, what to change, and the risk.",
-                2 * DAY,
                 list(DONE),
             ),
             _stage(
                 "legal-rules-check",
                 "Rules check",
                 "Ask the Rules Owner to check the answer against the rules. Say done once its answer is on the task.",
-                DAY,
                 list(DONE),
             ),
         ],
@@ -441,13 +421,12 @@ PRESETS: dict[str, Row] = {
         "F",
         "corporate",
         [
-            _stage("finance-intake", "Intake", "Say what is needed, with the amounts and dates.", DAY, list(DONE)),
-            _stage("finance-doing", "Doing", "Do it in Finance.", DAY, list(DONE)),
+            _stage("finance-intake", "Intake", "Say what is needed, with the amounts and dates.", list(DONE)),
+            _stage("finance-doing", "Doing", "Do it in Finance.", list(DONE)),
             _stage(
                 "finance-review",
                 "Review",
                 "Check the books show it right. Say done when they do.",
-                DAY,
                 list(DONE),
             ),
         ],

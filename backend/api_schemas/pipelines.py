@@ -15,6 +15,17 @@ SCHEMAS.update(
         "PipelineSettingsInput": obj(
             {
                 "settings_version": {"type": ["integer", "null"]},
+                "max_snoozes": {
+                    "type": ["integer", "null"],
+                    "minimum": 1,
+                    "description": "How many times a bot may snooze a task in one stage; null is 3. Left out, it stays",
+                },
+                "max_snooze_hours": {
+                    "type": ["integer", "null"],
+                    "minimum": 1,
+                    "description": "The furthest end a bot's snooze may have, in hours; null for no limit. Left out, "
+                    "it stays",
+                },
                 "stages": items(obj({"side": STAGE_SIDE}, required=[])),
             },
             required=[],
@@ -38,6 +49,14 @@ SCHEMAS.update(
                 "id": "s",
                 "name": "s",
                 "settings_version": "i",
+                "max_snoozes": {
+                    "type": ["integer", "null"],
+                    "description": "How many times a bot may snooze a task in one stage; null is 3",
+                },
+                "max_snooze_hours": {
+                    "type": ["integer", "null"],
+                    "description": "The furthest end a bot's snooze may have, in hours; null for no limit",
+                },
                 "stages": items(ref("PipelineSettingsStage")),
                 "done": {"oneOf": [STAGE_PLACE, {"type": "null"}]},
                 "closed": {"oneOf": [STAGE_PLACE, {"type": "null"}]},

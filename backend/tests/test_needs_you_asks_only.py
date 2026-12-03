@@ -70,7 +70,7 @@ def test_an_open_question_and_an_ok_asked_of_a_person_are_in_their_needs_you(c):
     )
 
 
-def test_a_task_the_ladder_could_take_no_further_stays_with_its_bot_and_the_quiet_rule_tells_the_manager(c):
+def test_a_task_the_ladder_could_take_no_further_stays_with_its_bot_and_out_of_needs_you(c):
     X.pipeline(c, manager="bot:manager")
     stuck = X.new_task(c, ANA, "Fix the footer", assignee="bot:builder")
     c.execute("UPDATE visits SET level='person', person_id=? WHERE id=?", (ANA, stuck["visit"]["id"]))
@@ -80,9 +80,9 @@ def test_a_task_the_ladder_could_take_no_further_stays_with_its_bot_and_the_quie
     assert W.holder(c, row) == "bot:builder"
     assert W.turn(c, row, waits) is None  # the ladder wakes nobody more
     assert all(W.needs(c, person) == [] for person in (ANA, BEN))
-    # Six hours quiet: the built-in Quiet bot tasks rule matches it, and the manager is told in its batched wake.
-    rule = next(r for r in T.rules(c) if r["id"] == "sr_quiet_bot_tasks")
-    assert T._matches(c, rule, {"id": stuck["id"]})
+    # No quiet timer covers its stage (Quiet bot tasks is retired): the never-stuck pass asks a person who reads it
+    # instead of telling a manager (never_stuck.ask_person).
+    assert not NS.manager_hears(c, row)
 
 
 def test_a_change_takes_a_task_the_ladder_rested_back_to_its_owner(c):

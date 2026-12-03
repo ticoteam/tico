@@ -7,7 +7,7 @@ is the spec, [Pipelines v3](dev/pipelines-v3.md). This page is the short version
 ## Pipelines and stages
 
 A pipeline is a line of stages with a name, a one-line goal and a manager bot. It ends in two built-in stages, Done
-and Closed. A stage has a name, an owner, what a task needs to leave it, an expected time and an optional limit.
+and Closed. A stage has a name, an owner, what a task needs to leave it and an optional limit.
 
 A new company has one pipeline, **General**, managed by the General Manager bot:
 
@@ -121,8 +121,8 @@ them ([the ten states](dev/pipelines-v3.md#whose-turn-it-is-the-ten-states-of-an
 8. A full stage
 9. A by-hand stage
 
-An open task is never waiting on nothing. **Late** sits on top of any state once a task has been in its stage longer
-than the stage's expected time. A person's own task is Late only after its due date.
+An open task is never waiting on nothing. **Late** sits on top of any state once a timer stage rule on its stage
+catches it (a company adds one; a stage has no expected time of its own). A person's own task is Late only after its due date.
 
 ## Asks and OKs
 
@@ -192,7 +192,9 @@ tico task unsnooze <id>
 ```
 
 A bare date is the start of that day, Pacific. A bot gives a reason and should give a date. A bot's snooze with no
-date tells the manager bot once; after three snoozes by a bot in one stage, the next goes to the manager bot. When a
+date tells the manager bot once. A pipeline limits a bot's snoozes in one stage (`max_snoozes`, 3 when unset) and how
+far off one may end (`max_snooze_hours`, no limit when unset): a bot's snooze past either is refused, never shortened, and
+says what to do instead (`tico task relate <id> depends_on #N`, or a ❓ to a person). Only a person sets them. When a
 snooze ends, the owner is woken once. Finishing or closing a task ends its snooze. `tico task list --snoozed only|all`
 lists snoozed tasks.
 
@@ -271,10 +273,10 @@ A bot's run must leave its task done with the stage, asking a person, waiting on
 blocked on another task (depends_on; never a snooze). While its own pull request's checks run, the turn is GitHub's.
 Anything else is "stopped early". The never-stuck check then wakes the bot again after 2 minutes, 15 minutes and 50
 minutes (inside the hour its session stays cached); then its manager bot, three tries more. Then the ladder rests: the
-task stays with its bot, nobody more is woken for it, and the built-in Quiet bot tasks rule tells the pipeline's
-manager once it has been quiet 6 hours (one batched wake per manager). When no manager can hear of it (none, the
-manager owns it or may not read it, it was Late already, a person owns it, or it waits only on a release a person
-cuts), the bot that stalled asks a person who reads it, in its own words, once ("I'm stuck on Build: ... Can you help
+task stays with its bot and nobody more is woken for it. A quiet timer rule that covers its stage (Support's reply-time
+alerts, or a company's own) tells the pipeline's manager (one batched wake per manager). Otherwise (no such rule, no
+manager, the manager owns it or may not read it, it was Late already, a person owns it, or it waits only on a release a
+person cuts), the bot that stalled asks a person who reads it, in its own words, once ("I'm stuck on Build: ... Can you help
 or tell me what to do?"), and Agent Ops asks for it when it cannot run; the question goes when the task moves on. Any change to the task starts the count again. See
 [The never-stuck check](dev/pipelines-v3.md#the-never-stuck-check).
 

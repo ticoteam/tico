@@ -16,16 +16,17 @@ are on it:
   woken again 15 minutes after a run that finished (2 minutes after one that was cut off, or a wake that never ran),
   then 15 minutes, then 50 minutes. After 3 tries with no change the pipeline's
   manager bot gets the task on the same 3 tries; after those the ladder rests (level `person`): the task stays with its
-  bot, nobody more is woken for it, and the quiet-task rule tells the manager (backend/stage_rule_timers.py). It is in
-  no person's list, unless it waits on someone who may not open it: a person who reads it lets them in. If the task
-  changed, the count goes back to zero.
+  bot and nobody more is woken for it. A quiet timer rule that covers its stage tells the manager
+  (backend/stage_rule_timers.py); with none, a person who reads it is asked (`ask_person`). It is in no person's list,
+  unless it waits on someone who may not open it: a person who reads it lets them in. If the task changed, the count
+  goes back to zero.
 - Paused, a person's turn, other tasks, room, by-hand stages and snoozed tasks: nothing. `waiting_on` shows them. A
   person's request is not held in a by-hand stage: it moves on when the next stage has room (`_requests`). Nobody
   is told that a stage has room.
 - A snooze whose date came ends, and the owner is woken once.
 - Stage rules whose When is a timer (N h in the stage, N h quiet, N h waiting on a person) are judged after the
   tasks (backend/stage_rule_timers.py), blocked tasks included: they tell the manager bot, in one wake an hour, tell the
-  owner bot or move the task back. A stage's expected time is one of them, its Late rule.
+  owner bot or move the task back. Support's reply-time alerts are such rules; a stage has no expected time of its own.
 - A snooze the owner bot set on its own task ends when everything is met and there is room, and the task moves
   (`_ready_snoozes`).
 - Each task's open wait span (backend/wait_spans.py) is compared with the waits the pass read, and the spans of tasks
@@ -1005,9 +1006,10 @@ def _to_manager(
 def _to_person(conn: "sqlite3.Connection", row: Row, level: str, done: dict[str, int]) -> None:
     """The ladder's last step: it rests (level `person`). Nothing more is woken for the task until it changes, and
     every wake still queued for it is canceled; a live run goes on. The task stays with its bot (waiting_on.holder)
-    and the quiet-task rule tells the pipeline's manager. When that rule cannot reach a manager (`manager_hears`), a
-    person who reads it is asked instead, by the bot that stalled (`ask_person`), so a stopped task always reaches someone. A task that waits
-    on someone who may not open it is in the list of `_person`, who may let them in."""
+    and a quiet timer rule over its stage tells the pipeline's manager. When none can reach a manager
+    (`manager_hears`), a person who reads it is asked instead, by the bot that stalled (`ask_person`), so a stopped
+    task always reaches someone. A task that waits on someone who may not open it is in the list of `_person`, who may
+    let them in."""
     visit = row["visit"]
     person = _person(conn, row)
     unread = bool(W.unreadable(conn, row, R.standings(conn, row)))
@@ -1033,9 +1035,9 @@ STUCK_WHY = "The ladder tried it and no manager can take it. Reply to try again,
 
 
 def manager_hears(conn: "sqlite3.Connection", row: Row) -> bool:
-    """Whether the Quiet bot tasks rule will tell a manager about this stopped task (backend/stage_rule_timers.py): a
-    bot owns it, it waits on a bot, an active quiet rule covers its stage, and the pipeline has a manager bot that is not
-    its owner and may read it."""
+    """Whether a quiet timer rule will tell a manager about this stopped task (backend/stage_rule_timers.py): a bot owns
+    it, it waits on a bot, an active quiet rule covers its stage, and the pipeline has a manager bot that is not its
+    owner and may read it."""
     waits = W.of(conn, row)
     if not is_bot(row.get("owner_id")):
         return False

@@ -160,16 +160,7 @@ def test_the_pair_has_its_roles_and_a_start_keeps_it_with_no_product_made_beside
     assert not stages["product-ideas"]["by_hand"] and not stages["engineering-on-deck"]["by_hand"]
     limits = {sid: s["task_limit"] for sid, s in stages.items() if s["task_limit"]}
     assert limits == {"product-spec": 20, "engineering-build": 3}
-    late = {sid: SR.get(c, f"sr_late_{sid}") for sid in stages}  # each stage's expected time is its Late rule
-    assert [late[s]["timer"]["hours"] for s in ("product-spec", "product-in-development", "product-validate")] == [
-        48,
-        120,
-        24,
-    ]
-    assert [
-        late[s]["timer"]["hours"]
-        for s in ("engineering-build", "engineering-review-1", "engineering-qa", "engineering-merge")
-    ] == [24, 2, 4, 2]
+    assert not any(SR.get(c, f"sr_late_{sid}") for sid in stages)  # a stage has no expected time of its own
     assert stages["product-in-development"]["on_enter"] == {"file_into": "engineering"}
     assert stages["engineering-merge"]["on_enter"] == {"act": "github.queue"}
     spec = stages["product-spec"]["requirements"][0]
@@ -782,9 +773,10 @@ def test_no_bot_gives_or_pushes_past_a_sign_off_and_late_still_ends_on_the_perso
             A.answer(c, row["id"], rid, bot, "ok", seen_version=E.task(c, row["id"])["version"])
         with pytest.raises(H.Refused, match="task_needs_person"):
             E.move(c, row["id"], E.NEXT, bot, "The person is away", seen_version=E.task(c, row["id"])["version"])
-    # Past the stage's Late rule: a person's turn is never Late, no bot is woken, since none can give or push past
-    # a people-only OK, and the manager still cannot push past. The task stays the person's, whom it reads.
-    minutes = int(SR.get(c, f"sr_late_{stage_id}")["timer"]["hours"] * 60)
+    # Past a timer on the stage on the bot's turn: a person's turn is never Late, no bot is woken, since none can give
+    # or push past a people-only OK, and the manager still cannot push past. The task stays the person's, whom it reads.
+    minutes = 24 * 60
+    X.stage_timer(c, stage_id, row["stage"]["name"], row["pipeline_id"], minutes, name="Late")
     X.settled(c)
     time_machine.shift(timedelta(minutes=minutes + 1))
     N.check(c)

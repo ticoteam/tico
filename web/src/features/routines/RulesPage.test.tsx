@@ -623,35 +623,35 @@ describe('A stage’s rules', () => {
   const rules: StageRules = { items: [stage, wide, elsewhere], built_in: [], may_add: true };
   const leave = { requirements: [{ kind: 'page', settings: { document: 'Spec' } }, { kind: 'pr_merged' }], by_hand: true };
 
-  it('lists the stage’s rules by moment, and what it takes to leave', async () => {
+  it('lists the rules that act as a task enters, and what it takes to leave; no While here', async () => {
     record();
     queryClient.setQueryData<StageRules>(stageRulesQuery('active').queryKey, rules);
     show('/tasks', <StageRulesList pipeline="p1" stage="s2" leave={leave} />);
     const enter = await screen.findByRole('region', { name: 'On entering' });
     expect(within(enter).getByTitle('Enters Review, the decision model decides, Block')).toBeTruthy();
-    const here = screen.getByRole('region', { name: 'While here' });
-    expect(within(here).getAllByRole('button', { name: 'More' })).toHaveLength(1);
+    expect(within(enter).getAllByRole('button', { name: 'More' })).toHaveLength(1);
+    expect(screen.queryByRole('region', { name: 'While here' })).toBeNull();
     const out = screen.getByRole('region', { name: 'To leave' });
     expect(within(out).getByTitle('Approve Spec')).toBeTruthy();
     expect(within(within(out).getByTitle('PR merged')).getByTitle('Built in')).toBeTruthy();
     expect(within(out).getByTitle('OK from anyone')).toBeTruthy();
     expect(within(out).queryByRole('button', { name: 'Add rule' })).toBeNull();
-    expect(screen.getAllByRole('button', { name: /^On entering|^While here/ })).toHaveLength(2);
+    expect(screen.getAllByRole('button', { name: /^On entering|^To leave/ })).toHaveLength(2);
   });
 
   it('adds a rule with its pipeline and stage preset, and stays on the page', async () => {
-    const sent = record((url, method) => (method === 'POST' && url.includes('/api/v2/stage-rules') ? ok({ ...wide, id: 'sr9' }) : url.includes('/stage-rules') ? ok(rules) : nothing()));
+    const sent = record((url, method) => (method === 'POST' && url.includes('/api/v2/stage-rules') ? ok({ ...stage, id: 'sr9' }) : url.includes('/stage-rules') ? ok(rules) : nothing()));
     queryClient.setQueryData<StageRules>(stageRulesQuery('active').queryKey, rules);
     show('/tasks', <StageRulesList pipeline="p1" stage="s2" />);
-    const here = await screen.findByRole('region', { name: 'While here' });
-    fireEvent.click(within(here).getByRole('button', { name: 'Add rule' }));
-    expect(within(here).queryByRole('combobox', { name: 'Pipeline' })).toBeNull();
-    const [, save] = within(here).getAllByRole('button', { name: 'Add rule' });
+    const enter = await screen.findByRole('region', { name: 'On entering' });
+    fireEvent.click(within(enter).getByRole('button', { name: 'Add rule' }));
+    expect(within(enter).queryByRole('combobox', { name: 'Pipeline' })).toBeNull();
+    const [, save] = within(enter).getAllByRole('button', { name: 'Add rule' });
     fireEvent.click(save!);
     await waitFor(() => expect(sent).toHaveLength(1));
-    expect(sent[0]!.body).toMatchObject({ pipeline: 'p1', stages: ['s2'], event: 'timer', then: 'tell_owner' });
-    await waitFor(() => expect(within(here).queryByRole('textbox', { name: 'Why' })).toBeNull());
-    expect(screen.getByRole('region', { name: 'While here' })).toBeTruthy();
+    expect(sent[0]!.body).toMatchObject({ pipeline: 'p1', stages: ['s2'], event: 'enters', then: 'block' });
+    await waitFor(() => expect(within(enter).queryByRole('textbox', { name: 'Why' })).toBeNull());
+    expect(screen.getByRole('region', { name: 'On entering' })).toBeTruthy();
   });
 });
 
