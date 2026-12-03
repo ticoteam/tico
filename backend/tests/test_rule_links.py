@@ -36,7 +36,9 @@ class Judge:
 def ruled(api):
     org(api)
     judge = api.app.state.judge = Judge()
-    return api, judge
+    yield api, judge
+    # A committed mail hold starts a part check that can still own a pooled read at teardown.
+    K.settle_parts()
 
 
 def link_events(api, link):
