@@ -535,7 +535,7 @@ def test_the_assistants_tools_cite_the_message_for_it(api):
     assert "tico_task_close" in {t["name"] for t in hubtools.listing(kind="assistant")}
 
 
-def test_a_cited_message_must_be_the_persons_own_recent_words_in_their_assistant_chat(api):
+def test_a_cited_message_must_be_the_persons_own_words_in_their_assistant_chat(api):
     with api.app.state.store.transaction() as c:
         mine = H.task_create(c, "human:ben", "Plan the launch", "For ops.", "bot:ops")
     r, attempt = assistant_turn(api, "ben-test", "Close the launch task")
@@ -585,12 +585,11 @@ def test_a_cited_message_must_be_the_persons_own_recent_words_in_their_assistant
         == "confirm_required"
     )
     assert api.put("/api/v2/access/rules", json={"assistant_direct": True}, headers=headers()).status_code == 200
-    # Too old: they have to ask again.
+    # However long the turn waited in the queue, the message that started it still says what they asked.
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE messages SET created_at=? WHERE id=?", (H.shift(H.now(), hours=-2), said))
-    refused = asked(api, path, body, token, "turn", expected=403)
-    assert refused["error"]["code"] == "on_behalf_of" and "minutes old" in refused["error"]["detail"]
-    assert get(api, f"tasks/{mine['id']}", "ben-test")["task"]["status"] != "closed"
+    asked(api, path, body, token, "turn")
+    assert get(api, f"tasks/{mine['id']}", "ben-test")["task"]["status"] == "closed"
 
 
 def test_the_person_asking_never_lends_more_than_their_own_rights(api):

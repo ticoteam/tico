@@ -1,5 +1,5 @@
 """The person's own Assistant acts as them on any write they could make, citing the message that started its turn
-(backend/assistant.py `admits_on_turn`, backend/app.py request_guard). The NEVER list, the 30-minute window, the member's
+(backend/assistant.py `admits_on_turn`, backend/app.py request_guard). The NEVER list, the member's
 ceiling, the owner's switch, and approvals that only the person decides stay as they were."""
 
 import json
@@ -113,19 +113,6 @@ def test_a_write_that_carries_a_secret_is_never_admitted_from_a_chat(api):
     }
     res = api.post("/api/v2/tasks/" + task, json=leaked, headers=headers(token))
     assert res.status_code == 403 and res.json()["error"]["code"] == "confirm_required", res.text
-
-
-def test_a_message_older_than_thirty_minutes_no_longer_lends_its_words(api):
-    r, attempt = assistant_turn(api, "ana-test")
-    token = attempt["token"]
-    with api.app.state.store.transaction() as c:
-        c.execute(
-            "UPDATE messages SET created_at=? WHERE id=(SELECT message_id FROM jobs ORDER BY created_at DESC LIMIT 1)",
-            (H.shift(H.now(), seconds=-(assistant.INSTRUCTION_TTL_S + 60)),),
-        )
-    # Archiving a bot is gated (not a task create, which is exempt), so the stale citation leaves only a card.
-    revision = post(api, "bots/ops/archive", {"expected_revision": 1}, token=token, expected=403)
-    assert revision["error"]["code"] == "confirm_required"
 
 
 def test_a_run_that_is_not_the_persons_own_chat_lends_nothing(api):

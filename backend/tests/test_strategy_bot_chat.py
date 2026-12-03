@@ -213,17 +213,17 @@ def test_a_helper_task_without_a_good_citation_is_refused(api):
         assign(api, r, slug)
     ready(api, r, ["assistant", "strategy-owner", "librarian"])
     for slug in ("strategy-owner", "librarian"):
+        removed = say(api, "Old Market idea", "ana-test")["message"]["id"]
+        prev = post(api, "jobs/claim", {"bot": "assistant"}, token=r["token"])["attempt"]
+        done(api, r, prev)
+        with api.app.state.store.transaction() as c:
+            c.execute("UPDATE messages SET deleted_at=? WHERE id=?", (H.now(), removed))
         say(api, "Set up the Market pages", "ana-test")
         coo = post(api, "jobs/claim", {"bot": "assistant"}, token=r["token"])["attempt"]
-        # Her message from more than 30 minutes ago is not this turn's request.
-        with api.app.state.store.transaction() as c:
-            c.execute(
-                "UPDATE messages SET created_at=? WHERE id=?",
-                (H.shift(H.now(), seconds=-31 * 60), turn_message(api, coo)),
-            )
+        # A message she deleted is no request of hers any more, however recent.
         stale = api.post(
             "/api/v2/tasks",
-            json={"owner": slug, "title": "Market", "body": "x", "request_id": "turn"},
+            json={"owner": slug, "title": "Market", "body": "x", "request_id": removed},
             headers=headers(coo["token"]),
         )
         assert stale.status_code == 403 and stale.json()["error"]["code"] == "on_behalf_of", stale.text

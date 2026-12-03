@@ -36,6 +36,7 @@ from .credentials import CredentialWrite, Vault, administrator, admin_names as _
 from .deps import Injected, of
 from .models import Contract, ID
 from . import events, reconnect_tasks, reconnects, runner_online
+from .message_via import is_delegated
 from .store import H, Problem
 
 ENV = r"^[A-Z_][A-Z0-9_]{0,99}$"
@@ -474,7 +475,7 @@ def _requester(request: Request, c, who, ref="turn"):
         msg
         and str(msg["sender_id"]).startswith("human:")
         and msg["recipient_id"] == who.actor
-        and not (refs.get("via") or refs.get("assistant") or refs.get("slack"))
+        and not (is_delegated(refs) or refs.get("assistant") or refs.get("slack"))
     )
     task = _task_of(c, who.actor, msg)
     if task:

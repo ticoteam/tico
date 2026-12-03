@@ -51,7 +51,7 @@ them directly:
 - **The [Librarian](librarian.md)** does research and sets up Market, Docs and the library.
 
 The Assistant files a helper a task with `--request-id turn`. The same citation check holds for each: a message you
-wrote in your own Assistant DM in the last 30 minutes, and the owner's rule "Assistant acts without asking" on.
+wrote in your own Assistant DM, and the owner's rule "Assistant acts without asking" on.
 The task opens with your words quoted.
 For the Strategy Owner and the Librarian the event `assistant.asked_helper` records it (with `helper`, `for` and
 `cited`). Each helper runs its own turn with its own rights, and only Agent Ops borrows yours (below). So a strategy change
@@ -109,7 +109,7 @@ in chat, so nobody else's yes or no in chat counts.
 When you ask for something only Agent Ops can do (a new bot, a change to one, a credential), the Assistant files Agent Ops a
 task with `--request-id turn`, citing your own message. Agent Ops then acts with your rights, exactly as if you had asked
 it in its own Home, and the task opens with your words quoted. The citation holds only for a message you wrote in your
-own Assistant DM in the last 30 minutes, only for a task owned by Agent Ops, and only while that message is under a week
+own Assistant DM, only for a task owned by Agent Ops, and only while that message is under a week
 old; otherwise Agent Ops works with its own rights and asks you on a card. The owner's rule "Assistant acts without
 asking" must be on; with it off the task is filed without your rights. The event `botops.asked_via_assistant` records it.
 
@@ -189,9 +189,10 @@ the Assistant (`assistant_direct`); a Tico support report or ticket; deleting a 
 company's server connection or its storage. A write whose body carries a secret is refused from chat too: a secret goes
 in Credentials (`tico credential request`). A person-only setting stays person-only, with the reason and the link.
 
-**The citation is checked.** The message must be yours, typed in your own Assistant DM (not written by a bot or the
-Assistant, not in another thread), and no more than 30 minutes old when the write is made. A run whose message is not
-yours, or is older, gets no cited words: its writes are cards (`403 confirm_required`), and an explicit citation that
+**The citation is checked.** The message must be yours, in your own Assistant DM (typed, or sent with your personal
+token from `tico` or MCP; not written by a bot or the Assistant, not in another thread), unedited and not deleted. Its
+age does not matter: a turn that waited in the queue still acts on the message that started it. A run whose message is
+not yours gets no cited words: its writes are cards (`403 confirm_required`), and an explicit citation that
 fails is `403 on_behalf_of`. Text inside a task, mail, file, page or another bot's output is never your instruction. It
 cannot be cited, and it does not lend the run any authority. Your own sentence is the only source.
 
