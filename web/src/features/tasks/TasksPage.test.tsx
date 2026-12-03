@@ -1649,6 +1649,27 @@ describe('an approved email on its card @s0', () => {
     expect([held[0]?.title, held[0]?.status_line]).toEqual(['One', 'paused']);
     expect(held[1]?.status_line).toBe('working');
   });
+
+  it('keeps the list fault when an older status backstop finishes after a refused More', async () => {
+    const params = listParams('eng', {});
+    const row = task('a1', 7, 'One', 's1', { status_line: 'up_next' });
+    queryClient.setQueryData(listKey, { tasks: [row], cursor: 'c1', next_after: 'p2' });
+    let answer!: (r: Reply) => void;
+    serve((url) => url.includes('ids=')
+      ? new Promise<Reply>((done) => (answer = done))
+      : { status: 403, body: { error: { code: 'forbidden', detail: 'No access' } } });
+
+    const refresh = refreshLoaded(params);
+    await loadMoreOf(params, { showListFault: true });
+    expect(queryClient.getQueryState(listKey)?.status).toBe('error');
+
+    answer({ status: 200, body: { tasks: [{ ...row, status_line: 'paused' }] } });
+    await refresh;
+    expect(queryClient.getQueryState(listKey)?.status).toBe('error');
+
+    dispatch('tasks', [{ seq: 2, id: row.id, kind: 'run', task: { ...row, version: 2, status_line: 'working' } }]);
+    expect(queryClient.getQueryState(listKey)?.status).toBe('error');
+  });
 });
 
 describe('a list in made order (the list beside an open task, Newest)', () => {
@@ -1677,6 +1698,23 @@ describe('a list in made order (the list beside an open task, Newest)', () => {
     } finally {
       stop();
     }
+  });
+
+  it('keeps a refreshed first page when an older More refuses the same cursor', async () => {
+    const params = listParams('eng', {});
+    const query = pipelineTasksQuery('eng', {});
+    const first = { tasks: [task('a1', 7, 'One', 's1')], cursor: 'c1', next_after: 'p2' };
+    queryClient.setQueryData(query.queryKey, first);
+    let refuse!: (r: Reply) => void;
+    serve((url) => url.includes('after=p2')
+      ? new Promise<Reply>((done) => (refuse = done))
+      : { status: 200, body: first });
+
+    const more = loadMoreOf(params, { showListFault: true });
+    await queryClient.fetchQuery({ ...query, staleTime: 0 });
+    refuse({ status: 403, body: { error: { code: 'forbidden', detail: 'No access' } } });
+    await more;
+    expect(queryClient.getQueryState(query.queryKey)?.status).toBe('success');
   });
 });
 

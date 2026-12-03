@@ -83,19 +83,20 @@ export function CallPage({ room }: CallPageProps) {
 
   const lead = cards ? <IconButton icon="chevdown" label="Back to the app" onClick={back} /> : null;
   if (hidden) {
-    // No call behind the address (or not this person's): said plainly, with nothing to try again. A phone keeps its
-    // way back (it has no trail).
+    // A first read of a missing or inaccessible address has its own empty state. A call read before can be retried.
+    // The local session can still be stopped even when its call details are hidden.
     const status = call.error instanceof ApiError ? call.error.status : 0;
     return (
       <main className={kind}>
         {lead && <header className="cw-head">{lead}</header>}
-        {status === 404 ? (
+        {!call.data && status === 404 ? (
           <Empty title="No such call" icon="call" />
-        ) : status === 403 ? (
+        ) : !call.data && status === 403 ? (
           <Empty title="You don't have access to this call" icon="lock" />
         ) : (
           <ReadFault what="Call" reads={[call]} />
         )}
+        {(on || phase === 'joining') && <Controls room={room} c={undefined} s={s} phase={phase} isTico={false} readRefused />}
       </main>
     );
   }
@@ -391,7 +392,7 @@ function captionOf(c: Call | undefined): { who: string; text: string } | null {
   return b?.caption ? { who: `bot:${b.slug}`, text: b.caption } : null;
 }
 
-function Controls({ room, c, s, phase, isTico, onBack }: { room: string; c: Call | undefined; s: CallState; phase: Phase; isTico: boolean; onBack?: () => void }) {
+function Controls({ room, c, s, phase, isTico, onBack, readRefused = false }: { room: string; c: Call | undefined; s: CallState; phase: Phase; isTico: boolean; onBack?: () => void; readRefused?: boolean }) {
   const me = useMe();
   const on = phase === 'live' || phase === 'reconnecting';
   const meTalks = phase === 'live' && !!s.me && !s.muted && s.speaking.includes(s.me);
@@ -401,7 +402,7 @@ function Controls({ room, c, s, phase, isTico, onBack }: { room: string; c: Call
         <span className="grow" />
         {/* joining can hang (the room, the microphone): it can always be called off */}
         {phase === 'joining' && <Button onClick={giveUp}>Cancel</Button>}
-        {(phase === 'idle' || phase === 'joining') && (
+        {!readRefused && (phase === 'idle' || phase === 'joining') && (
           <Button variant="primary" className="cc-leave" icon="call" busy={phase === 'joining'} onClick={() => press('calls.join', { id: room })}>
             Join
           </Button>
@@ -439,7 +440,7 @@ function Controls({ room, c, s, phase, isTico, onBack }: { room: string; c: Call
           ))}
         </Menu>
       )}
-      {phase === 'live' && c?.provider !== 'google_meet' && <ShareControl room={room} c={c} s={s} me={me} />}
+      {!readRefused && phase === 'live' && c?.provider !== 'google_meet' && <ShareControl room={room} c={c} s={s} me={me} />}
       {s.audioBlocked && (
         <button type="button" className="cc" aria-label="Play audio" title="Play audio" onClick={() => void press('calls.hear', {})}>
           <Icon name="play" />

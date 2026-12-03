@@ -226,6 +226,22 @@ describe('Call window', () => {
     expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
   });
 
+  it('hides a refused call while keeping the local controls to mute or leave', async () => {
+    show();
+    await joined();
+    const read = callQuery(ROOM);
+    vi.stubGlobal('fetch', async () => Response.json({ error: { code: 'forbidden', message: 'No access' } }, { status: 403 }));
+    await act(async () => {
+      await queryClient.refetchQueries({ queryKey: read.queryKey, exact: true });
+    });
+
+    expect(await screen.findByText("Call didn't load · no access")).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'Pricing review' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Mute' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Leave' }));
+    await waitFor(() => expect(callState().phase).toBe('ended'));
+  });
+
   it('on a phone, a call not there or not theirs keeps its way back (a phone has no trail)', async () => {
     queryClient.removeQueries({ queryKey: callQuery(ROOM).queryKey });
     vi.stubGlobal('fetch', async () => new Response(JSON.stringify({ error: { code: 'forbidden', message: 'No' } }), { status: 403, headers: { 'Content-Type': 'application/json' } }));

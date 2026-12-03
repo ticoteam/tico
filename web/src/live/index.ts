@@ -12,7 +12,8 @@ export {
   type LiveEvent,
 } from './stream';
 export { follow, useFollow, type FollowScope } from './follow';
-export { useReadFault, readAgainFailed, passing, faultHides, faultReason, type FailedRead } from './fault';
+export { passing, faultHides } from '@/data/readFault';
+export { useReadFault, readAgainFailed, faultReason, type FailedRead } from './fault';
 export {
   onTopic,
   onRefetch,

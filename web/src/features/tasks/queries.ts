@@ -15,9 +15,9 @@ import type {
   TagDetail,
 } from '@/api/schema';
 import { invalidateOnScreen, keys, needsYouRead, queryClient, quietRoot, write } from '@/data';
+import { faultHides } from '@/data/readFault';
 import { toast } from '@/kit/Toast';
 import { newId } from '@/lib';
-import { faultHides } from '@/live/fault';
 
 // Pipelines and tags have no live topic of their own: read again after the person's writes, on reconnect, and when a
 // page opens on a read older than a minute. Task lists are patched by the stream. Flow's reads are read again after the
@@ -225,7 +225,9 @@ export async function refreshLoaded(params: TaskListParams): Promise<void> {
     const page = await operation('GET /api/v2/tasks', { query: { ids: part.join(','), status: 'all', limit: part.length, brief: true } });
     for (const t of page.tasks) fresh.set(t.id, t);
   }
-  if (!fresh.size) return;
+  const state = queryClient.getQueryState(key);
+  // A read by ID can update statuses, but only a successful list read can restore access to the list.
+  if (!fresh.size || (state && faultHides({ isError: state.status === 'error', error: state.error, data: state.data }))) return;
   const status = (t: TaskItem, f: TaskItem): TaskItem => ({ ...t, status_line: f.status_line ?? null, turn: f.turn, stuck: f.stuck });
   queryClient.setQueryData<TaskPage>(key, (cur) => {
     if (!cur) return cur;
@@ -325,6 +327,8 @@ export async function loadStageMore(pipeline: string, stage: string, f: Filters)
     const { per_stage_limit: _psl, counts: _c, ...base } = params;
     const query: TaskListParams = { ...base, stage, limit: PAGE, ...(cursor ? { after: cursor } : {}) };
     const page = await operation('GET /api/v2/tasks', { query });
+    const state = queryClient.getQueryState(key);
+    if (state && faultHides({ isError: state.status === 'error', error: state.error, data: state.data })) return;
     queryClient.setQueryData<TaskPage>(key, (cur) => {
       if (!cur || cur.cursor !== have.cursor || cur.stageAfter?.[stage] !== cursor) return cur;
       const seen = new Set(cur.tasks.map((t) => t.id));
@@ -351,9 +355,14 @@ export async function loadMoreOf(params: TaskListParams, { showListFault = false
   const list = queryClient.getQueryCache().find<TaskPage>({ queryKey: key, exact: true });
   const have = list?.state.data;
   if (!list || !have?.next_after || loading.has(id)) return;
+  const started = list.state;
+  if (faultHides({ isError: started.status === 'error', error: started.error, data: have })) return;
   loading.add(id);
   try {
     const page = await operation('GET /api/v2/tasks', { query: { ...params, after: have.next_after } });
+    if (queryClient.getQueryCache().find({ queryKey: key, exact: true }) !== list) return;
+    const state = list.state;
+    if (faultHides({ isError: state.status === 'error', error: state.error, data: state.data })) return;
     queryClient.setQueryData<TaskPage>(key, (cur) => {
       // read again from its first page meanwhile (a live insert resets a list in made order): this page no longer
       // starts where the list ends, so it is dropped rather than leave a hole
@@ -367,7 +376,10 @@ export async function loadMoreOf(params: TaskListParams, { showListFault = false
   } catch (error) {
     // The later page can refuse the list after its first page was read. Show that as the list's read fault.
     if (showListFault && error instanceof Error && faultHides({ isError: true, error, data: have })) {
-      if (list.state.data?.next_after === have.next_after) list.setState({ status: 'error', error });
+      // The list can change without moving the cursor. Recheck access against the current list.
+      if (queryClient.getQueryCache().find({ queryKey: key, exact: true }) !== list) return;
+      if (list.state.dataUpdateCount === started.dataUpdateCount) list.setState({ status: 'error', error });
+      else void queryClient.invalidateQueries({ queryKey: key, exact: true }, { cancelRefetch: false });
     } else {
       toast({ text: "Couldn't read more", kind: 'failed' });
     }

@@ -4,6 +4,7 @@ import { queryClient } from '@/data/query-client';
 import { keys } from '@/data/keys';
 import { invalidateOnScreen, tabHidden, takeOwed, under } from '@/data/onScreen';
 import { asksGone } from '@/data/needs';
+import { faultHides } from '@/data/readFault';
 import { taskMoved } from '@/data/taskReads';
 import { withStatuses, type Directory, type StatusLine } from '@/data/directory';
 import type { Topic, LiveEvent } from './stream';
@@ -392,6 +393,9 @@ function patchTasks(batch: TaskEvent[]): void {
       if (ranked) refetchSoon(key, true);
       continue;
     }
+    const state = queryClient.getQueryState(key);
+    // A task event cannot restore access to a list whose read was refused.
+    if (state && faultHides({ isError: state.status === 'error', error: state.error, data })) continue;
     const { list, unsure, reset } = patchTaskList(data, batch, key[2] as Record<string, unknown> | undefined);
     if (reset) {
       void queryClient.invalidateQueries({ queryKey: key, exact: true });
