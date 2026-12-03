@@ -312,5 +312,5 @@ button.stream-ev:hover .stream-ev-text{color:var(--ink)}
   .composer-aim-x::before{content:"";position:absolute;inset:-12px -8px}
 }
 
-.agent-work-line:not(:empty){display:flex;flex:none;gap:4px;padding:4px 16px;border-bottom:1px solid var(--line);color:var(--muted);font-size:var(--t-xs);line-height:16px;white-space:nowrap}
+.agent-work-line:not(:empty){display:flex;flex:none;gap:var(--s-1);padding:var(--s-1) var(--s-4);border-bottom:1px solid var(--line);color:var(--muted);font-size:var(--t-xs);line-height:16px;white-space:nowrap}
 .agent-work-line>span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis}
