@@ -703,13 +703,13 @@ def _aged_pr_checks(c, who, auth, full, kind):
         return []
     from .github import health_wait_reason
 
-    # task_sql binds visibility predicates to the tasks table name.
+    # Resolve task_sql's unqualified columns inside the task query, before joining link columns.
     rows = c.execute(
         "SELECT l.*,tasks.title task_title,tasks.owner_id,tasks.number ticket,tasks.status "
         "FROM task_links l "
-        f"JOIN {H.TASKS} tasks ON tasks.id=l.task_id WHERE l.kind='pr' AND l.state IN ('open','draft') "
-        "AND tasks.owner_id LIKE 'bot:%' AND coalesce(tasks.private,1)=0 "
-        f"AND ({auth.task_sql(c, who)}) ORDER BY l.created_at,l.id"
+        f"JOIN (SELECT id,title,owner_id,number,status FROM {H.TASKS} tasks "
+        f"WHERE owner_id LIKE 'bot:%' AND coalesce(private,1)=0 AND ({auth.task_sql(c, who)})) tasks "
+        "ON tasks.id=l.task_id WHERE l.kind='pr' AND l.state IN ('open','draft') ORDER BY l.created_at,l.id"
     )
     waits, seen = [], set()
     for row in rows:
@@ -1064,8 +1064,9 @@ def _payer_waits(c, who, auth, loads, settings):
                 if payment.update or payment.exit_computer
                 else _fix("Open Providers", "#/settings/providers")
             )
-            text = f"{r['display_name'] or r['slug']}: {payment.wait_text(auth, who)}. {fixer} can help."
-            items.append({"bot": r["id"], "text": text, "fixes": [fix]})
+            name = r["display_name"] or r["slug"]
+            text = f"{name}: {payment.wait_text(auth, who)}. {fixer} can help."
+            items.append({"bot": r["id"], "name": name, "text": text, "fixes": [fix]})
             if len(items) == DIAGNOSTIC_LIMIT:
                 return _check("paid_by_wait", "Waiting for Paid by", "warn", "", items=items)
     return _check("paid_by_wait", "Waiting for Paid by", "warn", "", items=items) if items else None
@@ -1092,6 +1093,7 @@ def _lost_payers(c, who, auth):
         items.extend(
             {
                 "bot": row["bot"],
+                "name": row["display_name"] or row["slug"],
                 "text": f"{row['display_name'] or row['slug']} · {RUNTIME_LABELS.get(row['runtime'], row['runtime'])}",
                 "fixes": [_fix("Open agent settings", "#/bot/" + row["slug"] + "/settings")],
             }
@@ -2415,7 +2417,7 @@ def _whole_second(value):
 def release_history(c, since=None):
     """The releases this server ran and when it first started on each (backend/releases.py `record_start`), oldest
     first, as Health shows them to bots and people: only version and since, whatever else an entry may carry. Each
-    since is given to the whole second in UTC ("2026-11-17T08:03:11Z") so 500 entries stay within Health's 30 KB
+    since is given to the whole second in UTC ("2026-11-17T08:03:11Z") so the 500-entry history stays within its 30 KB
     guard; the stored record keeps its microseconds. Versions are never shortened. `since` (an ISO time) keeps the
     entries that started at or after it, compared at the stored precision so a fractional cutoff never hides a later
     start in the same second; a malformed one is refused with a 400."""

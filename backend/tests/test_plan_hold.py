@@ -1,7 +1,10 @@
 """Held agent payers expose the reset and the person who can help through Health."""
 
+import pytest
+
 from backend import agent_subscriptions, login_holds, readiness
 from backend import model_subscriptions as MS
+from backend.auth import Identity
 from backend.store import H
 from backend.tests.helpers.api import claim, get, post, restrict, unrelated_task_managers
 from backend.tests.helpers.credentials import setup
@@ -65,6 +68,35 @@ def test_a_held_exact_pick_names_its_reset_and_links_to_providers(api):
         verdict = readiness.can_run(c, "ops", "claude")
     assert verdict["can_run"] is False and not verdict.get("sign_in")
     assert verdict["link"] == "#/settings/providers"
+
+
+@pytest.mark.parametrize("via_assistant", [False, True])
+def test_health_issues_lists_payer_waits_and_losses(api, via_assistant):
+    plans(api)
+    store = api.app.state.store
+    with store.transaction() as c:
+        c.execute("UPDATE bots SET display_name='' WHERE id='ops'")
+        c.execute("UPDATE bots SET state='archived' WHERE id='finance'")
+        for bot in ("cpo", "finance", "deleted-bot"):
+            H.event(c, H.TICO_ACTOR, "agent_subscription.provider_removed", bot, {"runtime": "claude"})
+        name = H.resolve_bot(c, "cpo")["display_name"]
+    token = "ana-test"
+    if via_assistant:
+        token = "ana-assistant"
+        store.settings.test_identities[token] = Identity("human:ana", "owner", "ana@acme.example", via="assistant")
+
+    body = get(api, "health/issues", token)
+    [held] = [row for row in body["issues"] if row["kind"] == "paid_by_wait"]
+    [lost] = [row for row in body["issues"] if row["kind"] == "paid_by_unset"]
+    assert (held["bot"], held["name"], held["severity"]) == ("ops", "ops", "medium")
+    assert "next reset" in held["text"] and held["fix"].endswith("#/settings/providers")
+    assert (lost["bot"], lost["name"], lost["severity"]) == ("cpo", name, "medium")
+    assert lost["fix"].endswith("#/bot/cpo/settings")
+    assert body["counts"]["medium"] == sum(row["severity"] == "medium" for row in body["issues"])
+    if via_assistant:
+        assert body["actor"] == "human:ana" and isinstance(body["bots"], list)
+    else:
+        assert isinstance(body["bots"], int)
 
 
 def test_a_held_plan_stays_queued_until_its_hold_is_cleared(api):
