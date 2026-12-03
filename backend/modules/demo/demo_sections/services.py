@@ -573,7 +573,7 @@ def _runners(b):
     codex = {
         "installed": True,
         "authenticated": "ready",
-        "version": "0.9.3",
+        "version": "0.172.0",
         "models": ["gpt-6-luna"],
         "controls": ["interrupt", "new-session"],
     }
@@ -599,7 +599,7 @@ def _runners(b):
             "name": "Codex",
             "runtime": "codex",
             "installed": True,
-            "version": "0.9.3",
+            "version": "0.172.0",
             "managed": True,
             "source": "tools",
             "authenticated": "ready",

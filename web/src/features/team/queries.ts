@@ -351,6 +351,8 @@ export interface Model {
   efforts?: string[];
   default_effort?: string;
   deprecated?: boolean;
+  /** A Codex model's oldest Codex (backend/providers.py MODEL_CATALOG): an older one cannot run it. */
+  codex_min_version?: string;
 }
 export interface Harness {
   id: string;
@@ -508,6 +510,8 @@ export interface Runtime {
   /** 'ready' signed in, 'rejected' its login expired, 'missing' signed out. */
   authenticated?: string;
   account?: { email?: string } | null;
+  /** Its CLI's version line, as `--version` printed it ("codex-cli 0.172.0"). */
+  version?: string;
   weekly?: { used_percent?: number; resets_at?: string } | null;
 }
 
