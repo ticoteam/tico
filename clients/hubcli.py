@@ -1785,7 +1785,7 @@ def goal_hint(result):
     """One line after a bot files a task that serves no goal (it named none, nor took its parent's): its own live goal
     ids and the exact command that links the task to one. Says nothing when it has none, or when they cannot be read
     now."""
-    task = result.get("task") if isinstance(result, dict) else None
+    task = result.get("task", result) if isinstance(result, dict) else None
     if not isinstance(task, dict) or task.get("goal_id") or not task.get("id"):
         return
     from clients.tico import Client

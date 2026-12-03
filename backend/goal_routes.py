@@ -64,10 +64,15 @@ def strategy_visible(who, proposal, auth=None):
 
 
 def _hidden_owners(c, auth, who):
-    """The bots whose goals this caller may not read, as owner actors. The Strategy Owner reads every goal."""
+    """The bots whose goals this caller may not read, as owner actors, including the person a lease of the shared
+    Assistant reads as (Auth.run_viewer). The Strategy Owner reads every goal."""
     if who.role == "bot" and who.actor == G.AUTO_ACTOR:
         return set()
-    return {"bot:" + slug for slug in auth.unreadable_bots(c, who)}
+    hidden = {"bot:" + slug for slug in auth.unreadable_bots(c, who)}
+    viewer = auth.run_viewer(c, who)
+    if viewer is not who and viewer.role in ("human", "bot"):
+        hidden |= {"bot:" + slug for slug in auth.unreadable_bots(c, viewer)}
+    return hidden
 
 
 def hidden_goal_ids(c, auth, who, goal_ids):
@@ -77,9 +82,6 @@ def hidden_goal_ids(c, auth, who, goal_ids):
     if not ids or auth is None or who is None:
         return set()
     hidden = _hidden_owners(c, auth, who)
-    viewer = auth.run_viewer(c, who)
-    if viewer is not who and viewer.role in ("human", "bot"):
-        hidden |= _hidden_owners(c, auth, viewer)
     if not hidden:
         return set()
     marks = ",".join("?" * len(ids))

@@ -52,29 +52,29 @@
           "status_source": null
         },
         {
-          "actor": "bot:strategy-owner",
-          "created_at": "<time>",
-          "field": "status",
-          "goal_id": "<goal>",
-          "id": "<id5>",
-          "new": "green",
-          "note": "Activation 41% vs 40% needed on pace",
-          "old": null,
-          "status_by": "bot:strategy-owner",
-          "status_source": "auto"
-        },
-        {
           "actor": "human:ana",
           "actor_name": "Ana",
           "created_at": "<time>",
           "field": "checkin",
           "goal_id": "<goal>",
-          "id": "<id6>",
+          "id": "<id5>",
           "new": "on_track",
           "note": "On plan.",
           "old": null,
           "status_by": null,
           "status_source": null
+        },
+        {
+          "actor": "bot:strategy-owner",
+          "created_at": "<time>",
+          "field": "status",
+          "goal_id": "<goal>",
+          "id": "<id6>",
+          "new": "green",
+          "note": "Check-in today: on track",
+          "old": null,
+          "status_by": "bot:strategy-owner",
+          "status_source": "auto"
         }
       ],
       "id": "<goal>",
@@ -144,7 +144,7 @@
       "status": "green",
       "status_at": "<time>",
       "status_by_id": "bot:strategy-owner",
-      "status_note": "Activation 41% vs 40% needed on pace",
+      "status_note": "Check-in today: on track",
       "status_source": "auto",
       "suggest_at": null,
       "suggest_note": null,

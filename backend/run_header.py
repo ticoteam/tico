@@ -162,14 +162,16 @@ def for_turn(c: Any, auth: Any, attempt: Row, deadline: float = float("inf")) ->
         return [], 0  # the person it acts for cannot be resolved now: never the bot's rights instead
     # The task the run was recorded for (a carrier in one task's room may start another's run), or a Make page target.
     task_id = str(making.get("id") or row["task_id"] or "")
-    # The org rules the bot follows reach an ordinary turn in its standing context (backend/learned.py `ambient`); a
-    # turn handed none (a relationship or customer turn, most with no task) gets them here.
+    # The org rules the bot follows reach an ordinary turn in its standing context (backend/learned.py `ambient`);
+    # when Standing is empty (relationship turns) or trimmed all rules under a very long strategy, include them here.
     learned: Any = attempt.get("learned")
-    standing = isinstance(learned, dict) and bool(cast(Row, learned).get("strategy"))
+    standing_rules = isinstance(learned, dict) and "Rules you always follow:" in str(
+        cast(Row, learned).get("strategy") or ""
+    )
     if task_id:
-        lines = card(c, auth, who, bot, task_id, making=bool(making), rules=not standing)
+        lines = card(c, auth, who, bot, task_id, making=bool(making), rules=not standing_rules)
     else:
-        lines = [] if standing else _listed("Rules you always follow:", _org_rule_lines(c, bot[len("bot:") :]))
+        lines = [] if standing_rules else _listed("Rules you always follow:", _org_rule_lines(c, bot[len("bot:") :]))
     # Their own Assistant turn, a Make page one included, or the Assistant's voice session in a private call in their
     # own chat (Auth.assistant_principal), which gets the same snapshot their own chat does.
     if acting is None:
