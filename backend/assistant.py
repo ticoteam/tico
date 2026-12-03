@@ -324,6 +324,8 @@ PERSON = [
         (None, r"/api/v2/letters/(settings|outboxes/[^/]+/grants/[^/]+/[^/]+|bots/[^/]+/settings)"),
         ("POST", r"/api/v2/inbound/company-connection"),
         ("PUT", r"/api/v2/system/storage"),
+        # Letting a bot view the app grants it a permission (backend/app_view.py): the owner's or admin's own tap.
+        ("POST", r"/api/v2/bots/[^/]+/app-view"),
         # Raw SQL reads past the per-person privacy views, and the person's postal mail takes their own tap to lend.
         (None, r"/api/v2/sql"),
         (None, r"/api/v2/postal/addresses/[^/]+/grants/(bot|person)/[^/]+"),
@@ -760,6 +762,9 @@ _PROPOSABLE = [
         ("POST", r"/api/v2/updates/[^/]+/reply"),
         ("POST", r"/api/v2/assistant/batch"),
         ("POST", r"/api/v2/seats/batch"),
+        # A hire spends on each seat it fills: the Assistant's run answers it with a card (CARD), confirmed here.
+        ("POST", r"/api/v2/seats/[^/]+/hire"),
+        ("POST", r"/api/v2/team-build/hire"),
         ("POST", r"/api/v2/bots"),
         ("POST", r"/api/v2/bots/[^/]+/(archive|definition|owners|co-owners|updates|goals)"),
         ("POST", r"/api/v2/bots/[^/]+/(assignment|placement)"),
@@ -795,7 +800,6 @@ _PROPOSABLE_AGENT_OPS = [
         (None, r"/api/v2/me/signature"),
         ("POST", r"/api/v2/access/owner"),
         ("POST", r"/api/v2/enrollments"),
-        ("POST", r"/api/v2/seats/[^/]+/hire"),
         # A webhook moved to another destination while it holds secret headers (app.py `destination_card`).
         ("POST", r"/api/v2/webhooks/[^/]+/update"),
         # Settings a person may change only with a yes (backend/settings_entries.py, confirm): none hands back a secret, and

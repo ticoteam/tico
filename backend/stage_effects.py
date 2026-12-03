@@ -294,6 +294,10 @@ def undo(conn: "sqlite3.Connection", task: Row, by: str, note: str, *, sub_tasks
         }
     )
     for filed in filed_open(conn, visit["id"]):
-        if merged_work(conn, filed) or not (sub_tasks or filed in handoffs):
+        if (
+            merged_work(conn, filed)
+            or not (sub_tasks or filed in handoffs)
+            or task_engine.kept_for_person(conn, by, filed)
+        ):
             continue
         task_engine.move(conn, filed, task_engine.CLOSED, by, note, cascade=True)

@@ -26,7 +26,7 @@ def test_the_migration_keeps_a_silent_bot_at_thirty_days_and_refuses_values_outs
     assert dict(c.execute("SELECT bot, every_days FROM update_settings")) == {"on": 7, "weekly": 7, "off": 30}
     c.execute("INSERT INTO update_settings(bot) VALUES('new')")
     assert c.execute("SELECT every_days FROM update_settings WHERE bot='new'").fetchone()[0] == 7
-    for bad in (0, 31):
+    for bad in (0, 31, 1.5, "often"):
         with pytest.raises(sqlite3.IntegrityError):
             c.execute("UPDATE update_settings SET every_days=? WHERE bot='on'", (bad,))
 
@@ -37,7 +37,7 @@ def test_every_days_is_read_and_written_beside_the_switches(api):
     assert saved == {"bot": "ops", "daily": True, "weekly": True, "every_days": 14}
     post(api, "bots/ops/updates", {"weekly": False})
     assert get(api, "bots/ops/updates")["every_days"] == 14, "a switch alone keeps the cadence"
-    for bad in (0, 31):
+    for bad in (0, 31, True, "7", 7.5):
         post(api, "bots/ops/updates", {"every_days": bad}, expected=422)
     with api.app.state.store.transaction() as c:
         for bad in (0, 31, True, "7"):

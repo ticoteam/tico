@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 from urllib.parse import quote
 
-from clients.cli_spec import Arg, Command, Group
+from clients.cli_spec import Arg, Command, Group, whole
 from clients.commands._registry import tool
 from clients.commands._schemas import _key, _s
 
@@ -282,7 +282,7 @@ def update_settings(api, args):
     flag = lambda v: v if isinstance(v, bool) else str(v).lower() in ("on", "true", "1", "yes")
     body: dict[str, bool | int] = {k: flag(args[k]) for k in ("daily", "weekly") if args.get(k) is not None}
     if args.get("every_days") is not None:
-        body["every_days"] = int(args["every_days"])
+        body["every_days"] = args["every_days"]  # a whole number (cli_spec.whole); the API refuses any other
     return api.post("bots/" + args["bot"] + "/updates", body, key=_key(args))
 
 
@@ -890,6 +890,7 @@ UPDATE_AFTER_CREATE = (
         args=(
             Arg("daily", choices=("on", "off"), action="store"),
             Arg("weekly", choices=("on", "off"), action="store"),
+            Arg("every_days", type=whole, action="store"),
         ),
         example="tico update settings builder --every-days 14",
     ),

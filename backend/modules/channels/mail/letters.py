@@ -28,7 +28,7 @@ from pydantic import Field
 
 from clients import gateway as G
 from backend import api_routing, blobs, gateway_connection, hubdb as H, lifecycle, task_asks
-from backend.auth import bot_identity, delegated_unconfirmed, validate_identity
+from backend.auth import bot_identity, delegated_unconfirmed, not_in_person, validate_identity
 from backend.deps import Injected
 from backend.models import Contract
 from backend.store import Problem
@@ -102,7 +102,9 @@ def admin(auth, who):
 
 
 def require_admin(auth, who):
-    if not admin(auth, who) or delegated_unconfirmed(who):
+    """An owner or admin in person, or on their own tap of a Confirm card. Its GET routes (the sending grants, the
+    connection check) never meet backend/assistant.py `allowed`, so no unconfirmed delegate passes here."""
+    if not admin(auth, who) or not_in_person(who, tap=True):
         raise Problem("forbidden", "An owner or admin grants Letters out access and changes its settings", 403)
 
 

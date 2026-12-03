@@ -27,9 +27,10 @@ def cooling(monkeypatch, *bots):
     monkeypatch.setattr(holds, "why", why)
 
 
-def observed(c, bot, reason, payer=None):
-    """The claim's last look at this bot's queued work (queue_refusals), as the scheduler writes it."""
-    value = {"bot": bot, "reason": reason, **({"payer": payer} if payer else {})}
+def observed(c, bot, reason, payer=None, job=None):
+    """The claim's last look at this bot's queued work (queue_refusals), as the scheduler writes it: `job` is the queued
+    job it refused."""
+    value = {"bot": bot, "reason": reason, "job": job, **({"payer": payer} if payer else {})}
     c.execute(
         "INSERT INTO registry_metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
         (queue_refusals.KEY + bot, json.dumps(value)),
@@ -84,7 +85,9 @@ def test_a_released_request_refused_for_its_plan_does_not_hold_the_queue(api, re
             (json.dumps({"warm": True, "waited": 0, "at": H.now()}), job),
         )
         assert updates.dispatch(c, MORNING) is None, "released and not refused: it is out and holds the queue"
-        observed(c, first, reason, {"plan": "Claude", "until": "2026-09-29T18:00:00Z"})
+        observed(c, first, reason, {"plan": "Claude", "until": "2026-09-29T18:00:00Z"}, job="another-job")
+        assert updates.dispatch(c, MORNING) is None, "another of its jobs refused says nothing of this one"
+        observed(c, first, reason, {"plan": "Claude", "until": "2026-09-29T18:00:00Z"}, job=job)
         second = updates.dispatch(c, MORNING)
         assert second and second != first, "refused for its plan: the queue asks the next bot meanwhile"
         assert row(c, first)["state"] == "sent", "it is still out, and posts when its plan frees up"
@@ -105,6 +108,26 @@ def test_a_manager_does_not_wait_on_a_report_waiting_out_its_plan(api):
         assert not updates.waits_on_reports(c, row(c, boss)), "one waiting out its plan does not"
 
 
+def test_a_manager_does_not_wait_on_a_report_whose_sent_request_waits_out_its_plan(api):
+    store = api.app.state.store
+    analyst, boss = "ops", "cpo"
+    with store.transaction() as c:
+        c.execute("UPDATE bot_config SET reports_to=? WHERE bot=?", (boss, analyst))
+    with store.transaction() as c:
+        updates.build_queue(c, "2026-09-29", "daily")
+        c.execute("UPDATE update_queue SET state='skipped' WHERE bot NOT IN (?,?)", (analyst, boss))
+        assert updates.dispatch(c, MORNING) == analyst, "the report is asked first"
+        job = c.execute("SELECT id FROM jobs WHERE bot_id=? ORDER BY rowid DESC LIMIT 1", (analyst,)).fetchone()[0]
+        c.execute(
+            "UPDATE jobs SET held=0,released=? WHERE id=?",
+            (json.dumps({"warm": True, "waited": 0, "at": H.now()}), job),
+        )
+        assert updates.waits_on_reports(c, row(c, boss)), "a report out and running holds its manager"
+        observed(c, analyst, "payer_wait", {"plan": "Claude", "until": "2026-09-29T18:00:00Z"}, job=job)
+        assert updates.dispatch(c, MORNING) == boss, "its plan's wait may last all day: the manager writes now"
+        assert row(c, analyst)["state"] == "sent"
+
+
 def test_saved_label_names_a_usage_limit_or_a_paid_by_wait(api, monkeypatch):
     from backend.tests.helpers.api import assign, ready, runner
 
@@ -112,15 +135,21 @@ def test_saved_label_names_a_usage_limit_or_a_paid_by_wait(api, monkeypatch):
     assign(api, machine, "ops")
     ready(api, machine, ["ops"])
     settings = api.app.state.store.settings
+    own, other = {"id": "j-own"}, {"id": "j-other"}
+    generic = "Saved — waiting: " + wait_reasons.say("payer_wait")[0]
     with api.app.state.store.transaction() as c:
         label, _ = views.queued_label(c, "ops", views.machine(c, "ops"), settings)
         assert label == "Saved — queued"
-        observed(c, "ops", "payer_wait", {"plan": "Claude", "until": "2026-09-29T18:00:00Z"})
-        label, _ = views.queued_label(c, "ops", views.machine(c, "ops"), settings)
+        observed(c, "ops", "payer_wait", {"plan": "Claude", "until": "2026-09-29T18:00:00Z"}, job="j-own")
+        label, _ = views.queued_label(c, "ops", views.machine(c, "ops"), settings, job=own)
         assert label.startswith("Saved — waiting: It hit its Claude usage limit (resets "), label
-        observed(c, "ops", "payer_wait")
-        label, _ = views.queued_label(c, "ops", views.machine(c, "ops"), settings)
-        assert label == "Saved — waiting: " + wait_reasons.say("payer_wait")[0]
+        # The refused job can be other, private work of the same bot: its plan and reset stay on its own label.
+        for job in (other, None):
+            label, _ = views.queued_label(c, "ops", views.machine(c, "ops"), settings, job=job)
+            assert label == generic and "Claude" not in label, label
+        observed(c, "ops", "payer_wait", job="j-own")
+        label, _ = views.queued_label(c, "ops", views.machine(c, "ops"), settings, job=own)
+        assert label == generic
         c.execute("DELETE FROM registry_metadata WHERE key=?", (queue_refusals.KEY + "ops",))
     cooling(monkeypatch, "ops")
     with api.app.state.store.read() as c:

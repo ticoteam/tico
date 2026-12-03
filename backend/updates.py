@@ -303,7 +303,7 @@ def _holding(c, row, chart=None, seen=frozenset()):
         f"SELECT * FROM update_queue WHERE kind=? AND day=? AND bot IN ({marks})", (row["kind"], row["day"], *reports)
     ).fetchall()
     # A report waiting out a usage limit or its plan may wait all day: its manager writes without it.
-    rows = [r for r in rows if not (r["state"] == "queued" and (r["reason"] or "").startswith(WAIT_PREFIX))]
+    rows = [r for r in rows if not _report_waiting(c, r)]
     if not any(r["state"] in ("queued", "sent") for r in rows):
         return False, False
     if any(
@@ -422,12 +422,27 @@ def _would_wait(c, bot):
     return None
 
 
-def _payer_waiting(c, bot):
-    """Whether the claim's last look at this bot's queued work found it waiting on its Paid by plan or a usage limit
-    (queue_refusals, the observation Health and the chat read)."""
+def _job_waiting(c, bot, job_id):
+    """Whether the claim's last look at this bot's queued work found this very job waiting on its Paid by plan or a
+    usage limit (queue_refusals, the observation Health and the chat read). A refusal of another of its jobs says
+    nothing of this one."""
     from . import queue_refusals
 
-    return queue_refusals.state(c, bot).get("reason") in PAYER_WAITS
+    seen = queue_refusals.state(c, bot)
+    return bool(job_id) and seen.get("job") == job_id and seen.get("reason") in PAYER_WAITS
+
+
+def _report_waiting(c, row):
+    """Whether a report's request waits out a usage limit or its plan: queued and passed over for it, or sent and its
+    released job refused for it. Either may wait all day."""
+    if row["state"] == "queued":
+        return (row["reason"] or "").startswith(WAIT_PREFIX)
+    if row["state"] != "sent" or not row["message_id"]:
+        return False
+    job = c.execute(
+        "SELECT id FROM jobs WHERE message_id=? AND state='queued' AND held=0", (row["message_id"],)
+    ).fetchone()
+    return bool(job) and _job_waiting(c, row["bot"], job["id"])
 
 
 def meeting_reader(who):
@@ -514,7 +529,7 @@ def settle_sent(c, row):
             return False
         return True
     job = c.execute(
-        "SELECT j.state, j.held, j.wake_class, j.released, a.state attempt_state FROM jobs j "
+        "SELECT j.id, j.state, j.held, j.wake_class, j.released, a.state attempt_state FROM jobs j "
         "LEFT JOIN attempts a ON a.id=j.attempt_id WHERE j.message_id=?",
         (row["message_id"],),
     ).fetchone()
@@ -555,7 +570,7 @@ def settle_sent(c, row):
         _finish(c, row, "missed", "its run did not end")
         return False
     # Released but refused for its plan or a usage limit: it starts when that clears, so the queue moves on meanwhile.
-    return not (job and job["state"] == "queued" and not job["held"] and _payer_waiting(c, row["bot"]))
+    return not (job and job["state"] == "queued" and not job["held"] and _job_waiting(c, row["bot"], job["id"]))
 
 
 def learning_feedback(c, row, posted=None):

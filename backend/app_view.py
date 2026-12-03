@@ -194,21 +194,21 @@ def app_view_setting(request: Request, bot: str, deps: Injected) -> dict[str, An
     **api_v2(
         "Bots",
         "setBotAppView",
-        "Turn Can view the app (read only) on or off for a bot: an owner or admin. Off ends its open views",
+        "Turn Can view the app (read only) on or off for a bot: an owner or admin, as themselves. Off ends its open views",
     ),
 )
 def app_view_turn(request: Request, bot: str, body: M.BotAppView, deps: Injected) -> dict[str, Any]:
-    """Turn “Can view the app (read only)” on or off for a bot: an owner or admin, or their Assistant's turn on their
-    words (it only reads, so backend/assistant.py `allowed` runs it); Agent Ops for them only on their confirmed card."""
+    """Turn “Can view the app (read only)” on or off for a bot: an owner or admin in person, or on their own tap of a
+    Confirm card. It grants the bot a permission, so no unconfirmed delegate turns it (backend/assistant.py PERSON)."""
     store: Any = deps.store
     auth: Any = deps.auth
     from . import views as _views_untyped
-    from .auth import delegated_unconfirmed
+    from .auth import not_in_person
 
     views: Any = _views_untyped
     who: Identity = request.state.identity
     views.human_only(who)
-    if not auth.bot_admin(who) or who.support or delegated_unconfirmed(who):
+    if not auth.bot_admin(who) or who.support or not_in_person(who, tap=True):
         raise Problem("forbidden", "Only an owner or an admin lets a bot view the app", 403)
     with store.transaction() as c:
         bot_row = bot_id(c, auth, who, bot)

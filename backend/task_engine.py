@@ -1385,6 +1385,22 @@ def _may_go_back_to(conn: "sqlite3.Connection", by: str, row: Row, target: Row) 
         )
 
 
+def _human_protected(row: Row) -> bool:
+    """A task that waits on a person: in a stage moved by hand or one a person owns, or held by a person (an assignee
+    stage's person). No bot closes it, by itself or with what filed it."""
+    stage = row.get("stage") or {}
+    return bool(stage.get("by_hand") or is_human(stage.get("owner")) or is_human(row.get("owner_id")))
+
+
+def kept_for_person(conn: "sqlite3.Connection", by: str, task_id: str) -> bool:
+    """Whether a close cascading from what filed `task_id` leaves it open: the close is a bot's and the task waits on a
+    person (`_human_protected`). A person's close takes everything under it."""
+    if not is_bot(by):
+        return False
+    row = task(conn, task_id)
+    return row is not None and _human_protected(row)
+
+
 def _may_close(conn: "sqlite3.Connection", by: str, row: Row) -> None:
     """A bot can't close a person's request it does not own (C8): a task a person asked for that no task filed. It asks
     the person why it can't be done, and they close it or reassign it. A person closes anything; a bot closes its own
@@ -1392,13 +1408,12 @@ def _may_close(conn: "sqlite3.Connection", by: str, row: Row) -> None:
     on a person: in a stage moved by hand or one a person owns, its owner bot included."""
     if not is_bot(by):
         return
-    stage = row.get("stage") or {}
-    if stage.get("by_hand") or is_human(stage.get("owner")):
+    if _human_protected(row):
         _refuse(
             conn,
             by,
             "task_needs_person",
-            f"This task waits on a person in {stage.get('name')}; ask them, or snooze it.",
+            f"This task waits on a person in {(row.get('stage') or {}).get('name')}; ask them, or snooze it.",
             row["id"],
             row=row,
             then=("ask", "snooze"),
@@ -1899,8 +1914,8 @@ def _close_under(conn: "sqlite3.Connection", task_id: str, by: str, note: str) -
         (task_id,),
     ).fetchall()
     for child, status in children:
-        if status == "open" and stage_effects.merged_work(conn, child):
-            continue
+        if status == "open" and (stage_effects.merged_work(conn, child) or kept_for_person(conn, by, child)):
+            continue  # its work is in the code, or it waits on a person a bot's close does not override
         if status == "open":
             move(conn, child, CLOSED, by, note, cascade=True)
         else:

@@ -21,7 +21,8 @@ def test_update_settings_sends_on_and_off_as_typed(monkeypatch):
 def test_update_settings_sends_every_days_as_a_number(monkeypatch):
     result = run_line(["update", "settings", "builder", "--every-days", "14"], monkeypatch)
     assert result["http"][-1] == ["POST", "bots/builder/updates", {"every_days": 14}]
-    assert run_line(["update", "settings", "builder", "--every-days", "often"], monkeypatch)["exit"] != 0
+    for bad in ("often", "14.0", "+14", "1_4", "-3"):
+        assert run_line(["update", "settings", "builder", "--every-days", bad], monkeypatch)["exit"] != 0, bad
 
 
 def test_update_redo_takes_day_and_bots_as_flags(monkeypatch):

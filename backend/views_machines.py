@@ -955,7 +955,7 @@ def queued_label(
     V = _V()
     from .start_places import computer_hold  # pyright: ignore[reportUnknownVariableType] - start_places is partly untyped: computer_hold
     from .cloud_machines import resting  # pyright: ignore[reportUnknownVariableType] - cloud_machines is partly untyped: resting
-    from . import org_turns, queue_refusals
+    from . import org_turns, queue_refusals, wait_reasons
 
     asleep = cast("dict[str, Any]", location.get("machine") or {}).get("runner_id") in resting(c)
     bot_state = H.bot(c, bot)["state"]
@@ -994,9 +994,13 @@ def queued_label(
     elif kind := holds.why(c, bot, kinds=(holds.USAGE_LIMIT,)):
         # Its login waits out a usage limit (the claim's cooling_off), which holds.SAVED leaves out.
         label = "Saved — waiting: " + holds.words(c, bot, kind, job)
-    elif queue_refusals.state(c, bot).get("reason") == "payer_wait":  # pyright: ignore[reportUnknownMemberType] - untyped queue_refusals.state
-        # The claim's last look found its Paid by plan unable to take the turn now.
-        label = "Saved — waiting: " + queue_refusals.wait_words(c, bot, "payer_wait")  # pyright: ignore[reportUnknownMemberType] - untyped queue_refusals.wait_words
+    elif (seen := cast("dict[str, Any]", queue_refusals.state(c, bot))).get("reason") == "payer_wait":  # pyright: ignore[reportUnknownMemberType] - untyped queue_refusals.state
+        # The claim's last look found its Paid by plan unable to take the turn now. The refused job can be other,
+        # private work of this bot: its plan, reset and turns are said only on that job's own label.
+        own = job is not None and seen.get("job") == job["id"]
+        label = "Saved — waiting: " + (
+            (own and str(queue_refusals.limit_words(seen.get("payer")))) or wait_reasons.say("payer_wait")[0]  # pyright: ignore[reportUnknownMemberType] - untyped queue_refusals.limit_words
+        )
     elif settings and org_turns.admission(c)['at_stop']:  # pyright: ignore[reportUnknownMemberType] - untyped org_turns.admission
         # Admission only: queued labels must not classify every bot's readiness and spend on each chat/status poll.
         label = 'Saved — ' + org_turns.REASON
