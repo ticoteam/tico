@@ -737,9 +737,11 @@ def _acting(request: Request, c, who, ref, metadata_only=False):
     delegate = _services(request).delegate
     if ref:
         return delegate(c, who, ref)
-    if who.role not in ("owner", "human") or who.via not in ("", "botops", "assistant"):
+    if who.role not in ("owner", "human") or who.via not in ("", "botops", "tools-owner", "assistant"):
         raise Problem(
-            "forbidden", "A person stores a credential, or Agent Ops or their Assistant for the person who asked", 403
+            "forbidden",
+            "A person stores a credential, or Agent Ops, the Tools Owner or their Assistant for the person who asked",
+            403,
         )
     return who
 
@@ -767,7 +769,7 @@ def set_credential(request: Request, body: CredentialSet, deps: Injected):
         if (
             own
             or (body.on_behalf_of and caller.role == "bot")
-            or (caller.via in ("botops", "assistant") and caller.attempt_id)
+            or (caller.via in ("botops", "tools-owner", "assistant") and caller.attempt_id)
         ):
             turn = _turn_of(c, caller)
             stored["redacted"] = (
