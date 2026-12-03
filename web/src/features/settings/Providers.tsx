@@ -178,6 +178,17 @@ function resetCreditsText(credits: ResetCredits) {
     .join(', ');
 }
 
+type ModelWeek = NonNullable<NonNullable<Subscription['usage']>['models']>[number];
+
+function modelWeeksText(models: readonly ModelWeek[]) {
+  return models
+    .map(({ model, used_percent, resets_at }) => {
+      const pct = used_percent == null ? '' : ` ${Number(used_percent.toFixed(1))}%`;
+      return `${model}${pct}${resets_at ? ` (resets ${fmtDate(resets_at)})` : ''}`;
+    })
+    .join(', ');
+}
+
 function creditsWord(count: number | undefined) {
   return count ? ` · ${count} reset credit${count === 1 ? '' : 's'}` : '';
 }
@@ -240,7 +251,9 @@ function ProviderRow({
   const badge = providerBadge(s);
   const atLimit = atUsageLimit(s) || !!s.usage?.quota_hold_until;
   const credits = s.usage?.reset_credits;
-  const expandable = !!badge.detail || agents.length > 0 || (plan && s.max_live_turns !== undefined) || !!credits?.options.length;
+  const modelWeeks = s.usage?.models ?? [];
+  const expandable =
+    !!badge.detail || agents.length > 0 || (plan && s.max_live_turns !== undefined) || !!credits?.options.length || modelWeeks.length > 0;
   const { primary, customName, tokenPreview, by } = planDisplay(s, pooled);
   const byWhen = s.reconnect_by && !needsReconnect(s) && fmtDate(s.reconnect_by);
   const manage = admin || own;
@@ -308,6 +321,7 @@ function ProviderRow({
           {badge.detail && <Line label="State">{badge.detail}</Line>}
           {plan && s.max_live_turns !== undefined && <Line label="Max live turns">{s.max_live_turns}</Line>}
           {!!credits?.options.length && <Line label="Reset credits">{resetCreditsText(credits)}</Line>}
+          {modelWeeks.length > 0 && <Line label="Model weeks">{modelWeeksText(modelWeeks)}</Line>}
           {agents.length > 0 && (
             <Line label="Picked by">
               {agents.map((a, i) => (

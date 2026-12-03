@@ -664,6 +664,29 @@ describe('Settings › Providers › a subscription', () => {
     const waiting = (await screen.findByTitle('Plan Three')).closest('.g-provider') as HTMLElement;
     expect(waiting.textContent).toContain('Waiting for a computer to report · 3 reset credits');
   });
+
+  it("a Claude plan's own model weeks show in its facts, each with its percentage", async () => {
+    serve((url) => (url.startsWith('/api/v2/access') ? ok(ACCESS) : { status: 404, body: { detail: 'not_found' } }));
+    const kind = { connect: true, help: '', kind: 'claude_login' as const, label: 'Claude', owned: true, paste: false, runtime: 'claude' as const, secret_label: '' };
+    const ends = '2031-03-04T10:00:00+00:00';
+    const usage: NonNullable<Subscription['usage']> = {
+      window: 'week', used_pct: 40, cost_usd_month: null, resets_at: null,
+      models: [{ model: 'Opus', used_percent: 100, resets_at: ends }, { model: 'Sonnet', used_percent: 12.5, resets_at: ends }],
+    };
+    const plan = listedPlan({ id: 's1', kind: 'claude_login', name: 'Plan One', label: 'Claude', owner_id: 'human:p2', owner_name: 'Ben Sample', usage });
+    const bare = { ...plan, id: 's2', name: 'Plan Two', usage: { ...usage, models: undefined } };
+    queryClient.setQueryData(subscriptionsQuery.queryKey, plansList({ kinds: [kind], subscriptions: [plan, bare] }));
+    queryClient.setQueryData(computersQuery.queryKey, []);
+    queryClient.setQueryData(accessQuery.queryKey, ACCESS);
+    show(<Providers open="s1" />, '/settings/providers?open=s1');
+    const facts = await screen.findByText('Model weeks');
+    expect(facts.parentElement?.textContent).toBe(`Model weeksOpus 100% (resets ${fmtDate(ends)}), Sonnet 12.5% (resets ${fmtDate(ends)})`);
+    // The plan's own week stays on its row.
+    expect(((await screen.findByTitle('Plan One')).closest('.g-provider') as HTMLElement).textContent).toContain('40% of week');
+    // A plan with no model weeks has no facts to open for them.
+    const other = (await screen.findByTitle('Plan Two')).closest('.g-provider') as HTMLElement;
+    expect(within(other).queryByRole('link', { name: 'Plan Two' })).toBeNull();
+  });
 });
 
 describe('Settings › Security', () => {
