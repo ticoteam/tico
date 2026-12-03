@@ -652,6 +652,10 @@ SCHEMAS.update(
                 "maker": "s",
                 "description": "s",
                 "meeting": {"type": "boolean", "description": "Meetings may reply on it"},
+                "codex_min_version": {
+                    "type": "string",
+                    "description": "A Codex model's oldest Codex release that runs it",
+                },
                 "tier": {
                     **obj({"level": "n", "fast": "b", "version": "s", "auto": "b"}),
                     "description": "A Tico Gateway tier's version: its level (gateway.levels), fast or not",

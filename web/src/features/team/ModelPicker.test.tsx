@@ -4,14 +4,17 @@ import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { queryClient } from '@/data';
 import { ModelPicker } from './ModelPicker';
-import { agentQuery, computersQuery, modelsQuery, type AgentRow, type Computer, type Models } from './queries';
+import type { ModelChoices } from '@/api/schema';
+import { agentQuery, computersQuery, modelsQuery, type AgentRow, type Computer } from './queries';
 
-const models: Models = {
+const models: ModelChoices = {
   models: [
     { id: 'gpt-6.2-sol', label: 'gpt 6.2 sol', provider: 'openai', harnesses: ['codex'], codex_min_version: '0.166.0' },
     { id: 'gpt-6-luna', label: 'gpt 6 luna', provider: 'openai', harnesses: ['codex'], codex_min_version: '0.155.0' },
   ],
   harnesses: [{ id: 'codex', name: 'Codex' }],
+  default: {},
+  enabled_providers: ['openai'],
 };
 const computer = (version: string): Computer => ({
   id: 'r1',
