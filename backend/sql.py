@@ -1277,9 +1277,11 @@ def guarded(c, auth, who, inner, function, columns=None, unseen=None, private=No
         "jobs": f"{bots_visible('bot_id')} AND {by_message}",
         # A run with a job is read with its job; one recorded with no lease (the demo seed, a run from before leases)
         # with its bot and the message that started it. Either way its task, when it has one, must be readable too.
+        # CASE WHEN avoids SQLite's MULTI-INDEX OR plan on attempts(task_id), which would scan and sort all attempts
+        # instead of streaming attempts_created_id in (created_at DESC, id DESC) order for LIMIT queries.
         "attempts": (
             f"(CASE WHEN job_id IS NULL THEN {bots_visible('bot_id')} AND (message_id IS NULL OR {by_message}) "
-            f"ELSE {by_job} END) AND (task_id IS NULL OR {by_task}) AND " + attempt_gate
+            f"ELSE {by_job} END) AND (CASE WHEN task_id IS NULL THEN 1 ELSE {by_task} END) AND " + attempt_gate
         ),
         "job_recovery": by_job + " AND " + by_attempt,
         "attempt_events": by_attempt

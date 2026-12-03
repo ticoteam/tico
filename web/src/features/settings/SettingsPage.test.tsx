@@ -1,4 +1,4 @@
-import { CancelledError, notifyManager, QueryClientProvider } from '@tanstack/react-query';
+import { notifyManager, QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider, useSearch } from '@tanstack/react-router';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
@@ -80,7 +80,7 @@ const NO_DIRECTORY: DirectoryView = {
 };
 
 /** `load`: the route's loader; what it throws goes to the router's error component (the app's is the shell's PageFault). */
-function show(node: ReactNode, at: string, load?: () => Promise<unknown>) {
+function show(node: ReactNode, at: string, load?: () => unknown) {
   const root = createRootRoute({
     loader: load,
     errorComponent: () => <p>The router’s fault page</p>,
@@ -236,19 +236,62 @@ describe('Settings', () => {
     expect(screen.getByRole('link', { name: 'General' })).toBeTruthy();
   });
 
-  it('a section that does not load goes to the router’s fault page', async () => {
-    serve(() => ({ status: 500, body: { error: { code: 'down', detail: 'down' } } }));
+  it('keeps the section list up and shows an inline fault with Try again when a section fails to load', async () => {
+    let calls = 0;
+    serve((url) => {
+      if (!url.startsWith('/api/v2/history')) return undefined;
+      calls += 1;
+      return calls <= 2
+        ? { status: 500, body: { error: { code: 'down', detail: 'down' } } }
+        : ok({ items: [], names: {}, next: null });
+    });
     show(<SettingsPage section="history" />, '/settings/history', () => loadSection(queryClient, 'history'));
-    expect(await screen.findByText('The router’s fault page')).toBeTruthy();
+    expect(await screen.findByText('History did not load')).toBeTruthy();
+    // The section list stays beside the fault so the person can still switch sections or retry.
+    expect(screen.getByRole('link', { name: 'General' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText('Nothing yet')).toBeTruthy();
   });
 
-  it('completes the section load when a shell observer cancels a shared read', async () => {
-    const read = vi.spyOn(queryClient, 'ensureQueryData').mockRejectedValueOnce(new CancelledError({ revert: true }));
-    try {
-      await expect(loadSection(queryClient, 'general')).resolves.toBeUndefined();
-    } finally {
-      read.mockRestore();
-    }
+  it('loads a slow section in place without blocking the Settings nav or fetching access until searching', async () => {
+    let finish!: (reply: Reply) => void;
+    serve((url) => {
+      if (url.startsWith('/api/v2/history')) return new Promise<Reply>((resolve) => (finish = resolve));
+      return undefined;
+    });
+    expect(loadSection(queryClient, 'history')).toBeUndefined();
+    show(<SettingsPage section="history" />, '/settings/history', () => loadSection(queryClient, 'history'));
+    // The nav renders at once while only the section body waits on History.
+    expect(await screen.findByRole('link', { name: 'General' })).toBeTruthy();
+    expect(screen.getByRole('status', { name: 'Loading' })).toBeTruthy();
+    expect(read.some((url) => url.startsWith('/api/v2/access'))).toBe(false);
+    await act(async () => finish(ok({ items: [], names: {}, next: null })));
+    expect(await screen.findByText('Nothing yet')).toBeTruthy();
+  });
+
+  it('waits on access before showing search results for a non-owner admin and hides head actions while loading', async () => {
+    let finishAccess!: (reply: Reply) => void;
+    let finishHealth!: (reply: Reply) => void;
+    queryClient.setQueryData(['me'], { id: 'human:p2', email: 'ben@example.test', role: 'human' });
+    serve((url) => {
+      if (url.startsWith('/api/v2/health')) return new Promise<Reply>((resolve) => (finishHealth = resolve));
+      if (url.startsWith('/api/v2/access')) return new Promise<Reply>((resolve) => (finishAccess = resolve));
+      if (url.startsWith('/api/v2/settings/catalog')) {
+        return ok({ settings: [{ key: 'screening.mail', name: 'Mail screening', where: 'Security', card: '#/settings/security/set-screening-card', who: 'admin' }] });
+      }
+      return undefined;
+    });
+    show(<SettingsPage section="health" />, '/settings/health');
+    expect(await screen.findByRole('link', { name: 'General' })).toBeTruthy();
+    // Head action does not flash before Health finishes loading.
+    expect(screen.queryByRole('button', { name: 'Check now' })).toBeNull();
+    // Search waits for access rather than flashing "No settings found" for an admin.
+    fireEvent.change(screen.getByLabelText('Search settings'), { target: { value: 'mail' } });
+    await waitFor(() => expect(finishAccess).toBeTypeOf('function'));
+    expect(screen.queryByText('No settings found')).toBeNull();
+    await act(async () => finishAccess(ok({ ...ACCESS, you: 'admin' })));
+    expect(await screen.findByRole('link', { name: 'Mail screening' })).toBeTruthy();
+    await act(async () => finishHealth(ok({ checked: '2026-12-01T00:00:00Z', attention: 0, checks: [], stuck: [], computers: [] })));
   });
 
   it('says so when there are no API tokens', async () => {
