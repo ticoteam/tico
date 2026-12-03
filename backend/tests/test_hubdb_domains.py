@@ -422,6 +422,7 @@ MOVED = {
         "human_roles",
         "task_create",
         "title_key",
+        "find_similar",
         "_same_title",
         "AUTOMATION_TURN",
         "_reuse_occurrence",

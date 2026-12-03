@@ -531,6 +531,7 @@ from .hubdb_tasks import (
     human_roles as human_roles,
     task_create as task_create,
     title_key as title_key,
+    find_similar as find_similar,
     _same_title as _same_title,
     AUTOMATION_TURN as AUTOMATION_TURN,
     _reuse_occurrence as _reuse_occurrence,
