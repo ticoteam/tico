@@ -120,9 +120,9 @@ def test_every_page_the_app_reaches_has_an_owner_in_a_new_company(api):
         'risk',
         'messaging',
     }
-    # A personal page (Calendar, Mail, Needs you, Learned, Account, Flow) is Tico's: no page owner of its own. The dead
-    # keys no page reaches are gone.
-    for gone in ('calendar', 'meetings', 'mail', 'learnings', 'replay', 'sql', 'seat'):
+    # A personal page (Calendar, Mail, Needs you, Learned, Flow) is Tico's: no page owner of its own. The dead
+    # keys no page reaches (including old per-section Settings splits) are gone.
+    for gone in ('calendar', 'meetings', 'mail', 'learnings', 'replay', 'sql', 'seat', 'computers', 'changelog'):
         assert gone not in pages, gone
     put(api, 'page-owners/calendar', {'bot': 'general-manager'}, expected=404)
     assert {p['bot'] for p in pages.values()} == {'bot:general-manager'}
