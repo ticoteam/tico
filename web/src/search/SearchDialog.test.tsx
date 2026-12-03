@@ -173,6 +173,29 @@ describe('Search @s1209', () => {
       expect(document.activeElement).toBe(field);
     });
 
+    it('measures again on a resize, and widened from the phone while open gets the columns', async () => {
+      titleBar();
+      act(() => openSearch());
+      const popup = await screen.findByRole('dialog', { name: 'Search' });
+      vi.spyOn(screen.getByRole('button', { name: 'Search Fernhill', hidden: true }), 'getBoundingClientRect').mockReturnValue(new DOMRect(200, 8, 360, 32));
+      act(() => window.dispatchEvent(new Event('resize')));
+      await waitFor(() => expect(popup.style.getPropertyValue('--pal-cx')).toBe('380px'));
+      act(() => closeSearch());
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Search' })).toBeNull());
+
+      // opened on the phone's cards, then the window widens to the sheets
+      document.documentElement.dataset.layout = 'cards';
+      act(() => openSearch());
+      const narrow = await screen.findByRole('dialog', { name: 'Search' });
+      expect(narrow.classList.contains('is-cols')).toBe(false);
+      act(() => {
+        delete document.documentElement.dataset.layout;
+      });
+      await waitFor(() => expect(narrow.classList.contains('is-cols')).toBe(true));
+      expect(narrow.classList.contains('is-under')).toBe(true);
+      expect(narrow.style.getPropertyValue('--pal-cx')).toBe('380px');
+    });
+
     it('on a phone keeps the one list from the top, whatever is drawn', async () => {
       document.documentElement.dataset.layout = 'cards';
       titleBar();

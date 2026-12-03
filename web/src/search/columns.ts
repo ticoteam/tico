@@ -25,10 +25,10 @@ const ICONS: Record<string, IconName> = {
   settings: 'gear',
 };
 
-const goTo = (to: string, title: string): SearchHit => {
+const goTo = (to: string, title: string, own?: string): SearchHit => {
   const icon = ICONS[to.split('/')[1] ?? ''];
-  // "Company, Finance" is Finance by name: the column draws it so, under Company
-  const name = title.slice(title.lastIndexOf(', ') + 1).trim();
+  // "Company, Finance" is Finance by name: the column draws it so, under Company; a board says its own ("Design, Ops")
+  const name = own ?? title.slice(title.lastIndexOf(', ') + 1).trim();
   return { key: `page:${to}`, title, name, ...(icon ? { lead: { icon } } : {}), run: { id: 'shell.goTo', input: { to } } };
 };
 
@@ -56,7 +56,7 @@ export function columnsOf(c: ColumnsInput): Group[] {
   for (const [to, title] of c.pages) {
     if (!c.shown(to.slice(1))) continue;
     go.push(goTo(to, title));
-    if (to === '/tasks') for (const p of c.pipelines) go.push(goTo(p.to ?? `/tasks/${encodeURIComponent(p.id)}`, `Tasks, ${p.name}`));
+    if (to === '/tasks') for (const p of c.pipelines) go.push(goTo(p.to ?? `/tasks/${encodeURIComponent(p.id)}`, `Tasks, ${p.name}`, p.name));
   }
 
   return [

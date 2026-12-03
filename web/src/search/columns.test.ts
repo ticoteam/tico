@@ -30,6 +30,9 @@ describe('Search columns with nothing typed (desktop)', () => {
       ['Company, Risk', true],
     ]);
     expect(go!.hits[1]!.run).toEqual({ id: 'shell.goTo', input: { to: '/tasks/eng' } });
+    // a board's name with a comma in it is its whole name
+    const [ops] = columnsOf({ ...base, pipelines: [{ id: 'ops', name: 'Design, Ops' }] });
+    expect(ops!.hits[1]!.name).toBe('Design, Ops');
   });
 
   it('keeps every Recent item, two tasks of one name too, and Team to people then agents by name, without the Assistant; empty columns go', () => {

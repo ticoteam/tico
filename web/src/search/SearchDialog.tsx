@@ -107,10 +107,27 @@ function Palette({ n, opened, grow }: { n: number; opened: string; grow: boolean
   const [picked, setPicked] = useState<string>();
   // Enter pressed while the results for these words were still on their way: it acts once they are in
   const waiting = useRef<string>(undefined);
-  const [drop] = useState(dropAt);
+  const [drop, setDrop] = useState(dropAt);
   // the window narrowed to the phone's cards while open: the one list from the top again
   const cards = useCards();
   const under = drop.under && !cards;
+  // the window resized, or moved between the phone's cards and the sheets: measured again where the search is now
+  useEffect(() => {
+    let frame = 0;
+    const again = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        const next = dropAt();
+        setDrop((had) => (had.under === next.under && JSON.stringify(had.style) === JSON.stringify(next.style) ? had : next));
+      });
+    };
+    again();
+    window.addEventListener('resize', again);
+    return () => {
+      window.removeEventListener('resize', again);
+      cancelAnimationFrame(frame);
+    };
+  }, [cards]);
   const [restore] = useState(searchOpener);
   const field = useRef<HTMLInputElement>(null);
   const popup = useRef<HTMLDivElement>(null);
