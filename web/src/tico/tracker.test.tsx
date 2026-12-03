@@ -4,7 +4,7 @@ import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { run } from '@/actions';
 import { queryClient } from '@/data';
-import { AskStrip, shownOf, sidesOf } from './AskStrip';
+import { AskStrip, shownOf } from './AskStrip';
 import { TrackSwipe } from './TrackSwipe';
 import { byWorker, followed, swipeEnd, trackDots, type TrackRow } from './tracker';
 
@@ -12,8 +12,8 @@ vi.mock('@/live/follow', () => ({ useFollow: vi.fn(), follow: vi.fn(() => () => 
 vi.mock('@/actions', async (orig) => ({ ...(await orig<typeof import('@/actions')>()), run: vi.fn(async () => ({ ok: true })) }));
 
 /* Tico's tracker: amber dots for what waits on the person, then a green ring for each open task they asked for that
-   someone else is on; the list sorted by who is on each row, waits-on-you first; a task's row swipes to Done (and, when
-   it waits on the person, to Tomorrow). Made-up rows: Ana asked for six tasks; one waits on her. */
+   someone else is on; the list sorted by who is on each row, waits-on-you first; a task's row swipes to Done, and an ask
+   to Tomorrow (snoozed for the person alone). Made-up rows: Ana asked for six tasks; one waits on her. */
 
 const ANA = 'human:ana';
 const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
@@ -39,16 +39,25 @@ const NEEDS = [
     task: { id: 't0', number: 100, title: 'Task t0', pipeline_id: 'eng', stage_id: 'qa', owner_id: 'bot:qa', late: false, stuck: false },
   },
 ];
-// what Needs-you answers, and how often it was read
-let needs: object[] = NEEDS;
+// what Needs-you answers, how often it was read, and what was posted
+let needs: { id: string }[] = NEEDS;
 let needsReads = 0;
+let posts: { url: string; body: unknown }[] = [];
 
 beforeEach(() => {
   vi.mocked(run).mockClear();
   needs = NEEDS;
   needsReads = 0;
-  vi.stubGlobal('fetch', async (url: string) => {
+  posts = [];
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
     const u = new URL(String(url), 'http://x');
+    if (init?.method === 'POST') {
+      const body = JSON.parse(String(init.body ?? '{}')) as { id?: string };
+      posts.push({ url: u.pathname, body });
+      // a snoozed ask leaves the caller's Needs-you
+      if (u.pathname === '/api/v2/needs-you/snooze') needs = needs.filter((n) => n.id !== body.id);
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
     if (u.pathname === '/api/v2/needs-you') needsReads++;
     const body =
       u.pathname === '/api/v2/needs-you'
@@ -173,28 +182,25 @@ describe("Tico's tracker swipe", () => {
     expect(onStill.mock.calls).toEqual([[true], [false]]);
   });
 
-  it('left is Tomorrow only on an ask on a task the person holds: never pauses someone else’s work', async () => {
+  it('left is Tomorrow on an ask the person may snooze, for them alone (Needs-you snooze), never the whole task', async () => {
     const { page, button } = await opened();
     fireEvent.click(button);
+    // a followed task's row waits on no one: no Tomorrow
     await act(async () => swipe(rowOf(page, 'Task k5'), -140));
-    // an OK QA's task waits on: snoozing it would stop QA's wakes too
-    await act(async () => swipe(rowOf(page, 'Approve release 0?'), -140));
+    expect(posts).toEqual([]);
+    // QA's task waits on Ana: Tomorrow snoozes her ask alone; QA's task is not paused
+    swipe(rowOf(page, 'Approve release 0?'), -140);
+    await waitFor(() => expect(posts.filter((p) => p.url === '/api/v2/needs-you/snooze')).toEqual([{ url: '/api/v2/needs-you/snooze', body: { id: 'v1:r0', until: expect.any(String) } }]));
     expect(run).not.toHaveBeenCalled();
-    const ask = (worker: string): TrackRow => ({ key: 'v1:r9', kind: 'ask', task: 't9', worker, line: 'Ship it?', at: '', href: null });
-    expect(sidesOf(ask('bot:qa'), ANA).left).toBeUndefined();
-    const own = sidesOf(ask(ANA), ANA);
-    expect(own.left?.label).toBe('Tomorrow');
-    await own.left!.run();
-    expect(run).toHaveBeenCalledExactlyOnceWith('task.snooze', { task: 't9', until: expect.any(String) }, { via: 'click' });
+    await waitFor(() => expect(lines(page)).toEqual(['Task k2', 'Task k5', 'Task k1']));
   });
 
-  it('a Tomorrow swipe saved takes the row and its dot away at once, with no new read (a snooze patches no list)', async () => {
-    needs = [{ ...NEEDS[0], task: { ...NEEDS[0]!.task, owner_id: ANA } }];
+  it('an ask’s Done saved takes the row and its dot away at once, with no new read (Needs-you has no patch for it)', async () => {
     const { page, button } = await opened();
     fireEvent.click(button);
     const reads = needsReads;
-    swipe(rowOf(page, 'Approve release 0?'), -140);
-    await waitFor(() => expect(run).toHaveBeenCalledExactlyOnceWith('task.snooze', { task: 't0', until: expect.any(String) }, { via: 'click' }));
+    swipe(rowOf(page, 'Approve release 0?'), 140);
+    await waitFor(() => expect(run).toHaveBeenCalledExactlyOnceWith('task.done', { task: 't0' }, { via: 'click' }));
     await waitFor(() => expect(lines(page)).toEqual(['Task k2', 'Task k5', 'Task k1']));
     await waitFor(() => expect(dots(page)).toEqual(['as-on:t:k2', 'as-on:t:k1', 'as-on:t:k5']));
     expect(needsReads).toBe(reads);

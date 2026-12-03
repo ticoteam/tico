@@ -94,14 +94,6 @@ export function byWorker(rows: readonly TrackRow[]): TrackRow[] {
   return out;
 }
 
-/** Tomorrow at 8:00 in the person's own time: where a swipe left snoozes a row until (For you's swipe does the same). */
-export function tomorrowMorning(now = new Date()): string {
-  const at = new Date(now);
-  at.setDate(at.getDate() + 1);
-  at.setHours(8, 0, 0, 0);
-  return at.toISOString();
-}
-
 /** How far a swipe goes before letting go does it. */
 export const SWIPE_PX = 90;
 

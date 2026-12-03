@@ -7,14 +7,14 @@ import { useOpenTasks } from '@/conversation/StatusDots';
 import { ageOf } from '@/conversation/taskDots';
 import { useActor } from '@/data';
 import { questionLine } from '@/features/task/exports';
-import { flowQuery, forYouRows, type Flow } from '@/features/tasks/routing';
+import { flowQuery, forYouRows, loadSwipe, snoozableRow, type Flow, type ForYouRow } from '@/features/tasks/routing';
 import { Avatar } from '@/kit/Avatar';
 import { Link } from '@/kit/Link';
 import { toast } from '@/kit/Toast';
 import { useFollow } from '@/live';
 import { laser, motionLevel, play } from '@/motion';
 import { limitHref, ticoFeedQuery } from './feed';
-import { byWorker, followed, tomorrowMorning, trackDots, trackRows, type TrackDot, type TrackRow } from './tracker';
+import { byWorker, followed, trackDots, trackRows, type TrackDot, type TrackRow } from './tracker';
 import { TrackSwipe, type TrackSide } from './TrackSwipe';
 import './askStrip.css';
 
@@ -26,8 +26,8 @@ import './askStrip.css';
    The list sorts by who is on each row, waits-on-you first (pick 2): each row starts with that face, an amber ring
    when it waits on the person, a turning green arc while an agent runs on it. An ask's row says what is needed, a
    followed task's its title; tapping one opens the task, an ask's sheet, the message a question or Confirm card waits
-   at, or the limit that holds an agent. A task's row swipes right to Done and, on an ask on a task the person holds,
-   left to Tomorrow (pick 4). Nothing waiting or followed: no strip. */
+   at, or the limit that holds an agent. A task's row swipes right to Done and an ask the person may snooze left to
+   Tomorrow, for them alone (pick 4). Nothing waiting or followed: no strip. */
 
 export const MAX_DOTS = 8;
 
@@ -57,6 +57,8 @@ export interface AskLine {
   since: string;
   href: string | null;
   jump?: { chat: string; message: string };
+  /** For you's row it is (none for a ❓, Confirm card or hold with no task): what Tomorrow snoozes. */
+  row?: ForYouRow;
 }
 
 /** For you's rows, then the ❓s, Confirm cards and holds with no task, all in the server's order (`itemIds`). `room` is
@@ -66,10 +68,10 @@ export function askLines(flow: Flow, room?: string | null): AskLine[] {
     if (row.request) {
       const it = row.request;
       // an ask with no task opens its sheet over For you (`?ask=`, features/tasks/AskSheet.tsx)
-      return { key: row.key, line: it.line || it.about || 'An ask', ...(it.about ? { title: it.about } : {}), who: it.from_id ?? null, since: it.since ?? '', href: `/tasks?ask=${encodeURIComponent(it.id)}` };
+      return { key: row.key, line: it.line || it.about || 'An ask', ...(it.about ? { title: it.about } : {}), who: it.from_id ?? null, since: it.since ?? '', href: `/tasks?ask=${encodeURIComponent(it.id)}`, row };
     }
     const t = row.task;
-    return { key: row.key, task: t.id, line: questionLine(row.entry.line) || t.title, title: t.title, who: t.owner_id, since: t.since, href: `/task/${t.number ?? encodeURIComponent(t.id)}` };
+    return { key: row.key, task: t.id, line: questionLine(row.entry.line) || t.title, title: t.title, who: t.owner_id, since: t.since, href: `/task/${t.number ?? encodeURIComponent(t.id)}`, row };
   });
   for (const it of flow.taskless ?? []) {
     const base = { key: it.id, line: questionLine(it.line) || 'An ask', who: it.from_id ?? null, since: it.since ?? '' };
@@ -259,21 +261,27 @@ function useFlip(list: RefObject<HTMLUListElement | null>, order: string, stillR
   }, [list, order, stillRef]);
 }
 
-/** A task change from the list, through the task actions (task.done, task.snooze): true once saved; a refusal says why. */
-const act = (id: 'task.done' | 'task.snooze', input: Record<string, unknown>) => async (): Promise<boolean> => {
+/** A task change from the list, through the task actions (task.done): true once saved; a refusal says why. */
+const act = (id: 'task.done', input: Record<string, unknown>) => async (): Promise<boolean> => {
   const r = await run(id, input, { via: 'click' });
   if (!r.ok && !r.told) toast(refusal(r, 'Not saved', 'You can’t do that on this task'));
   return r.ok;
 };
 
-/** A task's row: right is Done; left Tomorrow (the whole task snoozed until 8:00) only on an ask on a task the person
-    holds themselves, so a swipe never pauses someone else's work. */
-export function sidesOf(r: TrackRow, me: string): { right?: TrackSide; left?: TrackSide } {
-  if (!r.task) return {};
-  const right: TrackSide = { label: 'Done', name: 'Done', icon: 'check', run: act('task.done', { task: r.task }) };
-  if (r.kind !== 'ask' || r.worker !== me) return { right };
-  const left: TrackSide = { label: 'Tomorrow', name: 'Snooze until tomorrow', icon: 'moon', run: () => act('task.snooze', { task: r.task, until: tomorrowMorning() })() };
-  return { right, left };
+/** Tomorrow: For you's own Snooze (features/tasks/swipe.tsx snoozeSide), for the person alone until 8:00; the task, its
+    stage and whoever is on it do not change. It says a refusal, and has its Undo bar. */
+const snooze = (row: ForYouRow) => async (): Promise<boolean> => {
+  const { snoozeSide } = await loadSwipe();
+  return (await snoozeSide(row)?.run()) === true;
+};
+
+/** A row's sides: right is Done where it is on a task; left Tomorrow on any ask the person may snooze (`snoozable`). */
+function sidesOf(r: TrackRow): { right?: TrackSide; left?: TrackSide } {
+  const row = r.ask?.row;
+  return {
+    ...(r.task && { right: { label: 'Done', name: 'Done', icon: 'check', run: act('task.done', { task: r.task }) } satisfies TrackSide }),
+    ...(row && snoozableRow(row) && { left: { label: 'Tomorrow', name: 'Snooze until tomorrow', icon: 'moon', run: snooze(row) } satisfies TrackSide }),
+  };
 }
 
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
@@ -423,7 +431,7 @@ export function AskStrip({ me, room }: { me: string; room?: string | null }) {
                 {row}
               </button>
             );
-            const { right, left } = sidesOf(r, me);
+            const { right, left } = sidesOf(r);
             return (
               <li key={r.key} data-key={r.key}>
                 {right || left ? (

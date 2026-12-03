@@ -2,7 +2,7 @@ import { useQuery, type QueryKey } from '@tanstack/react-query';
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { queryClient } from '@/data';
 import { hearPlaces, heldRow, holdRow, keepTop, keptOrder, type ListRow } from '@/lib';
-import { flowCountQuery, flowCountStatusQuery, flowQuery, useFlowListLive, type Flow, type FlowEntry, type FlowItem, type FlowRequest } from './queries';
+import { flowCountQuery, flowCountStatusQuery, flowQuery, snoozableOf, useFlowListLive, type Flow, type FlowEntry, type FlowItem, type FlowRequest } from './queries';
 
 /* One dot, one meaning: a task waits on the person when Needs you names it (GET /api/v2/needs-you), never by its turn
    alone. Every place that marks a task with the Dot reads this one set: a board's cards and column counts, a pipeline's
@@ -103,6 +103,9 @@ export function forYouKeys(flow: ForYouRead): string[] {
 /** For you's rows in `keys` (forYouKeys, or the order drawn, useForYouDrawn): a request is one row, a task one row for
     each item that waits on the person there. `pipeline` keeps the tasks on that one. Every For you count is this
     list's length, so a count never disagrees with the rows it stands for. */
+/** The person may snooze this For you row for themselves (an ask or ❓, or a row the server says may be). */
+export const snoozableRow = (row: ForYouRow): boolean => (row.request ? snoozableOf(row.request) : row.entry.snoozable === true);
+
 export function forYouRows(flow: ForYouRead, keys: readonly string[] = forYouKeys(flow), pipeline?: string): ForYouRow[] {
   const rows = rowsByKey(flow);
   return keys.flatMap((key): ForYouRow[] => {
