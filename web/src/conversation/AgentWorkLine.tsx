@@ -1,6 +1,5 @@
 import { useDirectory } from '@/data';
 import { stripTitleTags } from '@/lib/titleTags';
-import './threads.css';
 
 export function AgentWorkLine({ who }: { who: string }) {
   const work = useDirectory((directory) => {

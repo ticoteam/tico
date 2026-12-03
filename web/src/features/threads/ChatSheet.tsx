@@ -1,6 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { AgentWorkLine } from './AgentWorkLine';
-import { Conversation, MessageBones, SideHead, StatusDots, useDoneLines, type FromPage, type Session } from '@/conversation';
+import { AgentWorkLine, Conversation, MessageBones, SideHead, StatusDots, useDoneLines, type FromPage, type Session } from '@/conversation';
 import { callCard } from '@/features/calls/exports';
 import { approvalCard, ChatQuestions, useApprovalCards } from '@/features/task/exports';
 import { dmAgentOf, isDm, othersOf, readOnlyOf, tasksAgentOf } from './model';

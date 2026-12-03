@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useState } from 'react';
-import { Outline, StatusDots } from '@/conversation';
+import { AgentWorkLine, Outline, StatusDots } from '@/conversation';
 import { ThreadCallHead } from '@/features/calls/exports';
 import { taskDetailQuery } from '@/features/task/exports';
 import { Count } from '@/kit/Count';
@@ -9,7 +9,6 @@ import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
 import { MenuItem, MenuRule } from '@/kit/Menu';
 import { ItemHead, PageMore } from '@/pagekinds';
-import { AgentWorkLine } from './AgentWorkLine';
 import { Browse } from './Browse';
 import { AddPeople, Members } from './Members';
 import { isDm, othersOf, tasksAgentOf } from './model';

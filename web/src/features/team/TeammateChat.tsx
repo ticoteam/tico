@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { Conversation, useDoneLines } from '@/conversation';
+import { AgentWorkLine, Conversation, useDoneLines } from '@/conversation';
 import { meQuery, useActor } from '@/data';
 import { approvalCard, ChatQuestions, useApprovalCards } from '@/features/task/exports';
 import { chatAddress } from '@/lib';
@@ -36,7 +36,7 @@ export function TeammateChat({ who }: { who: string }) {
   if (!dm.data) return null;
   // A direct chat's @ reaches only its two members (the server refuses anyone else): the list offers just them. With an
   // agent there is none: every message reaches it.
-  return <Conversation id={dm.data} variant="page" title={actor.name} actor={actor.id} card={approvalCard} extra={done.length ? [...approvals, ...done] : approvals} foot={agent && <ChatQuestions thread={dm.data} agent={agent} />} starters={agent ? startersFor(actor.template) : undefined} mentionOnly={[actor.id]} mentions={!agent} />;
+  return <Conversation id={dm.data} variant="page" title={actor.name} actor={actor.id} head={agent && <AgentWorkLine who={agent} />} card={approvalCard} extra={done.length ? [...approvals, ...done] : approvals} foot={agent && <ChatQuestions thread={dm.data} agent={agent} />} starters={agent ? startersFor(actor.template) : undefined} mentionOnly={[actor.id]} mentions={!agent} />;
 }
 
 /** An agent's chat, by its slug. */
