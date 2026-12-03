@@ -415,7 +415,8 @@ export function useStageRuleForm({ rule, preset, onSaved, onCancel }: { rule?: S
   const pipe = pipelines.find((p) => p.id === pipeline);
   const timer = event === 'timer';
   const h = Number(hours);
-  const ready = (!timer || (Number.isFinite(h) && h >= 0.25)) && !legacy;
+  const hoursValid = !timer || (Number.isFinite(h) && h >= 0.25);
+  const ready = hoursValid && !legacy;
   const stay = preset ? { stay: true } : {};
 
   const save = async () => {
@@ -472,7 +473,7 @@ export function useStageRuleForm({ rule, preset, onSaved, onCancel }: { rule?: S
       <Select label="When" options={STAGE_EVENTS} value={event} onValueChange={setEvent} />
       {timer && (
         <>
-          <Field label="Hours" type="number" value={hours} onValueChange={setHours} error={ready ? undefined : 'A quarter hour or more'} />
+          <Field label="Hours" type="number" value={hours} onValueChange={setHours} error={hoursValid ? undefined : 'A quarter hour or more'} />
           <Select label="Timer" options={STAGE_TIMERS.map((x) => ({ value: x.value, label: cap(x.label) }))} value={timerKind} onValueChange={setTimerKind} />
         </>
       )}

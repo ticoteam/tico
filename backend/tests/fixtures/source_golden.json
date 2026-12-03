@@ -3510,9 +3510,9 @@
   ],
   "waiting": [
    [
-    "bot",
-    "bot:release",
-    "Dropped from the merge queue: The merge group's checks failed (e2e)"
+    "person",
+    "human:ana",
+    "I'm stuck on Merge: I stopped 3 times without finishing. Can you help or tell me what to do?"
    ]
   ],
   "turn": null,

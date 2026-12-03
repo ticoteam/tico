@@ -295,3 +295,36 @@ def test_the_late_rules_retire_whichever_order_the_migrations_run_in_on_a_compan
         assert active == []
         made = conn.execute("SELECT retired_at FROM stage_rules WHERE id='sr_late_general-todo'").fetchone()
         assert made and made[0]  # it was made, and retired
+
+
+def test_the_log_says_a_cleared_max_snoozes_is_the_default_and_cleared_hours_are_no_limit(c):
+    from backend import pipeline_changes as PC
+
+    said = PC.lines(c, "general", {"max_snoozes": [5, None], "max_snooze_hours": [24, None]})
+    assert said == [
+        f"changed the most snoozes in a stage from 5 to the default, {E.MAX_SNOOZES}",
+        "changed the longest snooze in hours from 24 to none",
+    ]
+
+
+def test_a_task_that_changed_between_the_check_and_the_write_is_sent_again_not_snoozed(api, monkeypatch):
+    """The route read the snooze as past the limits, and the write found it within them (a move reset the count, a
+    person raised the limit): nothing is written, and the bot is told to send it again."""
+    from backend import task_engine
+
+    token = bot_token(api, "ops")
+    task = post(api, "tasks", {"owner": "ops", "title": "Tidy the roadmap", "body": "Close stale items."})
+    monkeypatch.setattr(task_engine, "snooze_over", lambda *args: True)
+    version = api.get(f"/api/v2/tasks/{task['id']}", headers={"Authorization": f"Bearer {token}"}).json()["task"]
+    changed = post(
+        api,
+        f"tasks/{task['id']}/snooze",
+        {"version": version["version"], "why": "Look again", "until": "2099-01-05"},
+        token,
+        expected=409,
+    )
+    assert "changed while this was checked" in str(changed)
+    with api.app.state.store.read() as c:
+        assert E.task(c, task["id"])["snooze"] is None
+    # A task the bot may not reach is left to the write, which says why.
+    post(api, "tasks/nope/snooze", {"why": "Look again", "until": "2099-01-05"}, token, expected=404)

@@ -613,6 +613,20 @@ describe('Rules: pipelines and stages', () => {
     expect(sent[0]!.body).toMatchObject({ jev: '', then: 'block' });
   });
 
+  it('a timer rule with an old question keeps its hours valid while Save waits for the question to go', async () => {
+    const timed = { ...stage, id: 'sr4', event: 'timer', timer: { kind: 'in_stage', hours: 24 }, then: 'tell_owner' } as StageRule;
+    record((url) => (url.includes('/stage-rules') ? ok({ items: [timed], built_in: [], may_add: true }) : nothing()));
+    stageRules([timed]);
+    show('/company/rules?tab=stages&panel=stage:sr4');
+    const panel = await screen.findByRole('complementary');
+    fireEvent.click(within(panel).getByRole('button', { name: 'Edit' }));
+    expect(await screen.findByRole('spinbutton', { name: 'Hours' })).toBeTruthy();
+    expect(screen.queryByText('A quarter hour or more')).toBeNull();
+    expect((screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Hours' }), { target: { value: '0.1' } });
+    expect(await screen.findByText('A quarter hour or more')).toBeTruthy();
+  });
+
   it('removes a rule only after asking, and keeps it while the removal is out and when it is refused', async () => {
     let refuse: (r: Reply) => void = () => {};
     let sent = false;
