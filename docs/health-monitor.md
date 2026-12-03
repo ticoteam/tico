@@ -84,7 +84,9 @@ that run turns are left out.
 
 - Each problem is one Agent Ops task. A repeat adds to the task's count and moves its last-seen time; it does not open a
   second task.
-- When the problem clears, the task gets a "cleared" comment, and Agent Ops closes it.
+- When the problem clears, Tico closes the task with a "Cleared at" note, waking nobody; its open questions leave
+  people's Needs you. A task a person wrote on is theirs to settle: it gets the cleared comment, stays open, and Agent
+  Ops is woken for it. A problem that comes back after its task closed opens a new task.
 - A finding with no Agent Ops bot is logged on the step result. No person gets a task from a health check.
 - Agent Ops gets one grouped wake for changed health tasks, subject to Maintenance's shared wake limits. A refused wake
   waits for the next allowed run.

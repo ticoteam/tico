@@ -13,6 +13,10 @@ It lists, most urgent first, what is wrong with the bots this human may see, eac
 command that fixes it: a bot with no computer, a computer that is offline, failing runs, a credential a bot
 needs, setup that never finished, a bot paused or stopped. For "why isn't X live?" read X's lines, then
 `tico bot status list` and `tico run list <bot> --since 24h` for the last thing it did.
+You read Health as an admin does (versions, models, every computer), so check a fix there yourself instead of asking.
+
+A `Health: ...` task is Tico's own check filing a problem for you. It closes by itself once the check passes, so never
+ask anyone to close it; one a person wrote on stays open with a "Cleared at" comment, and you close it with them.
 
 ## 2. Fix what you may, now
 

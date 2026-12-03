@@ -226,9 +226,11 @@ def placement(
         from .performance import load_statuses
         from . import usage_limits
         from .start_places import summaries, describe as describe_turns
+        from .health import agent_ops
 
         online = {r["id"] for r in runner_online.online_rows(c)}
-        everyone = who.role == "owner" or auth.bot_admin(who)
+        # Agent Ops keeps every computer running, so it reads each one as an admin does (accounts stay hidden).
+        everyone = who.role == "owner" or auth.bot_admin(who) or agent_ops(who)
         mine = H.actor_id(who.actor)
         readable = auth.bot_accesses(c, who)
         # One pass for every computer's bots (not one SELECT per runner).

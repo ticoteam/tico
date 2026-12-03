@@ -2,7 +2,7 @@
 
 The Maintenance run's step (backend/maintenance_steps/check_health.py) reads these checks, plus the production invariants
 and the Health page's own checks, and files each problem as a finding: one Agent Ops task per problem, a count on repeats,
-and a cleared comment when it passes (docs/health-monitor.md). This module holds the checks themselves, the record of
+and the task closed when it passes (docs/health-monitor.md). This module holds the checks themselves, the record of
 busy processes a runner reports, and the Tico bug report path: `health_findings` -> `health_reports` dedupe -> a support
 ticket to the Tico team, or a support approval a person reads first when the team rule `health_monitor_reports` is off.
 
