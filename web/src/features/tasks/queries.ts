@@ -17,7 +17,7 @@ import type {
 import { invalidateOnScreen, keys, needsYouRead, queryClient, quietRoot, write } from '@/data';
 import { toast } from '@/kit/Toast';
 import { newId } from '@/lib';
-import { faultHides } from '@/pagekinds';
+import { faultHides } from '@/live/fault';
 
 // Pipelines and tags have no live topic of their own: read again after the person's writes, on reconnect, and when a
 // page opens on a read older than a minute. Task lists are patched by the stream. Flow's reads are read again after the
