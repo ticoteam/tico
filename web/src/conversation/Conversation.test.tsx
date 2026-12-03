@@ -12,6 +12,7 @@ import { fmtWhen } from '@/lib/format';
 import { Conversation } from './Conversation';
 import { jumpTo } from './Outline';
 import { Message } from './Message';
+import { TicoDot } from './TicoDot';
 import { YourTurn } from './Stream';
 import { showPageName } from '@/tico/pageName';
 import type { Session } from './Session';
@@ -26,10 +27,11 @@ const here = import.meta.url;
 
 /* The stream, stood in for: handlers register as they do in the app; `emit` applies one frame. A `messages` frame
    first does what live/patch.ts's built-in patcher does (upsert by id into the timeline), then the module's own. */
+const { followScope } = vi.hoisted(() => ({ followScope: vi.fn() }));
 const handlers = vi.hoisted(() => new Map<string, Set<(batch: unknown[]) => void>>());
 vi.mock('@/live', async (actual) => ({
   ...(await actual<typeof Live>()),
-  useFollow: () => {},
+  useFollow: followScope,
   onTopic: (topic: string, h: (batch: unknown[]) => void) => {
     const set = handlers.get(topic) ?? new Set();
     handlers.set(topic, set.add(h));
@@ -141,6 +143,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   ran.mockClear();
+  followScope.mockClear();
   // sends left unsent go with the session, as at a sign-out
   connectionChanged('signed-out');
   queryClient.clear();
@@ -1049,6 +1052,24 @@ describe('an agent answering', () => {
   beforeEach(() => {
     serve(() => ({ status: 200, body: {} }));
     queryClient.setQueryData(['directory'], { actors: [qa], byId: { [qa.id]: qa } });
+  });
+
+  it('keeps the Tico bar on the thread status stream when it opens', () => {
+    const bar = render(<TicoDot id={T} />, { wrapper });
+    expect(followScope).toHaveBeenLastCalledWith({ thread: T });
+
+    bar.rerender(<Conversation id={T} variant="tico" />);
+    expect(followScope).toHaveBeenLastCalledWith({ thread: T });
+
+    waiting(wait('up_next', 'm2'));
+    expect(live()).toContain('Got it');
+    starts();
+    waiting(wait('working', 'm2', { run_id: 'r1', detail: 'Thinking' }));
+    words('I found the task');
+    expect(live()).toContain('I found the task');
+
+    waiting(wait('replied', 'm2'));
+    expect(live()).toBeNull();
   });
 
   it("on a task's comments: the agent an @mention woke got it, then writes its reply under the comment, then the reply takes its place", () => {

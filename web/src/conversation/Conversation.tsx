@@ -384,7 +384,7 @@ function withExtra(rows: ChatMessage[], extra: ChatMessage[] | undefined, more: 
 }
 
 export function Conversation({ id, variant, title, actor, session, from, starters, toDm, onMoved, foot, card, below, canPost = true, readOnly, compose, extra, chat, mentionFirst, mentionOnly, task, view, canSend = true, head, status, lines, feed, asks, focus, pageReads = false, mentions = true, aim, answering: answerHooks, sendChanges }: ConversationProps) {
-  useFollow(variant === 'tico' ? { conversation: id } : { thread: id });
+  useFollow({ thread: id });
 
   const { data: me } = useQuery(meQuery);
   const myId = me?.id;
