@@ -1636,7 +1636,18 @@ def run_step(c, auth, who, run_id, seq):
 
 def _bots(view, rows):
     last, sidebar = {}, set()
+    queue_rows = [row for row in rows if row["kind"] == "queue" and view.bot_readable(row["subject_id"])]
+    if queue_rows:
+        rooms = {row["conversation_id"] for row in queue_rows}
+        view.privacy.prime_rooms(view.c, rooms)
+        view.prime(rooms)
+    queue = [{"id": row["ref"]} for row in queue_rows if view.conversation(row["conversation_id"])]
+    readable_queue = (
+        {m["id"] for m in view.privacy.readable_messages(view.c, view.principal, queue)} if queue else set()
+    )
     for row in rows:
+        if row["kind"] == "queue" and row["ref"] not in readable_queue:
+            continue
         last[row["subject_id"]] = row
         if row["kind"] == "sidebar":
             sidebar.add(row["subject_id"])
@@ -1653,7 +1664,34 @@ def _bots(view, rows):
         if slug in sidebar:  # its page reads its sidebar again, by its id or its slug (bot_task_tabs.py)
             entry["sidebar"] = (view.c.execute("SELECT slug FROM bots WHERE id=?", (slug,)).fetchone() or [slug])[0]
         out.append((row, entry))
+    add_chat_work(view.c, view.auth, view.who, (entry["status"] for _, entry in out), view=view)
     return out
+
+
+def add_chat_work(c, auth, who, lines, *, view=None):
+    """Fill the main chat's live work line from statuses already filtered for this viewer."""
+    from . import task_privacy as privacy
+
+    running = {line["bot"]: line for line in lines if line and line["state"] == "running"}
+    if not running:
+        return
+    reader = view if view is not None else _Viewer(c, auth, who)
+
+    def readable_conversations(ids):
+        privacy.prime_rooms(c, ids)
+        reader.prime(ids)
+        return {cid for cid in ids if reader.conversation(cid)}
+
+    waiting = privacy.job_counts(c, who, running, conversations=readable_conversations)
+    H.prime_tasks(c, {line.get("task_id") for line in running.values()}, with_tags=False)
+    for bot, line in running.items():
+        line["working_on"] = None
+        if task_id := line.get("task_id"):
+            try:
+                line["working_on"] = auth.task(c, who, task_id, tags=False)["title"]
+            except Problem:
+                pass  # The rest of the status can say that the bot is busy.
+        line["waiting"] = waiting[bot]
 
 
 NEEDS_CHANGES_MAX = 100  # ids named in one `needs` event; more than this reads the list whole (views.NEEDS_IDS_MAX)

@@ -1745,22 +1745,30 @@ def job_count(c, who, bot, states=("queued",)):
     )
 
 
-def job_counts(c, who, bots, states=("queued",)):
+def job_counts(c, who, bots, states=("queued",), *, conversations=None):
     """`job_count` for many bots, reading their jobs in one query per 500 bots: {bot id: count}.
-    Each job is still checked on its own."""
+    A caller displaying chat activity also checks access to the source conversation."""
     snapshot(c)
+    principal = actor(who)
     out = dict.fromkeys(bots, 0)
     marks = ",".join("?" * len(states))
     for part in H.chunks(out):
-        for row in c.execute(
-            "SELECT m.*,j.attempt_id,j.bot_id AS job_bot FROM jobs j JOIN messages m ON m.id=j.message_id "
-            f"WHERE j.bot_id IN ({','.join('?' * len(part))}) AND j.state IN ({marks})",
-            (*part, *states),
-        ):
-            out[row["job_bot"]] += bool(
-                message_readable(c, actor(who), row, current=True)
-                and (not row["attempt_id"] or attempt_readable(c, actor(who), row["attempt_id"]))
+        jobs = list(
+            c.execute(
+                "SELECT m.id,m.conversation_id,j.attempt_id,j.bot_id FROM jobs j JOIN messages m ON m.id=j.message_id "
+                f"WHERE j.bot_id IN ({','.join('?' * len(part))}) AND j.state IN ({marks})",
+                (*part, *states),
             )
+        )
+        if conversations is not None:
+            readable_ids = conversations({row["conversation_id"] for row in jobs})
+            jobs = [row for row in jobs if row["conversation_id"] in readable_ids]
+        shown = readable_messages(c, principal, jobs)
+        prime_attempts(c, [row["attempt_id"] for row in shown if row["attempt_id"]])
+        memo = {}
+        for row in shown:
+            if not row["attempt_id"] or attempt_readable(c, principal, row["attempt_id"], memo):
+                out[row["bot_id"]] += 1
     return out
 
 

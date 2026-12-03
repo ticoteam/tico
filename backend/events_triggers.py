@@ -821,6 +821,36 @@ TRIGGERS: list[Trigger] = [
             bot="NEW.bot_id",
         ),
     ),
+    *(
+        (
+            f"changes_bots_queue_{event.lower()}",
+            event,
+            "jobs",
+            when,
+            _row(
+                "bots",
+                "queue",
+                f"{row}.bot_id",
+                ref=f"{row}.message_id",
+                conversation=f"(SELECT conversation_id FROM messages WHERE id={row}.message_id)",
+                bot=f"{row}.bot_id",
+                where=f"EXISTS (SELECT 1 FROM bot_status WHERE bot={row}.bot_id AND state='running')",
+            ),
+        )
+        for event, row, when in (
+            ("INSERT", "NEW", "NEW.state='queued'"),
+            ("UPDATE", "NEW", "(NEW.state='queued') IS NOT (OLD.state='queued')"),
+            ("DELETE", "OLD", "OLD.state='queued'"),
+        )
+    ),
+    (
+        "changes_bots_work_task",
+        "UPDATE",
+        "tasks",
+        _changed("title", "private", "readers", "owner_id", "requester_id", "assignee_id"),
+        "INSERT INTO changes(topic,kind,subject_id,bot,created_at) "
+        f"SELECT 'bots','status',bot,bot,{_NOW} FROM bot_status WHERE task_id=NEW.id AND state='running';",
+    ),
     ("changes_bot_status_insert", "INSERT", "bot_status", None, _row("bots", "status", "NEW.bot", bot="NEW.bot")),
     (
         "changes_bot_status_update",

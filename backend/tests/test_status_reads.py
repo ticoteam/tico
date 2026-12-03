@@ -484,3 +484,46 @@ def test_a_status_naming_its_task_counts_without_checking_its_finished_private_t
     assert shown["focus"] == "Writing" and shown["open_tasks"] == 1 and shown["needs_human"] == 0
     # An unnamed focus still checks every private task, finished ones too.
     assert plain["focus"] == "Unnamed" and {task["id"] for task in done} <= set(checked)
+
+
+def test_main_chat_work_is_readable_in_the_status_read_and_live_updates(api):
+    from backend import events
+    from backend.tests.helpers.api import get
+
+    store, auth = api.app.state.store, api.app.state.auth
+    secret = post(api, "tasks", {"owner": "ops", "title": "Private current task", "body": "Please", "private": True})
+    with store.transaction() as c:
+        H.status_set(c, H.TICO_ACTOR, "ops", state="running", focus=secret["title"], task_id=secret["id"])
+        # The fixture models the first job already running so it cannot count as waiting.
+        c.execute("UPDATE jobs SET state='running' WHERE bot_id='ops'")
+        cursor = events.latest(c)
+    post(api, "tasks", {"owner": "ops", "title": "Public next task", "body": "Please", "private": False})
+    post(api, "tasks", {"owner": "ops", "title": "Private next task", "body": "Please", "private": True})
+
+    for token, title, count in (("ana-test", secret["title"], 2), ("cara-test", None, 1)):
+        line = get(api, "status?bot=ops", token)["status"]
+        assert (line["state"], line["working_on"], line["waiting"]) == ("running", title, count)
+        with store.read() as c:
+            changes, _, _, _ = events.read(c, auth, store.settings.test_identities[token], cursor, topics=("bots",))
+        assert [event["status"] for _, _, event in changes if event["bot"] == "ops"] == [line]
+
+    with store.transaction() as c:
+        cursor = events.latest(c)
+        c.execute("UPDATE tasks SET readers=json_array('human:cara') WHERE id=?", (secret["id"],))
+    with store.read() as c:
+        changes, _, _, _ = events.read(c, auth, store.settings.test_identities["cara-test"], cursor, topics=("bots",))
+    assert changes[-1][2]["status"]["working_on"] == secret["title"]
+    with store.transaction() as c:
+        cursor = events.latest(c)
+        c.execute("UPDATE tasks SET readers='[]' WHERE id=?", (secret["id"],))
+    with store.read() as c:
+        changes, _, _, _ = events.read(c, auth, store.settings.test_identities["cara-test"], cursor, topics=("bots",))
+    assert changes[-1][2]["status"]["working_on"] is None
+
+    with store.transaction() as c:
+        cursor = events.latest(c)
+        H.status_set(c, H.TICO_ACTOR, "ops", state="idle", task_id="")
+    with store.read() as c:
+        changes, _, _, _ = events.read(c, auth, store.settings.test_identities["cara-test"], cursor, topics=("bots",))
+    line = changes[-1][2]["status"]
+    assert line["state"] == "idle" and "working_on" not in line and "waiting" not in line

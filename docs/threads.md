@@ -145,6 +145,8 @@ request is deleted, its messages read as ordinary messages again.
   removed from the thread during the run, the reply is not posted.
 - A message that names nobody reaches the bots following the thread at All; a bot follows a chat at Mentions unless
   someone sets it to All, so @mention a bot to reach it. A DM with a bot and a bot's Home always reach that bot.
+- At the top of a bot's Home or direct chat, a live line shows when it is working and how many turns you can
+  open are waiting. If you can open the current task, it shows the task's title. Otherwise it says “other work”.
 - Under the messages, a thread shows the bots it is waiting on: working (with what it is doing now), up next (finishing
   other work first) or can't reply (why, with a Fix link), and for a minute a run that ended without replying.
   `tico thread bot-status <thread>` lists the same.

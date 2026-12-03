@@ -396,7 +396,7 @@ def statuses(request: Request, deps: Injected, bot: str | None = None, since: st
 
         default = usage_limits.company(c)
 
-        from .events import status_line  # the same line live events send
+        from .events import add_chat_work, status_line  # the same line live events send
 
         if bot:
             bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
@@ -404,9 +404,11 @@ def statuses(request: Request, deps: Injected, bot: str | None = None, since: st
             from .views import since_time
 
             inputs = privacy.status_inputs(c, [bot])[bot]
+            line = status_line(c, who, bot, default, inputs, auth=auth)
+            add_chat_work(c, auth, who, [line])
             return {
                 "bot": bot,
-                "status": status_line(c, who, bot, default, inputs, auth=auth),
+                "status": line,
                 "history": [
                     privacy.status(c, who, r, **inputs) for r in H.status_history(c, bot, since=since_time(since))
                 ],
@@ -428,12 +430,14 @@ def statuses(request: Request, deps: Injected, bot: str | None = None, since: st
         from .events import prime_status_lines
 
         prime_status_lines(c, [s["bot"] for s in statuses])
+        lines = [
+            line
+            for s in statuses
+            if (line := status_line(c, who, s["bot"], default, inputs[s["bot"]], auth=auth)) is not None
+        ]
+        add_chat_work(c, auth, who, lines)
         return {
-            "bots": [
-                line
-                for s in statuses
-                if (line := status_line(c, who, s["bot"], default, inputs[s["bot"]], auth=auth)) is not None
-            ],
+            "bots": lines,
             # Tico updating itself, shown beside the status line
             "updating": updating(c),
         }

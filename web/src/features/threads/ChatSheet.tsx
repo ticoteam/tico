@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
+import { AgentWorkLine } from './AgentWorkLine';
 import { Conversation, MessageBones, SideHead, StatusDots, useDoneLines, type FromPage, type Session } from '@/conversation';
 import { callCard } from '@/features/calls/exports';
 import { approvalCard, ChatApprovals, ChatQuestions, useApprovalCards } from '@/features/task/exports';
@@ -56,6 +57,7 @@ export function ChatSheet({ chat, from, starters, dm = false }: ChatSheetProps) 
       actor={actor}
       session={session}
       status={tasksOf && <StatusDots who={tasksOf} />}
+      head={tasksOf && <AgentWorkLine who={tasksOf} />}
       card={(m) => approvalCard(m) ?? callCard(m)}
       extra={done.length ? [...approvals, ...done] : approvals}
       foot={

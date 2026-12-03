@@ -170,3 +170,6 @@ a.lr-row{color:inherit}
 /* Message: the picker over the menu, "To", then teams, people and agents, or the one set the chips name */
 .msg-pick .to>.ico{width:15px;height:15px;color:var(--muted);flex:none}
 .msg-pick .to-label{width:auto}
+
+.agent-work-line:not(:empty){display:flex;flex:none;gap:4px;padding:4px 16px;border-bottom:1px solid var(--line);color:var(--muted);font-size:var(--t-xs);line-height:16px;white-space:nowrap}
+.agent-work-line>span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis}

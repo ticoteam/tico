@@ -10,6 +10,7 @@ import { Conversation, timelineQuery } from '@/conversation';
 import { configQuery, queryClient } from '@/data';
 import { groupsQuery } from '@/features/team/exports';
 import { ItemHead } from '@/pagekinds';
+import { dispatch, installPatchers } from '@/live/patch';
 import { Browse } from './Browse';
 import { ChatSheet } from './ChatSheet';
 import { Toasts } from '@/kit/Toast';
@@ -628,6 +629,40 @@ describe('A team\'s thread', () => {
     const order = [...document.querySelectorAll('.msg')].map((m) => m.textContent ?? '');
     expect(order.findIndex((t) => t.includes('Proofs'))).toBeLessThan(order.findIndex((t) => t.includes('Orders')));
     expect(order.findIndex((t) => t.includes('Orders'))).toBeLessThan(order.findIndex((t) => t.includes('Page 6')));
+  });
+});
+
+describe("The agent's main chat work line", () => {
+  it('updates both chat heads before sending, and stays out of task chats', async () => {
+    installPatchers();
+    serve();
+    const main = thread({ title: 'QA', audience: 'home', home: { actor: 'bot:qa' } });
+    seedThread(main, []);
+    seedThread(thread({ id: 'task-chat', root_id: 'task-chat', task_id: 'task-1', audience: 'home', home: { actor: 'bot:qa' } }), []);
+    show(
+      <>
+        <ThreadHead id={main.id} />
+        <ChatSheet chat={`thread:${main.id}`} />
+        <ThreadHead id="task-chat" />
+      </>,
+      '/threads/t1',
+    );
+    await screen.findByRole('textbox', { name: 'Message QA' });
+    expect(screen.queryByText('Working on other work')).toBeNull();
+
+    const update = (state: string, working_on: string | null, waiting: number) =>
+      act(() => dispatch('bots', [{ bot: 'qa', status: { bot: 'qa', state, working_on, waiting } }]));
+    update('running', 'Check the release', 3);
+    await waitFor(() => expect(screen.getAllByText('Working on: Check the release')).toHaveLength(2));
+    expect(screen.getAllByText('· 3 waiting')).toHaveLength(2);
+    update('running', 'Check the release', 1);
+    await waitFor(() => expect(screen.getAllByText('· 1 waiting')).toHaveLength(2));
+    update('running', null, 0);
+    await waitFor(() => expect(screen.getAllByText('Working on other work')).toHaveLength(2));
+    expect(screen.queryByText('Working on: Check the release')).toBeNull();
+    update('idle', null, 0);
+    await waitFor(() => expect(screen.queryByText('Working on other work')).toBeNull());
+    expect(all('POST', '/api/v2/threads/t1/messages')).toHaveLength(0);
   });
 });
 
