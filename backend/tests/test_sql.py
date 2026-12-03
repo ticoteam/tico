@@ -1445,7 +1445,7 @@ def test_outcome_grants_require_owner_sign_in_and_delegation_does_not_lend_owner
     )
     # The HTTP Assistant policy refuses SQL first; also exercise the database boundary itself.
     for view in ("assistant_action_weekly", "mcp_call_weekly"):
-        assert query(api, "SELECT * FROM " + view, delegated, expected=403)["error"]["code"] == "confirm_required"
+        assert query(api, "SELECT * FROM " + view, delegated, expected=403)["error"]["code"] == "person_only"
     auth, store = api.app.state.auth, api.app.state.store
     who = auth.authenticate({"authorization": "Bearer " + delegated}, "/api/v2/sql", "POST")
     assert who.role == "owner" and who.via == "assistant" and who.task_actor
