@@ -115,13 +115,14 @@ const SEMVER = /(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?/;
 
 /**
  * A Codex model the computer's Codex is too old for (T3 Code codexModelCatalog.ts): its `codex_min_version` is above
- * the installed Codex, and the computer's own Codex login does not already list it (readiness `models`, read from
- * Codex's models_cache.json). Undefined when it runs there or when there is nothing to compare.
+ * the installed Codex. Undefined when it runs there or when there is nothing to compare. Unlike T3, whose list comes
+ * from the installed Codex itself, the runner's Codex model list (readiness `models`) is read from models_cache.json,
+ * which names neither the Codex version nor the login that wrote it, so it never clears the mark.
  */
 export function needsNewerCodex(model: Pick<Model, 'id' | 'codex_min_version'>, codex: Runtime | undefined): { min: string; installed: string } | undefined {
   const min = SEMVER.exec(model.codex_min_version ?? '');
   const have = SEMVER.exec(codex?.version ?? '');
-  if (!min || !have || codex?.models?.includes(model.id)) return undefined;
+  if (!min || !have) return undefined;
   const step = [1, 2, 3].map((i) => Number(have[i]) - Number(min[i])).find((d) => d !== 0) ?? 0;
   // The same x.y.z: a prerelease comes before its release, as semver orders them.
   const older = step < 0 || (step === 0 && have[0].includes('-') && !min[0].includes('-'));

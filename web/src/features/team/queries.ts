@@ -512,8 +512,6 @@ export interface Runtime {
   account?: { email?: string } | null;
   /** Its CLI's version line, as `--version` printed it ("codex-cli 0.172.0"). */
   version?: string;
-  /** The models its own login lists, where the runner reads them (Codex: models_cache.json). */
-  models?: string[];
   weekly?: { used_percent?: number; resets_at?: string } | null;
 }
 

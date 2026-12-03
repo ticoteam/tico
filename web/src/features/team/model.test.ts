@@ -180,15 +180,17 @@ describe('what a model picker offers', () => {
     expect(routeTo(undefined, 'claude', data.harnesses)).toBeUndefined();
   });
 
-  it('marks a Codex model whose minimum is above the computer\'s Codex, unless its own login lists the model', () => {
+  it('marks a Codex model whose minimum is above the computer\'s Codex, even when a cached model list names it', () => {
     const sol = { id: 'gpt-6.2-sol', codex_min_version: '0.166.0' };
     expect(needsNewerCodex(sol, { installed: true, version: 'codex-cli 0.165.2' })).toEqual({ min: '0.166.0', installed: '0.165.2' });
     // a prerelease of the minimum is older than it, as semver orders them
     expect(needsNewerCodex(sol, { installed: true, version: 'codex-cli 0.166.0-alpha.3' })).toEqual({ min: '0.166.0', installed: '0.166.0-alpha.3' });
     expect(needsNewerCodex(sol, { installed: true, version: 'codex-cli 0.166.0' })).toBeUndefined();
     expect(needsNewerCodex(sol, { installed: true, version: 'codex-cli 0.172.1' })).toBeUndefined();
-    // the computer's own Codex login already offers it (models_cache.json): it runs there
-    expect(needsNewerCodex(sol, { installed: true, version: 'codex-cli 0.165.2', models: ['gpt-6.2-sol'] })).toBeUndefined();
+    // a model in the runner's cached Codex list still needs the newer Codex: that cache may be left from a newer
+    // Codex before a downgrade, or come from another login on the computer
+    const cached = { installed: true, version: 'codex-cli 0.160.0', models: ['gpt-6.2-sol'] };
+    expect(needsNewerCodex(sol, cached)).toEqual({ min: '0.166.0', installed: '0.160.0' });
     // nothing to compare: no version read, no Codex, or a model with no minimum
     expect(needsNewerCodex(sol, { installed: true, version: '' })).toBeUndefined();
     expect(needsNewerCodex(sol, undefined)).toBeUndefined();
