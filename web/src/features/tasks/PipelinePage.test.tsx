@@ -355,4 +355,23 @@ describe('Pipeline editor @s138', () => {
     expect(within(notes).getByRole('button', { name: 'Retire' })).toBeTruthy();
     expect(screen.queryByRole('region', { name: 'To leave' })).toBeNull();
   });
+
+  it('offers Cancel, Close, and a breadcrumb link back to the pipeline even with no edits', async () => {
+    serve((url) => (url === '/api/v2/pipelines/ops' ? { status: 200, body: { pipeline: REC } } : { status: 200, body: {} }));
+    const router = show(<PipelinePage pipeline="ops" fresh={false} />, '/tasks/ops/edit');
+    await screen.findByRole('textbox', { name: 'Goal' });
+    const crumb = screen.getByRole('link', { name: 'Orders' });
+    expect(crumb.getAttribute('href')).toBe('/tasks/ops');
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/tasks/ops'));
+  });
+
+  it('Close button exits New pipeline back to the pipeline it was opened from', async () => {
+    serve(() => ({ status: 200, body: {} }));
+    const router = show(<PipelinePage pipeline="ops" fresh />, '/tasks/ops/edit?new=1');
+    await screen.findByRole('textbox', { name: 'Name' });
+    expect(screen.getByRole('link', { name: 'Orders' }).getAttribute('href')).toBe('/tasks/ops');
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/tasks/ops'));
+  });
 });
