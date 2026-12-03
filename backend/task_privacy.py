@@ -565,9 +565,10 @@ def readable(c, actor, ids, who=None):
 
 
 def make_page_actor(c, actor, message):
-    """The Assistant reads its person's own Make page request with that person's rights."""
+    """The Assistant reads its person's own Make page request with that person's rights: one they asked for by hand,
+    never one a personal token or a relay wrote for them (assistant.on_behalf_of)."""
     refs = H._json(dict(message or {}).get("refs"), {}) or {}
-    if not isinstance(refs, dict) or not isinstance(refs.get("make_page"), dict):
+    if not isinstance(refs, dict) or not isinstance(refs.get("make_page"), dict) or refs.get("via"):
         return actor
     return assistant_room_actor(c, actor, message)
 
@@ -589,7 +590,9 @@ def attempt_reader(c, who, aid):
 def assistant_room_actor(c, actor, message):
     """The person a run for their own message in their Assistant room is read as, else `actor`. The Assistant works
     with that person's rights, so its replies there can link tasks only the person reads; its next run's claim names
-    them in the room's history and must not be refused for it (a refused claim stops the chat answering)."""
+    them in the room's history and must not be refused for it (a refused claim stops the chat answering). Their own
+    message is one they sent by hand or with their personal token (refs.via "token"), as auth.assistant_principal
+    takes it, in the room or a sub-thread of it; one the Assistant, Agent Ops or a relay wrote for them is not."""
     message = dict(message or {})
     refs = H._json(message.get("refs"), {}) or {}
     if (
@@ -598,18 +601,23 @@ def assistant_room_actor(c, actor, message):
         or not actor.startswith("bot:")
         or actor != message.get("recipient_id")
         or refs.get("assistant") is not True
-        or refs.get("via")
+        or refs.get("via") not in (None, "", "token")
         or message.get("deleted_at")
     ):
         return actor
     from . import rooms
 
     room = H.conversation(c, message.get("conversation_id")) or {}
-    owner = room.get("owner_id")
+    # A sub-thread's root decides, as rooms.run_scope reads it; a closed sub-thread or root is no one's chat.
+    root = room
+    if room.get("scope") != rooms.PERSONAL and room.get("root_id") and room["root_id"] != room.get("id"):
+        root = H.conversation(c, room["root_id"]) or {}
+    owner = root.get("owner_id")
     if (
-        room.get("scope") == "personal"
-        and room.get("room_key") == rooms.ASSISTANT_ROOM
+        root.get("scope") == rooms.PERSONAL
+        and root.get("room_key") == rooms.ASSISTANT_ROOM
         and not room.get("closed_at")
+        and not root.get("closed_at")
         and owner == message.get("sender_id")
         and str(owner).startswith("human:")
         and _signs_in(c, owner)
@@ -1012,7 +1020,11 @@ def require_payload(c, who, payload, principal=None, checked_for=None):
                 "JOIN messages m ON m.id=j.message_id WHERE a.id=?",
                 (aid,),
             )
-            principal = assistant_room_actor(c, principal, origin)
+            person = assistant_room_actor(c, principal, origin)
+            # Any other run is read as its claim was built (actor, rooms.run_scope): the shared Assistant's run reads
+            # what its person reads in their own room, its own turn's task, or nothing once its person may not sign
+            # in; every other bot reads as itself.
+            principal = person if person != principal else H.run_principal(principal, aid)
         if isinstance(attempt, dict) and attempt.get("bot_id"):
             if not attempt_readable(c, principal, attempt.get("id")):
                 raise Problem("privacy", "This execution is no longer available", 403)
