@@ -34,6 +34,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import sqlite3
 import sys
 import threading
@@ -75,6 +76,18 @@ NEEDS_ROUTES = frozenset(
     {"GET /api/v2/needs-you", "GET /api/v2/events", "GET /api/v2/company/floor", "GET /api/v2/places/{place}"}
 )
 NEEDS_PER_MINUTE = 600
+NEEDS_READ_MAX = 200_000  # needs_request rows one read adds up, at most; past it the read says it is incomplete
+# Who made a request is kept as a pseudonym, never an id: a keyed hash under a key this process draws, so a reader of
+# the recorder (a bot, or an older release's events feed) can tell one person's requests apart and never who they
+# were. It changes when the server restarts: an app open (OPEN_SECONDS) never spans one.
+_PSEUDONYM_KEY = secrets.token_bytes(16)
+
+
+def pseudonym(actor):
+    """A person's stable-for-this-process stand-in in the recorder: 12 hex characters, not reversible."""
+    return hashlib.blake2b(str(actor or "").encode(), key=_PSEUDONYM_KEY, digest_size=6).hexdigest()
+
+
 NEEDS_KINDS = ("needs_request", "needs_dropped")
 LOG_HOLD_MS = 250  # a write transaction holding the lock this long goes to the server log with its code site
 LOG_HOLD_PER_MINUTE = 30
@@ -541,7 +554,7 @@ class Recorder:
         self.events = []  # (ts, kind, detail) raised by requests (`note`), written to flight_events
         self.events_dropped = 0
         self.needs = []  # (arrived, detail) of a person's requests to NEEDS_ROUTES, written as `needs_request` events
-        self.needs_dropped = 0
+        self.needs_dropped = {}  # arrival minute -> requests past NEEDS_PER_MINUTE, written as `needs_dropped` there
         self.web = {}  # (metric, route) -> hist
         self.web_dropped = 0
 
@@ -557,6 +570,8 @@ class Recorder:
             ("r", route, caller, status, ms, nbytes, actor, sql_ms, wait_ms, queries, statements, client, parts)
         )
         if caller == "human" and route in NEEDS_ROUTES:
+            if len(self.samples) >= BUFFER:
+                self.dropped += 1
             built = parts.get("needs_build") if parts else None
             self.samples.append(("n", time.time() - ms / 1000, route, actor, queries, ms, built))
 
@@ -724,7 +739,7 @@ class Recorder:
                     if len(self.needs) < NEEDS_PER_MINUTE:
                         detail = {
                             "arrived": round(arrived, 3),
-                            "person": actor,
+                            "person": pseudonym(actor),
                             "route": route,
                             "statements": queries,
                             "ms": round(ms, 1),
@@ -732,7 +747,8 @@ class Recorder:
                         }
                         self.needs.append((int(arrived), "needs_request", detail))
                     else:
-                        self.needs_dropped += 1
+                        at = int(arrived) // 60 * 60
+                        self.needs_dropped[at] = self.needs_dropped.get(at, 0) + 1
                 elif kind == "l":
                     _add(self.lag, s[1])
                     self.lag_max = max(self.lag_max, s[1])
@@ -802,7 +818,7 @@ class Recorder:
                 self.events
                 + ([(minute, "events_dropped", {"n": self.events_dropped})] if self.events_dropped else [])
                 + self.needs
-                + ([(minute, "needs_dropped", {"n": self.needs_dropped})] if self.needs_dropped else [])
+                + [(at, "needs_dropped", {"n": n}) for at, n in sorted(self.needs_dropped.items())]
             )
             totals = (self.queries, self.sql_ms, self.txns, self.wait_max, self.hold_max, self.hold, self.locked)
             wait_sum = self.wait_sum
@@ -2145,6 +2161,8 @@ class Flight(threading.Thread):
 # ---------------------------------------------------------------------------- reading it back
 
 SECTIONS = ("requests", "slow", "process", "sql", "db", "events", "web", "needs")
+# `all` leaves out `needs`: it adds up a week of request rows, so it is read only when asked for by name.
+ALL_SECTIONS = tuple(s for s in SECTIONS if s != "needs")
 CALLERS = ("human", "bot", "runner", "service", "anonymous")
 
 
@@ -2354,7 +2372,7 @@ def speed_windows(history, base=None):
     return None
 
 
-def view(c, minutes=60, sections=SECTIONS, now=None, since=None, until=None, routes=25, caller=None):
+def view(c, minutes=60, sections=ALL_SECTIONS, now=None, since=None, until=None, routes=25, caller=None):
     """The last `minutes`, or with `since` the minutes from `since` up to `until` (epoch seconds, `until` excluded): a
     load run reads exactly its steady window this way. Requests and process minutes keep to the window; slow requests,
     SQL hours and events start at `since`. `c` is the server database's connection (or a FlightConnection). With the
@@ -2436,9 +2454,12 @@ def _needs(c, since, until=None):
     rows = [
         _loads(r[0])
         for r in c.execute(
-            f"SELECT detail FROM flight_events WHERE kind='needs_request' AND {window} ORDER BY created_at, id", args
+            f"SELECT detail FROM flight_events WHERE kind='needs_request' AND {window} ORDER BY created_at, id LIMIT ?",
+            (*args, NEEDS_READ_MAX + 1),
         )
     ]
+    cut = len(rows) > NEEDS_READ_MAX
+    rows = rows[:NEEDS_READ_MAX]
     rows.sort(key=lambda d: float(d.get("arrived") or 0))
     gaps: dict = {}
     for at, detail in c.execute(
@@ -2447,6 +2468,14 @@ def _needs(c, since, until=None):
         gaps[at // 60 * 60] = gaps.get(at // 60 * 60, 0) + int(_loads(detail).get("n") or 0)
     for at, n in c.execute(f"SELECT created_at, dropped FROM flight_process WHERE dropped>0 AND {window}", args):
         gaps[at // 60 * 60] = gaps.get(at // 60 * 60, 0) + int(n)
+    # Minutes whose rows the recorder could not write (`recorder_gap`, Flusher): nothing of them reached the file.
+    end = until if until is not None else float("inf")
+    for (detail,) in c.execute(
+        "SELECT detail FROM flight_events WHERE kind='recorder_gap' AND created_at>=?", (since,)
+    ):
+        for at in _loads(detail).get("minutes") or []:
+            if isinstance(at, (int, float)) and since <= at < end:
+                gaps[int(at) // 60 * 60] = gaps.get(int(at) // 60 * 60, 0) + 1
     people: dict = {}
     for d in rows:
         p = people.setdefault(
@@ -2489,7 +2518,8 @@ def _needs(c, since, until=None):
         "max_statements": max((p["max_statements"] for p in listed), default=0),
         "needs_you_p50_ms": _pct(own, 0.5),
         "needs_you_p95_ms": _pct(own, 0.95),
-        "complete": dropped == 0,
+        "complete": dropped == 0 and not cut,
+        "cut": cut,
         "dropped": dropped,
         "unverified_minutes": sorted(gaps)[:100],
         "people": listed[:50],
@@ -2525,7 +2555,7 @@ def system_metrics(
     deps.auth.domain(who)
     if not deps.auth.bot_admin(who) and who.role != "bot":
         raise Problem("forbidden", "Only an owner, an admin or a bot reads the server's metrics", 403)
-    wanted = SECTIONS if section == "all" else tuple(s for s in section.split(",") if s in SECTIONS)
+    wanted = ALL_SECTIONS if section == "all" else tuple(s for s in section.split(",") if s in SECTIONS)
     if not wanted:
         raise Problem("section", "section is all or a list of: " + ", ".join(SECTIONS), 422)
     if since is not None and until is not None and until <= since:

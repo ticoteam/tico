@@ -265,7 +265,7 @@ flight recorder's background thread through autocommit reads, finished before th
 Opening Health or metrics reads recorded samples and does not trigger a page scan.
 
 Owners, admins and the team's bots read it at `GET /api/v2/system/metrics?minutes=60&section=all` (a bot's slow requests
-leave out who made them; `section`: any of `requests,slow,process,sql,db,events,web,needs`), with `tico health metrics` or `tico_health_metrics`, and see the
+leave out who made them; `section`: any of `requests,slow,process,sql,db,events,web,needs`; `all` is every one but `needs`), with `tico health metrics` or `tico_health_metrics`, and see the
 last hour under **Performance** on the Health page. `since` and `until` (epoch seconds, `until` excluded) read one window
 instead of the last `minutes`, and `routes` lists up to 500 routes instead of 25: the load gate (`bench/load_gate`) reads
 each steady window this way. Each route row and the totals give `p99` beside `p50` and `p95`. `caller` (`human`, `bot`,
@@ -281,9 +281,12 @@ milliseconds and, when it built the list, how long the build took. An app open i
 within 10 s of the first. The section gives the requests, builds, opens, requests over 200 and over 650 statements,
 opens over the spec's bar (more than one request over 200 or any over 650), the most statements, and the needs-you
 route's p50 and p95. It gives the same for each person, up to 50. These events have their own allowance of 600 a
-minute. When the recorder dropped any of them, or any sample at all, in the window, `complete` is false and
-`unverified_minutes` lists those minutes. A bot reads the people as `person 1`, `person 2`, and so on, and reads
-recent events without who they were about.
+minute; one past it is counted in the minute it arrived. When the recorder dropped any of them, dropped any sample at
+all, or could not write a minute (`recorder_gap`) in the window, `complete` is false and `unverified_minutes` lists
+those minutes. Who made a request is never stored: each person is a pseudonym, a keyed hash under a key the server
+draws when it starts. It stays the same while the server runs, and an app open never spans a restart. A bot reads the
+people as `person 1`, `person 2`, and so on, and reads recent events without who they were about. `section=all`
+leaves `needs` out: ask for it by name.
 
 ### People's browser timings
 

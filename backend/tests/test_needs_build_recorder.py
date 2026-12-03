@@ -5,6 +5,7 @@ over 200 statements, none over 650" reads over 7 days (task #6168, sent back fro
 hour). A window where the recorder dropped anything says it is incomplete; a bot reads no one's name.
 """
 
+import collections
 import json
 import time
 
@@ -86,7 +87,8 @@ def test_each_request_is_recorded_whole_with_its_arrival_and_whether_it_built(re
     get("company/floor")
     rows = [d for _, kind, d in _taken(app) if kind == "needs_request"]
     assert [r["route"] for r in rows] == ["GET /api/v2/needs-you", "GET /api/v2/needs-you", "GET /api/v2/company/floor"]
-    assert {r["person"] for r in rows} == {"human:ana"}
+    assert {r["person"] for r in rows} == {flight.pseudonym("human:ana")}  # one person, never their id
+    assert flight.pseudonym("human:ana") != flight.pseudonym("human:ben")
     assert all(before - 1 <= r["arrived"] <= time.time() for r in rows)
     first, kept, _ = rows
     assert first["build_ms"] is not None and kept["build_ms"] is None
@@ -152,17 +154,53 @@ def test_an_app_open_is_one_persons_requests_by_arrival_and_each_is_counted_whol
     assert needs["needs_you_p95_ms"] == 50.0  # the needs-you route's own requests
 
 
-def test_requests_past_the_minutes_allowance_are_counted_and_the_window_is_incomplete(recorded, monkeypatch):
-    app, get = recorded
+def _needs_cost(n=5, built=None):
+    return [1.0, 0.0, n, {}, {"needs_build": built} if built is not None else {}]
+
+
+def test_requests_past_the_minutes_allowance_are_counted_in_their_arrival_minute(recorded, monkeypatch):
+    """A recorder of its own, so no minute's flush falls between the requests. The second request is past the
+    allowance: counted as dropped in the minute it arrived, not the minute it ended, and the window says incomplete."""
+    app, _ = recorded
     monkeypatch.setattr(flight, "NEEDS_PER_MINUTE", 1)
-    _ask(app)
-    get("needs-you")
-    get("needs-you")
-    taken = _taken(app)
-    assert len([1 for _, kind, _ in taken if kind == "needs_request"]) == 1
-    assert [d["n"] for _, kind, d in taken if kind == "needs_dropped"] == [1]
-    needs = _needs(app, int(time.time()) + 120, minutes=10)
-    assert needs["complete"] is False and needs["dropped"] == 1 and needs["unverified_minutes"]
+    rec = flight.Recorder()
+    rec.request("GET /api/v2/needs-you", "human", 200, 20.0, actor="human:ana", cost=_needs_cost(built=10.0))
+    before = time.time() - 150
+    rec.request("GET /api/v2/events", "human", 200, 150_000.0, actor="human:ana", cost=_needs_cost())
+    after = time.time() - 150
+    taken = rec.take(int(time.time()) // 60 * 60)
+    dropped = [(at, d["n"]) for at, kind, d in taken["events"] if kind == "needs_dropped"]
+    # The live stream arrived 150 s before it ended: its minute, not the flush's.
+    assert len(dropped) == 1 and dropped[0][1] == 1
+    assert dropped[0][0] in {int(before) // 60 * 60, int(after) // 60 * 60}
+    with flight.tables(app.state.store, write=True) as c:
+        flight.write(c, taken)
+    needs = _needs(app, int(time.time()) + 60, minutes=10)
+    assert needs["complete"] is False and needs["dropped"] == 1 and needs["unverified_minutes"] == [dropped[0][0]]
+
+
+def test_a_full_buffer_counts_the_request_record_it_loses(monkeypatch):
+    monkeypatch.setattr(flight, "BUFFER", 1)
+    rec = flight.Recorder()
+    rec.samples = collections.deque(maxlen=1)
+    rec.request("GET /api/v2/needs-you", "human", 200, 20.0, actor="human:ana", cost=_needs_cost())
+    assert rec.dropped == 1  # the request's own sample went to make room for its Needs you record
+
+
+def test_a_minute_the_recorder_could_not_write_leaves_the_window_incomplete(recorded):
+    app, _ = recorded
+    now = int(time.time())
+    lost = now // 60 * 60 - 300
+    with flight.tables(app.state.store, write=True) as c:
+        flight._event(c, "recorder_gap", {"minutes": [lost, lost - 86400 * 30], "count": 2}, now=now - 60)
+    needs = _needs(app, now, minutes=60)
+    assert needs["complete"] is False and needs["unverified_minutes"] == [lost]
+
+
+def test_all_sections_leave_the_needs_count_out_until_asked(recorded):
+    _, get = recorded
+    assert "needs" not in get("system/metrics?minutes=60")
+    assert "needs" in get("system/metrics?section=needs&minutes=60")
 
 
 def test_a_minute_the_recorder_dropped_samples_in_leaves_the_window_incomplete(recorded):
@@ -184,12 +222,14 @@ def test_a_bot_reads_no_ones_name_in_any_section(recorded):
         flight._event(c, "catch_up_unchecked", {"reader": "human:ana", "roots": 1})
     for section in ("all", "events", "needs"):
         seen = get(f"system/metrics?section={section}&minutes=60", token="qa-test")
+        if section == "all":
+            seen = {**seen, **get("system/metrics?section=events,needs&minutes=60", token="qa-test")}
         assert "human:ana" not in json.dumps(seen), section
     assert [
         p["person"] for p in get("system/metrics?section=needs&minutes=60", token="qa-test")["needs"]["people"]
     ] == ["person 1"]
     owner = get("system/metrics?section=needs&minutes=60")
-    assert [p["person"] for p in owner["needs"]["people"]] == ["human:ana"]
+    assert [p["person"] for p in owner["needs"]["people"]] == [flight.pseudonym("human:ana")]
     # The request rows are read by `needs`; they never crowd the recent events out.
     recent = get("system/metrics?section=events&minutes=60")["events"]["recent"]
     assert recent and all(e["kind"] != "needs_request" for e in recent)
