@@ -184,11 +184,10 @@ you, grants it to the bot that needs it and takes it out of the chat (`tico cred
 only: a stored value is never read back to it. It may also grant you, or a bot you may grant to, a key, a tool or a
 level; anyone else's access stays that person's own tap.
 
-**Confirm cards.** A send outside the company as you (a letter, a Slack post or DM, an automation that
+**A card for a send or a spend.** A send outside the company as you (a letter, a Slack post or DM, an automation that
 sends outside), money past its caps (a bot's budget, usage limits, a cloud machine, a subscription), and a team rule that
-grants access to credentials, tokens, SQL or support are a Confirm card (`403 confirm_required`): your click runs it.
-Changing a physical mail address grant also requires confirmation because the grant covers private letters and scans.
-Mail the Assistant queues meets the same send gate as any other mail.
+grants access to credentials, tokens, SQL or support are a Confirm card (`403 confirm_required`): your click runs it. Mail
+it queues meets the send gate as any send does.
 
 **Only you, signed in.** These are refused on your words (`403 person_only`, `PERSON` in backend/assistant.py): reading
 back a stored secret (a credential's value, a login's 2FA code) or making a token or key that hands one back (a personal

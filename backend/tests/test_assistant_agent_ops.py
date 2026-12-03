@@ -83,8 +83,7 @@ def test_a_handoff_to_any_other_bot_is_filed_as_the_person_and_lends_nothing(api
         ).fetchone()
 
 
-def test_an_older_typed_message_can_still_be_handed_to_agent_ops(api, agent_ops):
-    _identity_route(api)
+def test_a_message_more_than_30_minutes_old_is_not_this_turns_request(api, agent_ops):
     assign(api, agent_ops, "assistant")
     ready(api, agent_ops, ["botops", "assistant"])
     say(api, "Add a bot for our support inbox", "ben-test")
@@ -100,11 +99,7 @@ def test_an_older_typed_message_can_still_be_handed_to_agent_ops(api, agent_ops)
         json={"owner": "botops", "title": "Add a bot", "body": "x", "request_id": "turn"},
         headers=headers(coo["token"]),
     )
-    assert r.status_code == 200, r.text
-    assert r.json()["task"]["request_id"]
-    finish(api, agent_ops, coo)
-    attempt = claim(api, agent_ops, "botops")
-    assert acting(api, attempt["token"]) == "human:ben"
+    assert r.status_code == 403 and r.json()["error"]["code"] == "on_behalf_of", r.text
 
 
 def test_another_persons_message_lends_nothing(api, agent_ops):

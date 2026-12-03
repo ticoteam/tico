@@ -45,6 +45,11 @@ def no_card(api, token, method, path, body=None):
     return r
 
 
+def refused_as_card(api, token, method, path, body=None):
+    r = api.request(method, "/api/v2/" + path, json=body, headers=headers(token))
+    assert r.status_code == 403 and r.json()["error"]["code"] == "confirm_required", (path, r.status_code, r.text)
+
+
 def set_setting(api, token, key, value):
     """`tico settings set`: the plan, then the run it names, both with the turn's token."""
     planned = call(api, token, "POST", f"settings/catalog/{key}/plan", {"value": value})
@@ -239,3 +244,16 @@ def test_another_persons_assistant_neither_reads_nor_sends_back_her_ok(api):
         assert r.status_code == 404, r.text
     with api.app.state.store.read() as c:
         assert task_asks.standing(c, okd["requirement_id"]) == task_asks.WAITING
+
+
+def test_the_person_alone_decides_these_on_the_turn(api):
+    token = turn(api, "Do it")
+    for method, path, body in [
+        ("POST", "me/tokens", {"name": "new"}),
+        ("POST", "credentials/x1/grants", {"person": "human:ben"}),
+        ("PATCH", "messages/x1", {"body": "yes"}),
+        ("POST", "sql", {"query": "select 1"}),
+        ("PUT", "providers/openai", {"key": "x"}),
+        ("POST", "support/tickets", {"text": "help"}),
+    ]:
+        refused_as_card(api, token, method, path, body)

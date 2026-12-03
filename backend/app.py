@@ -1063,8 +1063,7 @@ def _install_request_guard(
         """What a write the person's Assistant may not make on its own is refused with (`confirm_required`)."""
         return (
             "The " + settings.assistant_name + " does not make this on its own: it sends outside the company or "
-            "spends money, changes protected access, or the owner turned off \u201cAssistant acts without asking\u201d. "
-            "Propose it with `tico assistant propose` (or POST /api/v2/assistant/actions) and the person "
+            "spends money, or the owner turned off \u201cAssistant acts without asking\u201d. Propose it with `tico assistant propose` (or POST /api/v2/assistant/actions) and the person "
             "confirms a card in " + settings.app_name + "."
         )
 
